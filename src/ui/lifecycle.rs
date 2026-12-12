@@ -1374,6 +1374,13 @@ impl App {
     }
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::client_text`): an event's detail text.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(text: &str) {
+    let _ = plain_detail(text);
+    let _ = detail_preview(Some(text));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

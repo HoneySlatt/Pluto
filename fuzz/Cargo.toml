@@ -1,0 +1,70 @@
+# The fuzzing targets (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md): outside the
+# workspace, with their own lock, built by the nightly of `nix develop .#fuzz` through
+# scripts/fuzz.sh. Each target hands the fuzzer's bytes to one entry point of a crate's
+# `fuzzing` module, which the crate's tests also feed with fuzz/regressions/<target>/.
+[package]
+name = "pluto-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pluto = { path = "..", features = ["fuzzing"] }
+pluto-core = { path = "../crates/pluto-core", features = ["fuzzing"] }
+
+# Its own workspace: the main one excludes it, and its lock never meets the main one's.
+[workspace]
+
+[[bin]]
+name = "prompt"
+path = "fuzz_targets/prompt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "answer"
+path = "fuzz_targets/answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal"
+path = "fuzz_targets/terminal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client-text"
+path = "fuzz_targets/client-text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "images"
+path = "fuzz_targets/images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core-text"
+path = "fuzz_targets/core-text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core-http"
+path = "fuzz_targets/core-http.rs"
+test = false
+doc = false
+bench = false

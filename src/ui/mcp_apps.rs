@@ -877,6 +877,12 @@ impl App {
     }
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::client_text`): an app's page around an agent's URL.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(url: &str, allow: &str) {
+    let _ = host_page(url, allow);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

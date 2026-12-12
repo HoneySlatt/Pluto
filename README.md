@@ -192,6 +192,10 @@ nix develop --command scripts/check.sh   # every check CI runs; its head lists t
 `scripts/fixture-server.sh` starts a disposable server on :3999 with synthetic threads, for the
 bench and the measurements below.
 
+`scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `fuzz/` for a bounded time and
+memory each; every input it found failing is kept in `fuzz/regressions/` and replayed by
+`scripts/check.sh` ([ADR-0048](docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
+
 The toolchain is named in `flake.nix` (`rustVersion`) and in every manifest's `rust-version`: a
 new compiler is its own commit. Cargo takes no version published less than three days ago
 (`.cargo/config.toml`). For an urgent fix, such as a security release, take that one version

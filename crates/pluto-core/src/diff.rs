@@ -236,18 +236,20 @@ pub fn parse(patch: &str) -> Vec<FileDiff> {
             },
             emphasis: Vec::new(),
         };
+        // A hunk's header comes from the server: one starting near `u32::MAX` saturates rather
+        // than overflow, which panics in a debug build.
         match kind {
             LineKind::Addition => {
-                new_line += 1;
+                new_line = new_line.saturating_add(1);
                 file.additions += 1;
             }
             LineKind::Deletion => {
-                old_line += 1;
+                old_line = old_line.saturating_add(1);
                 file.deletions += 1;
             }
             LineKind::Context => {
-                old_line += 1;
-                new_line += 1;
+                old_line = old_line.saturating_add(1);
+                new_line = new_line.saturating_add(1);
             }
         }
         push_line(&mut hunk.blocks, line);

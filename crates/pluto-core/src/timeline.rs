@@ -832,6 +832,15 @@ fn live_status(entry: &WorkEntry, present: bool) -> &str {
 /// `commandProgramName`: the program a command runs, past environment
 /// assignments, `env` and a shell's `-c` script.
 pub fn command_program(command: &str) -> Option<String> {
+    program_within(command, 0)
+}
+
+/// How many shells' `-c` scripts `command_program` looks into. An agent's command nests two or
+/// three; an unbounded depth let `sh -c sh -c …` overflow the stack, each level copying the rest.
+const MAX_SHELL_NESTING: usize = 16;
+
+/// `command_program` for a command `depth` shells deep.
+fn program_within(command: &str, depth: usize) -> Option<String> {
     let mut words = command.split_whitespace().peekable();
     while let Some(word) = words.peek() {
         let assignment = word.split_once('=').is_some_and(|(name, _)| {
@@ -858,7 +867,9 @@ pub fn command_program(command: &str) -> Option<String> {
         {
             let script = rest[at + 1..].join(" ");
             let script = script.trim().trim_matches(['"', '\'']);
-            if let Some(inner) = command_program(script) {
+            if depth < MAX_SHELL_NESTING
+                && let Some(inner) = program_within(script, depth + 1)
+            {
                 return Some(inner);
             }
         }

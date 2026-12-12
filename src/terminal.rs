@@ -180,9 +180,14 @@ pub struct Screen {
     outbox: Listener,
 }
 
+/// The fewest columns and rows a screen has: Alacritty's grid panics on a wide character in a
+/// single column, so its own minimum holds.
+pub const MIN_COLUMNS: usize = term::MIN_COLUMNS;
+pub const MIN_ROWS: usize = term::MIN_SCREEN_LINES;
+
 impl Screen {
     pub fn new(cols: usize, rows: usize) -> Self {
-        let (cols, rows) = (cols.max(1), rows.max(1));
+        let (cols, rows) = (cols.max(MIN_COLUMNS), rows.max(MIN_ROWS));
         let outbox = Listener::default();
         // Ghostty's default cursor blinks until a program asks otherwise.
         let config = term::Config {
@@ -291,7 +296,7 @@ impl Screen {
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        let (cols, rows) = (cols.max(1), rows.max(1));
+        let (cols, rows) = (cols.max(MIN_COLUMNS), rows.max(MIN_ROWS));
         self.cols = cols;
         self.rows = rows;
         self.term.resize(Size { cols, rows });

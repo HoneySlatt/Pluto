@@ -638,6 +638,16 @@ pub(crate) fn paint_spinner(ui: &Ui, center: Pos2, size: f32) {
     ));
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::client_text`): a search result's UTF-16 ranges, as
+/// the server sends them, turned into byte ranges of its line. A range inside one character's
+/// surrogate pair comes out empty, which the highlight skips.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(line: &str, ranges: &[(usize, usize)]) {
+    for (start, end) in normalize_ranges(line, ranges) {
+        assert!(start <= end && line.is_char_boundary(start) && line.is_char_boundary(end));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

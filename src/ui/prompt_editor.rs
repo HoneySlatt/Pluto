@@ -28,12 +28,18 @@ fn byte_at(text: &str, index: usize) -> usize {
 }
 
 fn selection(ctx: &egui::Context, id: egui::Id, prompt: &str) -> Range<usize> {
-    let collapsed = cite::collapse(prompt);
     let range = egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range());
     let Some(range) = range else {
         return prompt.len()..prompt.len();
     };
     let [start, end] = range.sorted_cursors();
+    prompt_range(prompt, start.index.into(), end.index.into())
+}
+
+/// The prompt's byte range between two character indices of the editor's display, `start` not
+/// after `end`.
+fn prompt_range(prompt: &str, start: usize, end: usize) -> Range<usize> {
+    let collapsed = cite::collapse(prompt);
     let offset = |index| {
         cite::expand(
             &collapsed.display[..byte_at(&collapsed.display, index)],
@@ -41,7 +47,39 @@ fn selection(ctx: &egui::Context, id: egui::Id, prompt: &str) -> Range<usize> {
         )
         .len()
     };
-    offset(start.index.into())..offset(end.index.into())
+    offset(start)..offset(end)
+}
+
+/// Fuzzing's entry point (`crate::fuzzing::prompt`): each edit on a selection between two
+/// display indices, as the keys give it; the selection each returns is one the caret can take.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(prompt: &str, start: usize, end: usize, marker: usize) {
+    let count = cite::collapse(prompt).display.chars().count() + 1;
+    let (start, end) = (start % count, end % count);
+    let range = prompt_range(prompt, start.min(end), start.max(end));
+    let fits = |text: &str, range: &Range<usize>| {
+        range.start <= range.end
+            && text.is_char_boundary(range.start)
+            && text.is_char_boundary(range.end)
+    };
+    let mut text = prompt.to_owned();
+    if let Some(selected) = newline(&mut text, range.clone()) {
+        assert!(fits(&text, &selected), "{selected:?} in {text:?}");
+    }
+    for out in [false, true] {
+        let mut text = prompt.to_owned();
+        if let Some(selected) = indent(&mut text, range.clone(), out) {
+            assert!(fits(&text, &selected), "{selected:?} in {text:?}");
+        }
+    }
+    let mut text = prompt.to_owned();
+    let marker = ["**", "*", "~~", "`"][marker % 4];
+    let selected = surround(&mut text, range.clone(), marker);
+    assert!(fits(&text, &selected), "{selected:?} in {text:?}");
+    let _ = fence(prompt, &range);
+    for line in prompt.lines() {
+        let _ = list_prefix(line);
+    }
 }
 
 fn caret(ctx: &egui::Context, id: egui::Id, prompt: &str, range: Range<usize>) {

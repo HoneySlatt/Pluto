@@ -3942,6 +3942,25 @@ fn runnable_shell(language: &str, code: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::answer`): an answer's markdown through the whole
+/// parse, its headings' slugs, its fences' titles and commands, and a search in it.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(text: &str, query: &str, line_breaks: bool) {
+    let _ = parse_with(text, line_breaks);
+    let _ = heading_slug(text);
+    let _ = fence_title(query);
+    let _ = runnable_shell(query, text);
+    let _ = language_icon(query);
+    // Char ranges, not byte ranges.
+    let chars = text.chars().count();
+    for range in find_occurrences(text, &fold_find_case(query)) {
+        assert!(
+            range.start < range.end && range.end <= chars,
+            "{range:?} of {chars}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

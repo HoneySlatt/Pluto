@@ -8,7 +8,8 @@
 #   (pluto-fake-model, pluto-input, pluto-measure, pluto-recording);
 # - the workspace's tests;
 # - the dependencies: their licenses, the advisories against them and where they come from
-#   (cargo deny, policy in deny.toml; it fetches the advisory database, so it needs the network);
+#   (cargo deny, policy in deny.toml; it fetches the advisory database, so it needs the network),
+#   the workspace's and the fuzzing targets' in fuzz/;
 # - the links between the Markdown files that git tracks or has been told to add, and their
 #   anchors, offline (lychee);
 # - the ADRs' index, which docs/adr/README.md must hold as the ADRs' own statuses give it, and
@@ -60,6 +61,8 @@ cargo test --workspace --locked --quiet
 
 step "Dependencies (licenses, advisories, sources)"
 cargo deny --locked check --hide-inclusion-graph
+# The fuzzing targets' own lock (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md).
+cargo deny --locked --manifest-path fuzz/Cargo.toml check --hide-inclusion-graph
 
 step "Links between documents"
 mapfile -d '' markdown < <(git ls-files -z --cached -- '*.md')

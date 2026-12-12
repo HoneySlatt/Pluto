@@ -2110,6 +2110,19 @@ impl App {
     }
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::client_text`): a key before a pinned thread's, as
+/// `top_pin_key` makes it, strictly before it and itself valid.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(key: &str) {
+    if valid_pin_key(key) {
+        let before = pin_midpoint("", key);
+        assert!(
+            valid_pin_key(&before) && before.as_str() < key,
+            "{before:?} for {key:?}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

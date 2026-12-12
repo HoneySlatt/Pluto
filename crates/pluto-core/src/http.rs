@@ -399,6 +399,18 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::core_http`): an answer as the network gives it, its
+/// head read and its body joined, which never grows.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(response: &[u8]) {
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n");
+    let head = String::from_utf8_lossy(&response[..split.unwrap_or(0)]);
+    let _ = header(&head, "transfer-encoding");
+    let mut body = response.to_vec();
+    dechunk(&mut body);
+    assert!(body.len() <= response.len());
+}
+
 /// Joins a chunked body in place.
 fn dechunk(body: &mut Vec<u8>) {
     // Each chunk moves left, over the size lines already read, so `written <= start` holds.

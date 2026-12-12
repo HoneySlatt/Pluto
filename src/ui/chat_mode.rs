@@ -938,6 +938,12 @@ fn stale(thread: &Thread, now: chrono::DateTime<chrono::Utc>) -> bool {
         && crate::timeline::parse_time(&thread.updated_at).is_some_and(|at| now - at > STALE)
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::client_text`): a search hit's excerpt.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(snippet: &str, query: &str) {
+    let _ = excerpt_around(snippet, query);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

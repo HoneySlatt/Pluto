@@ -339,6 +339,13 @@ impl App {
     }
 }
 
+/// Fuzzing's entry point (`crate::fuzzing::client_text`): a tool's JSON and a command's output.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(text: &str) {
+    let _ = pretty_json_text(text);
+    let _ = command_output_text(text);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

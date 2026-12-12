@@ -11,6 +11,8 @@ pub mod chat_requests;
 pub mod commands;
 pub mod context;
 pub mod diff;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzzing;
 pub mod generated_images;
 pub mod html_render;
 pub mod http;

@@ -224,7 +224,9 @@ pub fn resolve_custom(input: &CustomSnooze, now: DateTime<Utc>) -> Option<String
                 return None;
             }
             let unit_ms = [60_000.0, 3_600_000.0, 86_400_000.0][(*unit).min(2)];
-            now + Duration::milliseconds((amount * unit_ms) as i64)
+            // An amount typed past the dates chrono holds is no wake time; adding it panics.
+            let delay = Duration::try_milliseconds((amount * unit_ms) as i64)?;
+            now.checked_add_signed(delay)?
         }
         CustomSnooze::At(naive) => Local
             .from_local_datetime(naive)

@@ -108,6 +108,8 @@
       # Named, not `latest`: a flake update then never changes the compiler unseen. Cargo.toml's
       # `rust-version` says the same.
       rustVersion = "1.100.0";
+      # The fuzzing shell's nightly, named by its date for the same reason.
+      fuzzNightly = "2026-11-15";
       # The desktop toolchain is kept minimal: CI downloads it at every run.
       desktopRust = pkgs.rust-bin.stable.${rustVersion}.minimal.override {
         extensions = [
@@ -137,6 +139,16 @@
         # The measurements of docs/measurements.md: `nix develop .#measure`, then scripts/measure.sh.
         measure = pkgs.mkShell {
           packages = [ desktopRust ] ++ measureTools;
+          LD_LIBRARY_PATH = runtimeLibraries;
+        };
+        # Fuzzing (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md): `nix develop .#fuzz`,
+        # then scripts/fuzz.sh. libFuzzer needs a nightly compiler, pinned to a date here and used
+        # by this shell alone.
+        fuzz = pkgs.mkShell {
+          packages = [
+            pkgs.rust-bin.nightly.${fuzzNightly}.minimal
+            pkgs.cargo-fuzz
+          ];
           LD_LIBRARY_PATH = runtimeLibraries;
         };
         emulator = pkgs.mkShell {

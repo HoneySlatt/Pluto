@@ -824,10 +824,12 @@ impl App {
         let key = format!("term:{thread}\0{id}");
         let mono = theme::terminal_font(false);
         let cell_width = widgets::text_width(ui, "M", mono.clone()).max(1.0);
-        let cols = (((body.width() - PADDING * 2.0) / cell_width).floor() as usize).max(1);
+        // The screen's own minimum, so that its size and the one the program is told agree.
+        let cols = (((body.width() - PADDING * 2.0) / cell_width).floor() as usize)
+            .max(crate::terminal::MIN_COLUMNS);
         let rows = (((body.height() - PADDING * 2.0) / theme::terminal_cell_height()).floor()
             as usize)
-            .max(1);
+            .max(crate::terminal::MIN_ROWS);
         if !self.terminals.views.contains_key(&key) {
             self.terminals.views.insert(
                 key.clone(),
@@ -1522,6 +1524,29 @@ impl App {
             panel.close(index);
         }
     }
+}
+
+/// Fuzzing's entry point (`crate::fuzzing::terminal`): a program's output fed to a terminal of
+/// `cols` by `rows`, the links found in each of its lines and the bytes of a paste.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(output: &str, cols: usize, rows: usize, paste: &str) {
+    let mut terminal = Terminal::new(cols % 300 + 1, rows % 100 + 1);
+    terminal.feed(output);
+    let screen = &terminal.screen;
+    let _ = screen.cursor();
+    let _ = screen.view(rows % (screen.history_len() + 1));
+    for line in 0..screen.len() {
+        let chars: Vec<char> = screen.line(line).into_iter().map(|c| c.c).collect();
+        for link in extract_links(&chars) {
+            assert!(link.start < link.end && link.end <= chars.len(), "{link:?}");
+            let _ = resolve_path_link(&link.text, paste);
+        }
+        let _ = screen.wrapped(line);
+    }
+    let _ = terminal.take_replies();
+    let pasted = paste_bytes(paste, true);
+    let inner = &pasted["\x1b[200~".len()..pasted.len() - "\x1b[201~".len()];
+    assert!(!inner.contains(['\x1b', '\u{9b}']), "{pasted:?}");
 }
 
 #[cfg(test)]

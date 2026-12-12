@@ -13,8 +13,12 @@ app and the fork, which are frozen and leave at Stage 5
   2026-12-12. 1.0.157 fixes them, but `pluto-recording` depends on it, and its recordings' stamp
   is written again only by a replay through the fork, which is on the owner's desktop, out of
   order. Once it is back: update both, run `scripts/check.sh --fork`, and remove those lines.
-- The client's text functions are not fuzzed: the audit's fuzz module never ran. M1.7 fuzzes
-  them. The eight client defects the audit found are fixed.
+- Fuzzing ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)) leaves out what
+  needs more than text to call: mermaid's renderer (`md_mermaid::render`, five seconds a diagram),
+  syntect's highlighting, the preview's screencast frames (`preview::decode_frame`, from the
+  client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and
+  the decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal`
+  target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI.
 - `tests/ui.rs`'s `sidebar_cards_draw_provider_marks_for_all_supported_drivers` failed once on
   the Steam Deck under load, then passed eleven runs: it draws five frames, while Antigravity's
   mark, the one PNG among SVGs, decodes on a thread of its own. M1.7 makes it wait for the

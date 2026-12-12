@@ -126,6 +126,10 @@ pub(crate) enum Chip {
         id: String,
         label: String,
     },
+    /// A character of the placeholders' own range written in the prompt, such as a Nerd Font
+    /// icon: a chip of its own, drawn as nothing, as the editor always hid it, so that it is
+    /// never read as another chip's placeholder.
+    Private(char),
 }
 
 /// A skill's chip label, description and instructions file
@@ -173,6 +177,7 @@ impl Chip {
             Chip::Mention(path) => mention_chip_width(ui, basename(path), size),
             Chip::Skill(name) => mention_chip_width(ui, &skill_meta(name).label, size),
             Chip::Context { label, .. } => mention_chip_width(ui, label, size),
+            Chip::Private(_) => 0.0,
         }
     }
 }
@@ -219,7 +224,23 @@ fn chips(prompt: &str) -> Vec<(Chip, std::ops::Range<usize>)> {
             .into_iter()
             .map(|(c, range)| (Chip::Citation(c), range)),
     );
-    out.sort_by_key(|(_, range)| range.start);
+    out.extend(
+        prompt
+            .char_indices()
+            .filter(|(_, c)| placeholder_index(*c).is_some())
+            .map(|(at, c)| (Chip::Private(c), at..at + c.len_utf8())),
+    );
+    // A context reference can sit inside a citation's link, and the collapse slices between
+    // chips: of two that overlap, the one starting first, else the longer, stays.
+    out.sort_by_key(|(_, range)| (range.start, std::cmp::Reverse(range.end)));
+    let mut end = 0;
+    out.retain(|(_, range)| {
+        let apart = range.start >= end;
+        if apart {
+            end = range.end;
+        }
+        apart
+    });
     out
 }
 
@@ -284,6 +305,21 @@ fn display_to_prompt(display: &str, tokens: &[(Chip, String)], index: usize) -> 
             None => c.len_utf8(),
         })
         .sum()
+}
+
+/// Fuzzing's entry point (`crate::fuzzing::prompt`): the prompt collapsed into chips and back,
+/// padded, and a caret at display index `caret` mapped to the prompt and back, as the composer
+/// does.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz(prompt: &str, caret: usize) {
+    let collapsed = collapse(prompt);
+    assert_eq!(expand(&collapsed.display, &collapsed.tokens), prompt);
+    let index = caret % (collapsed.display.chars().count() + 1);
+    let byte = display_to_prompt(&collapsed.display, &collapsed.tokens, index);
+    assert!(prompt.is_char_boundary(byte), "{byte} in {prompt:?}");
+    let _ = prompt_to_display(prompt, byte);
+    let mut padded = prompt.to_owned();
+    pad_chips(&mut padded);
 }
 
 /// The display character index of a prompt byte offset (inside a link:
@@ -1191,6 +1227,7 @@ impl App {
                         }
                         continue;
                     }
+                    Chip::Private(_) => continue,
                 };
                 let label = citation.label();
                 let response = citations::paint_chip(

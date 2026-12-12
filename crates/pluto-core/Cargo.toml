@@ -19,6 +19,10 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 
+[features]
+# What fuzzing calls (src/fuzzing.rs, docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md).
+fuzzing = []
+
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 

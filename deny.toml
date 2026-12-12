@@ -48,6 +48,9 @@ exceptions = [
     # egui's default fonts (Ubuntu Light, Noto Emoji, Emoji Icon Font), which eframe's
     # `default_fonts` feature embeds.
     { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # LLVM's libFuzzer, which libfuzzer-sys builds into the fuzzing targets of fuzz/ alone: none
+    # of Pluto's programs holds it (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md).
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
 ]
 
 [licenses.private]
