@@ -8,6 +8,11 @@ app and the fork, which are frozen and leave at Stage 5
 
 ## Paid by M1.7, the fixes of Stage 1's audit
 
+- `serde_json` stays at 1.0.154, under three advisories, among them a stack overflow on untrusted
+  input, and `serde` at a yanked 1.0.229; `deny.toml` ignores them, by the owner's decision of
+  2026-12-12. 1.0.157 fixes them, but `pluto-recording` depends on it, and its recordings' stamp
+  is written again only by a replay through the fork, which is on the owner's desktop, out of
+  order. Once it is back: update both, run `scripts/check.sh --fork`, and remove those lines.
 - Eight defects of the egui client found by the audit: an image over 8,192 px a side, zoomed in the
   lightbox, exceeds the GPU's texture limit and panics wgpu; switching threads, or quitting, while
   a queued message is edited scrambles or overwrites the drafts; a paste into a terminal can end
