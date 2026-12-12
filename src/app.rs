@@ -2702,6 +2702,22 @@ fn load_visits(settings: Option<&std::path::Path>) -> std::collections::HashMap<
         .unwrap_or_default()
 }
 
+/// An app with no server and no settings file, in a test harness.
+#[cfg(test)]
+pub(crate) fn offline_harness() -> egui_kittest::Harness<'static, App> {
+    egui_kittest::Harness::builder().build_eframe(|cc| {
+        App::new(
+            cc,
+            Options {
+                server: None,
+                token: None,
+                client_settings_path: None,
+                block_turn_starts: true,
+            },
+        )
+    })
+}
+
 #[cfg(test)]
 mod thread_retry_tests {
     use super::*;

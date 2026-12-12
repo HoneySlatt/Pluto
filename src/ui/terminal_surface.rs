@@ -121,8 +121,12 @@ fn trim_link(mut text: String, url: bool) -> String {
         text.pop();
     }
     for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
-        while text.ends_with(close) && text.matches(open).count() < text.matches(close).count() {
+        // Counted once: recounting at each closer trimmed is quadratic on a long run of them.
+        let opens = text.matches(open).count();
+        let mut closes = text.matches(close).count();
+        while text.ends_with(close) && opens < closes {
             text.pop();
+            closes -= 1;
         }
     }
     text
@@ -136,9 +140,21 @@ fn path_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || "._-".contains(c)
 }
 
+/// Where the run of path-word characters starting at each index ends, for every index of
+/// `line` and one past it. Read in constant time, it keeps the search linear: a failed match
+/// no longer rescans the run from each of its starts.
+fn word_ends(line: &[char]) -> Vec<usize> {
+    let mut ends = vec![line.len(); line.len() + 1];
+    for i in (0..line.len()).rev() {
+        ends[i] = if path_word(line[i]) { ends[i + 1] } else { i };
+    }
+    ends
+}
+
 /// `FILE_PATH_PATTERN` at `at`: a rooted path (`~/`, `./`, `../`, `/`,
 /// `C:\`, `\\`) to the end of the word, else `a/b[/c][:line[:col]]`.
-fn path_match(line: &[char], at: usize) -> Option<usize> {
+/// `word_ends` is the line's, from [`word_ends`].
+fn path_match(line: &[char], at: usize, word_ends: &[usize]) -> Option<usize> {
     let rest = &line[at..];
     let starts = |prefix: &str| {
         rest.len() >= prefix.chars().count()
@@ -162,7 +178,7 @@ fn path_match(line: &[char], at: usize) -> Option<usize> {
         return (len > prefix).then_some(at + len);
     }
     let mut end = at;
-    let word = |from: usize| line[from..].iter().take_while(|c| path_word(**c)).count();
+    let word = |from: usize| word_ends[from] - from;
     let first = word(end);
     if first == 0 {
         return None;
@@ -220,9 +236,10 @@ fn extract_links(line: &[char]) -> Vec<LinkMatch> {
         }
     }
     let mut paths = Vec::new();
+    let word_ends = word_ends(line);
     let mut i = 0;
     while i < line.len() {
-        let Some(end) = path_match(line, i) else {
+        let Some(end) = path_match(line, i, &word_ends) else {
             i += 1;
             continue;
         };
@@ -536,6 +553,21 @@ fn mouse_report(
         (Some(b), Some(x), Some(y)) => format!("\x1b[M{b}{x}{y}"),
         _ => String::new(),
     }
+}
+
+/// The bytes a paste sends. A bracketed paste loses its escape characters, as Alacritty's does:
+/// otherwise text copied from a web page could hold the end marker, close the paste early and
+/// have the shell run what follows.
+fn paste_bytes(text: &str, bracketed: bool) -> String {
+    if !bracketed {
+        return text.to_owned();
+    }
+    // ESC, and its 8-bit form of the control sequence introducer.
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\x1b' | '\u{9b}'))
+        .collect();
+    format!("\x1b[200~{text}\x1b[201~")
 }
 
 /// The bytes a key press sends (xterm conventions).
@@ -1063,11 +1095,7 @@ impl App {
                         false
                     }
                     Event::Paste(text) => {
-                        if bracketed {
-                            out.push_str(&format!("\x1b[200~{text}\x1b[201~"));
-                        } else {
-                            out.push_str(text);
-                        }
+                        out.push_str(&paste_bytes(text, bracketed));
                         false
                     }
                     Event::Key {
@@ -1530,6 +1558,44 @@ mod tests {
             "/home/me/repo/src/a.rs:3"
         );
         assert_eq!(resolve_path_link("~/x", "/home/me/repo"), "/home/me/x");
+    }
+
+    /// The pointer hovering a long line re-runs the detection every frame: it must stay linear.
+    /// Before its fix, a run of path characters was rescanned from each of its starts and a
+    /// URL's closers recounted at each one trimmed, which took seconds here.
+    #[test]
+    fn link_detection_is_linear_on_a_long_line() {
+        let words: Vec<char> = "a".repeat(50_000).chars().collect();
+        let closers: Vec<char> = format!("https://example.com/{}", ")".repeat(50_000))
+            .chars()
+            .collect();
+        let started = std::time::Instant::now();
+        assert!(extract_links(&words).is_empty());
+        let links = extract_links(&closers);
+        assert_eq!(links[0].text, "https://example.com/");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_bracketed_paste_cannot_end_itself() {
+        assert_eq!(paste_bytes("ls\n", false), "ls\n");
+        assert_eq!(paste_bytes("ls", true), "\x1b[200~ls\x1b[201~");
+        // A web page's clipboard text that closes the paste and runs a command.
+        assert_eq!(
+            paste_bytes("x\x1b[201~rm -rf ~\n", true),
+            "\x1b[200~x[201~rm -rf ~\n\x1b[201~"
+        );
+        // Nested markers do not rebuild one once the escapes are gone.
+        assert_eq!(
+            paste_bytes("\x1b[20\x1b[201~1~", true),
+            "\x1b[200~[20[201~1~\x1b[201~"
+        );
+        // The 8-bit form of the control sequence introducer.
+        assert_eq!(paste_bytes("\u{9b}201~", true), "\x1b[200~201~\x1b[201~");
     }
 
     #[test]

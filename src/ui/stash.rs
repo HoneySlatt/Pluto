@@ -121,6 +121,9 @@ impl App {
 
     /// `composer.stash` (Mod+S).
     pub(crate) fn stash_shortcut(&mut self) {
+        if self.refuse_stash_during_queued_edit() {
+            return;
+        }
         let empty = self.composer.trim().is_empty()
             && self.composer_images.is_empty()
             && self.composer_files.is_empty();
@@ -168,8 +171,19 @@ impl App {
 
     /// Brings entry `index` back: its text after the composer's, its
     /// attachments up to the limit.
+    /// The stash holds the thread's drafts, and a queued message open in the composer is not
+    /// one: a restore would land in the edit and go with it. Whether one is open, said so.
+    fn refuse_stash_during_queued_edit(&mut self) -> bool {
+        let editing = self.editing_queued();
+        if editing {
+            self.toasts
+                .status("Save or cancel the queued message's edit to use the stash.".into());
+        }
+        editing
+    }
+
     fn restore_stash(&mut self, index: usize) {
-        if index >= self.stash.entries.len() {
+        if index >= self.stash.entries.len() || self.refuse_stash_during_queued_edit() {
             return;
         }
         let entry = self.stash.entries.remove(index);
@@ -529,5 +543,34 @@ mod tests {
         assert_eq!(snippet(&draft), "fix the build");
         draft.text = "x".repeat(95);
         assert_eq!(snippet(&draft).chars().count(), 91);
+    }
+
+    /// The stash holds the thread's drafts: while a queued message is open in the composer, a
+    /// restore would land in the edit and be dropped with it, so the entry stays stashed.
+    #[test]
+    fn the_stash_waits_for_a_queued_edit_to_end() {
+        let mut harness = crate::app::offline_harness();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.stash.entries.push(StashEntry {
+            id: "s".into(),
+            created_at: "2026-12-12T10:00:00.000Z".into(),
+            draft: ComposerDraft {
+                text: "stashed idea".into(),
+                ..Default::default()
+            },
+        });
+        let run = crate::ui::queue::QueuedRun {
+            run_id: "r".into(),
+            text: "queued text".into(),
+            attachments: Vec::new(),
+        };
+        app.begin_queued_edit(&ctx, "a", &run);
+        app.restore_stash(0);
+        app.stash_shortcut();
+        app.end_queued_edit(&ctx);
+        assert_eq!(app.stash.entries.len(), 1);
+        assert_eq!(app.stash.entries[0].draft.text, "stashed idea");
+        assert!(app.composer.is_empty(), "{}", app.composer);
     }
 }

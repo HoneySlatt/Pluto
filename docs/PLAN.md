@@ -13,8 +13,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **On 2026-11-15 Pluto became a harness**: [ADR-0030](adr/0030-pluto-becomes-a-harness.md) and
   the ADRs after it; the new stages are in the [ROADMAP](ROADMAP.md#4-stages).
 - **Stage 1 is closed by its [audit of 2026-11-18](audits/2026-11-18-stage-1.md)**: its fixes,
-  the owner's decisions, the debt triaged. Next, [M1.7](#m17--the-fixes-of-stage-1s-audit) in a
-  session of its own, then [M2.0](#m20--the-new-foundations-architecture).
+  the owner's decisions, the debt triaged. [M1.7](#m17--the-fixes-of-stage-1s-audit) is under
+  way, then [M2.0](#m20--the-new-foundations-architecture).
+- The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, where the
+  fork is absent. What needs the fork or the desktop waits for its return, listed in the
+  milestone.
 - The egui client and the Android app are frozen except fixes, and the fork changes only on the
   owner's word, until the end of Stage 5
   ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)). DeepSeek Harness is a provider of
@@ -36,7 +39,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | Milestone | Goal | Status |
 |---|---|---|
 | Stage 1's audit | The whole project examined at Stage 1's end ([audit](audits/2026-11-18-stage-1.md)) | Done |
-| [M1.7](#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | Planned |
+| [M1.7](#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | In progress |
 | [M2.0](#m20--the-new-foundations-architecture) | The new foundation's parts, boundaries and ways to extend it, written and checked before its first crate | Planned |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Planned |
 | [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Planned |
@@ -61,6 +64,15 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   duration is measured and recorded; each line of `vendors.md` cites its source.
 - **How to test.** `scripts/check.sh`, `--apk`; the fuzz targets run once, with memory capped; a
   closing review.
+- **Where it stands** (2026-12-12).
+  - Done: the eight client defects, each with a test that failed first, except the first
+    emoji's, whose function changed shape; the same draft loss found in the stash, fixed; a
+    download past its limit now fails rather than being taken cut.
+  - Next: the fuzzing; the drafts' durable write and the four write errors; the
+    Content-Security-Policy; the clean-ups; the CI job for `--apk` and its ADR; `vendors.md`;
+    the provider-marks test made to wait for its image ([`debt.md`](debt.md)).
+  - Waits for the desktop: running the client against the fixture server, which needs the fork;
+    `serde_json`'s update past three advisories, ignored until then ([`debt.md`](debt.md)).
 
 ## Stage 2 — The bench and the session log
 

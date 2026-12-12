@@ -65,12 +65,8 @@ pub(crate) struct QueuedEdit {
     pub(crate) run_id: String,
     original: String,
     attachments: usize,
-    saved: (
-        String,
-        Vec<crate::ui::attachments::ComposerImage>,
-        Vec<crate::ui::attachments::ComposerFile>,
-        Vec<Value>,
-    ),
+    /// The thread's own draft, which the composer holds again when the edit ends.
+    pub(crate) saved: crate::ui::drafts::ComposerDraft,
 }
 
 /// `resolveActiveThreadRun`.
@@ -903,15 +899,15 @@ impl App {
 
     /// `beginEditingQueuedRun`: the message's text replaces the composer,
     /// whose draft waits until the edit ends.
-    fn begin_queued_edit(&mut self, ctx: &egui::Context, thread_id: &str, run: &QueuedRun) {
+    pub(crate) fn begin_queued_edit(
+        &mut self,
+        ctx: &egui::Context,
+        thread_id: &str,
+        run: &QueuedRun,
+    ) {
         let saved = match self.queue.editing.take() {
             Some(previous) => previous.saved,
-            None => (
-                std::mem::take(&mut self.composer),
-                std::mem::take(&mut self.composer_images),
-                std::mem::take(&mut self.composer_files),
-                std::mem::take(&mut self.composer_contexts),
-            ),
+            None => self.take_composer(),
         };
         self.composer = run.text.clone();
         self.composer_images.clear();
@@ -929,16 +925,20 @@ impl App {
 
     /// `cancelEditingQueuedRun`: the thread's draft comes back.
     pub(crate) fn end_queued_edit(&mut self, ctx: &egui::Context) {
+        if self.close_queued_edit() {
+            self.place_composer_caret_at_end(ctx);
+        }
+    }
+
+    /// Ends the edit, if any, unsaved: the thread's draft takes the composer back. Whatever
+    /// moves the composer's content elsewhere calls this first, or it would take the queued
+    /// message's text for the draft. Whether an edit was open.
+    pub(crate) fn close_queued_edit(&mut self) -> bool {
         let Some(edit) = self.queue.editing.take() else {
-            return;
+            return false;
         };
-        (
-            self.composer,
-            self.composer_images,
-            self.composer_files,
-            self.composer_contexts,
-        ) = edit.saved;
-        self.place_composer_caret_at_end(ctx);
+        self.put_composer(edit.saved);
+        true
     }
 
     fn place_composer_caret_at_end(&self, ctx: &egui::Context) {
@@ -1026,8 +1026,9 @@ impl App {
         let dirty = self.composer != edit.original
             || !self.composer_images.is_empty()
             || !self.composer_files.is_empty();
-        let (text, images, files, _) = &edit.saved;
-        let draft_empty = text.trim().is_empty() && images.is_empty() && files.is_empty();
+        let saved = &edit.saved;
+        let draft_empty =
+            saved.text.trim().is_empty() && saved.images.is_empty() && saved.files.is_empty();
         use crate::ui::toasts::{Kind, Toast};
         if dirty && draft_empty {
             self.queue.editing = None;

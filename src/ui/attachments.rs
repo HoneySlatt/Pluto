@@ -200,7 +200,7 @@ pub(crate) fn load_direct(key: &str, uri: &str, fetch: Fetch, ctx: &egui::Contex
 
 /// The largest image file decoded (a markdown image, a download, a
 /// `data:` URL).
-const MAX_DECODED_BYTES: usize = 40 * 1024 * 1024;
+const MAX_DECODED_BYTES: usize = pluto_core::media::MAX_IMAGE_BYTES;
 
 /// Decodes image bytes (or an SVG, rasterized at its own size) into
 /// premultiplied RGBA.
@@ -296,6 +296,18 @@ struct Textures {
     done: Arc<Mutex<Vec<(SizeKey, image::RgbaImage)>>>,
 }
 
+/// `width`x`height` scaled down, its aspect kept, so that neither side passes the GPU's
+/// largest texture: uploading a larger one panics in wgpu.
+fn within_texture_limit(width: u32, height: u32, max_side: usize) -> (u32, u32) {
+    let max_side = u32::try_from(max_side).unwrap_or(u32::MAX);
+    let longest = width.max(height);
+    if longest <= max_side {
+        return (width, height);
+    }
+    let scale = |side: u32| (u64::from(side) * u64::from(max_side) / u64::from(longest)) as u32;
+    (scale(width).max(1), scale(height).max(1))
+}
+
 /// A texture of `key` at `width`x`height` pixels, made once per size by
 /// `make` from `source`. Large sources are resized on a background thread
 /// (a 12-megapixel screenshot takes tens of milliseconds): meanwhile
@@ -310,6 +322,8 @@ pub(crate) fn sized_texture(
     make: fn(&image::RgbaImage, u32, u32) -> image::RgbaImage,
 ) -> Option<TextureHandle> {
     const INLINE_PIXELS: u64 = 512 * 512;
+    let max_side = ui.ctx().input(|input| input.max_texture_side);
+    let (width, height) = within_texture_limit(width, height, max_side);
     const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
     static TEXTURES: OnceLock<Mutex<Textures>> = OnceLock::new();
     let mut textures = TEXTURES.get_or_init(Default::default).lock().ok()?;
@@ -551,9 +565,19 @@ pub(crate) struct ComposerFile {
     pub(crate) name: String,
     pub(crate) mime_type: String,
     pub(crate) size: u64,
-    pub(crate) path: std::path::PathBuf,
+    pub(crate) source: FileSource,
     /// `None` while uploading; the stored attachment id, or why it failed.
     pub(crate) upload: Option<Result<String, String>>,
+}
+
+/// Where a file's bytes are read from for its upload, the one time they are needed.
+#[derive(Clone)]
+pub(crate) enum FileSource {
+    /// A file the owner picked or dropped.
+    Disk(std::path::PathBuf),
+    /// A large paste, kept in memory: written to a temporary file it would wait on the disk on
+    /// the interface's thread and stay there, readable by the machine's other users.
+    Pasted(Arc<[u8]>),
 }
 
 /// What an attach brought: an image shown inline, or any other file.
@@ -614,6 +638,11 @@ fn composer_file(name: &str, path: &std::path::Path) -> Result<ComposerFile, Str
     let size = std::fs::metadata(path)
         .map_err(|_| format!("'{name}' could not be read."))?
         .len();
+    attachable_file(name, size, FileSource::Disk(path.to_owned()))
+}
+
+/// A file for the composer, if its size is within the cap and not zero.
+fn attachable_file(name: &str, size: u64, source: FileSource) -> Result<ComposerFile, String> {
     if size == 0 {
         return Err(format!("'{name}' is empty."));
     }
@@ -625,7 +654,7 @@ fn composer_file(name: &str, path: &std::path::Path) -> Result<ComposerFile, Str
         name: name.to_owned(),
         mime_type: file_mime(name).to_owned(),
         size,
-        path: path.to_owned(),
+        source,
         upload: None,
     })
 }
@@ -904,7 +933,7 @@ pub(crate) const PASTED_TEXT_FILE_BYTES: usize = 32 * 1024;
 
 impl App {
     /// A large paste as a text file attachment (`pasted-text.txt`, then
-    /// `-2`…), written to a private temporary directory.
+    /// `-2`…), kept in memory until it is uploaded.
     pub(crate) fn attach_pasted_text(&mut self, text: String) -> Result<String, String> {
         let taken = |name: &str| {
             self.composer_files
@@ -921,13 +950,8 @@ impl App {
             })
             .find(|name| !taken(name))
             .unwrap_or_default();
-        let dir = std::env::temp_dir().join(format!("pluto-paste-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir)
-            .map_err(|_| "Pasted text could not be attached.".to_owned())?;
-        let path = dir.join(&name);
-        std::fs::write(&path, text.as_bytes())
-            .map_err(|_| "Pasted text could not be attached.".to_owned())?;
-        let mut file = composer_file(&name, &path)?;
+        let bytes: Arc<[u8]> = Arc::from(text.into_bytes());
+        let mut file = attachable_file(&name, bytes.len() as u64, FileSource::Pasted(bytes))?;
         file.mime_type = "text/plain;charset=utf-8".into();
         if let Ok(mut incoming) = self.incoming_images.lock() {
             incoming.push(Ok(Attached::File(file)));
@@ -1036,13 +1060,16 @@ impl App {
                 return true;
             }
         };
-        let (id, path, mime) = (file.id.clone(), file.path.clone(), file.mime_type.clone());
+        let (id, source, mime) = (file.id.clone(), file.source.clone(), file.mime_type.clone());
         let uploads = self.file_uploads.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
-            let sent = std::fs::read(&path)
-                .map_err(|_| "The file could not be read.".to_owned())
-                .and_then(|bytes| crate::http::post(&url, &mime, &bytes));
+            let sent = match source {
+                FileSource::Disk(path) => std::fs::read(&path)
+                    .map_err(|_| "The file could not be read.".to_owned())
+                    .and_then(|bytes| crate::http::post(&url, &mime, &bytes)),
+                FileSource::Pasted(bytes) => crate::http::post(&url, &mime, &bytes),
+            };
             if let Ok(mut uploads) = uploads.lock() {
                 uploads.push((id, sent.map(|()| attachment)));
             }
@@ -1083,6 +1110,38 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lightbox asks for an image's full size once zoomed in: 10,000 pixels a side passes
+    /// the 8,192 that wgpu's default limits allow.
+    #[test]
+    fn textures_stay_within_the_gpus_limit() {
+        assert_eq!(within_texture_limit(10_000, 6_000, 8_192), (8_192, 4_915));
+        assert_eq!(within_texture_limit(3_000, 20_000, 8_192), (1_228, 8_192));
+        assert_eq!(within_texture_limit(8_192, 100, 8_192), (8_192, 100));
+        assert_eq!(within_texture_limit(1, 100_000, 8_192), (1, 8_192));
+    }
+
+    /// A large paste attached to a message leaves no file behind, readable by other users of
+    /// the machine: it waits in memory for its upload.
+    #[test]
+    fn a_pasted_text_leaves_no_file() {
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let text = "pasted".repeat(10_000);
+        assert_eq!(
+            app.attach_pasted_text(text.clone()).unwrap(),
+            "pasted-text.txt"
+        );
+        let attached = app.incoming_images.lock().unwrap().pop().unwrap();
+        let Ok(Attached::File(file)) = attached else {
+            panic!("the paste was not attached as a file");
+        };
+        let FileSource::Pasted(bytes) = &file.source else {
+            panic!("the paste was written to the disk");
+        };
+        assert_eq!(&bytes[..], text.as_bytes());
+        assert_eq!(file.size, text.len() as u64);
+    }
 
     /// An SVG's size is only declared: 70 bytes may ask for 100,000 pixels a side (40 GB), from
     /// an answer's image or a `data:` URL. It is refused, as a PNG that large is.

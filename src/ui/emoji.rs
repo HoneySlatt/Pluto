@@ -18,27 +18,42 @@ use skrifa::instance::Size;
 use skrifa::{FontRef, MetadataProvider};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// The color emoji font's bytes, read once.
-fn font_bytes() -> Option<&'static [u8]> {
+/// The color emoji font, once read: `None` while it loads, then its bytes if the system has
+/// one. It is read off the interface's thread, which would otherwise wait on `fc-match` and
+/// some ten megabytes of disk the first time an emoji is drawn; `ctx` repaints once it is in.
+fn font_bytes(ctx: &egui::Context) -> Option<Option<&'static [u8]>> {
     static FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    FONT.get_or_init(|| {
-        let output = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}", "emoji:color=true"])
-            .output()
-            .ok()?;
-        let path = String::from_utf8(output.stdout).ok()?;
-        let bytes = std::fs::read(path.trim()).ok()?;
-        // Only a font with bitmap strikes (CBDT or sbix) can be drawn here.
-        let font = FontRef::new(&bytes).ok()?;
-        (!BitmapStrikes::new(&font).is_empty()).then_some(bytes)
-    })
-    .as_deref()
+    static LOADING: std::sync::Once = std::sync::Once::new();
+    if let Some(font) = FONT.get() {
+        return Some(font.as_deref());
+    }
+    LOADING.call_once(|| {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = FONT.set(read_color_font());
+            ctx.request_repaint();
+        });
+    });
+    None
+}
+
+/// The system's color emoji font, located through fontconfig.
+fn read_color_font() -> Option<Vec<u8>> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", "emoji:color=true"])
+        .output()
+        .ok()?;
+    let path = String::from_utf8(output.stdout).ok()?;
+    let bytes = std::fs::read(path.trim()).ok()?;
+    // Only a font with bitmap strikes (CBDT or sbix) can be drawn here.
+    let font = FontRef::new(&bytes).ok()?;
+    (!BitmapStrikes::new(&font).is_empty()).then_some(bytes)
 }
 
 /// The emoji's bitmap as premultiplied RGBA, from its first glyph the font
 /// maps, and its height in ems (Noto's 128px rows at 109 ppem).
-fn decode(emoji: &str) -> Option<(image::RgbaImage, f32)> {
-    let font = FontRef::new(font_bytes()?).ok()?;
+fn decode(font: &[u8], emoji: &str) -> Option<(image::RgbaImage, f32)> {
+    let font = FontRef::new(font).ok()?;
     let charmap = font.charmap();
     let glyph = emoji
         .chars()
@@ -66,22 +81,27 @@ pub(crate) fn premultiply(image: &mut image::RgbaImage) {
 }
 
 /// The decoded bitmap and em height, once per emoji.
-fn decoded(emoji: &str) -> Option<(Arc<image::RgbaImage>, f32)> {
+fn decoded(font: &[u8], emoji: &str) -> Option<(Arc<image::RgbaImage>, f32)> {
     type Decoded = Option<(Arc<image::RgbaImage>, f32)>;
     static DECODED: OnceLock<Mutex<HashMap<String, Decoded>>> = OnceLock::new();
     let mut decoded = DECODED.get_or_init(Default::default).lock().ok()?;
     decoded
         .entry(emoji.to_owned())
-        .or_insert_with(|| decode(emoji).map(|(image, ems)| (Arc::new(image), ems)))
+        .or_insert_with(|| decode(font, emoji).map(|(image, ems)| (Arc::new(image), ems)))
         .clone()
 }
 
-/// The emoji's texture at `height` physical pixels (None without a color
-/// font), resized once per size.
-fn texture(ui: &Ui, emoji: &str, grayscale: bool, height: u32) -> Option<TextureHandle> {
+/// The emoji's texture at `height` physical pixels, from its decoded bitmap `source`, resized
+/// once per size.
+fn texture(
+    ui: &Ui,
+    emoji: &str,
+    source: &image::RgbaImage,
+    grayscale: bool,
+    height: u32,
+) -> Option<TextureHandle> {
     type Textures = HashMap<(String, bool, u32), Option<TextureHandle>>;
     static TEXTURES: OnceLock<Mutex<Textures>> = OnceLock::new();
-    let (source, _) = decoded(emoji)?;
     let mut textures = TEXTURES.get_or_init(Default::default).lock().ok()?;
     textures
         .entry((emoji.to_owned(), grayscale, height))
@@ -91,13 +111,13 @@ fn texture(ui: &Ui, emoji: &str, grayscale: bool, height: u32) -> Option<Texture
                 .max(1.0) as u32;
             let resized = if height < source.height() {
                 image::imageops::resize(
-                    source.as_ref(),
+                    source,
                     width,
                     height,
                     image::imageops::FilterType::Triangle,
                 )
             } else {
-                source.as_ref().clone()
+                source.clone()
             };
             let mut image = egui::ColorImage::from_rgba_premultiplied(
                 [resized.width() as usize, resized.height() as usize],
@@ -139,10 +159,17 @@ pub fn paint_dimmed(ui: &Ui, center: Pos2, size: f32, emoji: &str) {
 fn paint_with(ui: &Ui, center: Pos2, size: f32, emoji: &str, alpha: f32, grayscale: bool) {
     let tint = crate::theme::alpha(Color32::WHITE, alpha);
     let ppp = ui.ctx().pixels_per_point();
-    let texture = decoded(emoji).and_then(|(_, ems)| {
-        let pixels = (size * ems * ppp).round().max(1.0) as u32;
-        texture(ui, emoji, grayscale, pixels)
-    });
+    // While the font loads, for a few frames once, the emoji waits rather than showing in
+    // monochrome first.
+    let Some(font) = font_bytes(ui.ctx()) else {
+        return;
+    };
+    let texture = font
+        .and_then(|font| decoded(font, emoji))
+        .and_then(|(source, ems)| {
+            let pixels = (size * ems * ppp).round().max(1.0) as u32;
+            texture(ui, emoji, &source, grayscale, pixels)
+        });
     if let Some(texture) = texture {
         let [w, h] = texture.size();
         // One texel per physical pixel, on the pixel grid.
@@ -202,5 +229,24 @@ mod tests {
         assert_eq!(first_emoji("1️⃣").as_deref(), Some("1️⃣"));
         assert_eq!(first_emoji("abc"), None);
         assert_eq!(first_emoji("  "), None);
+    }
+
+    /// The font is read off the calling thread, then kept: the calls answer "loading" until it
+    /// is in, whether or not the system has a color emoji font.
+    #[test]
+    fn the_font_loads_in_the_background() {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let font = loop {
+            if let Some(font) = font_bytes(&ctx) {
+                break font;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the font never loaded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(font_bytes(&ctx), Some(font));
     }
 }

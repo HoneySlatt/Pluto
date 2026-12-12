@@ -8,6 +8,10 @@ use serde_json::Value;
 
 use crate::model::TurnItem;
 
+/// The largest image file a client decodes. An image that loads by itself is not fetched past
+/// it ([`crate::http::get_public`]).
+pub const MAX_IMAGE_BYTES: usize = 40 * 1024 * 1024;
+
 /// Where an image's bytes must be loaded from.
 #[derive(Debug, PartialEq)]
 pub enum ImageSource {

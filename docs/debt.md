@@ -13,13 +13,12 @@ app and the fork, which are frozen and leave at Stage 5
   2026-12-12. 1.0.157 fixes them, but `pluto-recording` depends on it, and its recordings' stamp
   is written again only by a replay through the fork, which is on the owner's desktop, out of
   order. Once it is back: update both, run `scripts/check.sh --fork`, and remove those lines.
-- Eight defects of the egui client found by the audit: an image over 8,192 px a side, zoomed in the
-  lightbox, exceeds the GPU's texture limit and panics wgpu; switching threads, or quitting, while
-  a queued message is edited scrambles or overwrites the drafts; a paste into a terminal can end
-  its bracketed paste early and run what follows; the terminal's link detection is quadratic on a
-  long line (0.4 s a frame at 40,000 characters); the first emoji and a large paste wait on the
-  disk on the interface's thread; a paste is left in `/tmp` readable by others; an image fetch may
-  hold 256 MiB twice. The client's text functions are fuzzed, which the audit could not do.
+- The client's text functions are not fuzzed: the audit's fuzz module never ran. M1.7 fuzzes
+  them. The eight client defects the audit found are fixed.
+- `tests/ui.rs`'s `sidebar_cards_draw_provider_marks_for_all_supported_drivers` failed once on
+  the Steam Deck under load, then passed eleven runs: it draws five frames, while Antigravity's
+  mark, the one PNG among SVGs, decodes on a thread of its own. M1.7 makes it wait for the
+  image rather than for a count of frames.
 - The drafts are written through a temporary file and a rename with no `fsync`; four of the seven
   write sites ignore their error (`src/app.rs` three times, `crates/pluto-ffi/src/prefs.rs`). M1.7
   makes the drafts' write durable off the interface's thread and those errors visible. The other

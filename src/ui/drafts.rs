@@ -22,7 +22,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::ui::attachments::{ComposerFile, ComposerImage};
+use crate::ui::attachments::{ComposerFile, ComposerImage, FileSource};
 
 /// The pause in typing before the drafts are written.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -44,6 +44,14 @@ impl ComposerDraft {
             && self.files.is_empty()
             && self.contexts.is_empty()
     }
+}
+
+/// A [`ComposerDraft`] borrowed from wherever the open thread's draft is.
+struct OpenDraft<'a> {
+    text: &'a str,
+    images: &'a [ComposerImage],
+    files: &'a [ComposerFile],
+    contexts: &'a [Value],
 }
 
 /// A new-thread draft's session: where it starts, and since when.
@@ -190,7 +198,7 @@ pub(crate) fn read_draft(entry: &Value) -> ComposerDraft {
                 name: file["name"].as_str().unwrap_or("file").to_owned(),
                 mime_type: file["mimeType"].as_str().unwrap_or_default().to_owned(),
                 size: file["size"].as_u64().unwrap_or(0),
-                path: std::path::PathBuf::new(),
+                source: FileSource::Disk(std::path::PathBuf::new()),
                 upload: Some(Ok(file["attachmentId"].as_str()?.to_owned())),
             })
         })
@@ -290,7 +298,7 @@ impl App {
         }
     }
 
-    fn put_composer(&mut self, draft: ComposerDraft) {
+    pub(crate) fn put_composer(&mut self, draft: ComposerDraft) {
         self.composer = draft.text;
         self.composer_images = draft.images;
         self.composer_files = draft.files;
@@ -474,6 +482,8 @@ impl App {
         if from == to {
             return;
         }
+        // A queued message open in the composer is not the thread's draft: the edit ends first.
+        self.close_queued_edit();
         let current = self.take_composer();
         let (from, to) = (self.draft_scope(from), self.draft_scope(to));
         if current.is_empty() {
@@ -577,17 +587,37 @@ impl App {
         keys.iter().filter(|key| self.give_back(key)).count()
     }
 
+    /// The open thread's draft: the composer, or what it held before a queued message was
+    /// opened in it.
+    fn open_draft(&self) -> OpenDraft<'_> {
+        match &self.queue.editing {
+            Some(edit) => OpenDraft {
+                text: &edit.saved.text,
+                images: &edit.saved.images,
+                files: &edit.saved.files,
+                contexts: &edit.saved.contexts,
+            },
+            None => OpenDraft {
+                text: &self.composer,
+                images: &self.composer_images,
+                files: &self.composer_files,
+                contexts: &self.composer_contexts,
+            },
+        }
+    }
+
     fn drafts_fingerprint(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.composer.hash(&mut hasher);
-        for image in &self.composer_images {
+        let open = self.open_draft();
+        open.text.hash(&mut hasher);
+        for image in open.images {
             image.id.hash(&mut hasher);
         }
-        for file in &self.composer_files {
+        for file in open.files {
             file.id.hash(&mut hasher);
             matches!(file.upload, Some(Ok(_))).hash(&mut hasher);
         }
-        for context in &self.composer_contexts {
+        for context in open.contexts {
             context.to_string().hash(&mut hasher);
         }
         self.composer_key(false).hash(&mut hasher);
@@ -648,16 +678,17 @@ impl App {
         self.drafts.written = self.drafts_fingerprint();
         let mut entries = serde_json::Map::new();
         let mut encoded = std::mem::take(&mut self.drafts.encoded);
-        let open_empty = self.composer.trim().is_empty()
-            && self.composer_images.is_empty()
-            && self.composer_files.is_empty()
-            && self.composer_contexts.is_empty();
+        let open = self.open_draft();
+        let open_empty = open.text.trim().is_empty()
+            && open.images.is_empty()
+            && open.files.is_empty()
+            && open.contexts.is_empty();
         if !open_empty {
             let entry = draft_entry(
-                &self.composer,
-                &self.composer_images,
-                &self.composer_files,
-                &self.composer_contexts,
+                open.text,
+                open.images,
+                open.files,
+                open.contexts,
                 &mut encoded,
             );
             entries.insert(self.draft_scope(&self.composer_key(false)), entry);
@@ -761,6 +792,65 @@ mod tests {
         assert_eq!(app.draft_rows(None).len(), 1);
     }
 
+    /// An app offline, with threads `a` and `b`; `a` is open, its draft in the composer.
+    fn app_with_a_draft_on_a(
+        harness: &mut egui_kittest::Harness<'_, App>,
+    ) -> eframe::egui::Context {
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.select_thread(Some("b".into()));
+        app.composer = "b's draft".into();
+        app.select_thread(Some("a".into()));
+        app.composer = "a's draft".into();
+        ctx
+    }
+
+    fn queued(text: &str) -> crate::ui::queue::QueuedRun {
+        crate::ui::queue::QueuedRun {
+            run_id: "r".into(),
+            text: text.into(),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// Leaving a thread while one of its queued messages is open in the composer: each
+    /// thread keeps its own draft, and the queued text becomes neither.
+    #[test]
+    fn switching_threads_during_a_queued_edit_keeps_both_drafts() {
+        let mut harness = crate::app::offline_harness();
+        let ctx = app_with_a_draft_on_a(&mut harness);
+        let app = harness.state_mut();
+        app.begin_queued_edit(&ctx, "a", &queued("queued text"));
+        assert_eq!(app.composer, "queued text");
+        app.select_thread(Some("b".into()));
+        // The next frame notices the edit's thread is gone.
+        app.check_queued_edit(&ctx);
+        assert_eq!(app.composer, "b's draft");
+        app.select_thread(Some("a".into()));
+        assert_eq!(app.composer, "a's draft");
+    }
+
+    /// The drafts written while a queued message is open hold the thread's draft, so that
+    /// quitting or a crash during the edit keeps it.
+    #[test]
+    fn drafts_written_during_a_queued_edit_hold_the_threads_draft() {
+        let mut harness = crate::app::offline_harness();
+        let ctx = app_with_a_draft_on_a(&mut harness);
+        let app = harness.state_mut();
+        app.client_settings_path = Some(std::path::PathBuf::from("/nonexistent/settings.json"));
+        app.begin_queued_edit(&ctx, "a", &queued("queued text"));
+        let (_, text) = app.drafts_text().unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        let prompts: Vec<&str> = written["drafts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|draft| draft["prompt"].as_str())
+            .collect();
+        assert!(prompts.contains(&"a's draft"), "{prompts:?}");
+        assert!(!prompts.contains(&"queued text"), "{prompts:?}");
+    }
+
     #[test]
     fn draft_rows_preview_their_first_line() {
         assert_eq!(
@@ -789,7 +879,7 @@ mod tests {
                     name: "done.txt".into(),
                     mime_type: "text/plain".into(),
                     size: 3,
-                    path: std::path::PathBuf::new(),
+                    source: FileSource::Disk(std::path::PathBuf::new()),
                     upload: Some(Ok("stored".into())),
                 },
                 ComposerFile {
@@ -797,7 +887,7 @@ mod tests {
                     name: "uploading.txt".into(),
                     mime_type: "text/plain".into(),
                     size: 3,
-                    path: std::path::PathBuf::new(),
+                    source: FileSource::Disk(std::path::PathBuf::new()),
                     upload: None,
                 },
             ],

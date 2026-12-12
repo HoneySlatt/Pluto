@@ -6,12 +6,13 @@
 //! rule, and it never connects to a loopback, private or reserved address.
 //! POST sends file attachments to the server's signed upload URLs. An
 //! authorized GET reads the server's orchestration API (older thread
-//! history).
+//! history). Each exchange has one deadline for the whole of it and a size
+//! limit; an answer past either fails rather than being taken cut.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The TLS client configuration, built once from the system roots.
 fn tls_config() -> Option<Arc<rustls::ClientConfig>> {
@@ -34,9 +35,31 @@ fn tls_config() -> Option<Arc<rustls::ClientConfig>> {
         .clone()
 }
 
-/// The most of a response read (an image, a history page): a server that
-/// sends more is cut there.
-const MAX_RESPONSE: u64 = 256 * 1024 * 1024;
+/// The most a response may hold and the time it may take.
+#[derive(Clone, Copy)]
+struct Limits {
+    bytes: u64,
+    time: Duration,
+}
+
+/// An image, a favicon or a history page: a server that sends more is cut there.
+const GET: Limits = Limits {
+    bytes: 256 * 1024 * 1024,
+    time: Duration::from_secs(10),
+};
+
+/// An image that loads by itself, which a client would not decode past
+/// [`crate::media::MAX_IMAGE_BYTES`], and room for the answer's head.
+const PUBLIC_IMAGE: Limits = Limits {
+    bytes: crate::media::MAX_IMAGE_BYTES as u64 + 64 * 1024,
+    time: Duration::from_secs(10),
+};
+
+/// A file attachment sent to the server, and its short answer.
+const UPLOAD: Limits = Limits {
+    bytes: 256 * 1024 * 1024,
+    time: Duration::from_secs(120),
+};
 
 /// Which addresses a request may connect to.
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +115,7 @@ fn request(
     upload: Option<(&str, &[u8])>,
     headers: &str,
     reach: Reach,
+    limits: Limits,
 ) -> Result<(u16, String, Vec<u8>), GetError> {
     let host = url
         .host_str()
@@ -99,7 +123,7 @@ fn request(
         .trim_matches(['[', ']'])
         .to_owned();
     let stream = connect(url, &host, reach)?;
-    exchange(url, &host, stream, upload, headers).ok_or(GetError::Failed)
+    exchange(url, &host, stream, upload, headers, limits).ok_or(GetError::Failed)
 }
 
 /// Sends the request on a connected stream and reads the answer.
@@ -109,10 +133,12 @@ fn exchange(
     stream: TcpStream,
     upload: Option<(&str, &[u8])>,
     headers: &str,
+    limits: Limits,
 ) -> Option<(u16, String, Vec<u8>)> {
-    let timeout = Duration::from_secs(if upload.is_some() { 120 } else { 10 });
-    stream.set_write_timeout(Some(timeout)).ok()?;
-    stream.set_read_timeout(Some(timeout)).ok()?;
+    let stream = Deadline {
+        stream,
+        at: Instant::now() + limits.time,
+    };
     let path = match url.query() {
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_owned(),
@@ -143,39 +169,91 @@ fn exchange(
         "http" => {
             let mut stream = stream;
             stream.write_all(&request).ok()?;
-            stream.take(MAX_RESPONSE).read_to_end(&mut response).ok()?;
+            read_capped(&mut stream, limits.bytes, &mut response).ok()?;
         }
         "https" => {
             let name = rustls::pki_types::ServerName::try_from(host.to_owned()).ok()?;
             let connection = rustls::ClientConnection::new(tls_config()?, name).ok()?;
             let mut tls = rustls::StreamOwned::new(connection, stream);
             tls.write_all(&request).ok()?;
-            // Servers may close without a TLS close_notify; keep what arrived.
-            let _ = tls.take(MAX_RESPONSE).read_to_end(&mut response);
+            match read_capped(&mut tls, limits.bytes, &mut response) {
+                // Servers may close without a TLS close_notify; keep what arrived.
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
+                result => result.ok()?,
+            }
         }
         _ => return None,
     }
     let split = response.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&response[..split]).to_string();
     let status = head.split_whitespace().nth(1)?.parse().ok()?;
-    let body = response[split + 4..].to_vec();
-    let body =
-        if header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-            dechunk(&body)
-        } else {
-            body
-        };
+    // The body stays in the response's buffer: an image is never held twice.
+    let mut body = response;
+    body.drain(..split + 4);
+    if header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        dechunk(&mut body);
+    }
     Some((status, head, body))
+}
+
+/// Reads to the end, failing on more than `limit` bytes: an answer cut at the limit would be
+/// taken whole.
+fn read_capped(reader: &mut impl Read, limit: u64, response: &mut Vec<u8>) -> std::io::Result<()> {
+    reader.take(limit + 1).read_to_end(response)?;
+    if response.len() as u64 > limit {
+        return Err(std::io::Error::other("the answer is larger than its limit"));
+    }
+    Ok(())
+}
+
+/// A stream whose reads and writes all end by one deadline. A socket's own timeout counts for
+/// each read, so a server that sends a byte now and then would never meet it.
+struct Deadline {
+    stream: TcpStream,
+    at: Instant,
+}
+
+impl Deadline {
+    /// The time left, or `TimedOut` once the deadline has passed.
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.at.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for Deadline {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 /// The body of a successful GET, after redirects.
 pub fn get(url: &url::Url) -> Option<Vec<u8>> {
-    follow(url, |_| true, |url| request(url, None, "", Reach::Any).ok())
+    follow(
+        url,
+        |_| true,
+        |url| request(url, None, "", Reach::Any, GET).ok(),
+    )
 }
 
 /// The body of a successful GET of what loads without a click: `allow`
-/// must accept the URL and every redirect's target, and only public
-/// addresses are connected to.
+/// must accept the URL and every redirect's target, only public addresses
+/// are connected to, and nothing past an image's size limit is read.
 pub fn get_public(url: &url::Url, allow: impl Fn(&url::Url) -> bool) -> Option<Vec<u8>> {
     try_get_public(url, allow).ok()
 }
@@ -185,7 +263,9 @@ pub fn try_get_public(
     url: &url::Url,
     allow: impl Fn(&url::Url) -> bool,
 ) -> Result<Vec<u8>, GetError> {
-    try_follow(url, allow, |url| request(url, None, "", Reach::PublicOnly))
+    try_follow(url, allow, |url| {
+        request(url, None, "", Reach::PublicOnly, PUBLIC_IMAGE)
+    })
 }
 
 /// `try_follow` for a fetch that only says whether it failed.
@@ -285,7 +365,7 @@ pub fn is_public_host(host: &str) -> bool {
 
 /// POSTs `body` to `url`; Ok on a 2xx answer, else the server's reason.
 pub fn post(url: &url::Url, content_type: &str, body: &[u8]) -> Result<(), String> {
-    let (status, _, answer) = request(url, Some((content_type, body)), "", Reach::Any)
+    let (status, _, answer) = request(url, Some((content_type, body)), "", Reach::Any, UPLOAD)
         .map_err(|_| "The server could not be reached.")?;
     if (200..300).contains(&status) {
         Ok(())
@@ -302,8 +382,8 @@ pub fn post(url: &url::Url, content_type: &str, body: &[u8]) -> Result<(), Strin
 /// The body of a 2xx answer to a GET with extra `headers` (no redirects),
 /// else why it failed.
 pub fn get_with_headers(url: &url::Url, headers: &str) -> Result<Vec<u8>, String> {
-    let (status, _, body) =
-        request(url, None, headers, Reach::Any).map_err(|_| "The server could not be reached.")?;
+    let (status, _, body) = request(url, None, headers, Reach::Any, GET)
+        .map_err(|_| "The server could not be reached.")?;
     if (200..300).contains(&status) {
         Ok(body)
     } else {
@@ -319,12 +399,14 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// Joins a chunked body.
-fn dechunk(mut body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    while let Some(line) = body.windows(2).position(|w| w == b"\r\n") {
+/// Joins a chunked body in place.
+fn dechunk(body: &mut Vec<u8>) {
+    // Each chunk moves left, over the size lines already read, so `written <= start` holds.
+    let (mut read, mut written) = (0, 0);
+    while let Some(line) = body[read..].windows(2).position(|w| w == b"\r\n") {
+        let line = read + line;
         // The size, before any chunk extension (`1a;name=value`).
-        let head = String::from_utf8_lossy(&body[..line]);
+        let head = String::from_utf8_lossy(&body[read..line]);
         let size =
             usize::from_str_radix(head.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
         // The size comes from the server: one past the body, or past `usize`, ends the body.
@@ -335,10 +417,11 @@ fn dechunk(mut body: &[u8]) -> Vec<u8> {
         if size == 0 {
             break;
         }
-        out.extend_from_slice(&body[start..end]);
-        body = &body[(end + 2).min(body.len())..];
+        body.copy_within(start..end, written);
+        written += size;
+        read = (end + 2).min(body.len());
     }
-    out
+    body.truncate(written);
 }
 
 #[cfg(test)]
@@ -501,17 +584,23 @@ mod tests {
         assert!(listener.accept().is_err());
     }
 
+    fn dechunked(body: &[u8]) -> Vec<u8> {
+        let mut body = body.to_vec();
+        dechunk(&mut body);
+        body
+    }
+
     #[test]
     fn chunked_bodies_join() {
-        assert_eq!(dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), b"abcde");
+        assert_eq!(dechunked(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), b"abcde");
     }
 
     /// A size line as large as `usize` allows, from any host an image may come from: what came
     /// before it is kept, and nothing panics.
     #[test]
     fn a_chunk_size_past_the_body_ends_it() {
-        assert_eq!(dechunk(b"3\r\nabc\r\nffffffffffffffff\r\nde\r\n"), b"abc");
-        assert_eq!(dechunk(b"fffffffffffffffe\r\n"), b"");
+        assert_eq!(dechunked(b"3\r\nabc\r\nffffffffffffffff\r\nde\r\n"), b"abc");
+        assert_eq!(dechunked(b"fffffffffffffffe\r\n"), b"");
     }
 
     /// A one-shot local server: answers `status` and hands back the request.
@@ -540,6 +629,67 @@ mod tests {
         let url =
             url::Url::parse(&format!("http://127.0.0.1:{port}/api/attachments/upload/t")).unwrap();
         (url, handle)
+    }
+
+    /// A local server that answers 200 with `body`, written in `pieces` with `pause` between
+    /// them, then closes.
+    fn serve_body(body: Vec<u8>, pieces: usize, pause: Duration) -> (url::Url, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // The request is read first: closing with it unread would reset the connection.
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            while !request.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => request.extend_from_slice(&buffer[..read]),
+                }
+            }
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            let _ = stream.write_all(head.as_bytes());
+            for piece in body.chunks(body.len().div_ceil(pieces).max(1)) {
+                std::thread::sleep(pause);
+                if stream.write_all(piece).is_err() {
+                    return;
+                }
+            }
+        });
+        let url = url::Url::parse(&format!("http://127.0.0.1:{port}/image.png")).unwrap();
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        (url, stream)
+    }
+
+    /// A server that sends a byte now and then never lets a single read wait out its timeout:
+    /// the whole exchange has one deadline.
+    #[test]
+    fn a_slow_server_meets_one_deadline_for_the_whole_answer() {
+        let limits = Limits {
+            bytes: 1024,
+            time: Duration::from_millis(400),
+        };
+        let (url, stream) = serve_body(vec![b'x'; 20], 20, Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        let answer = exchange(&url, "127.0.0.1", stream, None, "", limits);
+        assert!(answer.is_none(), "a late answer was taken");
+        assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// An answer larger than the limit fails rather than being taken cut; one at the limit is
+    /// taken whole.
+    #[test]
+    fn an_answer_past_the_limit_fails() {
+        let limits = Limits {
+            bytes: 4096,
+            time: Duration::from_secs(5),
+        };
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n".len();
+        let (url, stream) = serve_body(vec![b'x'; 4096 - head], 1, Duration::ZERO);
+        let (status, _, body) = exchange(&url, "127.0.0.1", stream, None, "", limits).unwrap();
+        assert_eq!((status, body.len()), (200, 4096 - head));
+        let (url, stream) = serve_body(vec![b'x'; 4096], 1, Duration::ZERO);
+        assert!(exchange(&url, "127.0.0.1", stream, None, "", limits).is_none());
     }
 
     #[test]
