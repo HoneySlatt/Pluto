@@ -14,7 +14,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   the ADRs after it; the new stages are in the [ROADMAP](ROADMAP.md#4-stages).
 - **Stage 1 is closed by its [audit of 2026-11-18](audits/2026-11-18-stage-1.md)**: its fixes,
   the owner's decisions, the debt triaged. [M1.7](#m17--the-fixes-of-stage-1s-audit) is under
-  way, then [M2.0](#m20--the-new-foundations-architecture).
+  way, then [M2.0](#m20--the-new-foundations-architecture), in four milestones.
 - The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, where the
   fork is absent. What needs the fork or the desktop waits for its return, listed in the
   milestone.
@@ -40,7 +40,10 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 |---|---|---|
 | Stage 1's audit | The whole project examined at Stage 1's end ([audit](audits/2026-11-18-stage-1.md)) | Done |
 | [M1.7](#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | In progress |
-| [M2.0](#m20--the-new-foundations-architecture) | The new foundation's parts, boundaries and ways to extend it, written and checked before its first crate | Planned |
+| [M2.0a](#m20a--the-repositorys-base) | The frozen client apart, the dependencies' direction checked, the way in for contributors | Planned |
+| [M2.0b](#m20b--the-parts-and-their-seams) | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Planned |
+| [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | Planned |
+| [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Planned |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Planned |
 | [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Planned |
 | [M2.3](#m23--the-benchs-runner) | One command runs a task with an engine and a model, sandboxed, and grades it | Planned |
@@ -93,101 +96,144 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
 
 - **Goal.** The new foundation's parts, their boundaries and the ways to extend it are written and
   checked before its first crate, so that the harness can change easily and newcomers can
-  contribute (the owner's request of 2026-11-16). Taken already: how sessions are supervised
+  contribute (the owner's request of 2026-11-16). Taken already: sessions survive a restart or an
+  update of the server, each in its own unit
   ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)).
-- **Decided first.** A design session, without code: how Codex, goose, Zed and OpenCode lay out
-  their crates and extension points; the options; a challenger; the decisions put to the owner one
-  at a time, then ADRs. A survey of 2026-11-16 of what harnesses had to redo late, its primary
-  sources in the [audit of 2026-11-17](audits/2026-11-17-architecture-and-contribution.md#sources),
-  names what it must settle:
-  - sessions survive a restart or an update of the server: each in its own unit, decided by
-    ADR-0043;
-  - the log: one writer per session, retired event types readable forever, no silent deletion;
-  - identifiers unique across machines, independent of the machine and the environment;
-  - the protocol: where its version and capabilities are carried, decided here (ADR-0005's at
-    connection holds until then) against these cases: a `pluto-agent` older than the server that
-    an update left running, the command line's one connection a command, the relay, several
-    servers; the branch `stage2-design` read as prior art; in every option, unknown entries
-    kept and shown but an unknown critical one refused (the writer marks each entry's class); schemas
-    generated for Kotlin and the mod, experiments behind an opt-in; an authenticated local server
-    from its first commit;
-  - who owns each state, how each task is cancelled and stopped, every queue and cache bounded
-    with its behaviour at the limit; typed errors with stable codes;
-  - bounded, structured diagnostics with no secret; costs recorded once in the log, with cache,
-    price tiers and billing route; a clock and randomness injected for tests; contract tests
-    against each CLI version Pluto drives;
-  - platform code (paths, shells, sandbox backends) behind one boundary, the platform-free crates
-    checked on Windows and macOS in CI; the durable write and the log's one-writer lock designed
-    and tested for Windows and macOS too, since Pluto reaches them at Stage 8
-    ([ADR-0044](adr/0044-five-platforms-at-going-public.md));
-  - permissions as typed actions, never parsed shell strings; a trust gate before a project's
-    files are read or run; the sandbox denying the network, the session bus and the keyring;
-    content's provenance kept, tool output never taken as instructions; every file Pluto loads
-    pinned by digest, a repository's files inactive until trust, layers that restrict and never
-    grant, hooks from the owner alone with defined outcomes, skills in the open format, an
-    inventory before anything is enabled, and Pluto's own features through its contracts
-    ([ADR-0046](adr/0046-what-pluto-loads-from-files.md));
-  - Pluto's own Nix packages and module, its engines' CLIs pinned in its flake, and the owner's
-    rules and skills read from a path its Nix module gives, never guessed among the agents' own
-    copies;
-  - a review of 2026-11-16 adds what that survey left out:
-    - the execution model, decided once: an async runtime (tokio, which `rmcp` and iroh use) or
-      threads. Formats, the protocol and the loop's logic do no I/O, so that they replay, fuzz and
-      port; I/O stays at the edges;
-    - authorization, not only authentication: tokens scoped by device, client and child agent, as
-      the fork's step C did late; a token never passed in an environment variable (the fork's ACP,
-      Pi and Kimi children keep theirs there, readable by the owner's other processes); the server
-      bound to loopback unless told otherwise (the fork listens on every address);
-    - room in the log, from M2.1, for what comes later: checkpoints (Stage 3), the digest of the
-      profile, prompt and tools at each turn (for the bench), sessions with no repository (the
-      chat, the assistant), segments that can be compressed (the storage budget);
-    - a corpus of every past version of the log, the protocol and the settings, read by
-      `scripts/check.sh`; every reader of outside input fuzzed (the log, the protocol, the CLIs'
-      output);
-    - the data's folders, with the public name: XDG's config, data, state and cache, or one folder;
-      one server per data folder, locked;
-    - the workspace's rules: shared lints (no `unwrap` outside tests, `unsafe` forbidden where
-      unused), dependency versions shared, public items documented, a toolchain file so that cargo
-      builds without Nix;
-    - the frozen client out of the repository's root, so that the root builds the new foundation.
-  - the audit of 2026-11-17 adds, in this order after the workspace's split:
-    - the data folders and the public name, decided before M2.1 fixes a path; the audit
-      recommends the logs in XDG's data, the index in its state, derived and rebuilt from the
-      logs, the cache apart, and one root a test profile can move;
-    - no third-party type in a persisted format or the protocol, checked with `cargo deny`'s
-      `wrappers` beside the direction check; error codes in reserved ranges, which the interface
-      translates later;
-    - one durable-write function (temporary file, `fsync`, rename, `fsync` of the folder), the
-      other ways refused by clippy in the new crates ([`debt.md`](debt.md) has the client's seven);
-    - a one-page trust map: a tool process per call; the sandbox without the session bus,
-      keyring and systemd sockets; where tool code can and cannot reach an engine's credentials;
-    - the command line's channel to `pluto-agent` as the protocol crate's agent part, versioned,
-      each command with an id its client chooses, the approvals only a person may give through
-      ADR-0043's channel alone (the [ROADMAP](ROADMAP.md#stage-3--pluto-agent-and-its-command-line)'s
-      Stage 3); Stage 5 keeps only the network's transport and encoding;
-    - a DCO, CI on pull requests; bidirectional text asked of uwui in
-      [`uwui-needs.md`](uwui-needs.md).
-  - Stage 1's audit adds: the three foundation topics' chains of amendments superseded by M2.0's
-    ADRs as they decide, each rule stated whole with its validation section (the protocol; secrets
-    and the sandbox; the engines, ADR-0011's place in ADR-0003's and ADR-0006's statuses
-    included); the ROADMAP's guarantees and scenarios as the contracts' criteria; jiff or time in
-    place of chrono; AGENTS.md, the ROADMAP and this PLAN brought back under their word limits;
-    the branch `stage2-design` archived off the machine once read.
+- **In four milestones** (the owner's decision of 2026-12-13), so that each is checked in one
+  session, with its own review. M2.0c is done before M2.1 fixes a path or a format, M2.0d before
+  M2.3 runs agents in a sandbox; M2.2, which writes no code, may run beside M2.0d.
+- **How each decides.** A design session, without code: how Codex, goose, Zed and OpenCode handle
+  what it settles; the options; a challenger; the decisions put to the owner one at a time, then
+  ADRs. Its topics come from a survey of 2026-11-16 of what harnesses had to redo late (primary
+  sources in the [audit of 2026-11-17](audits/2026-11-17-architecture-and-contribution.md#sources)),
+  a review of the same day, that audit, and Stage 1's audit. The ROADMAP's guarantees and
+  scenarios are its contracts' criteria.
+- **By hand.** The owner's decisions.
+
+#### M2.0a — The repository's base
+
+- **Goal.** The new foundation builds and is checked apart from the frozen code, and is open to
+  contributors.
+- **Decided first.**
+  - Which workspace each existing crate joins.
+  - The workspace's rules: shared lints (no `unwrap` outside tests, `unsafe` forbidden where
+    unused), dependency versions shared, public items documented, a toolchain file so that cargo
+    builds without Nix; jiff or time in place of chrono.
+  - How outside contributions are accepted: a DCO or a CLA.
 - **Delivers.**
-  - In [`ARCHITECTURE.md`](ARCHITECTURE.md), the target: the crates of Stages 2 to 5 by name, what
-    each holds, the direction of their dependencies, and each one's public surface.
-  - The seams as contracts: the session log's schema, the provider client, the engine, the tool;
-    a recipe to add a provider, a tool or an engine, each in one place.
-  - A check in `scripts/check.sh` that refuses a dependency against the direction.
-  - The frozen egui client and its crates in a workspace of their own, so that the new foundation
-    builds and tests without them.
-  - `CONTRIBUTING.md`: the environment, the commands, where to start, how to run the fake model.
+  - The frozen egui client and its crates in a workspace of their own, out of the repository's
+    root, so that the root builds the new foundation.
+  - A check in `scripts/check.sh` that refuses a dependency against the direction, and `cargo
+    deny`'s `wrappers` beside it, so that no third-party type enters a persisted format or the
+    protocol.
+  - The crates that need no platform built and tested on Windows and macOS in CI
+    ([ADR-0044](adr/0044-five-platforms-at-going-public.md)).
+  - CI on pull requests; `CONTRIBUTING.md`: the environment, the commands, where to start, how to
+    run the fake model.
 - **Done when.** The ADRs are accepted. The dependency check fails on a test crate that breaks the
   direction and passes on `main`. The new foundation's checks run without building eframe.
-- **How to test.** `scripts/check.sh`; a newcomer test: a fresh agent, given only the README,
-  `CONTRIBUTING.md` and `ARCHITECTURE.md`, finds where a provider, a tool and an engine are added.
+- **How to test.** `scripts/check.sh`.
 - **Measured.** The check's duration, locally and in CI, before and after the split.
-- **By hand.** The owner's decisions.
+
+#### M2.0b — The parts and their seams
+
+- **Goal.** A newcomer finds where each part lives, and adds a provider, a tool or an engine in one
+  place.
+- **Decided first.**
+  - The crates of Stages 2 to 5 by name, what each holds, the direction of their dependencies, and
+    each one's public surface.
+  - The execution model, decided once: an async runtime (tokio, which `rmcp` and iroh use) or
+    threads. Formats, the protocol and the loop's logic do no I/O, so that they replay, fuzz and
+    port; I/O stays at the edges. Platform code (paths, shells, sandbox backends) behind one
+    boundary.
+  - Who owns each state, how each task is cancelled and stopped, every queue and cache bounded
+    with its behaviour at the limit.
+  - Typed errors with stable codes, in reserved ranges that the interface translates later;
+    bounded, structured diagnostics with no secret; a clock and randomness injected for tests.
+  - The interface's languages: English only, or texts kept apart from the code from the first
+    screen; bidirectional text asked of uwui in [`uwui-needs.md`](uwui-needs.md).
+  - The engines' chain of ADRs superseded by one, each rule stated whole with its validation
+    section, ADR-0011's place in ADR-0003's and ADR-0006's statuses included.
+- **Delivers.** In [`ARCHITECTURE.md`](ARCHITECTURE.md), the target. The seams as contracts: the
+  provider client, the engine, the tool; a recipe to add each, in one place.
+- **Done when.** The ADRs are accepted, and the newcomer test passes.
+- **How to test.** A newcomer test: a fresh agent, given only the README, `CONTRIBUTING.md` and
+  `ARCHITECTURE.md`, finds where a provider, a tool and an engine are added.
+
+#### M2.0c — The data and the protocol
+
+- **Goal.** Every format and the protocol can change for years without losing data or breaking an
+  older peer.
+- **Decided first**, in this order:
+  - The public name and the data's folders, before M2.1 fixes a path: XDG's config, data, state
+    and cache, or one folder. The audit of 2026-11-17 recommends the logs in XDG's data, the index
+    in its state, derived and rebuilt from the logs, the cache apart, and one root a test profile
+    can move. One server per data folder, locked.
+  - Identifiers unique across machines, independent of the machine and the environment.
+  - The log's lasting rules, which M2.1 writes: one writer per session, retired event types
+    readable forever, no silent deletion; costs recorded once, with cache, price tiers and billing
+    route; room for what comes later: checkpoints (Stage 3), the digest of the profile, prompt and
+    tools at each turn (for the bench), sessions with no repository (the chat, the assistant),
+    segments that can be compressed (the storage budget).
+  - One durable-write function (temporary file, `fsync`, rename, `fsync` of the folder), the
+    other ways refused by clippy in the new crates ([`debt.md`](debt.md) has the client's seven).
+    It and the log's one-writer lock are designed for Windows and macOS too, since Pluto reaches
+    them at Stage 8 ([ADR-0044](adr/0044-five-platforms-at-going-public.md)).
+  - The protocol: where its version and capabilities are carried (ADR-0005's at connection holds
+    until then), against these cases: a `pluto-agent` older than the server that an update left
+    running, the command line's one connection a command, the relay, several servers. The branch
+    `stage2-design` is read as prior art, then archived off the machine. In every option, unknown
+    entries are kept and shown but an unknown critical one is refused (the writer marks each
+    entry's class); schemas are generated for Kotlin and the mod; experiments sit behind an
+    opt-in.
+  - The command line's channel to `pluto-agent` as the protocol crate's agent part, versioned,
+    each command with an id its client chooses, the approvals only a person may give through
+    ADR-0043's channel alone (the [ROADMAP](ROADMAP.md#stage-3--pluto-agent-and-its-command-line)'s
+    Stage 3); Stage 5 keeps only the network's transport and encoding.
+  - Authentication and authorization: an authenticated local server from its first commit, bound
+    to loopback unless told otherwise (the fork listens on every address); tokens scoped by
+    device, client and child agent, as the fork's step C did late; a token never passed in an
+    environment variable (the fork's ACP, Pi and Kimi children keep theirs there, readable by the
+    owner's other processes).
+  - Updates: an updater of Pluto's own beside the system's package manager, or none; migrations
+    with a tested recovery path; turns kept across an update.
+  - The protocol's chain of ADRs superseded by one, each rule stated whole with its validation
+    section.
+- **Delivers.**
+  - The durable-write function and the clippy rule that refuses the other ways.
+  - A corpus of every past version of the log, the protocol and the settings, read by
+    `scripts/check.sh`, and the rule that every reader of outside input (the log, the protocol,
+    the CLIs' output) is fuzzed from its first line
+    ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
+- **Done when.** The ADRs are accepted. The durable write passes its tests, a write cut midway
+  included, on Linux, Windows and macOS in CI.
+- **How to test.** `scripts/check.sh`; CI's Windows and macOS jobs.
+- **Measured.** The durable write's time, `fsync` included, labelled with its machine.
+
+#### M2.0d — Trust and what Pluto loads
+
+- **Goal.** Nothing a project, a tool or a model brings runs, or reaches a secret, without the
+  owner's go.
+- **Decided first.**
+  - Permissions as typed actions, never parsed shell strings; a trust gate before a project's
+    files are read or run; the sandbox denying the network, the session bus and the keyring;
+    content's provenance kept, tool output never taken as instructions.
+  - What Pluto loads from files ([ADR-0046](adr/0046-what-pluto-loads-from-files.md)): every file
+    pinned by digest, a repository's files inactive until trust, layers that restrict and never
+    grant, hooks from the owner alone with defined outcomes, skills in the open format, an
+    inventory before anything is enabled, and Pluto's own features through its contracts.
+  - Pluto's own Nix packages and module; its engines' CLIs pinned in its flake, with contract
+    tests against each CLI version Pluto drives; the owner's rules and skills read from a path its
+    Nix module gives, never guessed among the agents' own copies.
+  - The chain of ADRs on secrets and the sandbox superseded by one, each rule stated whole with its
+    validation section.
+- **Delivers.**
+  - A one-page trust map: a tool process per call; the sandbox without the session bus, keyring
+    and systemd sockets; where tool code can and cannot reach an engine's credentials.
+  - `AGENTS.md`, the ROADMAP and this PLAN brought back under their word limits.
+- **Done when.** The ADRs are accepted. The trust map is written, and its challenger finds no path
+  it leaves out. The documents are under their limits.
+- **How to test.** By reading, with a challenger; the documents' word counts.
 
 ### M2.1 — The session log's format
 
@@ -243,7 +289,7 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
     local model, one forwarded port; on a frontier model (M2.5), an allowlist of hosts that never
     decrypts TLS ([ADR-0031](adr/0031-three-kinds-of-engine.md)). Each run in its own unit, which
     dies with the runner ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)). Results written
-    through M2.0's durable-write function.
+    through M2.0c's durable-write function.
   - The engines run headless: Claude Code (`claude -p --output-format stream-json`), Codex
     (`codex exec --json`) and OpenCode (`opencode run`), each also on local models through Ollama.
     Pluto's own loop joins in Stage 3.
