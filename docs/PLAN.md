@@ -53,7 +53,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 ## M1.7 — The fixes of Stage 1's audit
 
 - **Goal.** What Stage 1's audit found against the bar, fixed before M2.0, each with the test that
-  fails first; the list is in [`debt.md`](debt.md#paid-by-m17-the-fixes-of-stage-1s-audit).
+  fails first; the list is in the audit's
+  [correctness findings](audits/2026-11-18-stage-1.md#correctness-and-edge-cases) and
+  [decisions](audits/2026-11-18-stage-1.md#decisions).
 - **Delivers.** The eight client defects; the client's text functions fuzzed; the drafts written
   durably off the interface's thread; the four ignored write errors shown; a default-deny
   Content-Security-Policy for agents' pages and MCP apps, after reading the domains the MCP Apps
@@ -91,15 +93,26 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   - Done: `docs/vendors.md`, twelve vendors, each row from the vendor's own page. Google now
     allows driving the Antigravity CLI and Kimi limits its plan to interactive use: the owner
     weighs what this changes for ADR-0020 and ADR-0031.
-  - Done: the mutants. The 14 Stage 1's audit found are killed, but four equivalent ones of
-    `wait_for_agent`. The full runs left 70 of `mask.rs`'s 489 alive and 74 of `scan.rs`'s 375:
-    tests now kill all but five, each equivalent and named in its test file. The tests sit in
-    `crates/pluto-recording/tests/`, since the recordings' stamp covers `src/` and needs the fork
-    to be written again; two limits of the masker they brought out wait there
-    ([`debt.md`](debt.md)).
-  - Next: the closing review.
-  - Waits for the desktop: running the client against the fixture server, which needs the fork;
-    `serde_json`'s update past three advisories, ignored until then ([`debt.md`](debt.md)).
+  - Done: the mutants. The 14 Stage 1's audit found (15 when run again) are killed, but four
+    equivalent ones of `wait_for_agent`. The full runs left 70 of `mask.rs`'s 489 alive (59 once
+    the first tests were in) and 74 of `scan.rs`'s 375: tests now kill all but five, each
+    equivalent and named in its test file. The tests sit in `crates/pluto-recording/tests/`,
+    since the recordings' stamp covers `src/` and needs the fork to be written again.
+  - Done: the closing review's findings. Ctrl-C is dropped from a bracketed paste too, as
+    Alacritty does; a message given back, a rewind's prompt or a linked prompt no longer loses a
+    draft during a queued edit; a download's deadline grows with each byte at a slow link's pace,
+    so a slow steady transfer goes through while a server dripping bytes still fails; the three
+    lower findings of the audit left out of every plan are fixed (a version's byte slicing, a
+    notification's markup, an unreadable file replaced with no copy); the Android notice shows
+    Pluto's license again, which the APK build now checks. `--apk` passes in CI.
+  - Next: the owner's answers (the other two options of the pages' CSP, for its ADR), then M1.7
+    closes; M2.0a is next.
+  - Waits for the desktop ([`debt.md`](debt.md#waits-for-the-owners-desktop)): running the client
+    against the fixture server, which needs the fork, to check each fix of M1.7 on screen (the
+    paste, the drafts during a queued edit, the toasts of a failed write, the CSP on a real page,
+    the palette unchanged); the lightbox's texture limit on a real GPU; `serde_json`'s update past
+    three advisories; the masker's two limits and the scan's off-by-one, in
+    `crates/pluto-recording/src/`.
 
 ## Stage 2 — The bench and the session log
 

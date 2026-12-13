@@ -100,8 +100,9 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **Work off the interface's thread.** Network, disk and slow work run on threads that send their
   result back and call `request_repaint`: the core's connection, syntax highlighting
   (`src/highlight.rs`, a worker thread; code shows uncoloured until its colours arrive), the
-  preview browser, and short threads started at 23 places in `src/ui/` (attachments, images,
-  favicons, diagrams, drafts, search).
+  preview browser, the writer of the client's own files (`src/persist.rs`, a thread named
+  `pluto-files` that lives as long as the app), and short threads started across `src/ui/`
+  (attachments, images, favicons, diagrams, search).
 - **Other programs.** The client starts some of the machine's own: a Chromium-family browser for
   previews, `ffmpeg` and `ffprobe` for videos, `wl-copy`, `wl-paste` or `xclip` for the clipboard's
   images, `notify-send`, `xdg-open`, and `fc-match` and `fc-list` for fonts.
@@ -118,9 +119,11 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   Fonts and icons are in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
 - **Local files.** Settings, window size, drafts and the interface's state are JSON files in
   `$XDG_CONFIG_HOME/pluto/`, written durably by one thread (`src/persist.rs`); a write that fails
-  shows as a toast. Nothing secret is stored there. Besides them: the notifications' icon
-  in `$XDG_CACHE_HOME/pluto/`, the socket that receives `pluto://` links in `$XDG_RUNTIME_DIR`, and
-  in the temporary directory the preview browser's throwaway profile and pasted images.
+  shows as a toast, and one that does not parse is set aside beside itself, as
+  `<name>.unreadable-<seconds>`, before a write replaces it. Nothing secret is stored there.
+  Besides them: the notifications' icon in `$XDG_CACHE_HOME/pluto/`, the socket that receives
+  `pluto://` links in `$XDG_RUNTIME_DIR`, and in the temporary directory the preview browser's
+  throwaway profile. A pasted image stays in memory.
 - **One model outside `src/ui/`.** `src/snooze.rs` holds the rules of snoozed threads.
 
 The screens of `src/ui/`, by group:
@@ -206,6 +209,11 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   examples drive `App` through a few
   public methods marked for benches (`open_thread_titled`, `load_earlier_turns`,
   `load_offline_shell` and their kin, in `src/app.rs`); the client itself never calls them.
+- `fuzz/`, a crate of its own with its own lock, holds the cargo-fuzz targets over the client's
+  and the core's readers of outside text; `scripts/fuzz.sh` runs them, in `nix develop .#fuzz`
+  ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)). The inputs that found a
+  defect stay in `fuzz/regressions/`, which the client's and the core's tests replay
+  (`src/fuzzing.rs`, `pluto_core::fuzzing`); no fuzzing runs in CI.
 - `scripts/measure.sh`, in `nix develop .#measure`, takes the figures of
   [`measurements.md`](measurements.md) ([ADR-0014](adr/0014-how-today-is-measured.md)).
 - `scripts/rivals/` is the rivals' bench: Pluto or a rival in a sandbox of its own, on the fake

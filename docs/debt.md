@@ -6,19 +6,22 @@ app and the fork, which are frozen and leave at Stage 5
 ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)). Stage 1's audit triaged the whole list
 ([`audits/2026-11-18-stage-1.md`](audits/2026-11-18-stage-1.md#debt-triaged)).
 
-## Paid by M1.7, the fixes of Stage 1's audit
+## Waits for the owner's desktop
+
+What needs the fork, which is on the owner's desktop, out of order since 2026-12-12: the
+recordings' stamp is written again only by a replay through it (`scripts/check.sh --fork`), so
+`crates/pluto-recording/src/` and its dependencies stay as they are until then.
 
 - `serde_json` stays at 1.0.154, under three advisories, among them a stack overflow on untrusted
   input, and `serde` at a yanked 1.0.229; `deny.toml` ignores them, by the owner's decision of
   2026-12-12. 1.0.157 fixes them, but `pluto-recording` depends on it, and its recordings' stamp
   is written again only by a replay through the fork, which is on the owner's desktop, out of
   order. Once it is back: update both, run `scripts/check.sh --fork`, and remove those lines.
-- Fuzzing ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)) leaves out what
-  needs more than text to call: mermaid's renderer (`md_mermaid::render`, five seconds a diagram),
-  syntect's highlighting, the preview's screencast frames (`preview::decode_frame`, from the
-  client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and
-  the decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal`
-  target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI.
+- The masker's limits that mutation testing brought out (M1.7): a secret key's value that starts
+  with `<masked:` and ends with `>` is left whole, since `is_masked` checks only both ends; two
+  learned values that overlap in a text are not both masked whole, a character of one stays.
+- The scan reports a web token followed by a sentence's full stop one character too long, the
+  stop included (found by M1.7's review of the mutation tests).
 
 ## Paid by the new foundation (Stage 2 to Stage 5)
 
@@ -43,11 +46,22 @@ app and the fork, which are frozen and leave at Stage 5
 
 ## Leaves with the egui client and the Android app (Stage 5)
 
+- Fuzzing ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)) leaves out what
+  needs more than text to call: mermaid's renderer (`md_mermaid::render`, five seconds a diagram),
+  syntect's highlighting, the preview's screencast frames (`preview::decode_frame`, from the
+  client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and
+  the decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal`
+  target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI, and
+  `scripts/check.sh` never builds `fuzz/`, whose own lock holds `serde_json` 1.0.157 and `serde`
+  1.0.230 where the client ships 1.0.154 and 1.0.229.
 - The Content-Security-Policy of agents' pages and MCP apps (M1.7) cannot stop a page from
   navigating itself or opening a window to a URL that carries data out: CSP has no rule for
   navigation. The client does not warn when an app declares external origins, which the MCP Apps
   specification recommends, and offers no click to load a page's external content (ADR-0022's
   rule), which the owner left to the client on uwui.
+- The Content-Security-Policy's injection through DevTools (`src/preview.rs`) has no automated
+  test, only M1.7's check in a real browser; an MCP app's policy sets no `form-action`, while its
+  frame allows forms.
 - The desktop client's settings file carries no version.
 - The egui client misses every accessibility need of the bar: its text is painted, about 260
   controls have no name, no focus ring is drawn, a thread is renamed, archived or deleted only by
@@ -120,15 +134,10 @@ app and the fork, which are frozen and leave at Stage 5
   their versions are read from the frames. The roadmap's grid of tests on recorded sessions also
   wants steering, the plan and usage, which no scenario records yet. A Grok recording's prompt is
   compared whole, the fork's instructions included. The scan misses an opaque token longer than
-  200 characters under an ordinary key, and a `password=` split across streamed deltas; a web
-  token followed by a sentence's full stop is reported one character too long, the stop included.
-- The masker's limits that mutation testing brought out (M1.7), in `crates/pluto-recording/src/`,
-  which stays as it is until the fork writes the recordings' stamp again: a secret key's value
-  that starts with `<masked:` and ends with `>` is left whole, since `is_masked` checks only both
-  ends; two learned values that overlap in a text are not both masked whole, a character of one
-  stays. Mutation testing has run over `mask.rs` and `scan.rs` (each left with only equivalent
-  mutants, named in their tests) and `wait_for_agent`; the crate's other files, about 430
-  mutants, have not run.
+  200 characters under an ordinary key, and a `password=` split across streamed deltas.
+- Mutation testing has run over `crates/pluto-recording`'s `mask.rs` and `scan.rs`, each left
+  with only equivalent mutants, named in their tests, and over `wait_for_agent` (M1.7); the
+  crate's other files, about 430 mutants, have not run.
 - `shellcheck` is not in the Nix shell, so the recording, replay and bench scripts are not linted.
 
 ## Paid by the rivals' campaigns (Stage 5)
