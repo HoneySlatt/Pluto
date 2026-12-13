@@ -142,9 +142,9 @@ fn cgroup_of(pid: impl std::fmt::Display) -> Option<String> {
     Some(format!("/sys/fs/cgroup{path}"))
 }
 
-/// Needs a systemd user manager, which CI's runner lacks: ignored there, so that its output says
-/// so, and run by `scripts/check.sh` with `--ignored` where one answers. Run that way, a missing
-/// manager fails it.
+/// Needs a systemd user manager, which a container or a session by SSH may lack: ignored by a
+/// plain `cargo test`, whose output says so, and run by `scripts/check.sh` with `--ignored` where
+/// one answers, GitHub's runner included. Run that way, a missing manager fails it.
 #[test]
 #[ignore = "needs a systemd user manager; scripts/check.sh runs it where one answers"]
 fn a_scope_that_ends_early_still_gives_its_figures() {

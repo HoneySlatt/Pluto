@@ -45,10 +45,6 @@ app and the fork, which are frozen and leave at Stage 5
   consolidated at M2.0.
 - `AGENTS.md` counts about 1,600 words against about 1,500, `docs/ROADMAP.md` about 5,300; M2.0's
   documents pass shortens them.
-- CI's runner has no systemd user manager, so `pluto-measure`'s scope test
-  (`crates/pluto-measure/tests/runs.rs`) is ignored there, which its output says, and runs only
-  through `scripts/check.sh` on a machine that has one. The sessions' own units
-  ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)) will need one in CI too.
 - The HP's figures wait for the owner's hand: its commands are in
   [`measurements.md`](measurements.md#the-hp) (M1.2). M2.1 needs its `fsync` time first.
 
