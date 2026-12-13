@@ -10,10 +10,13 @@
 
 [[layer]]
 name = "core"
-# Pure: no I/O, no async runtime, no reading of the clock, no randomness, no fresh id.
+# Pure: no I/O, no async runtime, no reading of the clock, no randomness, no fresh id. The script
+# refuses, in its crates' dependencies, the crates [pure] lists, and in their sources what
+# scripts/dependency-direction.py's IMPURE_SOURCE lists.
+pure = true
 # Planned, in order: pluto-base; pluto-log, pluto-protocol, pluto-model; pluto-engine; pluto-loop;
 # pluto-client.
-crates = []
+crates = ["pluto-base"]
 
 [[layer]]
 name = "bench tools"
@@ -26,7 +29,7 @@ name = "edges"
 # The one platform boundary, and the one crate through which each third-party I/O crate enters.
 # Planned: pluto-platform; pluto-sandbox, pluto-http, pluto-mcp, pluto-vault, pluto-store, the
 # relay's iroh wrapper, each on pluto-platform at most.
-crates = []
+crates = ["pluto-platform"]
 
 [[layer]]
 name = "services"
@@ -41,3 +44,23 @@ name = "programs"
 # The binaries and what only they use: pluto-bench, pluto-agent, and at Stage 5 the server, the
 # relay, the history's import, the uwui client and the Android bindings.
 crates = []
+
+# What a pure layer's crates never reach through their normal or build dependencies, whatever the
+# path: the async runtimes, the network, databases, randomness
+# (docs/adr/0057-the-new-foundations-crates-in-five-checked-layers.md).
+[pure]
+forbidden-crates = [
+    "async-std",
+    "getrandom",
+    "hyper",
+    "iroh",
+    "libsqlite3-sys",
+    "mio",
+    "rand",
+    "reqwest",
+    "rmcp",
+    "rusqlite",
+    "smol",
+    "socket2",
+    "tokio",
+]

@@ -1,0 +1,6 @@
+# Clippy's settings for the bench tools (dependency-direction.toml's "bench tools" layer), which
+# scripts/check.sh points CLIPPY_CONF_DIR at: the root's clippy.toml without its refused ways to
+# write, which these tools predate (docs/adr/0066-the-durable-write-and-the-one-writer-lock.md).
+# Keep the rest in step with the root's.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

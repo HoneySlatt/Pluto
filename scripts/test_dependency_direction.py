@@ -8,6 +8,7 @@ it.
 import contextlib
 import importlib.util
 import io
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -144,6 +145,95 @@ class DependencyDirection(unittest.TestCase):
         code, errors = self.run_check()
         self.assertEqual(code, 1)
         self.assertIn("low is in two layers", errors)
+
+
+
+# Two layers again, `base` marked pure, with a crate it must never reach.
+PURE_RULES = """
+[[layer]]
+name = "base"
+pure = true
+crates = ["low", "tokio"]
+
+[[layer]]
+name = "top"
+crates = ["high"]
+
+[pure]
+forbidden-crates = ["tokio"]
+"""
+
+
+class PureLayer(unittest.TestCase):
+    # The same throwaway workspace, without DependencyDirection's own tests.
+    run_check = DependencyDirection.run_check
+
+    def setUp(self):
+        DependencyDirection.setUp(self)
+        self.rules.write_text(PURE_RULES)
+        write_crate(self.workspace / "crates/high", "high", 'low = { path = "../low" }\n')
+        # A stand-in named after a forbidden crate: the rule reads names, wherever a crate comes
+        # from, and the test needs no network.
+        write_crate(self.workspace / "crates/tokio", "tokio")
+
+    def write_low(self, source, dependencies=""):
+        write_crate(self.workspace / "crates/low", "low", dependencies)
+        (self.workspace / "crates/low/src/lib.rs").write_text(source)
+
+    def test_a_pure_crate_that_does_no_io_passes(self):
+        self.write_low(
+            "//! Names std::fs and SystemTime::now() in a comment, and\n"
+            "/* std::net in a block */\n"
+            'pub const TEXT: &str = "std::process::Command and println!";\n'
+            "pub const RAW: &str = r#\"std::env\"#;\n"
+            "pub fn duration() -> std::time::Duration { std::time::Duration::ZERO }\n"
+            "pub fn first<'a>(text: &'a str) -> char { text.chars().next().unwrap_or('x') }\n"
+        )
+        self.assertEqual(self.run_check(), (0, ""))
+
+    def test_a_pure_crate_reaching_a_forbidden_crate_fails(self):
+        write_crate(self.workspace / "crates/middle", "middle", 'tokio = { path = "../tokio" }\n')
+        self.rules.write_text(PURE_RULES.replace('"low", "tokio"', '"low", "middle", "tokio"'))
+        self.write_low("", 'middle = { path = "../middle" }\n')
+        code, errors = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("low is pure but reaches tokio, which pure crates never do: low -> middle -> tokio", errors)
+
+    def test_a_dev_dependency_on_a_forbidden_crate_is_allowed(self):
+        self.write_low("")
+        with open(self.workspace / "crates/low/Cargo.toml", "a") as manifest:
+            manifest.write('\n[dev-dependencies]\ntokio = { path = "../tokio" }\n')
+        self.assertEqual(self.run_check(), (0, ""))
+
+    def test_each_impure_use_in_a_pure_crate_fails(self):
+        for source, what in [
+            ('pub fn f() { let _ = std::fs::read("x"); }', "std::fs"),
+            ("use std::{fmt, net::TcpStream};", "std::net"),
+            ("use std::{\n    collections::HashMap,\n    process,\n};", "std::process"),
+            ('pub fn f() -> Option<std::ffi::OsString> { std::env::var_os("X") }', "std::env"),
+            ("pub fn f() { std::thread::sleep(Default::default()); }", "std::thread"),
+            ("pub fn f() -> std::time::SystemTime { std::time::SystemTime::UNIX_EPOCH }", "the clock (SystemTime)"),
+            ("pub fn f() -> std::time::Instant { std::time::Instant::now() }", "the clock (Instant)"),
+            ("pub fn f() { let _ = std::io::stdout(); }", "the standard streams (stdout)"),
+            ('pub fn f() { println!("x"); }', "printing (println!)"),
+            ("pub fn f() -> u8 { rand::random() }", "rand"),
+            ('unsafe extern "C" { fn getpid() -> i32; }', "foreign calls (extern)"),
+            ("pub fn f(x: &T) { x.now(); }", "the clock (now())"),
+        ]:
+            with self.subTest(what=what):
+                self.write_low(source)
+                code, errors = self.run_check()
+                self.assertEqual(code, 1, source)
+                self.assertIn(f"low is pure but src/lib.rs:", errors)
+                self.assertIn(f"names {what}:", errors)
+                shutil.rmtree(self.workspace / "crates/low")
+
+    def test_the_layer_option_prints_a_layers_crates(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = direction.main(["--layer", "bench tools"])
+        self.assertEqual(code, 0)
+        self.assertIn("pluto-recording\n", output.getvalue())
 
 
 if __name__ == "__main__":

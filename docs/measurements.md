@@ -404,6 +404,25 @@ counts side requests only; M1.6b1's comparable column is its 15 titles.
   ([ADR-0026](adr/0026-the-rivals-measured-how.md)); frames are counted only.
 - Energy: it waits for the root sampler of M1.6c, moved to Stage 5.
 
+## The durable write (M2.0c)
+
+The time of one `pluto_platform::durable::write_durably`, its two syncs included (the file's and
+the folder's), replacing one file again and again
+([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)). No budget yet: M2.1 sets the
+log's append budget, which this primitive's sibling serves.
+
+| Where | Size | Min | Median | p99 | Max | Date |
+|---|---|---|---|---|---|---|
+| Steam Deck, its NVMe, ext4 | 4 KiB | 1.36 ms | 1.56 ms | 1.89 ms | 2.21 ms | 2026-12-13 |
+| Steam Deck, its NVMe, ext4 | 64 KiB | 1.52 ms | 1.69 ms | 2.30 ms | 3.34 ms | 2026-12-13 |
+| Steam Deck, its NVMe, ext4 | 1 MiB | 2.98 ms | 24.4 ms | 39.8 ms | 45.6 ms | 2026-12-13 |
+
+How: `cargo build --release -p pluto-platform --example durable-write`, then
+`target/release/examples/durable-write measure <folder> 500 <bytes>` into a folder of `target/`, on
+the same disk as the home; the load over one minute stayed between 1.7 and 1.8, other sessions
+running. The 1 MiB writes' median is far above their minimum: the kernel's write-back of the
+earlier writes competes with each sync. The HP's and the desktop's figures wait for those machines.
+
 ## The rivals' bench, M1.6b1 (provisional)
 
 Pluto, its two other agents, T3 Code and Zed measured again on 2026-11-11 by

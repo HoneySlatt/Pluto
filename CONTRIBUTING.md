@@ -133,6 +133,19 @@ The rules are in [`AGENTS.md`](AGENTS.md), and the checks enforce most of them. 
   crate declares it, each block with its `// SAFETY:` comment
   ([ADR-0054](docs/adr/0054-the-root-workspaces-rules.md)). A new crate is added to the layer it
   belongs to in `dependency-direction.toml`; a crate depends only on its own layer or a lower one.
+  A crate of the core layer does no I/O and reads neither the clock nor randomness, which the
+  direction check refuses in its sources and dependencies
+  ([ADR-0057](docs/adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
+- **Files**: a whole file is written by `pluto_platform::durable::write_durably` alone; clippy
+  refuses the other ways ([ADR-0066](docs/adr/0066-the-durable-write-and-the-one-writer-lock.md)).
+- **Errors**: each error a person or a script may meet has a stable code, declared as one
+  `ErrorCode::new` constant; `scripts/error-codes.py --write` adds it to
+  [`docs/error-codes.md`](docs/error-codes.md)
+  ([ADR-0060](docs/adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
+- **Formats**: every format is versioned from its first line, and each version gets a file in
+  [`corpus/`](corpus/README.md) that its tests read. Every reader of outside input (a file, the
+  protocol, a CLI's output) is fuzzed from its first line: a target in `fuzz/`, its regressions
+  replayed by the crate's tests ([ADR-0048](docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
 - **Dependencies**: a new one needs a reason, an alternative weighed and a license that
   `deny.toml` accepts; ask in an issue first.
 - **Tests**: a bug is fixed with the test that failed first; edge cases are tested.

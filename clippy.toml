@@ -1,4 +1,29 @@
 # Clippy's settings for the root workspace (docs/adr/0054-the-root-workspaces-rules.md). Tests may
 # unwrap and expect: a failed test is meant to stop. frozen/ has its own file.
+#
+# The bench tools are linted with scripts/bench-tools-clippy/clippy.toml instead, the same without
+# the refused ways to write (scripts/check.sh): they predate the rule, and pluto-recording cannot
+# change before the fork's next replay (docs/debt.md). Every other crate is under it by default.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+
+# Every whole file is written by pluto-platform's durable write, which alone uses these, each place
+# marked with its reason (docs/adr/0066-the-durable-write-and-the-one-writer-lock.md).
+# scripts/test_clippy_rule.py checks that each std one is refused. The tokio ones resolve only once
+# a crate depends on tokio.
+disallowed-methods = [
+    { path = "std::fs::write", reason = "write whole files with pluto_platform::durable::write_durably" },
+    { path = "std::fs::rename", reason = "write whole files with pluto_platform::durable::write_durably" },
+    { path = "std::fs::copy", reason = "write whole files with pluto_platform::durable::write_durably" },
+    { path = "std::fs::File::create", reason = "write whole files with pluto_platform::durable::write_durably" },
+    { path = "std::fs::File::create_new", reason = "write whole files with pluto_platform::durable::write_durably" },
+    { path = "std::fs::File::options", reason = "files are opened for writing in pluto-platform alone" },
+    { path = "std::fs::OpenOptions::new", reason = "files are opened for writing in pluto-platform alone" },
+    { path = "tokio::fs::write", reason = "write whole files with pluto_platform::durable::write_durably", allow-invalid = true },
+    { path = "tokio::fs::rename", reason = "write whole files with pluto_platform::durable::write_durably", allow-invalid = true },
+    { path = "tokio::fs::copy", reason = "write whole files with pluto_platform::durable::write_durably", allow-invalid = true },
+    { path = "tokio::fs::File::create", reason = "write whole files with pluto_platform::durable::write_durably", allow-invalid = true },
+    { path = "tokio::fs::File::create_new", reason = "write whole files with pluto_platform::durable::write_durably", allow-invalid = true },
+    { path = "tokio::fs::File::options", reason = "files are opened for writing in pluto-platform alone", allow-invalid = true },
+    { path = "tokio::fs::OpenOptions::new", reason = "files are opened for writing in pluto-platform alone", allow-invalid = true },
+]

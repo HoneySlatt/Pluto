@@ -1,0 +1,36 @@
+# The new foundation's fuzzing targets (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md),
+# as the frozen code's are in frozen/fuzz/: outside the workspace, with their own lock, built by the
+# nightly of `nix develop .#fuzz` through scripts/fuzz.sh. Each target hands the fuzzer's bytes to a
+# reader of outside input through its public API; the reader's crate replays
+# fuzz/regressions/<target>/ in its tests (tests/fuzz_regressions.rs), on stable.
+[package]
+name = "pluto-new-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pluto-base = { path = "../crates/pluto-base" }
+pluto-platform = { path = "../crates/pluto-platform" }
+
+# Its own workspace: the root one holds crates/ alone, and this lock never meets the root's.
+[workspace]
+
+[[bin]]
+name = "id"
+path = "fuzz_targets/id.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout"
+path = "fuzz_targets/layout.rs"
+test = false
+doc = false
+bench = false

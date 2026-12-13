@@ -202,9 +202,10 @@ accepted.
 `scripts/fixture-server.sh` starts a disposable server on :3999 with synthetic threads, for the
 bench and the measurements below.
 
-`scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `frozen/fuzz/` for a bounded time
-and memory each; every input it found failing is kept in `frozen/fuzz/regressions/` and replayed by
-`scripts/check.sh` ([ADR-0048](docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
+`scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `fuzz/` (the new foundation's)
+and `frozen/fuzz/` for a bounded time and memory each; every input it found failing is kept in its
+folder's `regressions/` and replayed by `scripts/check.sh`
+([ADR-0048](docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
 
 The toolchain is named in `rust-toolchain.toml`, which the flake reads, and in the manifests'
 `rust-version`: a new compiler is its own commit. Cargo takes no version published less than three

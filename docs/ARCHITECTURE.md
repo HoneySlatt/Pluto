@@ -225,9 +225,16 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   client's and the core's readers of outside text; `scripts/fuzz.sh` runs them, in
   `nix develop .#fuzz` ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)). The
   inputs that found a defect stay in `frozen/fuzz/regressions/`, which the client's and the core's
-  tests replay (`frozen/src/fuzzing.rs`, `pluto_core::fuzzing`); no fuzzing runs in CI. The new
-  foundation's fuzzing is set with its first reader of outside input, at M2.0c
-  ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
+  tests replay (`frozen/src/fuzzing.rs`, `pluto_core::fuzzing`); no fuzzing runs in CI.
+- `fuzz/`, the same for the new foundation: its targets call a reader of outside input through
+  its public API (the id's parser, the layout file's), and each reader's crate replays
+  `fuzz/regressions/<target>/` in its `tests/fuzz_regressions.rs`, on stable.
+- `corpus/` holds a file of every version of each format the new foundation writes, which the
+  formats' tests read ([its README](../corpus/README.md)).
+- `scripts/error-codes.py` writes and checks [`error-codes.md`](error-codes.md), the registry of
+  every error code ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md));
+  `scripts/durable-write-order.py` checks the durable write's system calls under strace
+  ([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)).
 - `scripts/measure.sh`, in `nix develop .#measure`, takes the figures of
   [`measurements.md`](measurements.md) ([ADR-0014](adr/0014-how-today-is-measured.md)).
 - `scripts/rivals/` is the rivals' bench: Pluto or a rival in a sandbox of its own, on the fake

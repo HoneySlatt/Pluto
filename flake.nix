@@ -76,6 +76,8 @@
         pkgs.lychee
         # scripts/adr-index.py and scripts/changelog.py, on the standard library alone.
         pkgs.python3
+        # scripts/durable-write-order.py, which sees the durable write's syncs.
+        pkgs.strace
       ];
       # What scripts/measure.sh runs (docs/measurements.md): the heap by call stack, repeated
       # starts, wake-ups per thread, and a headless compositor for the client's real window. And

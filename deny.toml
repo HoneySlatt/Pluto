@@ -41,6 +41,11 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+exceptions = [
+    # LLVM's libFuzzer, which libfuzzer-sys builds into the fuzzing targets of fuzz/ alone: none
+    # of Pluto's programs holds it (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md).
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
 
 [licenses.private]
 ignore = true
@@ -61,6 +66,13 @@ deny = [
     { crate = "eframe", reason = "the frozen egui client's framework; the client moves to uwui (ADR-0038)" },
     { crate = "egui", reason = "the frozen egui client's framework; the client moves to uwui (ADR-0038)" },
     { crate = "chrono", reason = "unmaintained (RUSTSEC-2026-0543); the new foundation uses jiff (ADR-0054)" },
+    # Crates that write files their own way: pluto-platform's durable write is the one way to write
+    # a whole file (ADR-0066). If it ever needs one of them, the line gains wrappers =
+    # ["pluto-platform"], so that it enters there alone.
+    { crate = "tempfile", reason = "writes files without syncing them; files are written by pluto-platform (ADR-0066)" },
+    { crate = "fs-err", reason = "a second way to open and write files; files are written by pluto-platform (ADR-0066)" },
+    { crate = "atomicwrites", reason = "a second durable write; files are written by pluto-platform (ADR-0066)" },
+    { crate = "atomic-write-file", reason = "a second durable write; files are written by pluto-platform (ADR-0066)" },
 ]
 
 [sources]
