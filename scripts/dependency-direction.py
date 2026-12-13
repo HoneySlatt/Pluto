@@ -3,7 +3,8 @@
 (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md).
 
 The table lists layers, lowest first, and the crates of each. The check fails when:
-- a crate of the workspace is in no layer, or in two, or the table names a crate that is not one;
+- a crate of the workspace is outside its `crates/` folder, in no layer, or in two, or the table
+  names a crate that is not one;
 - a crate depends on a crate of a higher layer;
 - a crate depends on a path crate outside the workspace's `crates/` folder, such as the frozen
   code's (cargo makes a path crate inside the workspace's folder a member of it, so the folder,
@@ -57,10 +58,18 @@ def check(report, layer_of, layer_names, rules_name):
     def in_crates_folder(package):
         return Path(package["manifest_path"]).is_relative_to(crates_folder)
 
-    # The workspace's own crates; a path crate elsewhere that cargo made a member is reported below.
+    # The workspace's own crates live in crates/. Cargo also makes a member of any path crate in the
+    # workspace's folder that a member depends on, such as the frozen code's: that is reported as a
+    # dependency below, and a member outside crates/ here.
     members = {member for member in report["workspace_members"] if in_crates_folder(packages[member])}
     member_names = {packages[member]["name"] for member in members}
     errors = []
+    for member in sorted(set(report["workspace_members"]) - members):
+        package = packages[member]
+        errors.append(
+            f"{package['name']} is a crate of the workspace outside crates/: "
+            f"{package['manifest_path']}"
+        )
     for name in sorted(member_names - layer_of.keys()):
         errors.append(f"{name} is in no layer of {rules_name}: add it to the layer it belongs to")
     for name in sorted(layer_of.keys() - member_names):

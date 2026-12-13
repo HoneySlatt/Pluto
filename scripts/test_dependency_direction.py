@@ -126,6 +126,17 @@ class DependencyDirection(unittest.TestCase):
         self.assertIn("low depends on core (normal), a path crate outside the workspace", errors)
         self.assertNotIn("core is in no layer", errors)
 
+    def test_a_member_outside_crates_fails(self):
+        (self.workspace / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "3"\nmembers = ["crates/*", "xtask"]\n'
+        )
+        write_crate(self.workspace / "crates/low", "low")
+        write_crate(self.workspace / "crates/high", "high")
+        write_crate(self.workspace / "xtask", "xtask", 'high = { path = "../crates/high" }\n')
+        code, errors = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("xtask is a crate of the workspace outside crates/", errors)
+
     def test_a_crate_in_two_layers_fails(self):
         self.rules.write_text(RULES + '\n[[layer]]\nname = "again"\ncrates = ["low"]\n')
         write_crate(self.workspace / "crates/low", "low")

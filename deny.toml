@@ -54,8 +54,10 @@ allow-wildcard-paths = true
 # one crate of Pluto's is listed with that crate as its `wrappers` (as Codex does for reqwest),
 # with the crate that wraps it.
 deny = [
+    { crate = "pluto", reason = "the frozen egui client; the new foundation never depends on it, nor names a crate so until Stage 5 (ADR-0053)" },
     { crate = "pluto-core", reason = "frozen; the new foundation never depends on it (ADR-0038)" },
     { crate = "pluto-ffi", reason = "frozen; the new foundation never depends on it (ADR-0038)" },
+    { crate = "uniffi-bindgen", reason = "frozen; the Android app's bindings generator (ADR-0038)" },
     { crate = "eframe", reason = "the frozen egui client's framework; the client moves to uwui (ADR-0038)" },
     { crate = "egui", reason = "the frozen egui client's framework; the client moves to uwui (ADR-0038)" },
     { crate = "chrono", reason = "unmaintained (RUSTSEC-2026-0543); the new foundation uses jiff (ADR-0054)" },

@@ -68,14 +68,15 @@ holds for both.
 
 ## Consequences
 
-- About 600 files move with `git mv`; their history follows. Paths change in the scripts, CI,
+- About 230 files move with `git mv`; their history follows. Paths change in the scripts, CI,
   the Android build and the documents.
 - Until the fork's next replay, the root's lock keeps `pluto-recording`'s dependencies at their
   versions, `serde_json` 1.0.154 under three advisories among them: a new crate cannot raise them
   before then ([`debt.md`](../debt.md#waits-for-the-owners-desktop)). The stamp's mechanism must
   be replaced before the fork stops at Stage 5, since no replay can rewrite it after that.
 - A root binary named `pluto` would overwrite the egui client's in the shared `target/`: the new
-  foundation names its binaries otherwise until Stage 5.
+  foundation names its crates and binaries otherwise until Stage 5, and the root's `deny.toml`
+  refuses a crate named `pluto`.
 - A path dependency across workspaces is legal for cargo: only the direction check refuses one.
 
 ## Validation and reconsideration
