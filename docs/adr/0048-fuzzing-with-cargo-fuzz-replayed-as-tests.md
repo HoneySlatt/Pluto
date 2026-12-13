@@ -1,6 +1,6 @@
 # 0048. Fuzzing with cargo-fuzz, what it finds replayed as tests
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0053](0053-the-frozen-code-in-a-workspace-of-its-own.md) (where the fuzzing targets live, and what they share)
 - Date: 2026-12-12
 
 ## Context

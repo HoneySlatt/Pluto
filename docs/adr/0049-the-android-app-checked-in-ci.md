@@ -1,6 +1,6 @@
 # 0049. The Android app checked in CI, when what it is built from changes and weekly
 
-- Status: Accepted; supersedes in part [0012](0012-the-checks-and-ci.md) (Android in CI)
+- Status: Superseded by [0056](0056-the-checks-and-ci.md); supersedes in part [0012](0012-the-checks-and-ci.md) (Android in CI)
 - Date: 2026-12-13
 
 ## Context

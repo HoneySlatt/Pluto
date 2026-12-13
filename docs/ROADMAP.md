@@ -243,6 +243,8 @@ Also held, without a figure:
 | The inspector | Shows every turn; appends by default; rewriting the past shows its price and asks ([ADR-0036](adr/0036-the-inspector-appends-by-default.md)) |
 | How the harness is judged | Parity on frontier models for fewer tokens, a lead on local and cheap ones; Pluto's bench and a Terminal-Bench subset ([ADR-0037](adr/0037-how-the-harness-is-judged.md)) |
 | The foundation | The same repository; new crates beside the frozen egui client; no gateway; the fork stops at Stage 5 ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)) |
+| The repository | The new foundation at the root, the frozen code a workspace of its own in `frozen/`; the direction of dependencies checked ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)); shared lints, no `unwrap` or `expect` outside tests, one toolchain file, jiff for time ([ADR-0054](adr/0054-the-root-workspaces-rules.md)) |
+| The checks | One script over both workspaces; CI on every push and pull request, the portable crates on Windows and macOS, Android when it changes ([ADR-0056](adr/0056-the-checks-and-ci.md)) |
 | The order | The stages below ([ADR-0039](adr/0039-the-order-of-the-stages.md)) |
 | Out of the plan | The editor, office editors, calls, the smart home: ideas ([ADR-0040](adr/0040-out-of-the-plan.md)) |
 | The clients | Native Rust; egui until Stage 5, then uwui ([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md)); the phone in Kotlin and Compose over the Rust core, then uwui ([ADR-0002](adr/0002-the-android-app-until-uwui.md)) |
@@ -254,7 +256,7 @@ Also held, without a figure:
 | Judged against the market | The best rival measured on each criterion sets the bar, beaten by a margin per family; the stricter of that and the budgets ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)) |
 | The chat | It replaces the vendors' applications; each vendor by its permitted path; one memory, local voice, one history ([ADR-0020](adr/0020-the-chat.md)) |
 | uwui's decisions of 2026-11-07 | Agents reach uwui's applications only where the sandbox allows it; what only a person may do is never offered to agents; macOS decided when Pluto goes public ([ADR-0016](adr/0016-uwuis-decisions-of-2026-11-07-taken-by-pluto.md)) |
-| License | MIT OR Apache-2.0 for new code ([ADR-0003](adr/0003-what-pluto-is-to-become.md)) |
+| License | MIT OR Apache-2.0 for new code ([ADR-0003](adr/0003-what-pluto-is-to-become.md)); outside contributions under the Developer Certificate of Origin ([ADR-0055](adr/0055-outside-contributions-under-a-dco.md)) |
 | Platforms | Linux, Windows, macOS, Android and iOS; Windows, macOS and iOS at Stage 8, iOS as a client; the core portable from M2.0 ([ADR-0044](adr/0044-five-platforms-at-going-public.md)) |
 
 ### Open
@@ -265,7 +267,6 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 |---|---|---|
 | The new foundation's architecture | the crates and their dependencies, the seams, how sessions survive the server, identifiers, the protocol's compatibility, ownership and limits, the sandbox's boundary; the list in [M2.0](PLAN.md#m20--the-new-foundations-architecture) | M2.0 |
 | The public name | renaming later reaches crate and binary names, `~/.pluto` and the protocol's identifiers | M2.0, before a crate is published or a path fixed |
-| How outside contributions are accepted | a Developer Certificate of Origin, or a contributor licence agreement | M2.0, before the first outside contribution |
 | The interface's languages | English only, or texts kept apart from the code from the first screen so that French and others can follow | M2.0 |
 | The way back | checkpoints of the files agents change; a trash for the assistant; how long each is kept | Stage 3, with the sandbox |
 | Updates | no updater of Pluto's own beside the system's package manager; migrations with a tested recovery path; turns kept across an update | M2.0 |
