@@ -230,8 +230,7 @@ pub(crate) fn read_draft(entry: &Value) -> ComposerDraft {
 /// The drafts saved by the last run.
 pub(crate) fn load(settings: Option<&std::path::Path>) -> Drafts {
     let value: Value = drafts_path(settings)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|path| crate::persist::read_json(&path))
         .unwrap_or_default();
     let stored = value["drafts"]
         .as_object()

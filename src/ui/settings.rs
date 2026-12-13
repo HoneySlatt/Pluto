@@ -74,13 +74,12 @@ pub fn default_client_settings() -> Value {
 /// Restore device defaults.
 const KEPT_STATE: [&str; 2] = ["plutoMode", "plutoSidebarWidth"];
 
-/// Client settings saved at `path`, over the defaults; unknown or
-/// unreadable files fall back to the defaults.
+/// Client settings saved at `path`, over the defaults; a missing or
+/// unreadable file falls back to the defaults, one that does not parse is set
+/// aside first ([`crate::persist::read_json`]).
 pub fn load_client_settings(path: Option<&std::path::Path>) -> Value {
     let mut settings = default_client_settings();
-    let saved = path
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let saved = path.and_then(crate::persist::read_json);
     if let (Some(Value::Object(saved)), Some(defaults)) = (saved, settings.as_object_mut()) {
         for (key, value) in saved {
             if defaults.contains_key(&key) || KEPT_STATE.contains(&key.as_str()) {

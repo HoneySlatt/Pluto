@@ -2673,8 +2673,7 @@ fn window_path(settings: Option<&std::path::Path>) -> Option<std::path::PathBuf>
 
 /// The window's size and maximized state at the last exit.
 pub fn saved_window(settings: Option<&std::path::Path>) -> Option<([f32; 2], bool)> {
-    let text = std::fs::read_to_string(window_path(settings)?).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let value = crate::persist::read_json(&window_path(settings)?)?;
     let size = [
         value["width"].as_f64()? as f32,
         value["height"].as_f64()? as f32,
@@ -2694,8 +2693,7 @@ fn ui_state_path(settings: Option<&std::path::Path>) -> Option<std::path::PathBu
 
 fn read_ui_state(settings: Option<&std::path::Path>) -> serde_json::Value {
     ui_state_path(settings)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|path| crate::persist::read_json(&path))
         .unwrap_or_default()
 }
 
@@ -2727,8 +2725,8 @@ pub(crate) fn save_ui_state(app: &App) {
 /// The persisted thread visits (empty without a settings path).
 fn load_visits(settings: Option<&std::path::Path>) -> std::collections::HashMap<String, String> {
     visits_path(settings)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|path| crate::persist::read_json(&path))
+        .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default()
 }
 

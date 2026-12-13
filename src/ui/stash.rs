@@ -44,8 +44,7 @@ fn stash_path(settings: Option<&std::path::Path>) -> Option<std::path::PathBuf> 
 
 pub(crate) fn load(settings: Option<&std::path::Path>) -> Stash {
     let value: Value = stash_path(settings)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|path| crate::persist::read_json(&path))
         .unwrap_or_default();
     let entries = value["entries"]
         .as_array()

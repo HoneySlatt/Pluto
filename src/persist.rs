@@ -7,9 +7,38 @@
 //! replaces the one still waiting, so the queue never holds more than one entry a file. A write
 //! that fails waits in [`Writer::take_failures`] for the interface to show it; at the end
 //! ([`Writer::finish`]) what still waits is written before the app goes.
+//!
+//! They are read through [`read_json`], which sets a file that does not parse aside, so that the
+//! next write never replaces the owner's data with nothing kept.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+/// One of the client's files as JSON: None when it is missing, unreadable or does not parse. A
+/// file that is there but does not parse is first renamed beside itself, as
+/// `<name>.unreadable-<seconds since 1970>`, since the next write would replace it.
+pub(crate) fn read_json(path: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            if !text.trim().is_empty() {
+                set_aside(path);
+            }
+            None
+        }
+    }
+}
+
+/// Renames `path` beside itself; a failure leaves it where it is, to be replaced.
+fn set_aside(path: &Path) {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(format!(".unreadable-{seconds}"));
+    let _ = std::fs::rename(path, aside);
+}
 
 /// Which of the client's files a write is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +257,36 @@ mod tests {
             std::fs::read_to_string(folder.join("drafts.json")).unwrap(),
             "kept"
         );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The copies a file that did not parse left beside it.
+    fn set_aside(folder: &std::path::Path, name: &str) -> Vec<String> {
+        std::fs::read_dir(folder)
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.unwrap().path();
+                let file = path.file_name()?.to_str()?;
+                file.starts_with(&format!("{name}.unreadable-"))
+                    .then(|| std::fs::read_to_string(&path).unwrap())
+            })
+            .collect()
+    }
+
+    /// A drafts or stash file that does not parse is kept beside, before a write replaces it.
+    #[test]
+    fn an_unreadable_file_is_set_aside_before_it_is_replaced() {
+        let folder = folder();
+        let settings = folder.join("settings.json");
+        std::fs::write(folder.join("drafts.json"), "{\"drafts\": {\"a\": cut here").unwrap();
+        std::fs::write(folder.join("stash.json"), "not json").unwrap();
+        let _ = crate::ui::drafts::load(Some(&settings));
+        let _ = crate::ui::stash::load(Some(&settings));
+        assert_eq!(
+            set_aside(&folder, "drafts.json"),
+            ["{\"drafts\": {\"a\": cut here"]
+        );
+        assert_eq!(set_aside(&folder, "stash.json"), ["not json"]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
