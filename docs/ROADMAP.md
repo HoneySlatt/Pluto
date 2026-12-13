@@ -198,7 +198,8 @@ traces what carries each). "Not yet checked" is said where it is true.
 - **A structuring dependency replaced**: no third-party type is in a format or a contract. A
   review at each stage's audit.
 - **A second platform**: the crates that need no platform build and pass their tests on Windows
-  and macOS in CI ([ADR-0044](adr/0044-five-platforms-at-going-public.md)). From M2.0.
+  and macOS in CI ([ADR-0044](adr/0044-five-platforms-at-going-public.md)). Checked from M2.0a;
+  one pacing test of the fake model is left out on macOS, a known defect ([`debt.md`](debt.md)).
 - **A paired device lost**: its key is revoked alone, the others keep working
   ([ADR-0009](adr/0009-secrets-privacy-and-the-sandbox.md)). From Stage 5.
 - **An untrusted repository opened**: nothing it holds runs or loads without the owner's go

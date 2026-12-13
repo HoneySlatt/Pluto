@@ -53,6 +53,35 @@ commit `3004ee3`): restoring the cache 1 min 10 s; the mobile Nix shell 1 min 54
 the NDK fetched again since the Nix store is not cached; clippy 11 s; the tests 41 s; the Kotlin
 tests 1 min 03 s; the APK 2 min 16 s.
 
+### Before and after the split (M2.0a)
+
+The frozen code moved to a workspace of its own
+([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)): `scripts/check.sh` now checks
+two workspaces in turn, and CI gained jobs on Windows and macOS
+([ADR-0056](adr/0056-the-checks-and-ci.md)).
+
+| Where | Build | Before | After | Date |
+|---|---|---|---|---|
+| Steam Deck, 8 threads | warm: nothing changed since the last run | 28 s, disturbed: the load rose from 2.9 to 8.3 | 52 s, the load from 2.9 to 3.8 | 2026-12-13 |
+| CI, `ubuntu-24.04` | warm: a cache of the run before | the script 1 min 26 s; the job 3 min 11 s | the script 1 min 49 s; the job 5 min 22 s | 2026-12-13 |
+| CI's Android job, `ubuntu-24.04` | warm: a cache of the run before | the script 7 min 45 s; the job 8 min 52 s | the script 6 min 33 s; the job 7 min 49 s | 2026-12-13 |
+| CI, `windows-2025` | the root's portable crates, cold | none | the tests 42 s; the job 43 s | 2026-12-13 |
+| CI, `macos-15` | the root's portable crates, cold | none | the tests 27 s; the job 45 s | 2026-12-13 |
+
+How: on the Steam Deck, the wall time of `nix develop --no-update-lock-file --command
+scripts/check.sh`, the build warmed first and the run started once the load fell under 3; other
+sessions loaded the machine meanwhile, so the figures are an order of size, not a comparison to
+the second. The after run adds a second clippy and test pass and two more `cargo deny` runs, each
+fetching the advisory database. In CI, before: [run 49102716324](https://github.com/HoneySlatt/Pluto/actions/runs/49102716324)
+and [run 49102716320](https://github.com/HoneySlatt/Pluto/actions/runs/49102716320), commit
+`09861c0`; after: [run 49109305542](https://github.com/HoneySlatt/Pluto/actions/runs/49109305542)
+and [run 49109305520](https://github.com/HoneySlatt/Pluto/actions/runs/49109305520), commit
+`83526ad`, whose caches came from `main`'s through their keys' prefix, and, for Windows and macOS,
+[run 49131962621](https://github.com/HoneySlatt/Pluto/actions/runs/49131962621), commit `022d0a0`.
+All fit the budget of 20 minutes. A change to a profile in a manifest, which the cache's key does
+not hold, rebuilds the dependencies on every run until a lock file changes: the run after the
+root's profile came back took 9 min for the script.
+
 ## How the client and the fork are measured
 
 `scripts/measure.sh`, in `nix develop .#measure`, with `scripts/fixture-server.sh` running, takes

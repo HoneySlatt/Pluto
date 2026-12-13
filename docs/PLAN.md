@@ -15,7 +15,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Stage 1 is closed by its [audit of 2026-11-18](audits/2026-11-18-stage-1.md)**: its fixes,
   the owner's decisions, the debt triaged; its fixes,
   [M1.7](history.md#m17--the-fixes-of-stage-1s-audit), are done.
-  [M2.0](#m20--the-new-foundations-architecture) is next, in four milestones, from M2.0a.
+  [M2.0](#m20--the-new-foundations-architecture) runs in four milestones: M2.0a is done, M2.0b
+  is next.
 - The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, where the
   fork is absent. What needs the fork or the desktop waits for its return
   ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
@@ -31,9 +32,12 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   - turn on GitHub's private vulnerability reporting, which `SECURITY.md` sends reports to;
   - copy off the machine the fork's branch `pluto`, pushed nowhere, whose bundle of 2026-11-18
     sits on the same disk, and back up the history in `~/.pluto` before Stage 5's import;
-  - the HP's figures, before M2.1 ([`measurements.md`](measurements.md#the-hp)).
-- Before the first outside contribution or the first line copied from Codex's sandbox: a DCO or a
-  CLA, and CI on pull requests.
+  - the HP's figures, before M2.1 ([`measurements.md`](measurements.md#the-hp));
+  - allow only squash merges in the repository's settings
+    ([ADR-0055](adr/0055-outside-contributions-under-a-dco.md)).
+- Before the first line copied from Codex's sandbox, under Apache-2.0 alone: the sandbox written
+  after reading Codex's, or in a crate under Apache-2.0 alone
+  ([audit of 2026-11-17](audits/2026-11-17-architecture-and-contribution.md#findings), finding 6).
 
 ## Status
 
@@ -41,7 +45,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 |---|---|---|
 | Stage 1's audit | The whole project examined at Stage 1's end ([audit](audits/2026-11-18-stage-1.md)) | Done |
 | [M1.7](history.md#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | Done |
-| [M2.0a](#m20a--the-repositorys-base) | The frozen client apart, the dependencies' direction checked, the way in for contributors | Planned |
+| [M2.0a](#m20a--the-repositorys-base) | The frozen client apart, the dependencies' direction checked, the way in for contributors | Done |
 | [M2.0b](#m20b--the-parts-and-their-seams) | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Planned |
 | [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | Planned |
 | [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Planned |
@@ -99,6 +103,26 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
   direction and passes on `main`. The new foundation's checks run without building eframe.
 - **How to test.** `scripts/check.sh`.
 - **Measured.** The check's duration, locally and in CI, before and after the split.
+- **Done** on 2026-12-13.
+  - Decided: the frozen code in `frozen/`, a workspace of its own
+    ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)); the root's rules, no
+    `unwrap` or `expect` outside tests, one toolchain file, jiff for time
+    ([ADR-0054](adr/0054-the-root-workspaces-rules.md)); outside contributions under the DCO
+    ([ADR-0055](adr/0055-outside-contributions-under-a-dco.md)); the checks and CI stated whole
+    ([ADR-0056](adr/0056-the-checks-and-ci.md)).
+  - The direction check fails on throwaway workspaces that break each rule, and on a tool given a
+    dependency on `pluto-core`, which `cargo deny` refuses too; it passes on `main`. The root's
+    checks never build eframe.
+  - CI runs on pull requests; the root's portable crates pass on Windows and macOS, but for one
+    pacing test of the fake model left out on macOS by the owner's decision
+    ([issue #1](https://github.com/HoneySlatt/Pluto/issues/1), [`debt.md`](debt.md)).
+  - On the way: `cargo deny` now checks the Android core's graph too, and the frozen code takes
+    `serde_json` 1.0.157, past three advisories, now that its lock is its own.
+  - Figures in [`measurements.md`](measurements.md#before-and-after-the-split-m20a): 28 s before,
+    52 s after on the Steam Deck, warm; 1 min 26 s before, 1 min 49 s after for CI's script.
+  - Not verified: the sign-off job on a real pull request (its script is tested on throwaway
+    repositories); `scripts/fuzz.sh` from `frozen/`, which needs the nightly shell; the client run
+    against a server, which waits for the owner's desktop.
 
 #### M2.0b — The parts and their seams
 
