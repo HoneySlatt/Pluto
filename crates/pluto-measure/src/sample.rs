@@ -43,9 +43,12 @@ fn is_gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ESRCH)
 }
 
+/// One thread of a process, as read in a sample.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSample {
+    /// The id of the process the thread belongs to.
     pub pid: u32,
+    /// The thread's own id.
     pub tid: u32,
     /// `starttime` of the thread's `stat`, 0 if unreadable. The kernel reuses ids: the id and the
     /// start time together name one thread.
@@ -56,9 +59,12 @@ pub struct ThreadSample {
     pub name: String,
 }
 
+/// One process of the cgroup, as read in a sample.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSample {
+    /// The process's id.
     pub pid: u32,
+    /// The parent's pid; `None` if `stat` could not be read.
     pub parent: Option<u32>,
     /// To show: `exe_name`, else `comm`.
     pub name: String,
@@ -79,6 +85,7 @@ pub struct ProcessSample {
     pub drm: Vec<DrmClient>,
 }
 
+/// Everything read from a cgroup at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
     /// When it was taken, in milliseconds from the first sample of the series.
@@ -86,18 +93,22 @@ pub struct Sample {
     /// Whether it was asked to read memory. A process may still have `memory: None` in it: the
     /// kernel refused the read.
     pub read_memory: bool,
+    /// The cgroup's processes that could be read.
     pub processes: Vec<ProcessSample>,
+    /// The threads of those processes.
     pub threads: Vec<ThreadSample>,
     /// The cgroup's own `cpu.stat`, which counts processes that ended too.
     pub cpu: CpuStat,
 }
 
+/// Reads samples of one cgroup from a `/proc` tree and a cgroup directory.
 pub struct Reader {
     proc_root: PathBuf,
     cgroup: PathBuf,
 }
 
 impl Reader {
+    /// A reader of the cgroup at `cgroup`, whose processes are read under `proc_root`.
     pub fn new(proc_root: &Path, cgroup: &Path) -> Reader {
         Reader {
             proc_root: proc_root.to_path_buf(),

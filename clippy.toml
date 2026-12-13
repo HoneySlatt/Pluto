@@ -1,0 +1,4 @@
+# Clippy's settings for the root workspace (docs/adr/0054-the-root-workspaces-rules.md). Tests may
+# unwrap and expect: a failed test is meant to stop. frozen/ has its own file.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

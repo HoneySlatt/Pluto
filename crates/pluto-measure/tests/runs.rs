@@ -1,5 +1,10 @@
 //! A run: a subject that ends before the end, `--out`, and the command line.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_measure::sample::Reader;
 use pluto_measure::series::{Schedule, take_series};
 use std::fs;

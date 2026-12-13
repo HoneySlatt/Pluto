@@ -21,8 +21,10 @@ pub const MAX_BODY: usize = 64 * 1024 * 1024;
 /// The largest head read (request line and headers): 64 KiB.
 pub const MAX_HEAD: usize = 64 * 1024;
 
+/// One HTTP request, read whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
+    /// The request line's method, as sent, such as `POST`.
     pub method: String,
     /// The path, without its query.
     pub path: String,
@@ -30,6 +32,7 @@ pub struct Request {
     pub query: String,
     /// The headers, names in lower case, in order.
     pub headers: Vec<(String, String)>,
+    /// The body, its framing removed; empty if the request has none.
     pub body: Vec<u8>,
 }
 
@@ -43,6 +46,7 @@ impl Request {
     }
 }
 
+/// Why a request could not be read.
 #[derive(Debug)]
 pub enum ReadError {
     /// The connection closed before a request began.
@@ -53,6 +57,7 @@ pub enum ReadError {
     TooLarge,
     /// A `Content-Encoding` the service does not decode; its value.
     Encoded(String),
+    /// Reading the connection failed, for instance on a timeout.
     Io(io::Error),
 }
 
@@ -68,8 +73,11 @@ impl From<io::Error> for ReadError {
 /// every other error.
 #[derive(Debug)]
 pub struct Unreadable {
+    /// Why the request could not be read.
     pub error: ReadError,
+    /// The request line's method, or empty.
     pub method: String,
+    /// The request line's path, or empty.
     pub path: String,
 }
 

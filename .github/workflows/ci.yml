@@ -44,7 +44,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-${{ runner.os }}-
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
       - run: nix develop --no-update-lock-file --command scripts/check.sh
@@ -58,4 +58,4 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml') }}

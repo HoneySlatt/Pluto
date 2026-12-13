@@ -31,6 +31,10 @@
 //! character or a key's name ([`named_key`]). A command that cannot be read is reported and
 //! skipped: the commands after it still run.
 
+// The workspace's rules not yet in its lint table, until pluto-recording can follow them
+// (docs/adr/0054-the-root-workspaces-rules.md).
+#![deny(missing_docs, unsafe_code, clippy::expect_used)]
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -51,9 +55,13 @@ pub const DEFAULT_DELAY: Duration = Duration::from_millis(10);
 /// A modifier, held while a key is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
+    /// Shift, which the layout needs for capitals and the upper signs.
     Shift,
+    /// Control, `ctrl` or `control` in a combination.
     Ctrl,
+    /// Alt, XKB's Mod1.
     Alt,
+    /// The logo key, `super`, `logo` or `meta` in a combination; XKB's Mod4.
     Super,
 }
 
@@ -92,6 +100,7 @@ impl Modifier {
 /// One key pressed with its modifiers held, in the order they are pressed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stroke {
+    /// The modifiers held around the key, pressed in this order and released in reverse.
     pub modifiers: Vec<Modifier>,
     /// The key, as an evdev keycode.
     pub keycode: u32,
@@ -100,8 +109,11 @@ pub struct Stroke {
 /// A pointer's button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
+    /// The primary button, `click`'s default.
     Left,
+    /// The secondary button, which usually opens a context menu.
     Right,
+    /// The middle button, the wheel's click.
     Middle,
 }
 
@@ -116,14 +128,27 @@ impl Button {
     }
 }
 
+/// One command read from the pipe; the module's head lists their syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// `type TEXT`: the strokes that type the text on a US keyboard, one per character.
     Type(Vec<Stroke>),
+    /// `key COMBO...`: the combinations, pressed in turn.
     Keys(Vec<Stroke>),
+    /// `delay MS`: the pause after each key from now on.
     Delay(Duration),
+    /// `sleep MS`: a wait.
     Sleep(Duration),
-    Move { x: u32, y: u32 },
+    /// `move X Y`: the pointer moved to a point of the output.
+    Move {
+        /// Pixels from the output's left edge.
+        x: u32,
+        /// Pixels from the output's top edge.
+        y: u32,
+    },
+    /// `click [BUTTON]`: a button pressed and released.
     Click(Button),
+    /// `mark PATH`: the file created once the compositor has every event before it.
     Mark(PathBuf),
 }
 

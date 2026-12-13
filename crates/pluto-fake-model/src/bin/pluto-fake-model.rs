@@ -12,6 +12,10 @@
 //! turn's texts joined, without its tool calls; any other is a side request. It prints `pluto-fake-model: listening on http://ADDR` on
 //! stderr for each address, then serves until killed. Exit codes: 2 for a bad command line, 1 for a script or a listener that fails.
 
+// The workspace's rules not yet in its lint table, until pluto-recording can follow them
+// (docs/adr/0054-the-root-workspaces-rules.md).
+#![deny(missing_docs, unsafe_code, clippy::expect_used)]
+
 use pluto_fake_model::script::Script;
 use pluto_fake_model::server::{self, Config};
 use std::ffi::OsString;

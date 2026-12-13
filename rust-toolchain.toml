@@ -1,0 +1,8 @@
+# The Rust toolchain, one place for its version (docs/adr/0054-the-root-workspaces-rules.md): rustup
+# reads this file where Nix does not run (CI's Windows and macOS jobs, a contributor without Nix),
+# and flake.nix reads its channel for the development shells. Cargo.toml's rust-version says the
+# same.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

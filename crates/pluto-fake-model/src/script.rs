@@ -40,10 +40,14 @@ struct VersionOnly {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
+    /// The script format's version; always [`SCRIPT_VERSION`] once validated.
     pub version: u32,
+    /// How fast answers flow; [`Pace::default`] if the file omits it.
     #[serde(default)]
     pub pace: Pace,
+    /// The answer to a request that is not a turn's, such as a title request.
     pub side_answer: String,
+    /// The turns, in the order a conversation reaches them; at least one.
     pub turns: Vec<Turn>,
 }
 
@@ -53,8 +57,11 @@ pub struct Script {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Pace {
+    /// The wait before the first piece of text, in milliseconds.
     pub first_token_ms: u64,
+    /// The speed of the text that follows; above zero.
     pub tokens_per_second: f64,
+    /// The size of one piece of streamed text, in bytes; at least 1.
     pub chunk_bytes: usize,
 }
 
@@ -69,16 +76,21 @@ impl Default for Pace {
     }
 }
 
+/// One answer to one prompt: a run of segments, each but the last ending in a tool call.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Turn {
+    /// In the order they are answered; at least one, and the last has no tool.
     pub segments: Vec<Segment>,
 }
 
+/// A piece of a turn: some text, then optionally a tool call that ends the segment.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Segment {
+    /// The text streamed to the client.
     pub text: String,
+    /// The tool the segment ends with; `None` for the last segment of a turn.
     #[serde(default)]
     pub tool: Option<ToolCall>,
 }
@@ -89,18 +101,27 @@ pub struct Segment {
 #[serde(tag = "role", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ToolCall {
     /// Run a shell command.
-    Shell { command: String },
+    Shell {
+        /// The command line to run.
+        command: String,
+    },
     /// Read a file.
-    Read { path: String },
+    Read {
+        /// The path of the file to read.
+        path: String,
+    },
 }
 
 /// Where a request stands in the script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
+    /// The turn's index in the script's `turns`, counted from 0.
     pub turn: usize,
+    /// The segment's index in the turn, counted from 0.
     pub segment: usize,
 }
 
+/// Why a script was refused.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScriptError {
     /// Not JSON, or not the script's shape; serde's message.

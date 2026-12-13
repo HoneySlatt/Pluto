@@ -24,8 +24,10 @@ pub struct Schedule {
     pub memory_every: u64,
 }
 
+/// The samples of one run, and whether it ended before its schedule did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Series {
+    /// In the order taken.
     pub samples: Vec<Sample>,
     /// When the cgroup could no longer be read, in milliseconds from the first sample; `None` if
     /// the series ran to its end.

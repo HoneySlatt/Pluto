@@ -1,6 +1,11 @@
 //! Edge cases: the script's lookup, the tool mapping, the Responses events and the HTTP framing
 //! of a response without a body.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_fake_model::conversation::ToolSpec;
 use pluto_fake_model::http::write_full;
 use pluto_fake_model::script::{Pace, Position, Script, ToolCall};

@@ -1,5 +1,10 @@
 //! The server's pacing, its journal, its refusals and limits, and the routes clients call.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_fake_model::http::MAX_BODY;
 use pluto_fake_model::script::Script;
 use pluto_fake_model::server::{CONNECTION_TIMEOUT, Config, Handle, JournalEntry, Kind, spawn};

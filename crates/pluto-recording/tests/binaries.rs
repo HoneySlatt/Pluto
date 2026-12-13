@@ -7,6 +7,11 @@
 //! `pluto-record mask-document --workspace W --home H [--home H]...` (stdin to stdout)
 //! `pluto-replay-agent --recording F --state D [--workspace W] [--home H] [--timeout-ms N] -- ARGS...`
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};

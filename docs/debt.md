@@ -22,6 +22,12 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   depends on it, and the stamp covers its resolved dependencies, which share the root's lock: no
   crate of the root may raise them, nor any other dependency of `pluto-recording`, until then.
   Once the desktop is back: update both, run `scripts/check.sh --fork`, and remove those lines.
+- The root workspace's rules in two steps
+  ([ADR-0054](adr/0054-the-root-workspaces-rules.md)): `pluto-recording` has two `expect` outside
+  tests (`format.rs`) and public items without documentation, and keeps its own package fields
+  and dependency lines. At the replay: bring it to the rules, move `missing_docs`, `unsafe_code`
+  and `clippy::expect_used` into the root's lint table, remove each crate's own line for them, and
+  give `pluto-recording` the workspace's fields and versions.
 - The masker's limits that mutation testing brought out (M1.7): a secret key's value that starts
   with `<masked:` and ends with `>` is left whole, since `is_masked` checks only both ends; two
   learned values that overlap in a text are not both masked whole, a character of one stays.

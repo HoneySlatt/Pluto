@@ -1,5 +1,10 @@
 //! The fake agent's logic (src/replay.rs): matching, placeholders and release.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_recording::format::{self, Recording};
 use pluto_recording::replay::{self, LivePlaces, Output, ReplayError, Replayer};
 use serde_json::{Value, json};

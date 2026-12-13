@@ -57,43 +57,56 @@ pub enum Api {
 /// `input_schema`, or the `parameters` of an OpenAI or Ollama function).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {
+    /// The tool's name, as the client calls it.
     pub name: String,
+    /// The JSON Schema of the tool's arguments.
     pub schema: Value,
 }
 
 /// A request's bytes, by part. `total` is the whole body's length as received.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Parts {
+    /// The whole body, in bytes.
     pub total: usize,
+    /// The system prompt, in bytes of compact JSON.
     pub instructions: usize,
+    /// The `tools` array, in bytes of compact JSON.
     pub tools: usize,
+    /// Every message or input item but the new one, in bytes of compact JSON.
     pub history: usize,
+    /// The last message or input item, if the user's or a tool's result, in bytes of compact JSON.
     pub new_message: usize,
 }
 
 /// A tool result the request sends back: the call id it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolResult {
+    /// The id of the tool call this result answers.
     pub call_id: String,
 }
 
+/// What one request carries, read the same way for every API.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conversation {
+    /// The model the request names; answers echo it.
     pub model: String,
     /// Whether the client asked for a stream (`stream: true`; Ollama streams unless told not to).
     pub stream: bool,
     /// Whether a Chat Completions stream must end with its usage
     /// (`stream_options.include_usage`); false for the other APIs.
     pub include_usage: bool,
+    /// Where the request stands in the script, read from its `[turn N]` marker and tool results.
     pub position: Position,
     /// The tool results after the turn's prompt, in order.
     pub tool_results: Vec<ToolResult>,
     /// The turn whose marker begins the request's last item, if that item is a message of the
     /// user's (not a tool's result): what makes a chat turn.
     pub chat_turn: Option<usize>,
+    /// The tools the client offers, in its order.
     pub tools: Vec<ToolSpec>,
     /// The JSON Schema the answer is asked to fit; see the module's documentation.
     pub output_schema: Option<Value>,
+    /// The request's bytes, by part.
     pub parts: Parts,
 }
 

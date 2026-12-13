@@ -46,8 +46,11 @@ pub const READ_NAMES: &[&str] = &["Read", "read", "read_file", "ReadFile", "view
 /// name, and its arguments.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MappedTool {
+    /// The id the client will send back with the tool's result.
     pub call_id: String,
+    /// The name of the client's tool, as it offered it.
     pub name: String,
+    /// The tool's arguments, as a JSON object that fits the client's schema for the tool.
     pub arguments: Value,
 }
 

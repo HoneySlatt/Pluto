@@ -1,3 +1,8 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_measure::proc::{CpuStat, DrmClient, Memory};
 use pluto_measure::sample::{ProcessSample, Reader, Sample, ThreadSample};
 use pluto_measure::summary::{plain_name, summarize};

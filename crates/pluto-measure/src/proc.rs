@@ -5,12 +5,18 @@
 /// lines, each in kB (1024 bytes). A missing line counts as 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Memory {
+    /// Resident set size: the memory the process holds in RAM, shared pages counted in full. Bytes.
     pub rss: u64,
+    /// Proportional set size: like `rss`, but each shared page divided among the processes that
+    /// share it, so that a sum over processes does not count it twice. Bytes.
     pub pss: u64,
+    /// Private clean plus private dirty pages: memory no other process shares. Bytes.
     pub private: u64,
+    /// Memory of the process that sits in swap. Bytes.
     pub swap: u64,
 }
 
+/// Reads a process's `smaps_rollup` text into its [`Memory`].
 pub fn smaps_rollup(text: &str) -> Memory {
     let mut memory = Memory::default();
     let mut private_clean = 0u64;
@@ -47,8 +53,6 @@ pub fn context_switches(text: &str) -> Option<u64> {
     Some(voluntary?.saturating_add(involuntary?))
 }
 
-/// `/proc/<pid>/stat`: the parent's pid, the fourth field. The second field, the command's name in
-/// parentheses, may itself hold spaces and parentheses: fields are counted after its last `)`.
 /// `/proc/<pid>/stat` or a thread's: the command's name, between the first `(` and the last `)`
 /// (the name itself may hold parentheses).
 pub fn command_name(text: &str) -> Option<&str> {
@@ -57,6 +61,8 @@ pub fn command_name(text: &str) -> Option<&str> {
     text.get(open + 1..close)
 }
 
+/// `/proc/<pid>/stat`: the parent's pid, the fourth field. The second field, the command's name in
+/// parentheses, may itself hold spaces and parentheses: fields are counted after its last `)`.
 pub fn parent_pid(text: &str) -> Option<u32> {
     fields_after_name(text)?.nth(1)?.parse().ok()
 }
@@ -83,6 +89,7 @@ pub struct DrmClient {
     /// `drm-pdev` and `drm-client-id`: the same client seen through several descriptors, or
     /// several processes, is counted once.
     pub device: String,
+    /// The kernel's id for this client, unique within its `device`.
     pub client_id: u64,
     /// `drm-memory-vram`, else `drm-resident-vram`; units `KiB`, `MiB`, `GiB`, or none (bytes).
     pub vram: u64,
@@ -125,11 +132,15 @@ pub fn drm_client(text: &str) -> Option<DrmClient> {
 /// A cgroup's `cpu.stat`: `usage_usec`, `user_usec`, `system_usec`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuStat {
+    /// Total processor time the cgroup used, user plus system. Microseconds.
     pub usage_usec: u64,
+    /// Processor time spent in user mode. Microseconds.
     pub user_usec: u64,
+    /// Processor time spent in the kernel on the cgroup's behalf. Microseconds.
     pub system_usec: u64,
 }
 
+/// Reads a cgroup's `cpu.stat` text into a [`CpuStat`]; a missing key stays 0.
 pub fn cpu_stat(text: &str) -> CpuStat {
     let mut stat = CpuStat::default();
     for line in text.lines() {

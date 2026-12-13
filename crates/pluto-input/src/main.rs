@@ -12,6 +12,10 @@
 //! pixels, the extent of the pointer's positions. Exit codes: 2 for a bad command line, 1 when the
 //! compositor cannot be reached or goes away.
 
+// The workspace's rules not yet in its lint table, until pluto-recording can follow them
+// (docs/adr/0054-the-root-workspaces-rules.md).
+#![deny(missing_docs, unsafe_code, clippy::expect_used)]
+
 use pluto_input::{Button, Command, DEFAULT_DELAY, KEYMAP, Stroke, parse_line, parse_size};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -120,7 +124,8 @@ impl Devices {
             file.write_all(KEYMAP.as_bytes())
                 .and_then(|()| file.write_all(&[0]))
                 .map_err(|error| format!("cannot write the keymap: {error}"))?;
-            let size = u32::try_from(KEYMAP.len() + 1).expect("the keymap is a few hundred bytes");
+            let size = u32::try_from(KEYMAP.len() + 1)
+                .map_err(|_| "the keymap is too long to send".to_string())?;
             self.keyboard
                 .keymap(KEYMAP_FORMAT_XKB_V1, file.as_fd(), size);
             self.sync()

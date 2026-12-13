@@ -35,15 +35,21 @@ use std::collections::{HashMap, HashSet};
 /// The kernel's USER_HZ: the unit of the `cpu_ticks` of a process.
 const TICKS_PER_SECOND: f64 = 100.0;
 
+/// The memory of one share (the program or the agents) at one sample. Bytes, except where noted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct MemoryFigures {
     /// private + swap + gpu: the quality bar's figure.
     pub headline: u64,
+    /// Private (clean and dirty) memory of the share's processes, summed.
     pub private: u64,
+    /// Swapped-out memory of the share's processes, summed.
     pub swap: u64,
     /// VRAM plus GTT of the share's DRM clients.
     pub gpu: u64,
+    /// Proportional set size of the share's processes, summed: shared pages divided among their
+    /// users.
     pub pss: u64,
+    /// Resident set size of the share's processes, summed; shared pages count in each process.
     pub rss: u64,
     /// How long the GPU's graphics engine has run for the share's DRM clients since they began,
     /// in nanoseconds: above 0, the share renders on the GPU, not in software.
@@ -54,38 +60,52 @@ pub struct MemoryFigures {
 /// same name (Chromium's processes repeat their threads' names).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BusyThread {
+    /// The name of the process the thread belongs to.
     pub process: String,
+    /// The thread's name.
     pub thread: String,
+    /// Whether the thread belongs to the agents' share rather than the program's.
     pub agent: bool,
+    /// Context switches a second, over the run, summed over the threads of that name.
     pub wakeups_per_second: f64,
 }
 
 /// How many of the busiest threads the figures name.
 pub const BUSIEST_THREADS: usize = 12;
 
+/// The figures of one share of the cgroup: the program itself, or the agents.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Share {
+    /// Memory at the last sample that read it.
     pub memory: MemoryFigures,
+    /// The highest `headline` of the share over every sample that read memory. Bytes.
     pub memory_peak: u64,
+    /// The share's threads' context switches a second, over the run.
     pub wakeups_per_second: f64,
+    /// Processor time the share's processes used over the run, in seconds.
     pub cpu_seconds: f64,
     /// Processes in the last sample.
     pub processes: usize,
 }
 
+/// The figures of one run: what `pluto-measure` writes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Figures {
+    /// Time from the first sample to the last, in seconds.
     pub seconds: f64,
+    /// How many samples the figures come from.
     pub samples: usize,
     /// The whole cgroup.
     pub cpu_seconds: f64,
     /// `cpu_seconds / seconds`, so 1.0 is one core busy throughout.
     pub cpu_cores: f64,
+    /// Context switches a second over the run, of the program and the agents together.
     pub wakeups_per_second: f64,
     /// The program itself: every process that is not an agent's.
     pub app: Share,
     /// The agents' processes and their descendants.
     pub agents: Share,
+    /// How many distinct threads appeared over the run, those that ended included.
     pub threads_seen: usize,
     /// The threads that woke most, by process and thread name, busiest first: what the wake-ups
     /// are, as `pidstat -w -t` showed them for M1.2.

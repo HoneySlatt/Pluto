@@ -1,3 +1,8 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_fake_model::tools::MappedTool;
 use pluto_fake_model::wire::{
     Reply, WireEvent, anthropic, ollama, output_tokens, pieces, responses, tokens,

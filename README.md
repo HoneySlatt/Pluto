@@ -201,8 +201,8 @@ bench and the measurements below.
 and memory each; every input it found failing is kept in `frozen/fuzz/regressions/` and replayed by
 `scripts/check.sh` ([ADR-0048](docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
 
-The toolchain is named in `flake.nix` (`rustVersion`) and in every manifest's `rust-version`: a
-new compiler is its own commit. Cargo takes no version published less than three
+The toolchain is named in `rust-toolchain.toml`, which the flake reads, and in the manifests'
+`rust-version`: a new compiler is its own commit. Cargo takes no version published less than three
 days ago (`.cargo/config.toml`). For an urgent fix, such as a security release, take that one
 version alone, by name, and say why in its commit:
 

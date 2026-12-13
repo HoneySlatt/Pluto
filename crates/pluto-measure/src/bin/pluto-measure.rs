@@ -18,6 +18,10 @@
 //! Exit codes: 2 for a bad command line; 1 if the cgroup cannot be read at the first sample, or
 //! the output cannot be written; else 0.
 
+// The workspace's rules not yet in its lint table, until pluto-recording can follow them
+// (docs/adr/0054-the-root-workspaces-rules.md).
+#![deny(missing_docs, unsafe_code, clippy::expect_used)]
+
 use pluto_measure::sample::Reader;
 use pluto_measure::series::{Schedule, take_series};
 use pluto_measure::summary::{Figures, summarize};

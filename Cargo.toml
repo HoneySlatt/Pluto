@@ -1,10 +1,31 @@
 # The new foundation's workspace (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md): the
 # crates in crates/, today Stage 1's tools. The frozen egui client and its crates are in frozen/, a
-# workspace of their own.
+# workspace of their own. The rules every member follows are in
+# docs/adr/0054-the-root-workspaces-rules.md.
 [workspace]
 resolver = "3"
 members = ["crates/*"]
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Each dependency two members or more use, at a version no lower than the one locked.
+# pluto-recording keeps its own lines until the fork's next replay rewrites its stamp
+# (docs/debt.md).
+[workspace.dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
 [workspace.lints.cargo]
 # Blocking: Stage 1's audit found no false positive. Dev-dependencies are not checked.
 unused_dependencies = "deny"
+
+# What every member passes today. Until the fork's next replay, each crate but pluto-recording
+# declares the rest at its root: #![deny(missing_docs, unsafe_code, clippy::expect_used)].
+[workspace.lints.clippy]
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"

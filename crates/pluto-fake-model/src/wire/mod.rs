@@ -20,12 +20,17 @@ use serde_json::Value;
 /// One answer, ready to encode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply {
+    /// The model the request named, echoed back.
     pub model: String,
     /// The response's id, unique per request.
     pub id: String,
+    /// The answer's text, streamed in pieces of `chunk_bytes`.
     pub text: String,
+    /// The tool call the answer ends with, if any.
     pub tool: Option<MappedTool>,
+    /// What the request cost in tokens, counted from its bytes by [`tokens`].
     pub input_tokens: u64,
+    /// The size of one streamed piece of text, in bytes: the script's pace.
     pub chunk_bytes: usize,
 }
 
@@ -35,7 +40,9 @@ pub struct Reply {
 /// none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireEvent {
+    /// The bytes to write, framing included.
     pub data: String,
+    /// The bytes of text or tool arguments inside `data`; 0 for pure framing.
     pub text_bytes: usize,
 }
 

@@ -1,6 +1,11 @@
 //! The programs at their edges: a recorder whose agent left a process holding its output, and a
 //! fake agent given a recorded signal it cannot or must not raise.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};

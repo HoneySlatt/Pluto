@@ -1,6 +1,11 @@
 //! The chat mode (`--chat`), for chat applications that send no tool, and the journal's begin
 //! lines and end times, which tell the bench which answers are in flight.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_fake_model::conversation::{Api, leading_turn_marker, read};
 use pluto_fake_model::script::Script;
 use pluto_fake_model::server::{CONNECTION_TIMEOUT, Config, Handle, Kind, spawn};

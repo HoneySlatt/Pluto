@@ -1,0 +1,3 @@
+# Clippy's settings for the frozen code: none. Clippy reads the first clippy.toml it finds going up
+# from a crate's folder; this one keeps the root workspace's (../clippy.toml) from reaching the
+# frozen crates (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md).

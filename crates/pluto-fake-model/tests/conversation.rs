@@ -1,3 +1,8 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_fake_model::conversation::{Api, ToolResult, read, turn_marker};
 use pluto_fake_model::script::Position;
 use serde_json::{Value, json};

@@ -2,6 +2,11 @@
 //! URLs, secret keys inside text), account values learned once stripped, and inputs refused: a
 //! recording without a process, relative folders.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use std::process::Command;
 
 use pluto_recording::format::{self, Agent, Side};

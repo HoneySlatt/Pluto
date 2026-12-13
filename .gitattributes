@@ -1,0 +1,5 @@
+# Line endings are LF on every platform, so that a checkout on Windows matches Linux
+# (docs/adr/0054-the-root-workspaces-rules.md).
+* text=auto eol=lf
+# Fuzzing inputs are bytes, kept exactly as found: an HTTP input holds CRLF on purpose.
+frozen/fuzz/regressions/** -text

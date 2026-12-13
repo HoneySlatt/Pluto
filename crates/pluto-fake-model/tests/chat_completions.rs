@@ -1,6 +1,11 @@
 //! OpenAI's Chat Completions (`POST /v1/chat/completions`, `POST /chat/completions`): the request
 //! read like the other APIs, the answer encoded as OpenAI documents it, streamed or whole.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_fake_model::conversation::{Api, ToolResult, read};
 use pluto_fake_model::script::{Position, Script};
 use pluto_fake_model::server::{CONNECTION_TIMEOUT, Config, Handle, JournalEntry, Kind, spawn};

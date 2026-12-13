@@ -20,6 +20,10 @@
 //!
 //! [ADR-0026]: ../../../docs/adr/0026-the-rivals-measured-how.md
 
+// The workspace's rules not yet in its lint table, until pluto-recording can follow them
+// (docs/adr/0054-the-root-workspaces-rules.md).
+#![deny(missing_docs, unsafe_code, clippy::expect_used)]
+
 pub mod proc;
 pub mod sample;
 pub mod series;

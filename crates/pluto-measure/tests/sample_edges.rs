@@ -1,5 +1,10 @@
 //! Edge cases of reading one sample from a tree of files: names, vanished threads, descriptors.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_measure::sample::Reader;
 use std::fs;
 use std::path::{Path, PathBuf};

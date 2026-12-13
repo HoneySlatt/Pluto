@@ -118,46 +118,66 @@ pub const OLLAMA_VERSION: &str = "0.40.13";
 /// [`JournalEntry::repeated_prefix`].
 pub const PREFIX_WINDOW: usize = 64;
 
+/// How a server is set up.
 pub struct Config {
+    /// What the server answers, and at what pace.
     pub script: Script,
     /// How many times faster than the script's pace: a finite number above zero, or
     /// `f64::INFINITY` for no waiting.
     pub speed: f64,
+    /// The JSON Lines file the journal is appended to; `None` keeps it in memory only.
     pub journal_path: Option<PathBuf>,
     /// The models the listings name. Answers echo whatever model a request names.
     pub models: Vec<String>,
     /// How long a connection may stay silent while its request is read, and how long writing one
     /// piece of an answer may take when the client does not read. The socket's own write timeout
     /// is not enough for the second: a write that moved a few bytes before it ran out succeeds, and
-    /// `write_all` goes on, so that it could wait many times over (see [`TimedWriter`]).
+    /// `write_all` goes on, so that it could wait many times over (see `TimedWriter`).
     pub connection_timeout: Duration,
     /// Chat mode: main requests are chat turns, told by their last item (see the module's routes).
     pub chat: bool,
 }
 
+/// What a request was, as the journal tells it (see the module's routes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    /// A model request that is a turn's: it offers a shell or read tool, or, in chat mode, starts
+    /// with a turn marker.
     Main,
+    /// A model request that is not a turn's, such as a title or summary request; it gets the
+    /// script's `side_answer`.
     Side,
+    /// A request for the models, the version or another description of the service.
     Listing,
+    /// A CORS preflight (`OPTIONS`).
     Preflight,
+    /// A request for a route the service does not have.
     Unknown,
+    /// A request the service refused: it could not be read or its body was not the API's.
     Refused,
 }
 
+/// The journal's account of one request, written when its response ends.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JournalEntry {
     /// The request's number, from 1, in the order requests were read.
     pub request: u64,
     /// Milliseconds since the server started, when the request was read.
     pub at_ms: u64,
+    /// The request line's method; empty if the request could not be read.
     pub method: String,
+    /// The request line's path, without its query; empty if the request could not be read.
     pub path: String,
+    /// The API of a model request; `None` for every other kind.
     pub api: Option<Api>,
+    /// What the request was.
     pub kind: Kind,
+    /// The HTTP status of the response.
     pub status: u16,
+    /// The script turn a model request stood at; `None` for every other kind.
     pub turn: Option<usize>,
+    /// The segment of that turn the request stood at; `None` for every other kind.
     pub segment: Option<usize>,
     /// The client's tool the answer called, if any.
     pub tool: Option<String>,
@@ -190,8 +210,11 @@ pub struct Begin {
     pub begin: u64,
     /// Milliseconds since the server started, when the request was read.
     pub at_ms: u64,
+    /// The API the request came in on.
     pub api: Api,
+    /// The script turn the request stands at.
     pub turn: usize,
+    /// The segment of that turn the request stands at.
     pub segment: usize,
 }
 

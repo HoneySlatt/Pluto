@@ -3,6 +3,11 @@
 //! elsewhere: OpenAI's Responses `text.format`, Chat Completions' `response_format`, Ollama's
 //! `format`, and Claude's `StructuredOutput` tool.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_fake_model::script::Script;
 use pluto_fake_model::server::{CONNECTION_TIMEOUT, Config, Handle, JournalEntry, Kind, spawn};
 use pluto_fake_model::structured::example;

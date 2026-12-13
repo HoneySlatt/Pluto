@@ -105,9 +105,9 @@
         pkgs.codex
         pkgs.opencode
       ];
-      # Named, not `latest`: a flake update then never changes the compiler unseen. Cargo.toml's
-      # `rust-version` says the same.
-      rustVersion = "1.100.0";
+      # Named, not `latest`: a flake update then never changes the compiler unseen. Read from
+      # rust-toolchain.toml, which rustup reads where Nix does not run, so that one place holds it.
+      rustVersion = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain.channel;
       # The fuzzing shell's nightly, named by its date for the same reason.
       fuzzNightly = "2026-11-15";
       # The desktop toolchain is kept minimal: CI downloads it at every run.

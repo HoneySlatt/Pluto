@@ -3,6 +3,11 @@
 //! (docs/adr/0025-agents-sessions-recorded-and-replayed.md). The harness's synthetic recordings
 //! pass the same checks; they have no reference, since a reference comes from a live run.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use std::path::{Path, PathBuf};
 
 use pluto_recording::{format, replay, scan};

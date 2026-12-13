@@ -1,5 +1,10 @@
 //! The masker's contract (src/mask.rs): stripping, placeholders and shapes.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
+)]
+
 use pluto_recording::format::{Agent, Side};
 use pluto_recording::mask::{self, Masker, Places};
 use serde_json::{Value, json};
