@@ -9,8 +9,8 @@ use serde_json::Value;
 use crate::model::TurnItem;
 
 /// The Content-Security-Policy of an agent's published page: the page itself, its inline code
-/// and `data:` images, nothing from elsewhere, no network, no frames (the owner's choice of
-/// 2026-12-12; a page that loads a script from a CDN shows without it).
+/// and `data:` images, nothing from elsewhere, no network, no frames (ADR-0051: a page that
+/// loads a script from a CDN shows without it).
 pub const PAGE_POLICY: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; \
     media-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; \
