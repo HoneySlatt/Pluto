@@ -61,13 +61,14 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   `pluto-core` and the lock files, and weekly, with an ADR superseding ADR-0012 on this point;
   `docs/vendors.md`, the vendors' paths and terms from sourced research
   ([ADR-0020](adr/0020-the-chat.md)); the light theme's dead paths deleted; the mutants of
-  `mask.rs` killed and `runs.rs`'s silent return made a skip CI sees; `features.md` brought to
-  the present.
+  `mask.rs` and `scan.rs` killed (the owner's widening of 2026-12-13, once the full run of
+  `mask.rs` left 70 alive) and `runs.rs`'s silent return made a skip CI sees; `features.md`
+  brought to the present.
 - **Done when.** Every test failed before its fix; `scripts/check.sh --apk` passes; the CI job's
   duration is measured and recorded; each line of `vendors.md` cites its source.
 - **How to test.** `scripts/check.sh`, `--apk`; the fuzz targets run once, with memory capped; a
   closing review.
-- **Where it stands** (2026-12-12).
+- **Where it stands** (2026-12-13).
   - Done: the eight client defects, each with a test that failed first, except the first
     emoji's, whose function changed shape; the same draft loss found in the stash, fixed; a
     download past its limit now fails rather than being taken cut.
@@ -81,8 +82,22 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   - Done: agents' pages and MCP apps load under a Content-Security-Policy, set on each document
     through DevTools: a page reaches nothing outside itself (the owner's choice, of three, on
     2026-12-13), an app only the origins its `_meta.ui.csp` declares; checked in the real browser.
-  - Next: the clean-ups (the light theme's dead paths, `mask.rs`'s mutants, `runs.rs`'s silent
-    return, `features.md`); the CI job for `--apk` and its ADR; `vendors.md`.
+  - Done: the light theme's dead paths deleted, the palette one constant; `runs.rs`'s scope test
+    ignored by a plain `cargo test` and run by `scripts/check.sh` where a user manager answers,
+    GitHub's runner included; `features.md` dated to the triage.
+  - Done: CI runs `--apk` when what the app is built from changes, and weekly
+    ([ADR-0049](adr/0049-the-android-app-checked-in-ci.md)): 29 minutes without its cache, 6 with it
+    ([`measurements.md`](measurements.md#the-check)).
+  - Done: `docs/vendors.md`, twelve vendors, each row from the vendor's own page. Google now
+    allows driving the Antigravity CLI and Kimi limits its plan to interactive use: the owner
+    weighs what this changes for ADR-0020 and ADR-0031.
+  - Done: the mutants. The 14 Stage 1's audit found are killed, but four equivalent ones of
+    `wait_for_agent`. The full runs left 70 of `mask.rs`'s 489 alive and 74 of `scan.rs`'s 375:
+    tests now kill all but five, each equivalent and named in its test file. The tests sit in
+    `crates/pluto-recording/tests/`, since the recordings' stamp covers `src/` and needs the fork
+    to be written again; two limits of the masker they brought out wait there
+    ([`debt.md`](debt.md)).
+  - Next: the closing review.
   - Waits for the desktop: running the client against the fixture server, which needs the fork;
     `serde_json`'s update past three advisories, ignored until then ([`debt.md`](debt.md)).
 
