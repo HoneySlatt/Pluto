@@ -19,6 +19,7 @@ GitHub drops a cache unused for a while, may take longer: the owner accepted abo
 | CI, `ubuntu-24.04`, private repository | cold: no cache | 30 min 07 s, accepted | 2026-11-07 |
 | CI, `ubuntu-24.04`, private repository | cold: the first run on `main`, no cache for it | 23 min 01 s; the job 23 min 46 s | 2026-11-07 |
 | CI, `ubuntu-24.04`, private repository | warm: the cache of the run before | 1 min 51 s; the job 3 min 00 s | 2026-11-07 |
+| CI's Android job, `ubuntu-24.04` | cold: no cache, `--apk` in `nix develop .#mobile` | 29 min 03 s; the job 29 min 53 s | 2026-12-13 |
 
 How: the wall time of `nix develop --no-update-lock-file --command scripts/check.sh`, the Nix
 shell already built; cold with `CARGO_TARGET_DIR` set to an empty directory. In the cold run,
@@ -39,6 +40,12 @@ branch, and every run before it was on another branch.
 The warm run ([run 42339784714](https://github.com/HoneySlatt/Pluto/actions/runs/42339784714),
 commit `c0d0671`): restoring the cache 59 s, the Nix shell 38 s, clippy 17 s, the tests 54 s,
 cargo-deny and the links 2 s.
+
+CI's Android job ([ADR-0049](adr/0049-the-android-app-checked-in-ci.md)), its first run
+([run 49047646417](https://github.com/HoneySlatt/Pluto/actions/runs/49047646417), commit
+`2f2498e`), no cache: the mobile Nix shell, with the SDK and the NDK, 3 min 25 s; clippy 4 min;
+the tests 11 min; the Kotlin tests 6 min 22 s, most of it Gradle's first downloads; the APK
+3 min 49 s; saving the cache 40 s. It fits the job's limit of 60 minutes by half.
 
 ## How the client and the fork are measured
 
