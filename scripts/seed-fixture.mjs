@@ -399,7 +399,7 @@ message(long, "assistant", "La première étape suit le même découpage.", 1799
 
 // The quality bar's long thread: 5,000 messages, 2,500 turns of the same
 // shape, each with one command. The client opens it on its last turns and
-// pages the rest in (examples/bench.rs loads them all).
+// pages the rest in (frozen/examples/bench.rs loads them all).
 const veryLong = thread(web, "Fil de 5 000 messages", 9000);
 for (let i = 0; i < 2500; i++) {
   const minutes = 8999 - i * 3;

@@ -43,9 +43,10 @@ cargo run --release --manifest-path frozen/Cargo.toml -- --server URL   # the de
 Both workspaces build into the one `target/` folder at the root. Builds of the frozen client are
 heavy: on a machine with little memory, give cargo `-j2`.
 
-CI runs `scripts/check.sh` on every push and pull request, and builds and tests the root
-workspace on Windows and macOS ([ADR-0056](docs/adr/0056-the-checks-and-ci.md)). A pull request
-passes when all of it does.
+CI runs `scripts/check.sh` on every push and pull request; builds and tests on Windows and macOS
+the root workspace's crates that do not need Linux, today the fake model alone; and builds the
+Android app when a change reaches it ([ADR-0056](docs/adr/0056-the-checks-and-ci.md)). A pull
+request passes when all of it does.
 
 ## Where to start
 

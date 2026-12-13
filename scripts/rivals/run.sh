@@ -133,7 +133,7 @@ fingerprint() {
         echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null) $(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null)"
         echo "compositor: sway $(sway --version | awk '{print $3}') headless 3840x2160@240Hz gles2"
         echo "script: $(sha256sum "$PLUTO_FAKE_SCRIPT" | cut -c1-16)"
-        echo "bench: $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet HEAD -- scripts/rivals crates || echo -dirty)"
+        echo "bench: $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet HEAD -- scripts/rivals crates frozen/crates/pluto-core || echo -dirty)"
         echo "client: sha256 $(sha256sum "$repo/target/release/pluto" | cut -c1-16)"
         echo "input: sha256 $(sha256sum "$PLUTO_INPUT" | cut -c1-16)"
         echo "chromium: $(readlink -f "$(command -v chromium)" 2>/dev/null || echo none)"

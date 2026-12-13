@@ -1,7 +1,8 @@
 # Runs scripts/check.sh --apk, unchanged, in the project's mobile Nix shell: every check, then the
 # Android app's Kotlin unit tests and its build (docs/adr/0056-the-checks-and-ci.md).
-# Only on a push that changes what the app is built from, and once a week. Actions are pinned to
-# commit SHAs, with the release they correspond to in a comment, as in ci.yml.
+# Only on a push or a pull request that changes what the app is built from, and once a week. A pull
+# request runs with `pull_request`, no secret and read-only permissions, as in ci.yml. Actions are
+# pinned to commit SHAs, with the release they correspond to in a comment, as in ci.yml.
 name: Android
 
 # A new push to the same branch supersedes the run in progress.
@@ -20,6 +21,26 @@ on:
       - "frozen/crates/pluto-ffi/**"
       - "frozen/crates/pluto-core/**"
       - "frozen/crates/uniffi-bindgen/**"
+      - "Cargo.lock"
+      - "frozen/Cargo.lock"
+      - "frozen/Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - "flake.lock"
+      - "flake.nix"
+      - "LICENSE-MIT"
+      - "scripts/check.sh"
+      - "scripts/android-apk.sh"
+      - ".github/workflows/android.yml"
+  # A pull request that changes the same: the same list, which GitHub cannot share between the two.
+  pull_request:
+    paths:
+      - "android/**"
+      - "assets/**"
+      - "frozen/crates/pluto-ffi/**"
+      - "frozen/crates/pluto-core/**"
+      - "frozen/crates/uniffi-bindgen/**"
+      - "Cargo.lock"
       - "frozen/Cargo.lock"
       - "frozen/Cargo.toml"
       - "rust-toolchain.toml"
@@ -49,6 +70,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       # The crates and Gradle's downloads, kept from one run to the next, apart from ci.yml's cache:
       # this job also builds the core for Android. The key changes with the dependencies, the
@@ -62,7 +85,7 @@ jobs:
             ~/.cargo/git/db
             ~/.gradle/caches
             target
-          key: android-${{ runner.os }}-${{ hashFiles('frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
           restore-keys: android-${{ runner.os }}-
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
       - run: nix develop .#mobile --no-update-lock-file --command scripts/check.sh --apk
@@ -77,4 +100,4 @@ jobs:
             ~/.cargo/git/db
             ~/.gradle/caches
             target
-          key: android-${{ runner.os }}-${{ hashFiles('frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}

@@ -31,8 +31,8 @@ In CI, the script's step of the workflow, from its log
 ([run 42337377344](https://github.com/HoneySlatt/Pluto/actions/runs/42337377344), commit
 `8d3761a`): the Nix shell 35 s, clippy 8 min, building and running the tests 21 min 30 s, cargo-deny
 and the links 3 s. Saving the cache took 35 s more. Most of the time goes to the dependencies,
-built at `opt-level = 2` (`Cargo.toml`, `[profile.dev.package."*"]`) on a runner far smaller than
-the desktop.
+built at `opt-level = 2` (`[profile.dev.package."*"]`, then in the one `Cargo.toml`, now in each
+workspace's) on a runner far smaller than the desktop.
 
 The first run on `main` ([run 42340373676](https://github.com/HoneySlatt/Pluto/actions/runs/42340373676),
 commit `d0d79f5`) restored no cache: a run restores only those of its own branch and of the default
