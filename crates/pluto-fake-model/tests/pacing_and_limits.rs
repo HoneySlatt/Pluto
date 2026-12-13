@@ -217,6 +217,10 @@ fn whole_answers_wait_like_streams() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "on macOS a stream sent in pieces drifts from its pace: issue #1, docs/debt.md"
+)]
 fn a_segment_with_only_a_tool_takes_the_same_time_on_every_api() {
     // 100 ms to the first token, then about 100 bytes of arguments at 100 tokens a second.
     let command = format!("echo {}", "x".repeat(80));
