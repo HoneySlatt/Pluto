@@ -13,11 +13,12 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **On 2026-11-15 Pluto became a harness**: [ADR-0030](adr/0030-pluto-becomes-a-harness.md) and
   the ADRs after it; the new stages are in the [ROADMAP](ROADMAP.md#4-stages).
 - **Stage 1 is closed by its [audit of 2026-11-18](audits/2026-11-18-stage-1.md)**: its fixes,
-  the owner's decisions, the debt triaged. [M1.7](#m17--the-fixes-of-stage-1s-audit) is under
-  way, then [M2.0](#m20--the-new-foundations-architecture), in four milestones.
+  the owner's decisions, the debt triaged; its fixes,
+  [M1.7](history.md#m17--the-fixes-of-stage-1s-audit), are done.
+  [M2.0](#m20--the-new-foundations-architecture) is next, in four milestones, from M2.0a.
 - The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, where the
-  fork is absent. What needs the fork or the desktop waits for its return, listed in the
-  milestone.
+  fork is absent. What needs the fork or the desktop waits for its return
+  ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
 - The egui client and the Android app are frozen except fixes, and the fork changes only on the
   owner's word, until the end of Stage 5
   ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)). DeepSeek Harness is a provider of
@@ -39,7 +40,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | Milestone | Goal | Status |
 |---|---|---|
 | Stage 1's audit | The whole project examined at Stage 1's end ([audit](audits/2026-11-18-stage-1.md)) | Done |
-| [M1.7](#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | In progress |
+| [M1.7](history.md#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | Done |
 | [M2.0a](#m20a--the-repositorys-base) | The frozen client apart, the dependencies' direction checked, the way in for contributors | Planned |
 | [M2.0b](#m20b--the-parts-and-their-seams) | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Planned |
 | [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | Planned |
@@ -49,70 +50,6 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | [M2.3](#m23--the-benchs-runner) | One command runs a task with an engine and a model, sandboxed, and grades it | Planned |
 | [M2.4](#m24--a-subset-of-terminal-bench) | A public reference through the same runner | Planned |
 | [M2.5](#m25--the-vendors-harnesses-measured) | The figures Pluto's loop must reach | Planned |
-
-## M1.7 — The fixes of Stage 1's audit
-
-- **Goal.** What Stage 1's audit found against the bar, fixed before M2.0, each with the test that
-  fails first; the list is in the audit's
-  [correctness findings](audits/2026-11-18-stage-1.md#correctness-and-edge-cases) and
-  [decisions](audits/2026-11-18-stage-1.md#decisions).
-- **Delivers.** The eight client defects; the client's text functions fuzzed; the drafts written
-  durably off the interface's thread; the four ignored write errors shown; a default-deny
-  Content-Security-Policy for agents' pages and MCP apps, after reading the domains the MCP Apps
-  specification lets an app declare; a CI job for `--apk` on `android/`, `pluto-ffi`,
-  `pluto-core` and the lock files, and weekly, with an ADR superseding ADR-0012 on this point;
-  `docs/vendors.md`, the vendors' paths and terms from sourced research
-  ([ADR-0020](adr/0020-the-chat.md)); the light theme's dead paths deleted; the mutants of
-  `mask.rs` and `scan.rs` killed (the owner's widening of 2026-12-13, once the full run of
-  `mask.rs` left 70 alive) and `runs.rs`'s silent return made a skip CI sees; `features.md`
-  brought to the present.
-- **Done when.** Every test failed before its fix; `scripts/check.sh --apk` passes; the CI job's
-  duration is measured and recorded; each line of `vendors.md` cites its source.
-- **How to test.** `scripts/check.sh`, `--apk`; the fuzz targets run once, with memory capped; a
-  closing review.
-- **Where it stands** (2026-12-13).
-  - Done: the eight client defects, each with a test that failed first, except the first
-    emoji's, whose function changed shape; the same draft loss found in the stash, fixed; a
-    download past its limit now fails rather than being taken cut.
-  - Done: fuzzing with cargo-fuzz ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)),
-    seven targets over the client's and the core's readers of outside text; two runs of three
-    minutes a target; six defects found and fixed, each kept in `fuzz/regressions/`.
-  - Done: the provider-marks test waits for its image to decode rather than for five frames; the
-    client's own files and the phone's settings are written durably
-    (`pluto_core::durable::write`), the desktop's through one writer off the interface's thread
-    (`src/persist.rs`), and a write that fails shows as a toast.
-  - Done: agents' pages and MCP apps load under a Content-Security-Policy, set on each document
-    through DevTools: a page reaches nothing outside itself (the owner's choice, of three, on
-    2026-12-13), an app only the origins its `_meta.ui.csp` declares; checked in the real browser.
-  - Done: the light theme's dead paths deleted, the palette one constant; `runs.rs`'s scope test
-    ignored by a plain `cargo test` and run by `scripts/check.sh` where a user manager answers,
-    GitHub's runner included; `features.md` dated to the triage.
-  - Done: CI runs `--apk` when what the app is built from changes, and weekly
-    ([ADR-0049](adr/0049-the-android-app-checked-in-ci.md)): 29 minutes without its cache, 6 with it
-    ([`measurements.md`](measurements.md#the-check)).
-  - Done: `docs/vendors.md`, twelve vendors, each row from the vendor's own page. Google now
-    allows driving the Antigravity CLI and Kimi limits its plan to interactive use: the owner
-    weighs what this changes for ADR-0020 and ADR-0031.
-  - Done: the mutants. The 14 Stage 1's audit found (15 when run again) are killed, but four
-    equivalent ones of `wait_for_agent`. The full runs left 70 of `mask.rs`'s 489 alive (59 once
-    the first tests were in) and 74 of `scan.rs`'s 375: tests now kill all but five, each
-    equivalent and named in its test file. The tests sit in `crates/pluto-recording/tests/`,
-    since the recordings' stamp covers `src/` and needs the fork to be written again.
-  - Done: the closing review's findings. Ctrl-C is dropped from a bracketed paste too, as
-    Alacritty does; a message given back, a rewind's prompt or a linked prompt no longer loses a
-    draft during a queued edit; a download's deadline grows with each byte at a slow link's pace,
-    so a slow steady transfer goes through while a server dripping bytes still fails; the three
-    lower findings of the audit left out of every plan are fixed (a version's byte slicing, a
-    notification's markup, an unreadable file replaced with no copy); the Android notice shows
-    Pluto's license again, which the APK build now checks. `--apk` passes in CI.
-  - Next: the owner's answers (the other two options of the pages' CSP, for its ADR), then M1.7
-    closes; M2.0a is next.
-  - Waits for the desktop ([`debt.md`](debt.md#waits-for-the-owners-desktop)): running the client
-    against the fixture server, which needs the fork, to check each fix of M1.7 on screen (the
-    paste, the drafts during a queued edit, the toasts of a failed write, the CSP on a real page,
-    the palette unchanged); the lightbox's texture limit on a real GPU; `serde_json`'s update past
-    three advisories; the masker's two limits and the scan's off-by-one, in
-    `crates/pluto-recording/src/`.
 
 ## Stage 2 — The bench and the session log
 

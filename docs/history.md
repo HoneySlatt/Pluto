@@ -67,3 +67,19 @@ turned off; the license given Pluto's own notice and the Apache text; the depend
 Rust 1.100; the owner's decisions on the branches, the abstraction rule, the protocol's version,
 Stage 3's channel, the ADRs' chains, the scenarios and the debt
 ([ADR-0047](adr/0047-stage-numbers-in-adrs-before-the-reordering.md)); the rest planned in M1.7.
+
+### M1.7 — The fixes of Stage 1's audit
+
+What Stage 1's audit found, fixed, each with the test that failed first: the eight client
+defects; seven fuzz targets and the six defects they found
+([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)); every client file written
+durably off the interface's thread (the owner had asked it of the drafts and left the rest to the
+agent, who kept it for all, by the rule that writes are atomic); a Content-Security-Policy for
+agents' pages and MCP apps ([ADR-0051](adr/0051-agents-pages-and-mcp-apps-under-a-default-deny-policy.md));
+CI running `--apk` ([ADR-0049](adr/0049-the-android-app-checked-in-ci.md), 29 minutes cold, 6
+warm); `vendors.md`, which led to Gemini through Antigravity's CLI
+([ADR-0052](adr/0052-gemini-through-the-official-antigravity-cli.md)); the light theme's dead
+paths deleted; the recordings' masker and leak scan held by mutation tests, all but five
+equivalent mutants killed. Its closing review found six more defects, fixed. Done 2026-12-13, on
+a Steam Deck: the client's run against the fork waits for the owner's desktop
+([`debt.md`](debt.md#waits-for-the-owners-desktop)).

@@ -12,6 +12,10 @@ What needs the fork, which is on the owner's desktop, out of order since 2026-12
 recordings' stamp is written again only by a replay through it (`scripts/check.sh --fork`), so
 `crates/pluto-recording/src/` and its dependencies stay as they are until then.
 
+- The client has not run against a server since M1.7, whose server, the fork, is on the desktop:
+  once it is back, run it against the fixture server and check each fix of M1.7 on screen (the
+  paste, the drafts during a queued edit, the toasts of a failed write, the CSP on a real page,
+  the palette unchanged), and the lightbox's texture limit on a real GPU.
 - `serde_json` stays at 1.0.154, under three advisories, among them a stack overflow on untrusted
   input, and `serde` at a yanked 1.0.229; `deny.toml` ignores them, by the owner's decision of
   2026-12-12. 1.0.157 fixes them, but `pluto-recording` depends on it, and its recordings' stamp
