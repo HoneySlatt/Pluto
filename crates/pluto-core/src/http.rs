@@ -6,8 +6,9 @@
 //! rule, and it never connects to a loopback, private or reserved address.
 //! POST sends file attachments to the server's signed upload URLs. An
 //! authorized GET reads the server's orchestration API (older thread
-//! history). Each exchange has one deadline for the whole of it and a size
-//! limit; an answer past either fails rather than being taken cut.
+//! history). Each exchange has a size limit and one deadline for the whole of
+//! it, which each byte moves on at the slowest steady rate it waits for; an
+//! answer past either fails rather than being taken cut.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
@@ -35,17 +36,24 @@ fn tls_config() -> Option<Arc<rustls::ClientConfig>> {
         .clone()
 }
 
-/// The most a response may hold and the time it may take.
+/// The most a response may hold, and how long the exchange may take: `time`, plus one second for
+/// each `rate` bytes sent or received. A steady transfer over a slow link goes on; a server that
+/// sends a byte now and then runs out of time.
 #[derive(Clone, Copy)]
 struct Limits {
     bytes: u64,
     time: Duration,
+    rate: u64,
 }
+
+/// The slowest steady transfer an exchange waits for, in bytes a second: a poor mobile link.
+const SLOWEST_RATE: u64 = 16 * 1024;
 
 /// An image, a favicon or a history page: a server that sends more is cut there.
 const GET: Limits = Limits {
     bytes: 256 * 1024 * 1024,
     time: Duration::from_secs(10),
+    rate: SLOWEST_RATE,
 };
 
 /// An image that loads by itself, which a client would not decode past
@@ -53,12 +61,14 @@ const GET: Limits = Limits {
 const PUBLIC_IMAGE: Limits = Limits {
     bytes: crate::media::MAX_IMAGE_BYTES as u64 + 64 * 1024,
     time: Duration::from_secs(10),
+    rate: SLOWEST_RATE,
 };
 
 /// A file attachment sent to the server, and its short answer.
 const UPLOAD: Limits = Limits {
     bytes: 256 * 1024 * 1024,
     time: Duration::from_secs(120),
+    rate: SLOWEST_RATE,
 };
 
 /// Which addresses a request may connect to.
@@ -137,7 +147,9 @@ fn exchange(
 ) -> Option<(u16, String, Vec<u8>)> {
     let stream = Deadline {
         stream,
-        at: Instant::now() + limits.time,
+        started: Instant::now(),
+        limits,
+        transferred: 0,
     };
     let path = match url.query() {
         Some(query) => format!("{}?{query}", url.path()),
@@ -206,17 +218,24 @@ fn read_capped(reader: &mut impl Read, limit: u64, response: &mut Vec<u8>) -> st
     Ok(())
 }
 
-/// A stream whose reads and writes all end by one deadline. A socket's own timeout counts for
-/// each read, so a server that sends a byte now and then would never meet it.
+/// A stream whose reads and writes all end by one deadline, which each byte moves on by
+/// `1 / limits.rate` seconds. A socket's own timeout counts for each read, so a server that sends
+/// a byte now and then would never meet it; one deadline fixed at the start would fail a slow
+/// link that works.
 struct Deadline {
     stream: TcpStream,
-    at: Instant,
+    started: Instant,
+    limits: Limits,
+    /// The bytes read and written so far.
+    transferred: u64,
 }
 
 impl Deadline {
     /// The time left, or `TimedOut` once the deadline has passed.
     fn left(&self) -> std::io::Result<Duration> {
-        let left = self.at.saturating_duration_since(Instant::now());
+        let earned = Duration::from_secs_f64(self.transferred as f64 / self.limits.rate as f64);
+        let at = self.started + self.limits.time + earned;
+        let left = at.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
@@ -227,14 +246,18 @@ impl Deadline {
 impl Read for Deadline {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         self.stream.set_read_timeout(Some(self.left()?))?;
-        self.stream.read(buffer)
+        let read = self.stream.read(buffer)?;
+        self.transferred += read as u64;
+        Ok(read)
     }
 }
 
 impl Write for Deadline {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         self.stream.set_write_timeout(Some(self.left()?))?;
-        self.stream.write(buffer)
+        let written = self.stream.write(buffer)?;
+        self.transferred += written as u64;
+        Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -366,7 +389,7 @@ pub fn is_public_host(host: &str) -> bool {
 /// POSTs `body` to `url`; Ok on a 2xx answer, else the server's reason.
 pub fn post(url: &url::Url, content_type: &str, body: &[u8]) -> Result<(), String> {
     let (status, _, answer) = request(url, Some((content_type, body)), "", Reach::Any, UPLOAD)
-        .map_err(|_| "The server could not be reached.")?;
+        .map_err(|_| "The server could not be reached, or did not answer in time.")?;
     if (200..300).contains(&status) {
         Ok(())
     } else {
@@ -383,7 +406,7 @@ pub fn post(url: &url::Url, content_type: &str, body: &[u8]) -> Result<(), Strin
 /// else why it failed.
 pub fn get_with_headers(url: &url::Url, headers: &str) -> Result<Vec<u8>, String> {
     let (status, _, body) = request(url, None, headers, Reach::Any, GET)
-        .map_err(|_| "The server could not be reached.")?;
+        .map_err(|_| "The server could not be reached, or did not answer in time.")?;
     if (200..300).contains(&status) {
         Ok(body)
     } else {
@@ -680,12 +703,28 @@ mod tests {
         let limits = Limits {
             bytes: 1024,
             time: Duration::from_millis(400),
+            rate: 16 * 1024,
         };
         let (url, stream) = serve_body(vec![b'x'; 20], 20, Duration::from_millis(100));
         let started = std::time::Instant::now();
         let answer = exchange(&url, "127.0.0.1", stream, None, "", limits);
         assert!(answer.is_none(), "a late answer was taken");
         assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// A slow but steady answer that takes longer than `time` arrives whole: each byte buys time.
+    #[test]
+    fn a_slow_steady_answer_is_taken_whole() {
+        let limits = Limits {
+            bytes: 1024 * 1024,
+            time: Duration::from_millis(400),
+            rate: 16 * 1024,
+        };
+        // 64 KiB over about 800 ms: 80 KiB a second, five times the slowest rate.
+        let (url, stream) = serve_body(vec![b'x'; 64 * 1024], 16, Duration::from_millis(50));
+        let (status, _, body) =
+            exchange(&url, "127.0.0.1", stream, None, "", limits).expect("a steady answer failed");
+        assert_eq!((status, body.len()), (200, 64 * 1024));
     }
 
     /// An answer larger than the limit fails rather than being taken cut; one at the limit is
@@ -695,6 +734,7 @@ mod tests {
         let limits = Limits {
             bytes: 4096,
             time: Duration::from_secs(5),
+            rate: 16 * 1024,
         };
         let head = "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n".len();
         let (url, stream) = serve_body(vec![b'x'; 4096 - head], 1, Duration::ZERO);
