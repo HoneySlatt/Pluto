@@ -16,6 +16,22 @@ fn thread(id: &str, title: &str, minutes_ago: i64) -> Value {
         "hasPendingApprovals": false, "hasPendingUserInput": false})
 }
 
+/// Frames until no image the UI asked for is still decoding, then one more to draw them: egui's
+/// image loader decodes each on a thread of its own (Antigravity's mark, a PNG among SVGs), so a
+/// fixed count of frames races it on a loaded machine.
+fn run_until_images_decode(harness: &mut Harness<'static, App>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while harness.ctx.has_pending_images() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "images still decoding after 10 s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.step();
+    }
+    harness.step();
+}
+
 fn harness() -> Harness<'static, App> {
     harness_with(
         json!([{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}]),
@@ -131,6 +147,7 @@ fn sidebar_cards_draw_provider_marks_for_all_supported_drivers() {
         "threads": threads}});
     harness.state_mut().load_offline(&config, &shell).unwrap();
     harness.run_steps(5);
+    run_until_images_decode(&mut harness);
     for (i, driver) in drivers.iter().enumerate() {
         let slot = egui::Rect::from_min_size(
             egui::pos2(216.0, 224.0 + i as f32 * 83.0),
