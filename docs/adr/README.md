@@ -34,7 +34,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0009](0009-secrets-privacy-and-the-sandbox.md) | Secrets, privacy and the agents' sandbox | Accepted; amended by 0016, 0018, 0019, 0022, 0035 and 0040 |
 | [0010](0010-todays-features-triaged.md) | Today's features triaged, and the egui client frozen | Accepted; amended by 0021 and 0038 |
 | [0011](0011-plutos-own-harness-minimal-and-measured.md) | Pluto's own harness, minimal and measured | Superseded by 0032; amends 0003 and 0006 |
-| [0012](0012-the-checks-and-ci.md) | The checks in one script, run by CI in the Nix shell | Accepted; amended by 0025 |
+| [0012](0012-the-checks-and-ci.md) | The checks in one script, run by CI in the Nix shell | Accepted; superseded in part by 0049; amended by 0025 |
 | [0013](0013-plutos-logo.md) | Pluto's logo | Accepted |
 | [0014](0014-how-today-is-measured.md) | How today is measured | Accepted; amended by 0026 |
 | [0015](0015-the-budgets-set-from-todays-figures.md) | The budgets set from today's figures | Accepted; superseded in part by 0047; amended by 0017 and 0026 |
@@ -71,3 +71,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0046](0046-what-pluto-loads-from-files.md) | What Pluto loads from files: pinned, gated, layered, inventoried | Accepted |
 | [0047](0047-stage-numbers-in-adrs-before-the-reordering.md) | Stage numbers in ADRs written before the stages were reordered | Accepted; supersedes in part 0015, 0018, 0020, 0025 and 0033 |
 | [0048](0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md) | Fuzzing with cargo-fuzz, what it finds replayed as tests | Accepted |
+| [0049](0049-the-android-app-checked-in-ci.md) | The Android app checked in CI, when what it is built from changes and weekly | Accepted; supersedes in part 0012 |

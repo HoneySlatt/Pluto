@@ -195,7 +195,8 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 ## Checks, tests, examples and scripts
 
 - `scripts/check.sh` runs every automated check; CI runs it
-  ([ADR-0012](adr/0012-the-checks-and-ci.md)).
+  ([ADR-0012](adr/0012-the-checks-and-ci.md)), and runs `--apk` when what the Android app is
+  built from changes, and weekly ([ADR-0049](adr/0049-the-android-app-checked-in-ci.md)).
 - Tests: in the modules of each crate, and `tests/ui.rs`, which drives the desktop's screens with
   `egui_kittest` without rendering them, so without a GPU. The Android app has one file of Kotlin unit tests (`LocalNetworkTest.kt`), which
   `scripts/check.sh --apk` runs.

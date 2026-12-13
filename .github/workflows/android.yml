@@ -1,0 +1,76 @@
+# Runs scripts/check.sh --apk, unchanged, in the project's mobile Nix shell: every check, then the
+# Android app's Kotlin unit tests and its build (docs/adr/0049-the-android-app-checked-in-ci.md).
+# Only on a push that changes what the app is built from, and once a week. Actions are pinned to
+# commit SHAs, with the release they correspond to in a comment, as in ci.yml.
+name: Android
+
+# A new push to the same branch supersedes the run in progress.
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    # What the app is built from: its own sources, the Rust core and the crates it reaches, the
+    # lock files, the workspace's manifest, the Nix shell that holds the SDK, and the scripts and
+    # workflow that build it.
+    paths:
+      - "android/**"
+      - "crates/pluto-ffi/**"
+      - "crates/pluto-core/**"
+      - "crates/uniffi-bindgen/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "flake.lock"
+      - "flake.nix"
+      - "scripts/check.sh"
+      - "scripts/android-apk.sh"
+      - ".github/workflows/android.yml"
+  # Every Monday at 06:47 UTC, half an hour after ci.yml's weekly run: the app at rest still learns
+  # of a dependency or an SDK that no longer builds. GitHub runs it on the default branch only.
+  schedule:
+    - cron: "47 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    # The limit stops a run that hangs; the figures are in docs/measurements.md.
+    timeout-minutes: 60
+    # As in ci.yml: only what CI's own disk and time need, not what is checked.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      # The crates and Gradle's downloads, kept from one run to the next, apart from ci.yml's cache:
+      # this job also builds the core for Android. The key changes with the dependencies, the
+      # toolchain and the app's build files; a run with a new key starts from the latest cache.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.gradle/caches
+            target
+          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          restore-keys: android-${{ runner.os }}-
+      # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
+      - run: nix develop .#mobile --no-update-lock-file --command scripts/check.sh --apk
+      # Saved even when a check fails, so that the next run does not build everything again; not
+      # when the key already had its cache.
+      - if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.gradle/caches
+            target
+          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock', 'android/**/*.gradle.kts', 'android/gradle.properties') }}

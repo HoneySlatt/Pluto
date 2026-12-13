@@ -22,7 +22,8 @@
 # - the rivals' bench's validity checks, on made-up runs (scripts/rivals/test-validity.sh).
 #
 # With --apk, in `nix develop .#mobile`, the Android app's Kotlin unit tests and its build too; CI
-# does not run them (docs/adr/0012-the-checks-and-ci.md).
+# runs it so when what the app is built from changes, and weekly
+# (.github/workflows/android.yml, docs/adr/0049-the-android-app-checked-in-ci.md).
 #
 # With --fork, on the owner's machine only, first every recording replayed through the fork's own
 # adapters, which writes the stamp (scripts/fork-replay.sh; PLUTO_FORK names the fork, by default
