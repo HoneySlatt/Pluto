@@ -1,7 +1,7 @@
 # 0006. Agents' drivers
 
-- Status: Accepted; amended by [0011](0011-plutos-own-harness-minimal-and-measured.md) (Pluto's own agent)
-  and [0021](0021-deepseek-harness-in-todays-pluto.md) (DeepSeek Harness's native Web interface) and [0031](0031-three-kinds-of-engine.md) (three kinds of engine)
+- Status: Superseded by [0062](0062-engines-plutos-loop-and-their-seams.md); it was amended by [0011](0011-plutos-own-harness-minimal-and-measured.md) (Pluto's own agent),
+  [0021](0021-deepseek-harness-in-todays-pluto.md) (DeepSeek Harness's native Web interface) and [0031](0031-three-kinds-of-engine.md) (three kinds of engine)
 - Date: 2026-11-06
 
 ## Context

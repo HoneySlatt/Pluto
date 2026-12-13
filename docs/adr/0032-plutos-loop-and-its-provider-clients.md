@@ -1,6 +1,6 @@
 # 0032. Pluto's loop and its own provider clients
 
-- Status: Accepted; supersedes [0011](0011-plutos-own-harness-minimal-and-measured.md)
+- Status: Superseded by [0062](0062-engines-plutos-loop-and-their-seams.md); supersedes [0011](0011-plutos-own-harness-minimal-and-measured.md)
 - Date: 2026-11-15
 
 ## Context

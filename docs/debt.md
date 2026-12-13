@@ -53,9 +53,8 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   ([ADR-0054](adr/0054-the-root-workspaces-rules.md)), and the root's `deny.toml` refuses chrono;
   the others leave with the egui client and the core at Stage 5.
 - The ADRs' chains of amendments: each topic is consolidated by the milestone that next decides it,
-  as Stage 1's audit plans ([the plan](audits/2026-11-18-stage-1.md#the-adrs-chains)); ADR-0003's
-  and ADR-0006's statuses still cite ADR-0011, superseded by ADR-0032, until the engines' topic is
-  consolidated at M2.0.
+  as Stage 1's audit plans ([the plan](audits/2026-11-18-stage-1.md#the-adrs-chains)). The engines'
+  chain is consolidated in [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md) (M2.0b); the others remain.
 - `AGENTS.md` counts about 1,600 words against about 1,500, `docs/ROADMAP.md` about 5,300; M2.0's
   documents pass shortens them.
 - The HP's figures wait for the owner's hand: its commands are in
@@ -122,7 +121,7 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   and its Antigravity probe reads that CLI's client secret and refresh token, mints tokens at
   Google and calls Google's internal API as the client (`antigravityUsageLimits.ts`). Both break
   the rule on other programs' credentials, and the providers' terms forbid such intermediation
-  ([ADR-0031](adr/0031-three-kinds-of-engine.md)): the risk is the owner's accounts. Kept by the
+  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)): the risk is the owner's accounts. Kept by the
   owner's decision of 2026-11-18; the Rust server ports neither
   ([ADR-0022](adr/0022-the-triage-row-by-row.md)).
 - The fork listens on every address, and the ACP, Pi and Kimi children receive their tokens in
@@ -147,7 +146,7 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   ([ADR-0025](adr/0025-agents-sessions-recorded-and-replayed.md)). The scenarios' scripted order
   (approve, then interrupt once the tool runs) and Grok's wake are checked only on synthetic
   recordings until the owner's real ones exist. The agents' CLIs are not pinned in the Nix shell,
-  against [ADR-0006](adr/0006-agents-drivers.md): recordings use the CLIs on the owner's PATH, and
+  against [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md): recordings use the CLIs on the owner's PATH, and
   their versions are read from the frames. The roadmap's grid of tests on recorded sessions also
   wants steering, the plan and usage, which no scenario records yet. A Grok recording's prompt is
   compared whole, the fork's instructions included. The scan misses an opaque token longer than

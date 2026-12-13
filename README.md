@@ -28,8 +28,10 @@ The frozen code is a Cargo workspace of its own, `frozen/`; the repository's roo
 foundation's, whose crates are in `crates/`
 ([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
 
-How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the direction in
-[`docs/ROADMAP.md`](docs/ROADMAP.md); the current work in [`docs/PLAN.md`](docs/PLAN.md). The
+How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), with the shape
+the new foundation takes; the direction in [`docs/ROADMAP.md`](docs/ROADMAP.md); the current work
+in [`docs/PLAN.md`](docs/PLAN.md). How to contribute, and where to add an engine, a provider or a
+tool, is in [`CONTRIBUTING.md`](CONTRIBUTING.md). The
 sections from *What is ported* on describe the desktop client as it is, frozen meanwhile.
 
 ## Running

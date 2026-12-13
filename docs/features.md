@@ -43,7 +43,7 @@ files they took away stay, to trace each row, marked *(removed)*; the sizes are 
 | 14 | Keybindings | Bindings resolved by the server, a when-clause builder, the shortcuts' page | `ui/keybindings.rs`, `when_builder.rs` *(removed)*, `shortcuts.rs` | 2,800 | Rethink | Remappable by zone, no when-clause builder; the editor's Vim and Helix modes shared |
 | 15 | Agents' pages and MCP apps | A page an agent publishes, shown in the thread; MCP applications' frames | `ui/html_render.rs`, `mcp_apps.rs`, `frozen/crates/pluto-core/src/html_render.rs`, `mcp_app.rs` | 1,300 | Rethink | Heavy, and not powerful enough: a preview in the thread, the page in a panel, in uwui's web view; living artifacts ([rows](#15-agents-pages-and-mcp-apps)) |
 | 16 | Providers and models | Each provider's settings, instances, the model picker, custom models | `ui/providers.rs`, `providers/`, `pickers.rs`, `custom_model_editor.rs` | 6,700 | Rethink | One configuration for every agent (ADR-0018); one picker, local and remote equal, quotas beside |
-| 17 | Local models | Ollama's driver in the fork; code through the OpenCode companion | the fork's `packages/provider-ollama` | none in the client | Rethink | Managed in Pluto, as ADR-0003; coded by Pluto's own agent ([ADR-0011](adr/0011-plutos-own-harness-minimal-and-measured.md), now [ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)) |
+| 17 | Local models | Ollama's driver in the fork; code through the OpenCode companion | the fork's `packages/provider-ollama` | none in the client | Rethink | Managed in Pluto, as ADR-0003; coded by Pluto's own agent ([ADR-0011](adr/0011-plutos-own-harness-minimal-and-measured.md), now [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)) |
 | 18 | Usage and limits | Cost and token charts, limits, prices, the context meter | `ui/usage*.rs`, `context_meter.rs` | 4,400 | Rethink | Quotas in the dashboard, warned before they run out, a switch suggested; Pluto's own tokens shown (ADR-0017) |
 | 19 | Settings | Pages, search, scope and inheritance, project overrides, defaults restored | `ui/settings*.rs`, `setting_inheritance.rs` | 7,200 | Rethink | Fewer, each useful, triaged row by row; inheritance by machine, project and thread kept |
 | 20 | Themes and typography | T3's environment themes, the accent picker, fonts, Lucide icons | `theme.rs`, `ui/accent_picker.rs`, `typography.rs`, `lucide.rs` | 3,000 | Rethink | Pluto's own look of ADR-0003 and ADR-0016, dark and light; T3's environment themes cut |
@@ -345,7 +345,7 @@ next.
 | 16.16 | Runtime modes: supervised to full access | `RUNTIME_MODES` | — | C | Keep |
 | 16.17 | Why a provider is not ready, and the banner | `ui/thread_error.rs` | — | C | Keep |
 | 16.18 | A started thread keeps its driver unless the context moves | `locked_driver` | — | C | Keep |
-| 16.19 | server: the drivers' contract | `provider-core` | — | C | Keep, in Rust ([ADR-0006](adr/0006-agents-drivers.md)) |
+| 16.19 | server: the drivers' contract | `provider-core` | — | C | Keep, in Rust ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)) |
 | 16.20 | server: Codex | `CodexDriver.ts` | — | C | Keep |
 | 16.21 | server: Claude | `ClaudeDriver.ts` | — | C | Keep |
 | 16.22 | server: Cursor | `provider-cursor` | — | — | Cut (ADR-0003) |

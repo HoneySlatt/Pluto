@@ -74,6 +74,57 @@ there; a prompt that holds `[turn N]` plays turn N of the script. Its options ar
 [`src/bin/pluto-fake-model.rs`](crates/pluto-fake-model/src/bin/pluto-fake-model.rs), the script's
 format in [`src/script.rs`](crates/pluto-fake-model/src/script.rs).
 
+## Adding an engine, a provider or a tool
+
+The three ways Pluto is most often extended, each in one place. The contracts they implement are in
+[`ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-seams); the rule behind them is
+[ADR-0062](docs/adr/0062-engines-plutos-loop-and-their-seams.md). The crates named here are created
+at the stages [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-layers) lists: the contracts, Pluto's
+loop, its providers and its tools at Stage 3; the vendors' engines' drivers at Stage 4, though
+`pluto-engine-claude` and `pluto-engine-acp` start earlier, at M2.1, holding only the mapping of
+their vendors' events into the session log. Today none of these crates exists: the recipes are the
+plan a change will follow. Where each table they name lives is written in its crate's README when
+the crate is created.
+
+**An engine** (an agent Pluto drives, such as a vendor's CLI):
+
+1. Check first that an ACP engine is not enough: a vendor's engine of its own is kept only for what
+   it gives beyond the agent's ACP mode, listed in its crate's README; an agent over ACP needs no
+   new crate, only its entry in `pluto-engine-acp`'s table of agents.
+2. Check the vendor's terms in [`docs/vendors.md`](docs/vendors.md): Pluto drives only the
+   unmodified program, signed in by its user, through the interfaces its terms allow.
+3. Create `crates/pluto-engine-<name>` in the *services* layer of
+   [`dependency-direction.toml`](dependency-direction.toml),
+   implementing the engine contract of `pluto-engine`: commands in, log entries out, the host
+   services it calls, its capabilities. A first-rank engine lacks no capability: what the vendor
+   does not give, Pluto supplies. The first rank is every agent
+   [ADR-0003](docs/adr/0003-what-pluto-is-to-become.md) names, and Pluto's loop.
+4. Add one line to `pluto-agent`'s table of engines.
+5. Pin the CLI's version in [`flake.nix`](flake.nix), and record its scenarios
+   ([`crates/pluto-recording`](crates/pluto-recording/README.md)): its tests replay them and never
+   run a real turn.
+
+**A provider** (a model service):
+
+1. If it speaks a wire API Pluto knows (Anthropic's Messages, OpenAI's Responses, Chat Completions,
+   Ollama's native API), it is data, in `pluto-model`: its entry in the registry (a snapshot of
+   models.dev, refreshed on the owner's go), a row of the quirks table for where it differs, a
+   profile per model.
+2. A new wire API is a module of `pluto-providers`, one line in its table, and its tests against
+   the fake model; the fake model learns the wire first, in a module of
+   [`crates/pluto-fake-model/src/wire/`](crates/pluto-fake-model/src/wire/mod.rs). Recordings of a
+   real provider's exchanges, if any, are made by the owner alone and masked, as the agents'
+   sessions are ([ADR-0025](docs/adr/0025-agents-sessions-recorded-and-replayed.md)).
+
+**A tool** (something Pluto's loop can do):
+
+1. A module of `pluto-tools`: its name, description and input schema; the typed action a call
+   becomes, which the permissions classify (the kinds of action are in `pluto-engine`; how
+   permissions are set and checked is decided at M2.0d); its run, in a process of its own in the
+   sandbox; its output capped.
+2. One line in its table, and a test that runs it on a throwaway folder.
+3. A tool from outside Pluto needs no code: it comes through MCP, as an untrusted tool.
+
 ## The rules a change follows
 
 The rules are in [`AGENTS.md`](AGENTS.md), and the checks enforce most of them. In short:

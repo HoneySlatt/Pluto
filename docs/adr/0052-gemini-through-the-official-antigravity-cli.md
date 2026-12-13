@@ -1,6 +1,6 @@
 # 0052. Gemini through the official Antigravity CLI, an engine like Claude Code and Codex
 
-- Status: Accepted; supersedes in part [0020](0020-the-chat.md) (Gemini's path) and
+- Status: Superseded by [0062](0062-engines-plutos-loop-and-their-seams.md); supersedes in part [0020](0020-the-chat.md) (Gemini's path) and
   [0031](0031-three-kinds-of-engine.md) (the vendors' engines)
 - Date: 2026-12-13
 

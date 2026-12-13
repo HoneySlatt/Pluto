@@ -2,7 +2,7 @@
 
 By which paths Pluto may use each vendor's models, and on what conditions, from the vendors' own
 pages. [ADR-0020](adr/0020-the-chat.md) keeps this table and has it checked again at each stage's
-end; what Pluto decided for each vendor is in [ADR-0031](adr/0031-three-kinds-of-engine.md) and
+end; what Pluto decided for each vendor is in [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md) and
 [ADR-0041](adr/0041-the-assistant-on-every-plan-opened-to-third-parties.md). This file holds facts,
 not decisions.
 
@@ -151,10 +151,10 @@ CLI ([xAI](#xai)). Paths 1 to 4 are not stated on Cursor's own pages.
 - Google now allows driving the unmodified Antigravity CLI from another harness, where
   [ADR-0020](adr/0020-the-chat.md) kept Gemini on an API key until it did: Gemini now runs through
   Antigravity's CLI, a vendors' engine
-  ([ADR-0052](adr/0052-gemini-through-the-official-antigravity-cli.md)). A pilot also opens a
+  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)). A pilot also opens a
   Google AI Ultra plan to listed apps.
 - Kimi's community guidelines limit the plan to interactive use, beyond the User-Agent rule
-  [ADR-0031](adr/0031-three-kinds-of-engine.md) names.
+  [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md) names.
 - Cursor became Grok Build; GitHub's Copilot SDK is moving to Microsoft.
 - Not found again: the date 2026-09-29 that ADR-0020 gives for Sign in with ChatGPT.
 

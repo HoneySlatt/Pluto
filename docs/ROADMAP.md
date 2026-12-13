@@ -12,7 +12,7 @@ chat, design and orchestration, and later a personal assistant
 ([ADR-0030](adr/0030-pluto-becomes-a-harness.md)). Its loop, its tools, its prompts and its context
 are Pluto's, so the owner controls the brain, agents behave alike, and the vendors' churn stops
 mattering. Where a vendor's own engine is better or is the only path its terms allow, Pluto drives
-it under one thread model ([ADR-0031](adr/0031-three-kinds-of-engine.md)).
+it under one thread model ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
 
 It aims to be the best of its market, criterion by criterion, measured
 ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)). Its harness matches the vendors' on
@@ -65,7 +65,7 @@ the owner asked to hold as principles. Where an ADR decides one, it is linked:
    ([ADR-0037](adr/0037-how-the-harness-is-judged.md)).
 9. **Verification is a role that can be switched**, its cost measured: a checker only where it pays.
 10. **Providers sit behind a thin layer driven by data**: a model registry and a table of quirks
-    ([ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)).
+    ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
 11. **The brain is kept apart from the hands and from credentials**: tools in a sandbox, secrets in
     a vault it cannot read ([ADR-0035](adr/0035-the-sandbox-and-the-vault.md)).
 12. **Agents write skills only as files the owner reviews**, reversible and measured, never through
@@ -236,8 +236,8 @@ Also held, without a figure:
 |---|---|
 | What Pluto is | A harness of its own; one kernel, two products: the work first, the assistant later ([ADR-0030](adr/0030-pluto-becomes-a-harness.md)); what still holds of [ADR-0003](adr/0003-what-pluto-is-to-become.md) |
 | What the assistant runs on | API keys, DeepSeek, local models, and every plan a provider officially opens to third-party applications (ChatGPT's today); Claude by an API key until Anthropic offers an official sign-in billed as extra usage ([ADR-0041](adr/0041-the-assistant-on-every-plan-opened-to-third-parties.md)) |
-| Engines | Pluto's loop; vendors' engines (Claude Code through a mod, Codex's app-server, Copilot's SDK, Antigravity's ACP server for Gemini); ACP for the others; the main work on Claude Code ([ADR-0031](adr/0031-three-kinds-of-engine.md), [ADR-0052](adr/0052-gemini-through-the-official-antigravity-cli.md)) |
-| Pluto's loop | A small core, per-model profiles, four provider clients of its own, models.dev's registry, outside tools over MCP ([ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)) |
+| Engines | Pluto's loop; vendors' engines (Claude Code through a mod, Codex's app-server, Copilot's SDK, Antigravity's ACP server for Gemini); ACP for the others; the main work on Claude Code; one contract for every engine, Pluto's loop included, with the host services it calls ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)) |
+| Pluto's loop | A small core, per-model profiles, four provider clients of its own, models.dev's registry, outside tools over MCP; a provider on a known wire is data ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)) |
 | Sessions | One `pluto-agent` process each, an append-only log on disk; also a library ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)); each in its own unit, never a child of the server or the command line, and an agent approves only what its brief grants ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)) |
 | The owner's method | Its mechanisms native (the delegation object, limits, end conditions, provenance, costs, fallback), the method in text ([ADR-0034](adr/0034-the-methods-mechanisms-native.md)) |
 | Safety | Keyring, per-device keys, masking, no telemetry ([ADR-0009](adr/0009-secrets-privacy-and-the-sandbox.md)); the sandbox after Codex's, with a vault ([ADR-0035](adr/0035-the-sandbox-and-the-vault.md)) |
@@ -245,6 +245,8 @@ Also held, without a figure:
 | How the harness is judged | Parity on frontier models for fewer tokens, a lead on local and cheap ones; Pluto's bench and a Terminal-Bench subset ([ADR-0037](adr/0037-how-the-harness-is-judged.md)) |
 | The foundation | The same repository; new crates beside the frozen egui client; no gateway; the fork stops at Stage 5 ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)) |
 | The repository | The new foundation at the root, the frozen code a workspace of its own in `frozen/`; the direction of dependencies checked ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)); shared lints, no `unwrap` or `expect` outside tests, one toolchain file, jiff for time ([ADR-0054](adr/0054-the-root-workspaces-rules.md)) |
+| The new foundation's parts | A crate per part in five checked layers, the core pure ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)); tokio at the edges, a current-thread runtime per session ([ADR-0058](adr/0058-tokio-at-the-edges-a-pure-core.md)); one owner per state, cancellation as a tree stopped by the kernel's boundaries, every queue bounded ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)); errors with stable string codes, diagnostics capped and kept on the machine ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)) |
+| The interface's languages | English until going public; every text shown a message or a literal from the first screen; the command line's machine output in JSON Lines; bidirectional text asked of uwui ([ADR-0061](adr/0061-the-interfaces-languages.md)) |
 | The checks | One script over both workspaces; CI on every push and pull request, the portable crates on Windows and macOS, Android when it changes ([ADR-0056](adr/0056-the-checks-and-ci.md)) |
 | The order | The stages below ([ADR-0039](adr/0039-the-order-of-the-stages.md)) |
 | Out of the plan | The editor, office editors, calls, the smart home: ideas ([ADR-0040](adr/0040-out-of-the-plan.md)) |
@@ -266,9 +268,8 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 
 | Topic | Candidates | Decide at |
 |---|---|---|
-| The new foundation's architecture | the crates and their dependencies, the seams, how sessions survive the server, identifiers, the protocol's compatibility, ownership and limits, the sandbox's boundary; the list in [M2.0](PLAN.md#m20--the-new-foundations-architecture) | M2.0 |
+| The new foundation's data, protocol and trust | the data's folders, identifiers, the durable write, the protocol's compatibility, the sandbox's boundary, what Pluto loads; the list in [M2.0c](PLAN.md#m20c--the-data-and-the-protocol) and [M2.0d](PLAN.md#m20d--trust-and-what-pluto-loads) | M2.0c, M2.0d |
 | The public name | renaming later reaches crate and binary names, `~/.pluto` and the protocol's identifiers | M2.0, before a crate is published or a path fixed |
-| The interface's languages | English only, or texts kept apart from the code from the first screen so that French and others can follow | M2.0 |
 | The way back | checkpoints of the files agents change; a trash for the assistant; how long each is kept | Stage 3, with the sandbox |
 | Updates | no updater of Pluto's own beside the system's package manager; migrations with a tested recovery path; turns kept across an update | M2.0 |
 | The session log's format | JSON Lines; a binary encoding; how entries, provenance and torn writes are handled | Stage 2, M2.1 |
@@ -342,7 +343,8 @@ OpenCode companion on the bench on the owner's local models, and replaces it.
 **Goal.** Claude Code, Codex, Copilot, Antigravity and the ACP agents run under Pluto's thread
 model, with their quotas and exact costs.
 
-- Claude Code through Pluto's mod; Codex through its app-server; Copilot through its SDK;
+- Claude Code through Pluto's mod; Codex through its app-server; Copilot through its SDK, once it is
+  known to be drivable from Rust;
   Antigravity through its ACP server; ACP for the others.
 - Quotas and plan limits from each engine; exact costs; providers down, fallback and resume.
 - The recordings Stage 1 left, made with these engines, and their replay tests.

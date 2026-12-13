@@ -1,7 +1,7 @@
 # 0020. The chat
 
 - Status: Accepted; amends [0003](0003-what-pluto-is-to-become.md) (the chat replaces the vendors'
-  applications for the owner); amended by [0040](0040-out-of-the-plan.md) (writing together without the editor's merge); superseded in part by [0047](0047-stage-numbers-in-adrs-before-the-reordering.md) (its stage numbers) and [0052](0052-gemini-through-the-official-antigravity-cli.md) (Gemini's path)
+  applications for the owner); amended by [0040](0040-out-of-the-plan.md) (writing together without the editor's merge); superseded in part by [0047](0047-stage-numbers-in-adrs-before-the-reordering.md) (its stage numbers) and [0052](0052-gemini-through-the-official-antigravity-cli.md), then [0062](0062-engines-plutos-loop-and-their-seams.md) (Gemini's path)
 - Date: 2026-11-08
 
 ## Context

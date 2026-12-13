@@ -25,10 +25,10 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 |---|---|---|
 | [0001](0001-a-native-client-on-egui-until-uwui.md) | A native client, on egui until uwui | Accepted; amended by 0016 and 0038 |
 | [0002](0002-the-android-app-until-uwui.md) | The Android app, in Kotlin until uwui | Accepted; amended by 0018 and 0038 |
-| [0003](0003-what-pluto-is-to-become.md) | What Pluto is to become | Accepted; amended by 0011, 0016, 0018, 0019, 0020, 0022, 0030 and 0040 |
+| [0003](0003-what-pluto-is-to-become.md) | What Pluto is to become | Accepted; superseded in part by 0062; amended by 0011, 0016, 0018, 0019, 0020, 0022, 0030 and 0040 |
 | [0004](0004-plutos-own-server-in-rust.md) | Pluto's own server, in Rust, in front of the frozen fork | Superseded by 0038 |
 | [0005](0005-plutos-own-typed-protocol.md) | Pluto's own typed protocol | Accepted; amended by 0033 |
-| [0006](0006-agents-drivers.md) | Agents' drivers | Accepted; amended by 0011, 0021 and 0031 |
+| [0006](0006-agents-drivers.md) | Agents' drivers | Superseded by 0062; amended by 0011, 0021 and 0031 |
 | [0007](0007-several-servers-and-a-relay.md) | Several servers in one view, and a relay of Pluto's own | Accepted; amended by 0018 |
 | [0008](0008-storage-and-the-history-moved.md) | The server's storage, and the history moved from the fork | Accepted; amended by 0033 |
 | [0009](0009-secrets-privacy-and-the-sandbox.md) | Secrets, privacy and the agents' sandbox | Accepted; amended by 0016, 0018, 0019, 0022, 0035 and 0040 |
@@ -42,7 +42,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0017](0017-pluto-measured-against-the-market.md) | Pluto measured against the market | Accepted; amends 0015 and 0016; amended by 0022, 0026, 0027, 0037 and 0039 |
 | [0018](0018-the-markets-features-and-the-triage.md) | The market's features, and the triage by family | Accepted; superseded in part by 0047; amends 0002, 0003, 0007 and 0009; amended by 0022 |
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; amends 0003 and 0009; amended by 0040 |
-| [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047 and 0052; amends 0003; amended by 0040 |
+| [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052 and 0062; amends 0003; amended by 0040 |
 | [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; amends 0006 and 0010 |
 | [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
@@ -53,8 +53,8 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0028](0028-the-open-rivals-and-the-web-chats-measured.md) | How the open rivals and the web chats are measured | Accepted; amends 0026; amended by 0029 |
 | [0029](0029-the-benchs-tools-and-what-a-rivals-figure-holds.md) | The bench's tools for the six, and what a rival's figure holds | Accepted; amends 0028 |
 | [0030](0030-pluto-becomes-a-harness.md) | Pluto becomes a harness: one kernel, two products | Accepted; amends 0003; amended by 0041 and 0042 |
-| [0031](0031-three-kinds-of-engine.md) | Three kinds of engine under one thread model | Accepted; superseded in part by 0052; amends 0006 |
-| [0032](0032-plutos-loop-and-its-provider-clients.md) | Pluto's loop and its own provider clients | Accepted; supersedes 0011 |
+| [0031](0031-three-kinds-of-engine.md) | Three kinds of engine under one thread model | Superseded by 0062; superseded in part by 0052; amends 0006 |
+| [0032](0032-plutos-loop-and-its-provider-clients.md) | Pluto's loop and its own provider clients | Superseded by 0062; supersedes 0011 |
 | [0033](0033-one-pluto-agent-process-per-session.md) | One `pluto-agent` process per session, its log on disk | Accepted; superseded in part by 0043 and 0047; amends 0005 and 0008; amended by 0042 |
 | [0034](0034-the-methods-mechanisms-native.md) | The method's mechanisms native, the method itself in text | Accepted |
 | [0035](0035-the-sandbox-and-the-vault.md) | The sandbox after Codex's, with a vault | Accepted; amends 0009 |
@@ -74,8 +74,14 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0049](0049-the-android-app-checked-in-ci.md) | The Android app checked in CI, when what it is built from changes and weekly | Superseded by 0056; supersedes in part 0012 |
 | [0050](0050-a-watch-of-what-is-new-at-each-stages-audit.md) | A watch of what is new, at each stage's audit and at each major release | Accepted |
 | [0051](0051-agents-pages-and-mcp-apps-under-a-default-deny-policy.md) | Agents' pages and MCP apps under a default-deny Content-Security-Policy | Accepted |
-| [0052](0052-gemini-through-the-official-antigravity-cli.md) | Gemini through the official Antigravity CLI, an engine like Claude Code and Codex | Accepted; supersedes in part 0020 and 0031 |
+| [0052](0052-gemini-through-the-official-antigravity-cli.md) | Gemini through the official Antigravity CLI, an engine like Claude Code and Codex | Superseded by 0062; supersedes in part 0020 and 0031 |
 | [0053](0053-the-frozen-code-in-a-workspace-of-its-own.md) | The frozen code in a workspace of its own, under `frozen/` | Accepted; supersedes in part 0048 |
 | [0054](0054-the-root-workspaces-rules.md) | The root workspace's rules: lints, toolchain, shared versions, and jiff for time | Accepted |
 | [0055](0055-outside-contributions-under-a-dco.md) | Outside contributions under the Developer Certificate of Origin | Accepted |
 | [0056](0056-the-checks-and-ci.md) | The checks in one script over both workspaces; CI on Linux, Windows, macOS and Android | Accepted; supersedes 0012 and 0049 |
+| [0057](0057-the-new-foundations-crates-in-five-checked-layers.md) | The new foundation's crates, in five checked layers | Accepted |
+| [0058](0058-tokio-at-the-edges-a-pure-core.md) | tokio at the edges, a pure core | Accepted |
+| [0059](0059-ownership-cancellation-and-limits.md) | Who owns each state, how work is stopped, and every queue bounded | Accepted |
+| [0060](0060-errors-with-stable-string-codes-and-diagnostics.md) | Errors with stable string codes, and diagnostics that stay on the machine | Accepted |
+| [0061](0061-the-interfaces-languages.md) | The interface's languages: English until going public, messages from the first screen | Accepted |
+| [0062](0062-engines-plutos-loop-and-their-seams.md) | The engines, Pluto's loop, and the contracts to add an engine, a provider or a tool | Accepted; supersedes 0006, 0031, 0032 and 0052; supersedes in part 0003 and 0020 |

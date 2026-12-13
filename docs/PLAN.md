@@ -15,8 +15,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Stage 1 is closed by its [audit of 2026-11-18](audits/2026-11-18-stage-1.md)**: its fixes,
   the owner's decisions, the debt triaged; its fixes,
   [M1.7](history.md#m17--the-fixes-of-stage-1s-audit), are done.
-  [M2.0](#m20--the-new-foundations-architecture) runs in four milestones: M2.0a is done, M2.0b
-  is next.
+  [M2.0](#m20--the-new-foundations-architecture) runs in four milestones: M2.0a and M2.0b are
+  done, M2.0c is next.
 - The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, where the
   fork is absent. What needs the fork or the desktop waits for its return
   ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
@@ -46,7 +46,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | Stage 1's audit | The whole project examined at Stage 1's end ([audit](audits/2026-11-18-stage-1.md)) | Done |
 | [M1.7](history.md#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | Done |
 | [M2.0a](#m20a--the-repositorys-base) | The frozen client apart, the dependencies' direction checked, the way in for contributors | Done |
-| [M2.0b](#m20b--the-parts-and-their-seams) | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Planned |
+| [M2.0b](#m20b--the-parts-and-their-seams) | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Done |
 | [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | Planned |
 | [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Planned |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Planned |
@@ -148,6 +148,30 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
 - **Done when.** The ADRs are accepted, and the newcomer test passes.
 - **How to test.** A newcomer test: a fresh agent, given only the README, `CONTRIBUTING.md` and
   `ARCHITECTURE.md`, finds where a provider, a tool and an engine are added.
+- **Done** on 2026-12-13, a design session without code.
+  - Decided by the owner, after a survey of Codex, goose, Zed and OpenCode and a challenger: a crate
+    per part in five checked layers, the core pure
+    ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)); tokio at the
+    edges, a current-thread runtime per session ([ADR-0058](adr/0058-tokio-at-the-edges-a-pure-core.md));
+    one owner per state, cancellation stopped by the kernel's boundaries, every queue bounded
+    ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)); errors with stable string codes
+    ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)); English until
+    going public, messages from the first screen ([ADR-0061](adr/0061-the-interfaces-languages.md));
+    the engines' chain in one ADR, with the engine, host-services, provider and tool contracts
+    ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+  - Delivered: the target in [`ARCHITECTURE.md`](ARCHITECTURE.md#the-new-foundations-target); the
+    recipes in [`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool); the
+    five layers in `dependency-direction.toml`; bidirectional text in
+    [`uwui-needs.md`](uwui-needs.md).
+  - The public surfaces of Stage 4's and Stage 5's crates are left to their stage, and the Copilot
+    engine until its SDK is known to be drivable from Rust.
+  - The newcomer test passed: a fresh agent given only the README, `CONTRIBUTING.md` and
+    `ARCHITECTURE.md` found where an engine, a provider and a tool are added, in about 15 minutes.
+    What it found unclear was fixed: the order in which the engines' crates are built, the first
+    rank, where permissions live, the fake model's wire modules, and a pointer from the README.
+  - A challenger attacked the draft and a closing review checked the result; their findings are in
+    the ADRs. Not verified: no code exists, so none of the decisions is measured yet; each ADR
+    names the checks that will.
 
 #### M2.0c — The data and the protocol
 
@@ -188,7 +212,19 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
     with a tested recovery path; turns kept across an update.
   - The protocol's chain of ADRs superseded by one, each rule stated whole with its validation
     section.
+  - Whether the protocol's envelope is JSON-RPC, whose integer codes would then carry a few
+    classes and Pluto's string code in their data
+    ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)); how Kotlin gets the
+    protocol's types, generated schemas or UniFFI ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)).
 - **Delivers.**
+  - `pluto-base` and `pluto-platform`, the first crates of the core and the edges, and with them
+    the direction check's two new rules, each failing on a test crate that breaks it: no tokio,
+    hyper, rusqlite, rmcp or iroh in a core crate's closure, and no disk, network, process,
+    environment, clock or randomness in the core's sources
+    ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)); CI checks each
+    core crate alone.
+  - The registry of error codes, generated from the source and checked, with the first code
+    ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
   - The durable-write function and the clippy rule that refuses the other ways.
   - A corpus of every past version of the log, the protocol and the settings, read by
     `scripts/check.sh`, and the rule that every reader of outside input (the log, the protocol,
@@ -237,15 +273,23 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
   its time limit, and who gave each approval under which grant (ADR-0043); the digest of each
   method file read; an engine's unknown event kept raw.
 - **Delivers.**
-  - `crates/pluto-log`: the entries (messages, tool calls and results, usage, context edits,
-    fetched pages, provenance), versioned from the first line; an append-only writer whose
-    appends are atomic; a torn last entry repaired on opening; a reader; the context view.
-  - A converter from Stage 1's recordings (Claude Code's `stream-json`, Grok's ACP) into logs.
+  - `crates/pluto-log`, pure: the entries (messages, tool calls and results, usage, context
+    edits, fetched pages, provenance), versioned from the first line; the repair of a torn last
+    entry; the context view and the thread view
+    ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
+  - `crates/pluto-session`: the log's one writer under its lock, whose appends are atomic and never
+    cut by a cancel ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)); a torn last
+    entry repaired on opening; a reader from a sequence number.
+  - A converter from Stage 1's recordings (Claude Code's `stream-json`, Grok's ACP) into logs, the
+    first code of `pluto-engine-claude` and `pluto-engine-acp`.
+  - Decided with the format: whether a message's streamed pieces enter the log; either way, a
+    client that lags mid-stream catches up, and compressing a segment never breaks an open reader.
 - **Done when.** Each recording, real or synthetic, converts into a log whose view gives the
   scenario's reference exactly. The tests cover an empty log, a huge one, malformed and torn
   entries, a second writer refused, a newer version refused with a plain message, entries from a
   future version kept and shown, and a session killed between an intent and its outcome.
-- **How to test.** `cargo test -p pluto-log`, in `scripts/check.sh`.
+- **How to test.** `cargo test -p pluto-log -p pluto-session`, and the converters' tests, in
+  `scripts/check.sh`.
 - **Measured.** An append's time, its `fsync` included, on the desktop and on the HP's disk; a
   log's size per turn on the recordings, against the storage budget of 25 MiB a day
   ([ROADMAP](ROADMAP.md#quality-bar)).
@@ -276,8 +320,10 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
   - `pluto-bench`: the task's workspace at its base commit, in bubblewrap, with no network but the
     model's endpoint: on the fake model, an empty network namespace with the model inside; on a
     local model, one forwarded port; on a frontier model (M2.5), an allowlist of hosts that never
-    decrypts TLS ([ADR-0031](adr/0031-three-kinds-of-engine.md)). Each run in its own unit, which
-    dies with the runner ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)). Results written
+    decrypts TLS ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)). Each run in its own unit, which
+    dies with the runner ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)), its processes in a
+    PID namespace of their own ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)), in a
+    new crate, `pluto-sandbox`. Results written
     through M2.0c's durable-write function.
   - The engines run headless: Claude Code (`claude -p --output-format stream-json`), Codex
     (`codex exec --json`) and OpenCode (`opencode run`), each also on local models through Ollama.
@@ -289,7 +335,10 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
   - Each run's transcript kept; Claude Code's converted into a log by M2.1's converter.
 - **Done when.** In CI, each engine runs a task end to end on the fake model; a passing and a
   failing task are graded right; the same run twice gives the same grade; the fingerprint changes
-  with the engine's version.
+  with the engine's version; a task whose process starts a grandchild that calls `setsid`, then is
+  cancelled, leaves no process behind ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)).
+  If the runner writes diagnostics, it does so through the size-capped writer
+  ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)), with its test.
 - **How to test.** `cargo test -p pluto-bench`, and the fake model's runs, in `scripts/check.sh`.
 - **Measured.** The runner's own cost per run, in time and memory, so that it biases no figure.
 
@@ -380,7 +429,7 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
   [Code Mode](https://code.claude.com/docs/en/code-mode): the model writes a short script that
   makes several tool calls at once (in parallel, one result feeding the next) and returns only what
   it needs to read. Codex has a similar mode. It could save turns and context
-  ([ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)), but Anthropic publishes no
+  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)), but Anthropic publishes no
   figures: it earns its place only on the bench ([ADR-0037](adr/0037-how-the-harness-is-judged.md)).
   Its limits:
   - Pluto has no Node, so an interpreter embedded in Rust: a new dependency, the owner's call and
@@ -389,7 +438,7 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
     ([ADR-0035](adr/0035-the-sandbox-and-the-vault.md)), not only the script: a review of the
     script cannot see values computed while it runs.
   - It is switched per model profile, since small local models write such scripts badly.
-  - It does not reach the Claude Code engine ([ADR-0031](adr/0031-three-kinds-of-engine.md)):
+  - It does not reach the Claude Code engine ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)):
     Claude Code's Code Mode refuses `-p` and mods that check tool calls.
 
 ## Known debt

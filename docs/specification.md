@@ -57,7 +57,7 @@ How to read it:
 Since 2026-11-15 Pluto is a harness of its own
 ([ADR-0030](adr/0030-pluto-becomes-a-harness.md) to [ADR-0040](adr/0040-out-of-the-plan.md)). Its
 kernel adds to what follows: every session in its own `pluto-agent` process, its log the truth
-(ADR-0033); Pluto's loop (ADR-0032); the delegation object (ADR-0034); a command line from
+(ADR-0033); Pluto's loop (ADR-0062); the delegation object (ADR-0034); a command line from
 Stage 3, and a light TUI for machines without a screen at Stage 7 (ADR-0042); the inspector of
 every turn (ADR-0036). The delegation keeps what the fork's gained on 2026-11-09: a delegated
 task is refused every tool that starts work or acts outside its own thread; each provider's usage
@@ -84,7 +84,7 @@ service: closing a window stops nothing, and an update or a restart never stops 
 
 ### 2.2 Agents
 
-- Engines ([ADR-0031](adr/0031-three-kinds-of-engine.md), [ADR-0006](adr/0006-agents-drivers.md)): Claude Code, Codex, OpenCode, Kimi Code,
+- Engines ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)): Claude Code, Codex, OpenCode, Kimi Code,
   Mistral Vibe, Z Code, Grok, Antigravity, Pi, Muse, DeepSeek Harness, GitHub Copilot through its
   SDK, any agent of the ACP registry, and Pluto's own loop (Stage 3), which runs Ollama's models,
   DeepSeek's and those reached by key or by a plan that allows it (16.19 to 16.21, 16.23 to 16.32).

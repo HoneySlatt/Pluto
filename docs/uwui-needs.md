@@ -24,7 +24,8 @@ uwui takes an application's need only if it is general, never to win one benchma
 ADR-0170). The needs are therefore split in two: the general ones, which uwui may take, and
 Pluto's own, which stay here. The third column of the table says whether uwui's requirements
 (SlimeEngine's ADR-0190 and ADR-0199, uwui's ROADMAP) already hold the need, as read on 2026-11-06,
-and again against SlimeEngine's ADR-0213 to ADR-0220 on 2026-11-07:
+and again against SlimeEngine's ADR-0213 to ADR-0220 on 2026-11-07; the rows on bidirectional text
+and on messages, against ADR-0190 and ADR-0284 on 2026-12-13:
 
 - *Yes*: they hold it.
 - *Precision*: they hold it in general terms, and Pluto says what it needs exactly.
@@ -108,6 +109,8 @@ SlimeEngine's ADR-0202 does not script either case yet.
 | Embedded web content: an HTML page or an MCP app shown inside a message, sandboxed, sized to its content, and whole in a panel; no network and no files by default | `html_render` pages, MCP apps (`ui/html_render.rs`, `ui/mcp_apps.rs`) | Precision: ADR-0190's web view, inside a scrolled list |
 | SVG, PDF, video and audio in place | Mermaid diagrams, files of the workspace (`ui/media.rs`) | Yes: ADR-0190 |
 | Every writing system, colour emoji, fallback fonts | Agents answer in Chinese, Japanese, with emoji | Yes: ADR-0190 |
+| Bidirectional text in a conversation: each paragraph's direction resolved on the whole paragraph and kept stable while it streams in; mixed directions in a rich text input with its chips; code and diffs laid out left to right, their bidirectional control characters shown and flagged (the Trojan Source attack); a message's arguments isolated from its text; copy in logical order; selection across a virtual list of mixed directions; a terminal's base direction left to right, with its implicit bidirectional text | Answers, the composer, code and diffs in Arabic, Hebrew or Persian ([ADR-0061](adr/0061-the-interfaces-languages.md)) | Precision: ADR-0190 has layouts mirrored for right-to-left, not streamed paragraphs, chips, control characters or a terminal |
+| Text as a message or a literal, a locale, a pseudo-language for tests | Every text the client shows; English only until Pluto goes public ([ADR-0061](adr/0061-the-interfaces-languages.md)) | Yes: SlimeEngine's ADR-0284 |
 | An element marked sensitive: never in an agent's capture or a screenshot taken by uwui, never in logs, readable by the user's screen reader only on request | Secrets shown masked (ADR-0009) | Precision: ADR-0190 keeps secrets out of agents' captures; the mark on an element is new |
 | Text that streams announced to screen readers politely, batched by sentence, never flooding | Accessibility of the timeline | New: ADR-0190 has screen readers, not live regions that stream |
 | The window's state restored: the open thread, each list's scroll by the item shown, panels and tabs per thread | Pluto reopens where the user was | Precision: Opium asks the same |

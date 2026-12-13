@@ -96,13 +96,19 @@ check to make it pass (a skipped test, a raised budget, a silenced lint) without
   It runs in its own unit, never as a child of the server, the command line or a lead agent, and
   an agent approves only what its brief grants ([ADR-0043](docs/adr/0043-each-session-in-its-own-unit.md)).
 - Pluto's own code has no Node. The one exception is Claude Code's mod, in TypeScript
-  ([ADR-0031](docs/adr/0031-three-kinds-of-engine.md)).
+  ([ADR-0062](docs/adr/0062-engines-plutos-loop-and-their-seams.md)).
 - The server and the protocol crate never depend on a UI crate. `pluto-core` never depends on egui.
 - The interface's thread never waits on the network or a disk.
+- The new foundation's crates sit in five layers; the core does no I/O, tokio runs only above it
+  ([ADR-0057](docs/adr/0057-the-new-foundations-crates-in-five-checked-layers.md),
+  [ADR-0058](docs/adr/0058-tokio-at-the-edges-a-pure-core.md)). One owner per state, every queue
+  bounded, every child stopped with its parent
+  ([ADR-0059](docs/adr/0059-ownership-cancellation-and-limits.md)). Errors carry stable string
+  codes ([ADR-0060](docs/adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
 - Nothing runs, polls or redraws while there is nothing to do: no timer that wakes for nothing.
-- Engines follow [ADR-0031](docs/adr/0031-three-kinds-of-engine.md) and
-  [ADR-0006](docs/adr/0006-agents-drivers.md): tested on recorded sessions or fakes. A component of
-  Pluto's loop stays only while the bench shows its gain
+- Engines, providers and tools follow
+  [ADR-0062](docs/adr/0062-engines-plutos-loop-and-their-seams.md): tested on recorded sessions or
+  fakes. A component of Pluto's loop stays only while the bench shows its gain
   ([ADR-0037](docs/adr/0037-how-the-harness-is-judged.md)).
 
 ## Rules the code depends on

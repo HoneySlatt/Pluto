@@ -13,13 +13,13 @@ Terms this project uses in a sense of its own.
   assistant, a daemon of its own on the same kernel ([ADR-0030](adr/0030-pluto-becomes-a-harness.md)).
 - **Pluto's loop**, or Pluto's own agent: Pluto's harness, a crate with a small core, a profile per
   model and four provider clients of its own
-  ([ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)).
+  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
 - **An engine**: what runs a thread's turns: Pluto's loop, a vendor's engine (Claude Code through
   the mod, Codex's app-server, Copilot's SDK), or an agent over ACP
-  ([ADR-0031](adr/0031-three-kinds-of-engine.md)).
+  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
 - **The mod**: Pluto's plugin for Claude Code, in TypeScript, which changes its prompt, answers its
   tool calls and reads its usage and limits without modifying its binary
-  ([ADR-0031](adr/0031-three-kinds-of-engine.md)).
+  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
 - **`pluto-agent`**: the process that runs one agent session, whatever its engine, and writes its
   log; its command line starts and follows sessions; also a library for the TUI and the phone
   ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)).
@@ -38,14 +38,28 @@ Terms this project uses in a sense of its own.
 - **The inspector**: the view of what a model receives at each turn, part by part, with its tokens
   and cost; changes append by default ([ADR-0036](adr/0036-the-inspector-appends-by-default.md)).
 - **The quirks table**: the data that says how each provider differs from the wire format Pluto's
-  client speaks to it ([ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)).
+  client speaks to it ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
 - **The new foundation**: the crates built from Stage 2, beside the frozen egui client, its core and
   the fork ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)).
 - **The root workspace** and **the frozen workspace**: the repository's two Cargo workspaces, the
   new foundation's at the root and the frozen code's in `frozen/`
   ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
 - **A layer**: a group of the root workspace's crates in `dependency-direction.toml`; a crate
-  depends only on crates of its own layer or a lower one.
+  depends only on crates of its own layer or a lower one. Five, lowest first: the core, the bench tools,
+  the edges, the services, the programs
+  ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
+- **The core layer**: the crates that do no I/O and read neither the clock nor randomness, such as
+  the log's format and the loop; not to be confused with *the kernel*, nor with the frozen
+  `pluto-core` ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
+- **The edges**: the layer that holds the platform's code and the one crate through which each
+  third-party I/O crate enters ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
+- **Host services**: what an engine asks of Pluto: to run a tool, ask an approval, read files, open
+  a terminal, declare a child, report usage ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+- **An error code**: the stable string that names an error, `<part>-<name>`, such as
+  `log-torn-entry`; never reused ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
+- **A message** and **a literal**: the two kinds of text Pluto shows: a message is an identity and
+  its arguments, which the interface turns into text in its language; a literal is shown as it is,
+  such as a file's name or a vendor's own text ([ADR-0061](adr/0061-the-interfaces-languages.md)).
 - **Harness**: the loop, tools, prompts and context management around a model that make it a coding
   agent.
 - **Pluto's bench**: the owner's saved briefs replayed with their hidden checks, beside a subset of
@@ -134,8 +148,10 @@ Terms this project uses in a sense of its own.
   ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)).
 - **A zone**: a part of the window (the thread, the composer, the review, the terminal…) whose keys
   are bound together.
-- **First-rank agent**: an agent Pluto drives with every ability, native or supplied by Pluto
-  ([ADR-0003](adr/0003-what-pluto-is-to-become.md)).
+- **First-rank agent**, or **first-rank engine**: every agent
+  [ADR-0003](adr/0003-what-pluto-is-to-become.md) names, and Pluto's loop; it has steering,
+  interrupt, resume, checkpoints, approvals, the plan and its usage, native or supplied by Pluto
+  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
 - **Settle**: to put a finished thread aside, out of the live ones; *auto-settle* does it after its
   pull request merges or after some days. To *snooze* hides a thread until a time.
 - **A sweep**: pressing a thread's action and dragging along the list to apply it to every thread

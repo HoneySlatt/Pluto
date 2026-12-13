@@ -1,12 +1,43 @@
 # The direction of the root workspace's dependencies, which scripts/dependency-direction.py checks
-# (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md).
+# (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md). The layers are the new foundation's
+# (docs/adr/0057-the-new-foundations-crates-in-five-checked-layers.md).
 #
 # Layers are listed lowest first. A crate depends only on crates of its own layer or of a layer
 # listed before it, never on a path crate outside crates/. Every crate of the workspace is in
-# exactly one layer: a new crate is added here, to the layer it belongs to. The new foundation's
-# layers come with its crates, at M2.0b.
+# exactly one layer: a crate is added here when it is created, to the layer it belongs to. A layer
+# whose crates do not exist yet is empty; its comment names the crates planned for it, in the order
+# in which they may depend on one another inside the layer.
 
 [[layer]]
-name = "tools"
-# Stage 1's tools, which the bench uses to drive and measure programs from outside.
+name = "core"
+# Pure: no I/O, no async runtime, no reading of the clock, no randomness, no fresh id.
+# Planned, in order: pluto-base; pluto-log, pluto-protocol, pluto-model; pluto-engine; pluto-loop;
+# pluto-client.
+crates = []
+
+[[layer]]
+name = "bench tools"
+# Stage 1's tools, which the bench uses to drive and measure programs from outside. Above the core,
+# so that the core never depends on them.
 crates = ["pluto-fake-model", "pluto-input", "pluto-measure", "pluto-recording"]
+
+[[layer]]
+name = "edges"
+# The one platform boundary, and the one crate through which each third-party I/O crate enters.
+# Planned: pluto-platform; pluto-sandbox, pluto-http, pluto-mcp, pluto-vault, pluto-store, the
+# relay's iroh wrapper, each on pluto-platform at most.
+crates = []
+
+[[layer]]
+name = "services"
+# The parts that do a job with the edges: a session's log on disk, the engines, the providers and
+# the tools. Planned, in order: pluto-session, pluto-providers, pluto-tools; then each engine
+# (pluto-engine-claude, pluto-engine-acp, pluto-engine-codex, pluto-engine-loop), none depending
+# on another engine.
+crates = []
+
+[[layer]]
+name = "programs"
+# The binaries and what only they use: pluto-bench, pluto-agent, and at Stage 5 the server, the
+# relay, the history's import, the uwui client and the Android bindings.
+crates = []
