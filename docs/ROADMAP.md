@@ -235,7 +235,7 @@ Also held, without a figure:
 |---|---|
 | What Pluto is | A harness of its own; one kernel, two products: the work first, the assistant later ([ADR-0030](adr/0030-pluto-becomes-a-harness.md)); what still holds of [ADR-0003](adr/0003-what-pluto-is-to-become.md) |
 | What the assistant runs on | API keys, DeepSeek, local models, and every plan a provider officially opens to third-party applications (ChatGPT's today); Claude by an API key until Anthropic offers an official sign-in billed as extra usage ([ADR-0041](adr/0041-the-assistant-on-every-plan-opened-to-third-parties.md)) |
-| Engines | Pluto's loop; vendors' engines (Claude Code through a mod, Codex's app-server, Copilot's SDK); ACP for the others; the main work on Claude Code ([ADR-0031](adr/0031-three-kinds-of-engine.md)) |
+| Engines | Pluto's loop; vendors' engines (Claude Code through a mod, Codex's app-server, Copilot's SDK, Antigravity's ACP server for Gemini); ACP for the others; the main work on Claude Code ([ADR-0031](adr/0031-three-kinds-of-engine.md), [ADR-0052](adr/0052-gemini-through-the-official-antigravity-cli.md)) |
 | Pluto's loop | A small core, per-model profiles, four provider clients of its own, models.dev's registry, outside tools over MCP ([ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)) |
 | Sessions | One `pluto-agent` process each, an append-only log on disk; also a library ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)); each in its own unit, never a child of the server or the command line, and an agent approves only what its brief grants ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)) |
 | The owner's method | Its mechanisms native (the delegation object, limits, end conditions, provenance, costs, fallback), the method in text ([ADR-0034](adr/0034-the-methods-mechanisms-native.md)) |
@@ -337,10 +337,11 @@ OpenCode companion on the bench on the owner's local models, and replaces it.
 
 ### Stage 4 — The engines
 
-**Goal.** Claude Code, Codex, Copilot and the ACP agents run under Pluto's thread model, with
-their quotas and exact costs.
+**Goal.** Claude Code, Codex, Copilot, Antigravity and the ACP agents run under Pluto's thread
+model, with their quotas and exact costs.
 
-- Claude Code through Pluto's mod; Codex through its app-server; Copilot through its SDK; ACP.
+- Claude Code through Pluto's mod; Codex through its app-server; Copilot through its SDK;
+  Antigravity through its ACP server; ACP for the others.
 - Quotas and plan limits from each engine; exact costs; providers down, fallback and resume.
 - The recordings Stage 1 left, made with these engines, and their replay tests.
 - Cross-agent review, comparison of several models, delegation between providers.

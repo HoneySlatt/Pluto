@@ -148,12 +148,14 @@ CLI ([xAI](#xai)). Paths 1 to 4 are not stated on Cursor's own pages.
 
 ## What differs from the ADRs' reading of 2026-11-15
 
-- Google now allows driving the unmodified Antigravity CLI from another harness;
-  [ADR-0020](adr/0020-the-chat.md) keeps Gemini on an API key "until Google says plainly that
-  driving its CLI is allowed". A pilot also opens a Google AI Ultra plan to listed apps.
+- Google now allows driving the unmodified Antigravity CLI from another harness, where
+  [ADR-0020](adr/0020-the-chat.md) kept Gemini on an API key until it did: Gemini now runs through
+  Antigravity's CLI, a vendors' engine
+  ([ADR-0052](adr/0052-gemini-through-the-official-antigravity-cli.md)). A pilot also opens a
+  Google AI Ultra plan to listed apps.
 - Kimi's community guidelines limit the plan to interactive use, beyond the User-Agent rule
   [ADR-0031](adr/0031-three-kinds-of-engine.md) names.
 - Cursor became Grok Build; GitHub's Copilot SDK is moving to Microsoft.
 - Not found again: the date 2026-09-29 that ADR-0020 gives for Sign in with ChatGPT.
 
-The owner decides what these change; until then, the ADRs stand.
+The owner decides what the others change; until then, the ADRs stand.

@@ -42,7 +42,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0017](0017-pluto-measured-against-the-market.md) | Pluto measured against the market | Accepted; amends 0015 and 0016; amended by 0022, 0026, 0027, 0037 and 0039 |
 | [0018](0018-the-markets-features-and-the-triage.md) | The market's features, and the triage by family | Accepted; superseded in part by 0047; amends 0002, 0003, 0007 and 0009; amended by 0022 |
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; amends 0003 and 0009; amended by 0040 |
-| [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047; amends 0003; amended by 0040 |
+| [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047 and 0052; amends 0003; amended by 0040 |
 | [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; amends 0006 and 0010 |
 | [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
@@ -53,7 +53,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0028](0028-the-open-rivals-and-the-web-chats-measured.md) | How the open rivals and the web chats are measured | Accepted; amends 0026; amended by 0029 |
 | [0029](0029-the-benchs-tools-and-what-a-rivals-figure-holds.md) | The bench's tools for the six, and what a rival's figure holds | Accepted; amends 0028 |
 | [0030](0030-pluto-becomes-a-harness.md) | Pluto becomes a harness: one kernel, two products | Accepted; amends 0003; amended by 0041 and 0042 |
-| [0031](0031-three-kinds-of-engine.md) | Three kinds of engine under one thread model | Accepted; amends 0006 |
+| [0031](0031-three-kinds-of-engine.md) | Three kinds of engine under one thread model | Accepted; superseded in part by 0052; amends 0006 |
 | [0032](0032-plutos-loop-and-its-provider-clients.md) | Pluto's loop and its own provider clients | Accepted; supersedes 0011 |
 | [0033](0033-one-pluto-agent-process-per-session.md) | One `pluto-agent` process per session, its log on disk | Accepted; superseded in part by 0043 and 0047; amends 0005 and 0008; amended by 0042 |
 | [0034](0034-the-methods-mechanisms-native.md) | The method's mechanisms native, the method itself in text | Accepted |
@@ -74,3 +74,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0049](0049-the-android-app-checked-in-ci.md) | The Android app checked in CI, when what it is built from changes and weekly | Accepted; supersedes in part 0012 |
 | [0050](0050-a-watch-of-what-is-new-at-each-stages-audit.md) | A watch of what is new, at each stage's audit and at each major release | Accepted |
 | [0051](0051-agents-pages-and-mcp-apps-under-a-default-deny-policy.md) | Agents' pages and MCP apps under a default-deny Content-Security-Policy | Accepted |
+| [0052](0052-gemini-through-the-official-antigravity-cli.md) | Gemini through the official Antigravity CLI, an engine like Claude Code and Codex | Accepted; supersedes in part 0020 and 0031 |

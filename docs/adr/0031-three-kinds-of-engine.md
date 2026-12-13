@@ -1,6 +1,6 @@
 # 0031. Three kinds of engine under one thread model
 
-- Status: Accepted; amends [0006](0006-agents-drivers.md) (a driver becomes an engine; three kinds)
+- Status: Accepted; amends [0006](0006-agents-drivers.md) (a driver becomes an engine; three kinds); superseded in part by [0052](0052-gemini-through-the-official-antigravity-cli.md) (the vendors' engines)
 - Date: 2026-11-15
 
 ## Context
