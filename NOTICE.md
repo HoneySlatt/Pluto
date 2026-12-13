@@ -19,7 +19,7 @@ Bundled assets and their licenses:
 | Lucide icons (`assets/icons`, `assets/lucide`) | Lucide Contributors | ISC (portions MIT, Feather) | `assets/icons/LUCIDE-LICENSE` |
 | `diffs-symbol-*` file status icons | @pierre/diffs | Apache-2.0 | `assets/PIERRE-DIFFS-LICENSE` |
 | `lang-*` file type icons, recolored white (`scripts/gen-lang-icons.mjs`) | @pierre/trees | Apache-2.0 | `assets/PIERRE-DIFFS-LICENSE` (same text), `assets/PIERRE-TREES-NOTICE.md` |
-| pierre-dark, pierre-light code themes | @pierre/theme | MIT | `assets/PIERRE-THEME-LICENSE` |
+| pierre-dark code theme | @pierre/theme | MIT | `assets/PIERRE-THEME-LICENSE` |
 
 The provider logos (`assets/icons/provider-*`, `claude.svg`, `openai.svg`,
 and their copies in `crates/pluto-ffi/assets/marks`) are trademarks of their owners

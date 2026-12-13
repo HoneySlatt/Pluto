@@ -24,9 +24,6 @@ app and the fork, which are frozen and leave at Stage 5
   commit touching `android/`, `pluto-ffi` or `pluto-core` runs it (AGENTS.md). M1.7 adds a CI job.
 - The table of the vendors' paths and terms that [ADR-0020](adr/0020-the-chat.md) keeps checked at
   each stage's end does not exist. M1.7 writes it.
-- The light theme's paths (the `pierre-light` code theme, `Palette.dark == false`, the non-custom
-  palette branches) are unreachable since M1.4, and `pierre-light.json` is still loaded at every
-  start (`src/highlight.rs`). M1.7 deletes them.
 - Mutation testing left 14 mutants alive in `crates/pluto-recording/src/mask.rs` (`strip`,
   `strip_claude`, `strip_grok`) and `wait_for_agent`, where a recording's secrets are masked, and
   its full run (1,300 mutants) was cut. `crates/pluto-measure/tests/runs.rs` returns silently

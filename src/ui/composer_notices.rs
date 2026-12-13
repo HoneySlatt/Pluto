@@ -251,12 +251,8 @@ pub(crate) fn server_behind(server: &str, client: &str) -> bool {
 fn colors(variant: Variant) -> (Color32, Color32) {
     match variant {
         Variant::Warning => (
-            theme::stock_or(Color32::from_rgb(35, 27, 15), |p| {
-                theme::mix(p.background, p.warning, 0.1)
-            }),
-            theme::stock_or(Color32::from_rgb(96, 63, 10), |p| {
-                theme::mix(p.background, p.warning, 0.35)
-            }),
+            theme::mix(theme::background(), theme::warning(), 0.1),
+            theme::mix(theme::background(), theme::warning(), 0.35),
         ),
         Variant::Info | Variant::Default => (theme::shade(16), theme::shade(28)),
     }

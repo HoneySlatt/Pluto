@@ -836,9 +836,7 @@ pub(crate) fn menu_surface() -> Color32 {
     theme::popover()
 }
 pub(crate) fn menu_outline() -> Color32 {
-    theme::stock_or(Color32::from_rgba_premultiplied(25, 25, 25, 26), |_| {
-        theme::overlay(0.1)
-    })
+    theme::overlay(0.1)
 }
 fn menu_selected() -> Color32 {
     theme::overlay(0.078)

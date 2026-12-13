@@ -114,8 +114,8 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   origins it declares (`mcp_app::content_security_policy`). `src/server_browser.rs` shows the server's own browser
   tabs, streamed as JPEG frames over a second WebSocket (`/api/preview-stream/ws`). The files of
   the same names in `src/ui/` are their views.
-- **Theme.** `src/theme.rs` holds Pluto's own palette, set once at start-up. Fonts and icons are
-  in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
+- **Theme.** `src/theme.rs` holds Pluto's palette, one constant: the client has no light theme.
+  Fonts and icons are in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
 - **Local files.** Settings, window size, drafts and the interface's state are JSON files in
   `$XDG_CONFIG_HOME/pluto/`, written durably by one thread (`src/persist.rs`); a write that fails
   shows as a toast. Nothing secret is stored there. Besides them: the notifications' icon

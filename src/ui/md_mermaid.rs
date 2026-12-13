@@ -2,7 +2,7 @@
 //! `chat/MermaidDiagram.tsx`), drawn natively: `merman` lays the source out
 //! as resvg-safe SVG off the UI thread, and `resvg` rasterizes it at twice
 //! its size with the app's Geist fonts. Settled renders stay cached (64, by
-//! theme and source).
+//! source).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -129,13 +129,13 @@ fn rasterize(svg: &str) -> Result<egui::ColorImage, String> {
     ))
 }
 
-fn render(source: &str, dark: bool) -> Result<(String, egui::Vec2), String> {
+fn render(source: &str) -> Result<(String, egui::Vec2), String> {
     use merman::svg::SvgPipeline;
     use merman::{
         Engine, MermaidConfig, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest,
     };
     let config = MermaidConfig::from_value(serde_json::json!({
-        "theme": if dark { "dark" } else { "default" },
+        "theme": "dark",
         "securityLevel": "strict",
         "fontFamily": "Geist",
         "secure": ["secure", "securityLevel", "htmlLabels", "themeCSS", "maxTextSize", "maxEdges"],
@@ -200,9 +200,9 @@ pub(crate) fn expand(ctx: &egui::Context, key: u64, image: &egui::ColorImage) {
 }
 
 /// The diagram for `source`, rendered in the background the first time.
-pub(crate) fn diagram(ctx: &egui::Context, source: &str, dark: bool) -> (u64, Diagram) {
+pub(crate) fn diagram(ctx: &egui::Context, source: &str) -> (u64, Diagram) {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (source.trim(), dark).hash(&mut hasher);
+    source.trim().hash(&mut hasher);
     let key = hasher.finish();
     {
         let Ok(mut known) = cache().lock() else {
@@ -230,8 +230,7 @@ pub(crate) fn diagram(ctx: &egui::Context, source: &str, dark: bool) -> (u64, Di
     let source = source.trim().to_owned();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let state = match render(&source, dark).and_then(|(svg, size)| Ok((rasterize(&svg)?, size)))
-        {
+        let state = match render(&source).and_then(|(svg, size)| Ok((rasterize(&svg)?, size))) {
             Ok((image, size)) => Diagram::Ready {
                 image: Arc::new(image),
                 size,
@@ -253,13 +252,13 @@ mod tests {
 
     #[test]
     fn flowcharts_render_to_svg() {
-        let (svg, size) = render("flowchart LR\n  A[Start] --> B[Done]", true).unwrap();
+        let (svg, size) = render("flowchart LR\n  A[Start] --> B[Done]").unwrap();
         assert!(svg.contains("<svg"));
         assert!(size.x > 0.0 && size.y > 0.0);
         assert!(!svg.contains("foreignObject"));
         let image = rasterize(&svg).unwrap();
         assert!(image.size[0] > 0);
-        assert!(render("not a diagram at all", true).is_err());
+        assert!(render("not a diagram at all").is_err());
         assert_eq!(
             svg_size(r#"<svg viewBox="0 0 120.5 40">"#),
             Some(egui::vec2(120.5, 40.0))
@@ -271,12 +270,9 @@ mod tests {
         let image = rasterize(svg).unwrap();
         assert!(image.width() <= 2400 && image.height() <= 2400);
         assert_eq!(svg_size(r#"<svg viewBox="0 0 inf 40">"#), None);
-        assert!(render("flowchart LR\n A[unclosed", true).is_err());
-        let (svg, _) = render(
-            "sequenceDiagram\n User->>Pluto: hello\n Pluto-->>User: done",
-            false,
-        )
-        .unwrap();
+        assert!(render("flowchart LR\n A[unclosed").is_err());
+        let (svg, _) =
+            render("sequenceDiagram\n User->>Pluto: hello\n Pluto-->>User: done").unwrap();
         assert!(rasterize(&svg).unwrap().pixels.iter().any(|p| p.a() > 0));
     }
 

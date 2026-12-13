@@ -1859,13 +1859,11 @@ fn find_colors(active: bool) -> (Color32, Color32) {
     let dark_text = Color32::from_rgb(33, 24, 10); // oklch(0.216164 0.028283 77.423)
     if active {
         (Color32::from_rgb(238, 165, 43), dark_text) // oklch(0.774202 0.151946 74.331)
-    } else if theme::palette().dark {
+    } else {
         (
             Color32::from_rgb(140, 108, 31),
             Color32::from_rgb(245, 245, 245),
         ) // oklch(0.55 0.1 85)
-    } else {
-        (Color32::from_rgb(255, 222, 139), dark_text) // oklch(0.915 0.11 85)
     }
 }
 
@@ -2650,39 +2648,13 @@ impl<'a> Markdown<'a> {
         depth: usize,
         id: egui::Id,
     ) {
-        let dark = theme::palette().dark;
-        // Tailwind's 500 borders at 70%, the titles' 400 (dark) or 600.
+        // Tailwind's 500 borders at 70%, the titles' 400.
         let (label, icon, border, title) = match kind {
-            "tip" => (
-                "Tip",
-                "lightbulb",
-                0x10b981,
-                if dark { 0x34d399 } else { 0x059669 },
-            ),
-            "important" => (
-                "Important",
-                "message-square-warning",
-                0xa855f7,
-                if dark { 0xc084fc } else { 0x9333ea },
-            ),
-            "warning" => (
-                "Warning",
-                "triangle-alert",
-                0xf59e0b,
-                if dark { 0xf59e0b } else { 0xd97706 },
-            ),
-            "caution" => (
-                "Caution",
-                "octagon-alert",
-                0xef4444,
-                if dark { 0xf87171 } else { 0xdc2626 },
-            ),
-            _ => (
-                "Note",
-                "info",
-                0x3b82f6,
-                if dark { 0x60a5fa } else { 0x2563eb },
-            ),
+            "tip" => ("Tip", "lightbulb", 0x10b981, 0x34d399),
+            "important" => ("Important", "message-square-warning", 0xa855f7, 0xc084fc),
+            "warning" => ("Warning", "triangle-alert", 0xf59e0b, 0xf59e0b),
+            "caution" => ("Caution", "octagon-alert", 0xef4444, 0xf87171),
+            _ => ("Note", "info", 0x3b82f6, 0x60a5fa),
         };
         let rgb = |hex: u32| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
         let top = ui.cursor().top();
@@ -3115,8 +3087,7 @@ impl Markdown<'_> {
     /// render (the code shows, under the error).
     fn mermaid_block(&mut self, ui: &mut Ui, code: &str, width: f32, id: egui::Id) -> bool {
         use crate::ui::md_mermaid::{Diagram, diagram};
-        let dark = theme::background().r() < 128;
-        let (key, state) = diagram(ui.ctx(), code, dark);
+        let (key, state) = diagram(ui.ctx(), code);
         match state {
             Diagram::Rendering => {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 144.0), Sense::hover());

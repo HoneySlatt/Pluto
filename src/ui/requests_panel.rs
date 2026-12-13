@@ -17,14 +17,10 @@ fn warning() -> Color32 {
     theme::warning()
 }
 fn warning_surface() -> Color32 {
-    theme::stock_or(Color32::from_rgb(35, 27, 15), |p| {
-        theme::mix(p.background, p.warning, 0.1)
-    })
+    theme::mix(theme::background(), theme::warning(), 0.1)
 }
 fn warning_outline() -> Color32 {
-    theme::stock_or(Color32::from_rgb(96, 63, 10), |p| {
-        theme::mix(p.background, p.warning, 0.35)
-    })
+    theme::mix(theme::background(), theme::warning(), 0.35)
 }
 fn neutral_surface() -> Color32 {
     theme::shade(16)

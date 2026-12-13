@@ -318,11 +318,10 @@ fn paint_limit_notices(ui: &Ui, min: Pos2, notices: &[String]) -> f32 {
     let height = 24.0 + notices.len() as f32 * 20.0;
     let rect = Rect::from_min_size(min, Vec2::new(COLUMN, height));
     let warning = theme::warning();
-    let surface = if theme::palette().dark { 0.16 } else { 0.08 };
     ui.painter().rect(
         rect,
         CornerRadius::same(12),
-        theme::alpha(warning, surface),
+        theme::alpha(warning, 0.16),
         Stroke::new(1.0, theme::alpha(warning, 0.32)),
         StrokeKind::Inside,
     );

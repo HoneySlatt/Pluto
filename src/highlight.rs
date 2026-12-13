@@ -1,7 +1,6 @@
-//! Code highlighting with the upstream `pierre-dark` and `pierre-light`
-//! Shiki themes (light when the palette is light), applied to syntect's
-//! TextMate-derived grammars. Token boundaries can differ slightly from
-//! Shiki's grammars.
+//! Code highlighting with the upstream `pierre-dark` Shiki theme, applied to
+//! syntect's TextMate-derived grammars. Token boundaries can differ slightly
+//! from Shiki's grammars.
 //!
 //! Highlighting runs on a worker thread: syntect spends ~0.1ms a line and
 //! compiles a grammar on its first use (up to ~150ms), which would stall
@@ -21,7 +20,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 #[derive(Default)]
 pub struct Highlighter {
-    /// Spans by the hash of (light theme, language, code).
+    /// Spans by the hash of (language, code).
     cache: HashMap<u64, Highlighted>,
     /// When each entry was last asked for (`uses`), to evict the oldest.
     used: HashMap<u64, u64>,
@@ -35,7 +34,6 @@ pub struct Highlighter {
 
 struct Request {
     key: u64,
-    light: bool,
     language: String,
     code: String,
 }
@@ -59,7 +57,7 @@ impl Worker {
             .spawn(move || {
                 let engine = Engine::default();
                 for request in inbox {
-                    let spans = engine.compute(&request.code, &request.language, request.light);
+                    let spans = engine.compute(&request.code, &request.language);
                     if outbox.send(Highlighted { request, spans }).is_err() {
                         break;
                     }
@@ -72,11 +70,10 @@ impl Worker {
     }
 }
 
-/// syntect's grammars and the pierre themes.
+/// syntect's grammars and the pierre-dark theme.
 struct Engine {
     syntaxes: SyntaxSet,
-    dark: Theme,
-    light: Theme,
+    theme: Theme,
 }
 
 fn color(hex: &str) -> Option<Color> {
@@ -142,8 +139,7 @@ impl Default for Engine {
     fn default() -> Self {
         Self {
             syntaxes: SyntaxSet::load_defaults_newlines(),
-            dark: pierre(include_str!("../assets/pierre-dark.json")),
-            light: pierre(include_str!("../assets/pierre-light.json")),
+            theme: pierre(include_str!("../assets/pierre-dark.json")),
         }
     }
 }
@@ -177,15 +173,13 @@ impl Highlighter {
                 self.cache.insert(done.request.key, done);
             }
         }
-        let light = !crate::theme::palette().dark;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (light, language, code).hash(&mut hasher);
+        (language, code).hash(&mut hasher);
         let key = hasher.finish();
-        let found = self.cache.get(&key).is_some_and(|done| {
-            done.request.light == light
-                && done.request.language == language
-                && done.request.code == code
-        });
+        let found = self
+            .cache
+            .get(&key)
+            .is_some_and(|done| done.request.language == language && done.request.code == code);
         if found {
             self.uses += 1;
             self.used.insert(key, self.uses);
@@ -197,7 +191,6 @@ impl Highlighter {
                 .get_or_insert_with(|| Worker::start(self.ctx.clone()));
             let _ = worker.requests.send(Request {
                 key,
-                light,
                 language: language.to_owned(),
                 code: code.to_owned(),
             });
@@ -216,21 +209,12 @@ impl Highlighter {
 
 /// The foreground of code not highlighted (yet).
 pub fn plain() -> Color32 {
-    if crate::theme::palette().dark {
-        DARK.foreground
-    } else {
-        LIGHT.foreground
-    }
+    DARK.foreground
 }
 
 impl Engine {
-    fn compute(&self, code: &str, language: &str, light: bool) -> Vec<(String, Color32)> {
-        let (theme, scheme) = if light {
-            (&self.light, &LIGHT)
-        } else {
-            (&self.dark, &DARK)
-        };
-        let foreground = scheme.foreground;
+    fn compute(&self, code: &str, language: &str) -> Vec<(String, Color32)> {
+        let foreground = DARK.foreground;
         let syntax = self.syntaxes.find_syntax_by_token(language).or_else(|| {
             let alias = match language {
                 "ts" | "tsx" | "typescript" => "js",
@@ -243,7 +227,7 @@ impl Engine {
         let Some(syntax) = syntax else {
             return vec![(code.to_owned(), foreground)];
         };
-        let highlighter = SyntectHighlighter::new(theme);
+        let highlighter = SyntectHighlighter::new(&self.theme);
         let mut parse = ParseState::new(syntax);
         let mut state = HighlightState::new(&highlighter, ScopeStack::new());
         let mut spans: Vec<(String, Color32)> = Vec::new();
@@ -263,11 +247,11 @@ impl Engine {
         }
         let rust = language == "rust" || language == "rs";
         let spans = if rust {
-            refine_rust_keywords(spans, scheme)
+            refine_rust_keywords(spans)
         } else {
             spans
         };
-        refine_identifiers(spans, rust, scheme)
+        refine_identifiers(spans, rust)
     }
 }
 
@@ -294,17 +278,6 @@ const DARK: Scheme = Scheme {
     assignment: Color32::from_rgb(0x08, 0xc0, 0xef),
 };
 
-const LIGHT: Scheme = Scheme {
-    foreground: Color32::from_rgb(0x0a, 0x0a, 0x0a),
-    namespace: Color32::from_rgb(0xd5, 0x90, 0x1c),
-    type_: Color32::from_rgb(0xa6, 0x31, 0xbe),
-    variable: Color32::from_rgb(0xd4, 0x76, 0x28),
-    function: Color32::from_rgb(0x69, 0x3a, 0xcf),
-    keyword: Color32::from_rgb(0xd3, 0x2a, 0x61),
-    operator: Color32::from_rgb(0x63, 0x63, 0x63),
-    assignment: Color32::from_rgb(0x08, 0xc0, 0xef),
-};
-
 /// Rust words Shiki scopes `storage.type` (the theme's later, purple rule)
 /// or `entity.name.type.numeric`, where syntect's grammar says keyword.
 const RUST_TYPE_WORDS: [&str; 22] = [
@@ -322,7 +295,7 @@ const RUST_OPERATORS: [&str; 21] = [
 
 /// Brings syntect's Rust scopes closer to Shiki's: the words above turn
 /// purple and plain operators cyan.
-fn refine_rust_keywords(spans: Vec<(String, Color32)>, scheme: &Scheme) -> Vec<(String, Color32)> {
+fn refine_rust_keywords(spans: Vec<(String, Color32)>) -> Vec<(String, Color32)> {
     let mut out: Vec<(String, Color32)> = Vec::new();
     let mut push = |text: &str, color: Color32| match out.last_mut() {
         Some((last, last_color)) if *last_color == color => last.push_str(text),
@@ -330,7 +303,7 @@ fn refine_rust_keywords(spans: Vec<(String, Color32)>, scheme: &Scheme) -> Vec<(
     };
     let operator = |c: char| "=!<>+-*/%^&|".contains(c);
     for (text, color) in &spans {
-        if *color != scheme.keyword && *color != scheme.operator {
+        if *color != DARK.keyword && *color != DARK.operator {
             push(text, *color);
             continue;
         }
@@ -345,10 +318,10 @@ fn refine_rust_keywords(spans: Vec<(String, Color32)>, scheme: &Scheme) -> Vec<(
                 first.len_utf8()
             };
             let token = &rest[..end];
-            let refined = if *color == scheme.keyword && RUST_TYPE_WORDS.contains(&token) {
-                scheme.type_
-            } else if *color == scheme.operator && RUST_OPERATORS.contains(&token) {
-                scheme.assignment
+            let refined = if *color == DARK.keyword && RUST_TYPE_WORDS.contains(&token) {
+                DARK.type_
+            } else if *color == DARK.operator && RUST_OPERATORS.contains(&token) {
+                DARK.assignment
             } else {
                 *color
             };
@@ -363,12 +336,8 @@ fn refine_rust_keywords(spans: Vec<(String, Color32)>, scheme: &Scheme) -> Vec<(
 /// unscoped. Colors identifiers the way those grammars do: `x::` as a
 /// namespace (Rust), `Capitalized` as a type, `call(` as a function, and
 /// anything else as a variable.
-fn refine_identifiers(
-    spans: Vec<(String, Color32)>,
-    rust: bool,
-    scheme: &Scheme,
-) -> Vec<(String, Color32)> {
-    let foreground = scheme.foreground;
+fn refine_identifiers(spans: Vec<(String, Color32)>, rust: bool) -> Vec<(String, Color32)> {
+    let foreground = DARK.foreground;
     let full: String = spans.iter().map(|(t, _)| t.as_str()).collect();
     let mut out: Vec<(String, Color32)> = Vec::new();
     let mut push = |text: &str, color: Color32| match out.last_mut() {
@@ -377,7 +346,7 @@ fn refine_identifiers(
     };
     let mut offset = 0;
     for (text, color) in &spans {
-        let refinable = *color == foreground || (rust && *color == scheme.type_);
+        let refinable = *color == foreground || (rust && *color == DARK.type_);
         if !refinable {
             push(text, *color);
             offset += text.len();
@@ -403,13 +372,13 @@ fn refine_identifiers(
             let word = &rest[..end];
             let after = full[offset + local + end..].trim_start_matches([' ', '\t']);
             let refined = if rust && after.starts_with("::") {
-                scheme.namespace
-            } else if *color == scheme.type_ || word.starts_with(|c: char| c.is_uppercase()) {
-                scheme.type_
+                DARK.namespace
+            } else if *color == DARK.type_ || word.starts_with(|c: char| c.is_uppercase()) {
+                DARK.type_
             } else if after.starts_with('(') || (rust && after.starts_with('!')) {
-                scheme.function
+                DARK.function
             } else {
-                scheme.variable
+                DARK.variable
             };
             push(word, refined);
             rest = &rest[end..];
@@ -426,7 +395,7 @@ mod tests {
 
     #[test]
     fn rust_identifiers_follow_shiki_scopes() {
-        let spans = Engine::default().compute("eframe::run(options, Box::new(App))", "rust", false);
+        let spans = Engine::default().compute("eframe::run(options, Box::new(App))", "rust");
         let color = |word: &str| spans.iter().find(|(t, _)| t == word).map(|(_, c)| *c);
         assert_eq!(color("eframe"), Some(DARK.namespace));
         assert_eq!(color("Box"), Some(DARK.namespace));
@@ -435,7 +404,7 @@ mod tests {
 
     #[test]
     fn rust_keywords_and_operators_follow_shiki_scopes() {
-        let spans = Engine::default().compute("fn f() { let x: u8 = 1 + 2; }", "rust", false);
+        let spans = Engine::default().compute("fn f() { let x: u8 = 1 + 2; }", "rust");
         let color = |word: &str| {
             spans
                 .iter()

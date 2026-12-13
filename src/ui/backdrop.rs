@@ -1,7 +1,7 @@
-//! Pluto's backdrop and action fills: the violet glow of Pluto stock behind
-//! the main area, the pixel stars around a draft's hero, and the primary
-//! action buttons (send, Implement, Refine), in a vertical gradient on Pluto
-//! stock, and the composer toggles that are on. The gradients are meshes with
+//! Pluto's backdrop and action fills: the violet glow behind the main area,
+//! the pixel stars around a draft's hero, and the primary action buttons
+//! (send, Implement, Refine) and the composer toggles that are on, in a
+//! vertical gradient. The gradients are meshes with
 //! per-vertex colors.
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -21,13 +21,10 @@ const ACTION_HOVER: [Color32; 2] = [
     Color32::from_rgb(0xa7, 0x8b, 0xfa),
 ];
 
-/// Pluto stock's glow: a half ellipse falling from the top center of `area`,
+/// Pluto's glow: a half ellipse falling from the top center of `area`,
 /// 30% violet at its source, 10% at 45% of the way, clear at its edge;
 /// `strength` dims it (in a thread).
 pub fn paint_glow(painter: &egui::Painter, area: Rect, strength: f32) {
-    if !theme::palette().glow {
-        return;
-    }
     let center = Pos2::new(area.center().x, area.top());
     let radii = Vec2::new(area.width() * 0.55, area.height() * 0.7);
     let color = |alpha: f32| theme::alpha(GLOW, alpha * strength);
@@ -54,13 +51,7 @@ pub fn paint_glow(painter: &egui::Painter, area: Rect, strength: f32) {
 /// The draft's pixel stars: 64 two- or three-pixel squares from a fixed seed
 /// across `body`, none in the ellipse around the hero at `hero`.
 pub fn paint_sky(painter: &egui::Painter, body: Rect, hero: Pos2) {
-    let palette = theme::palette();
-    let color = if palette.brand_logo {
-        Color32::from_rgb(0xed, 0xe9, 0xfe)
-    } else {
-        palette.foreground
-    };
-    let dim = if palette.dark { 1.0 } else { 0.6 };
+    let color = Color32::from_rgb(0xed, 0xe9, 0xfe);
     let mut seed = 11u32;
     let mut next = || {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -72,7 +63,7 @@ pub fn paint_sky(painter: &egui::Painter, body: Rect, hero: Pos2) {
             body.left() + next() * body.width(),
             body.top() + next() * body.height(),
         );
-        let opacity = (0.12 + next() * 0.3) * dim;
+        let opacity = 0.12 + next() * 0.3;
         let size = if next() < 0.12 { 3.0 } else { 2.0 };
         let d = Vec2::new(
             (p.x - hero.x) / (body.width() * 0.3),
@@ -90,9 +81,8 @@ pub fn paint_sky(painter: &egui::Painter, body: Rect, hero: Pos2) {
     }
 }
 
-/// Fills a primary action button (`message-action`): the primary color (its
-/// hover color when `hovered`), or Pluto stock's gradient; returns the color
-/// for its label or icon.
+/// Fills a primary action button (`message-action`) with Pluto's gradient,
+/// lighter when `hovered`; returns the color for its label or icon.
 pub fn fill_action(
     ui: &Ui,
     rect: Rect,
@@ -101,16 +91,6 @@ pub fn fill_action(
     opacity: f32,
 ) -> Color32 {
     let label = theme::alpha(theme::primary_foreground(), opacity);
-    if !theme::palette().glow {
-        let fill = if hovered {
-            theme::primary_hover()
-        } else {
-            theme::primary()
-        };
-        ui.painter()
-            .rect_filled(rect, corners, theme::alpha(fill, opacity));
-        return label;
-    }
     let [top, bottom] = if hovered { ACTION_HOVER } else { ACTION };
     let color = |y: f32| {
         let t = ((y - rect.top()) / rect.height()).clamp(0.0, 1.0);

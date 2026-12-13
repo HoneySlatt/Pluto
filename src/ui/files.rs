@@ -25,7 +25,6 @@ const ROW: f32 = 24.0;
 const INDENT: f32 = 19.0;
 const TREE_WIDTH: f32 = 256.0;
 const CHEVRON: Color32 = Color32::from_rgb(0x84, 0x84, 0x8a);
-const CODE_BACKGROUND: Color32 = Color32::from_rgb(17, 17, 17);
 /// The code line (20px at the default code size).
 pub(crate) fn code_line_height() -> f32 {
     theme::code_line(20.0)
@@ -69,10 +68,10 @@ pub struct FilesState {
 }
 
 /// A read file laid out: one galley per line, where each starts and how
-/// tall it is, for the read, wrap width and theme in `layout`.
+/// tall it is, for the read, wrap width and code font in `layout`.
 pub(crate) struct Rendered {
     identity: (usize, usize),
-    layout: ((usize, usize), usize, u32, bool, u32, u32),
+    layout: ((usize, usize), usize, u32, u32, u32),
     highlighted: bool,
     galleys: Vec<std::sync::Arc<egui::Galley>>,
     tops: Vec<f32>,
@@ -663,9 +662,7 @@ impl App {
         } else {
             f32::INFINITY
         };
-        let background = theme::stock_or(CODE_BACKGROUND, |p| {
-            theme::mix(p.background, p.overlay, 0.03)
-        });
+        let background = theme::mix(theme::background(), theme::PLUTO.overlay, 0.03);
         if editable && self.edits.editing(&key) {
             self.file_editor(
                 ui,
@@ -690,7 +687,6 @@ impl App {
             identity,
             std::sync::Arc::as_ptr(&probe) as usize,
             wrap_width.to_bits(),
-            theme::palette().dark,
             theme::code_font().size.to_bits(),
             code_line_height().to_bits(),
         );
@@ -800,9 +796,7 @@ impl App {
                 ui.painter().rect_filled(
                     Rect::from_min_size(origin, Vec2::new(area.width(), height)),
                     0.0,
-                    theme::stock_or(CODE_BACKGROUND, |p| {
-                        theme::mix(p.background, p.overlay, 0.03)
-                    }),
+                    theme::mix(theme::background(), theme::PLUTO.overlay, 0.03),
                 );
                 let top = origin.y + 8.0;
                 if let Some((line, scrolled)) = reveal
@@ -820,16 +814,12 @@ impl App {
                     ui.painter().rect_filled(
                         gutter,
                         0.0,
-                        theme::stock_or(Color32::from_rgb(37, 69, 102), |p| {
-                            theme::mix(p.background, p.primary, 0.35)
-                        }),
+                        theme::mix(theme::background(), theme::primary(), 0.35),
                     );
                     ui.painter().rect_filled(
                         Rect::from_min_max(Pos2::new(gutter.right() + 1.0, row.top()), row.max),
                         0.0,
-                        theme::stock_or(Color32::from_rgb(32, 48, 68), |p| {
-                            theme::mix(p.background, p.primary, 0.2)
-                        }),
+                        theme::mix(theme::background(), theme::primary(), 0.2),
                     );
                     if !scrolled {
                         ui.scroll_to_rect(row, Some(egui::Align::Center));
@@ -850,7 +840,7 @@ impl App {
                     let number = (index + 1).to_string();
                     let number_width = widgets::text_width(ui, &number, theme::code_font());
                     let number_color = if reveal.is_some_and(|(line, _)| line == index + 1) {
-                        theme::stock_or(Color32::from_rgb(114, 182, 255), |p| p.primary)
+                        theme::primary()
                     } else {
                         theme::muted_foreground()
                     };

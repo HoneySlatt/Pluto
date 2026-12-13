@@ -641,9 +641,7 @@ impl App {
         let focused = ui.memory(|m| m.has_focus(input_id));
         // `dropdown-glass rounded-2xl`; focus darkens the hairline.
         let outline = if focused {
-            theme::stock_or(Color32::from_rgba_premultiplied(46, 46, 46, 46), |_| {
-                theme::overlay(0.18)
-            })
+            theme::overlay(0.18)
         } else {
             widgets::menu_outline()
         };

@@ -175,28 +175,24 @@ fn deleted() -> Color32 {
         Color32::from_rgb(255, 45, 62)
     }
 }
-/// A row tint: measured on the stock theme, else the base over the canvas.
-fn tint(stock: Color32, base: Color32, amount: f32) -> Color32 {
-    if theme::blue_orange_diffs() {
-        theme::mix(theme::background(), base, amount)
-    } else {
-        theme::stock_or(stock, |p| theme::mix(p.background, base, amount))
-    }
+/// A row tint: the base over the canvas.
+fn tint(base: Color32, amount: f32) -> Color32 {
+    theme::mix(theme::background(), base, amount)
 }
 fn deletion_row() -> Color32 {
-    tint(Color32::from_rgb(28, 16, 15), deleted(), 0.08)
+    tint(deleted(), 0.08)
 }
 fn addition_row() -> Color32 {
-    tint(Color32::from_rgb(12, 23, 19), added(), 0.08)
+    tint(added(), 0.08)
 }
 fn deletion_emphasis() -> Color32 {
-    tint(Color32::from_rgb(73, 22, 25), deleted(), 0.25)
+    tint(deleted(), 0.25)
 }
 fn addition_emphasis() -> Color32 {
-    tint(Color32::from_rgb(9, 56, 40), added(), 0.25)
+    tint(added(), 0.25)
 }
 fn context_number() -> Color32 {
-    theme::stock_or(Color32::from_rgb(122, 122, 122), |p| p.muted_foreground)
+    theme::muted_foreground()
 }
 
 impl App {

@@ -6,8 +6,7 @@ use eframe::egui::{
 // palette, no contrast boost), converted from oklch/color-mix to sRGB and
 // checked against rendered reference screenshots. Geometry is in CSS pixels.
 //
-// Pluto: the client draws `pluto_stock()`, the violet look of its logo, set
-// once by `install`. `DARK` holds the upstream tokens until then.
+// Pluto: the client draws one palette, `PLUTO`, the violet look of its logo.
 pub const DIFF_ADDITION: Color32 = Color32::from_rgb(0, 212, 146); // --diff-addition-foreground
 pub const DIFF_DELETION: Color32 = Color32::from_rgb(255, 100, 103); // --diff-deletion-foreground
 const BLUE_400_DIFF: Color32 = Color32::from_rgb(81, 162, 255);
@@ -67,19 +66,9 @@ pub const BLUE_400: Color32 = Color32::from_rgb(81, 162, 255); // --info-foregro
 pub const BLUE_500: Color32 = Color32::from_rgb(43, 127, 255); // --info
 pub const EMERALD_500: Color32 = Color32::from_rgb(0, 188, 125); // --success
 
-/// `color-mix(in oklab, #fff N%, transparent)` on the stock palette.
-const fn white(alpha: f32) -> Color32 {
-    let a = (alpha * 255.0 + 0.5) as u8;
-    Color32::from_rgba_premultiplied(a, a, a, a)
-}
-
 /// The app's color tokens (`--background`, `--foreground`, …).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
-    /// Pluto's own look, not the upstream `DARK` tokens.
-    pub custom: bool,
-    /// A dark canvas (code takes `pierre-dark`, else `pierre-light`).
-    pub dark: bool,
     pub background: Color32,
     pub sidebar: Color32,
     pub card: Color32,
@@ -107,105 +96,50 @@ pub struct Palette {
     pub control_surface: Color32,
     pub row_active: Color32,
     pub code_foreground: Color32,
-    /// The base of `overlay` tints: white on `DARK`, the text color on
-    /// Pluto's look.
+    /// The base of `overlay` tints and `shade` surfaces: the text color.
     pub overlay: Color32,
-    /// Pluto: the logo keeps its own violets (`"logo": "brand"`) instead of
-    /// taking the palette's colors.
-    pub brand_logo: bool,
-    /// Pluto: the violet glow behind the draft hero and the gradient on the
-    /// send button (`"glow": true`, `pluto_stock()` only).
-    pub glow: bool,
 }
 
-/// The stock dark palette.
-pub const DARK: Palette = Palette {
-    custom: false,
-    dark: true,
-    background: Color32::from_rgb(10, 10, 10),
-    sidebar: Color32::from_rgb(4, 4, 4), // rendered sidebar surface
-    card: Color32::from_rgb(17, 17, 17),
-    popover: Color32::from_rgb(16, 16, 16), // dropdown glass over the app
-    foreground: Color32::from_rgb(245, 245, 245),
-    sidebar_foreground: Color32::from_rgb(241, 243, 247),
-    muted_foreground: Color32::from_rgb(129, 129, 129),
-    secondary_label: Color32::from_rgb(129, 129, 129),
-    sidebar_muted: Color32::from_rgb(163, 163, 163), // muted text inside the sidebar
-    sidebar_icon: Color32::from_rgb(84, 84, 84),     // --sidebar-icon-color
-    sidebar_border: Color32::from_rgb(29, 29, 29),   // white 7.8% over the app
-    primary: Color32::from_rgb(52, 107, 241),
-    primary_hover: Color32::from_rgb(48, 97, 218),
-    primary_foreground: Color32::WHITE,
+/// Pluto's look, the only one the client draws: near-black tinted toward the
+/// logo, its violet as the accent; its warnings and errors keep the upstream
+/// dark theme's colors.
+pub const PLUTO: Palette = Palette {
+    background: Color32::from_rgb(0x0b, 0x0a, 0x0f),
+    sidebar: Color32::from_rgb(0x07, 0x06, 0x0a),
+    card: Color32::from_rgb(0x12, 0x10, 0x18),
+    popover: Color32::from_rgb(0x16, 0x14, 0x1d),
+    foreground: Color32::from_rgb(0xf3, 0xf1, 0xf8),
+    sidebar_foreground: Color32::from_rgb(0xf1, 0xef, 0xf7),
+    muted_foreground: Color32::from_rgb(0x8f, 0x8a, 0x9c),
+    secondary_label: Color32::from_rgb(0x8f, 0x8a, 0x9c),
+    sidebar_muted: Color32::from_rgb(0xa6, 0xa1, 0xb3),
+    sidebar_icon: Color32::from_rgb(0x62, 0x5d, 0x70),
+    sidebar_border: Color32::from_rgb(0x1c, 0x1a, 0x23),
+    primary: Color32::from_rgb(0xa7, 0x8b, 0xfa),
+    primary_hover: Color32::from_rgb(0xc4, 0xb5, 0xfd),
+    primary_foreground: Color32::from_rgb(0x1a, 0x14, 0x26),
     warning: Color32::from_rgb(254, 154, 0),
     warning_foreground: Color32::from_rgb(255, 185, 0),
     error: Color32::from_rgb(251, 65, 74),
     error_foreground: Color32::from_rgb(255, 100, 103),
-    border: white(0.06),
-    input: white(0.08),
-    accent: white(0.04), // --accent, --sidebar-row-hover
-    muted: white(0.03),  // --muted, --secondary
-    message_surface: white(0.04),
-    control_surface: white(0.0256), // `--input` at 32%: outline buttons, code blocks
-    row_active: Color32::from_rgba_premultiplied(27, 27, 27, 28), // rgba(241,243,247,.11)
-    code_foreground: Color32::from_rgb(250, 250, 250),
-    overlay: Color32::WHITE,
-    brand_logo: false,
-    glow: false,
+    border: Color32::from_rgb(0x1b, 0x1a, 0x20),
+    input: Color32::from_rgb(0x26, 0x25, 0x2c),
+    accent: Color32::from_rgb(0x16, 0x15, 0x1b),
+    muted: Color32::from_rgb(0x14, 0x13, 0x19),
+    message_surface: Color32::from_rgb(0x19, 0x17, 0x1d),
+    // `input` at 32%.
+    control_surface: Color32::from_rgba_premultiplied(0x0c, 0x0c, 0x0e, 0x52),
+    row_active: Color32::from_rgb(0x1f, 0x1d, 0x29),
+    code_foreground: Color32::from_rgb(0xf3, 0xf1, 0xf8),
+    overlay: Color32::from_rgb(0xf3, 0xf1, 0xf8),
 };
 
-static PALETTE: std::sync::RwLock<Palette> = std::sync::RwLock::new(DARK);
-
 pub fn palette() -> Palette {
-    *PALETTE.read().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Installs `palette`.
-pub fn set_palette(palette: Palette) {
-    *PALETTE.write().unwrap_or_else(|e| e.into_inner()) = palette;
-}
-
-/// Pluto's own look, the only one the client draws: near-black tinted toward
-/// the logo, its violet as the accent, the logo in its own colors and the
-/// glow. Set once at start-up (`install`).
-pub fn pluto_stock() -> Palette {
-    Palette {
-        custom: true,
-        dark: true,
-        background: Color32::from_rgb(0x0b, 0x0a, 0x0f),
-        sidebar: Color32::from_rgb(0x07, 0x06, 0x0a),
-        card: Color32::from_rgb(0x12, 0x10, 0x18),
-        popover: Color32::from_rgb(0x16, 0x14, 0x1d),
-        foreground: Color32::from_rgb(0xf3, 0xf1, 0xf8),
-        sidebar_foreground: Color32::from_rgb(0xf1, 0xef, 0xf7),
-        muted_foreground: Color32::from_rgb(0x8f, 0x8a, 0x9c),
-        secondary_label: Color32::from_rgb(0x8f, 0x8a, 0x9c),
-        sidebar_muted: Color32::from_rgb(0xa6, 0xa1, 0xb3),
-        sidebar_icon: Color32::from_rgb(0x62, 0x5d, 0x70),
-        sidebar_border: Color32::from_rgb(0x1c, 0x1a, 0x23),
-        primary: Color32::from_rgb(0xa7, 0x8b, 0xfa),
-        primary_hover: Color32::from_rgb(0xc4, 0xb5, 0xfd),
-        primary_foreground: Color32::from_rgb(0x1a, 0x14, 0x26),
-        warning: DARK.warning,
-        warning_foreground: DARK.warning_foreground,
-        error: DARK.error,
-        error_foreground: DARK.error_foreground,
-        border: Color32::from_rgb(0x1b, 0x1a, 0x20),
-        input: Color32::from_rgb(0x26, 0x25, 0x2c),
-        accent: Color32::from_rgb(0x16, 0x15, 0x1b),
-        muted: Color32::from_rgb(0x14, 0x13, 0x19),
-        message_surface: Color32::from_rgb(0x19, 0x17, 0x1d),
-        // `input` at 32%.
-        control_surface: Color32::from_rgba_premultiplied(0x0c, 0x0c, 0x0e, 0x52),
-        row_active: Color32::from_rgb(0x1f, 0x1d, 0x29),
-        code_foreground: Color32::from_rgb(0xf3, 0xf1, 0xf8),
-        overlay: Color32::from_rgb(0xf3, 0xf1, 0xf8),
-        brand_logo: true,
-        glow: true,
-    }
+    PLUTO
 }
 
 /// The pixel logo's colors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub struct LogoColors {
     pub ring: Color32,
     pub planet: Color32,
@@ -215,38 +149,16 @@ pub struct LogoColors {
     pub moon: Color32,
 }
 
-impl LogoColors {
-    /// The logo in `palette`: its own violets for a brand theme, else the
-    /// planet in the text color and the rings in the accent mixed toward the
-    /// canvas, which keeps them apart from the planet when the accent is
-    /// white (Carbonfox).
-    pub fn for_palette(palette: &Palette) -> LogoColors {
-        if palette.brand_logo {
-            let violet = Color32::from_rgb(0xa7, 0x8b, 0xfa);
-            return LogoColors {
-                ring: violet,
-                planet: Color32::from_rgb(0xed, 0xe9, 0xfe),
-                band: violet,
-                front: Color32::from_rgb(0x6d, 0x28, 0xd9),
-                highlight: Color32::WHITE,
-                moon: Color32::from_rgb(0xf5, 0xf3, 0xff),
-            };
-        }
-        let ring = mix(palette.primary, palette.background, 0.3);
-        LogoColors {
-            ring,
-            planet: palette.foreground,
-            band: ring,
-            front: mix(palette.primary, palette.background, 0.6),
-            highlight: palette.foreground,
-            moon: palette.foreground,
-        }
-    }
-}
-
-pub fn logo_colors() -> LogoColors {
-    LogoColors::for_palette(&palette())
-}
+/// The logo in its own violets.
+pub const LOGO_COLORS: LogoColors = LogoColors {
+    ring: VIOLET_400,
+    planet: Color32::from_rgb(0xed, 0xe9, 0xfe),
+    band: VIOLET_400,
+    front: Color32::from_rgb(0x6d, 0x28, 0xd9),
+    highlight: Color32::WHITE,
+    moon: Color32::from_rgb(0xf5, 0xf3, 0xff),
+};
+const VIOLET_400: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa);
 
 /// `a` mixed toward `b` by `t` (sRGB, opaque).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -337,42 +249,22 @@ pub fn code_foreground() -> Color32 {
     palette().code_foreground
 }
 
-/// A translucent tint: `#fff` at `alpha` on `DARK` (the upstream `white/N`
-/// utilities), the text color at `alpha` on Pluto's look.
+/// A translucent tint: the text color at `alpha`, where upstream's dark theme
+/// puts `#fff` at `alpha` (its `white/N` utilities).
 pub fn overlay(alpha: f32) -> Color32 {
-    let palette = palette();
-    if palette.custom {
-        let base = palette.overlay;
-        Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), (alpha * 255.0 + 0.5) as u8)
-    } else {
-        white(alpha)
-    }
+    let base = PLUTO.overlay;
+    Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), (alpha * 255.0 + 0.5) as u8)
 }
 
-/// An opaque surface measured on `DARK` as gray `level` (white over the
-/// #0a0a0a background); on Pluto's look, the same share of the overlay color
-/// over its background.
+/// An opaque surface upstream's dark theme measured as gray `level` (white
+/// over its #0a0a0a background): the same share of the overlay color over
+/// Pluto's background.
 pub fn shade(level: u8) -> Color32 {
-    let palette = palette();
-    if palette.custom {
-        mix(
-            palette.background,
-            palette.overlay,
-            (f32::from(level) - 10.0) / 245.0,
-        )
-    } else {
-        Color32::from_gray(level)
-    }
-}
-
-/// `color` on `DARK`, `themed` on Pluto's look.
-pub fn stock_or(color: Color32, themed: impl FnOnce(&Palette) -> Color32) -> Color32 {
-    let palette = palette();
-    if palette.custom {
-        themed(&palette)
-    } else {
-        color
-    }
+    mix(
+        PLUTO.background,
+        PLUTO.overlay,
+        (f32::from(level) - 10.0) / 245.0,
+    )
 }
 
 pub fn alpha(color: Color32, opacity: f32) -> Color32 {
@@ -642,7 +534,6 @@ pub struct CustomFonts {
 }
 
 pub fn install(ctx: &egui::Context) {
-    set_palette(pluto_stock());
     egui_extras::install_image_loaders(ctx);
     install_fonts(ctx, &CustomFonts::default());
     install_styles(ctx);
@@ -1013,7 +904,6 @@ pub fn icon(name: &str) -> egui::ImageSource<'static> {
         "provider-grok",
         "provider-deepseek",
         "provider-kimi-dark",
-        "provider-kimi-light",
         "provider-mistral-vibe",
         "provider-zcode",
         "provider-ollama",
@@ -1083,44 +973,17 @@ mod palette_tests {
     use super::*;
 
     #[test]
-    fn pluto_stock_is_a_violet_theme_with_the_glow() {
-        let stock = pluto_stock();
-        assert!(stock.custom && stock.dark && stock.brand_logo && stock.glow);
-        assert_eq!(stock.primary, Color32::from_rgb(0xa7, 0x8b, 0xfa));
+    fn pluto_is_a_violet_theme() {
+        let pluto = PLUTO;
+        assert_eq!(pluto.primary, Color32::from_rgb(0xa7, 0x8b, 0xfa));
         assert_eq!(
-            stock.primary_foreground,
+            pluto.primary_foreground,
             Color32::from_rgb(0x1a, 0x14, 0x26)
         );
         assert_eq!(
-            stock.control_surface,
-            alpha(stock.input, 0.32),
+            pluto.control_surface,
+            alpha(pluto.input, 0.32),
             "the control surface is the input color at 32%"
-        );
-    }
-
-    #[test]
-    fn the_brand_logo_keeps_its_own_violets() {
-        assert_eq!(
-            LogoColors::for_palette(&pluto_stock()).front,
-            Color32::from_rgb(0x6d, 0x28, 0xd9)
-        );
-    }
-
-    #[test]
-    fn a_white_accent_keeps_the_logo_rings_apart_from_the_planet() {
-        let palette = Palette {
-            brand_logo: false,
-            background: Color32::from_rgb(0x16, 0x16, 0x16),
-            foreground: Color32::from_rgb(0xf2, 0xf4, 0xf8),
-            primary: Color32::WHITE,
-            ..pluto_stock()
-        };
-        let logo = LogoColors::for_palette(&palette);
-        assert_ne!(logo.ring, logo.planet);
-        assert_eq!(logo.ring, logo.band);
-        assert!(
-            logo.front.r() < logo.ring.r(),
-            "the front ring is the darker one"
         );
     }
 }

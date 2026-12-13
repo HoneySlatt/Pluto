@@ -17,21 +17,15 @@ use crate::ui::widgets;
 const CARD_WIDTH: f32 = 848.0;
 /// `bg-card/40` over the page.
 fn card_fill() -> Color32 {
-    theme::stock_or(Color32::from_rgb(13, 13, 13), |p| {
-        theme::mix(p.background, p.card, 0.4)
-    })
+    theme::mix(theme::background(), theme::card(), 0.4)
 }
 /// `border-border/60`.
 fn card_border() -> Color32 {
-    theme::stock_or(Color32::from_rgb(22, 22, 22), |p| {
-        theme::mix(p.background, p.border, 0.6)
-    })
+    theme::mix(theme::background(), theme::border(), 0.6)
 }
 /// `border-border/50` between rows.
 fn row_divider() -> Color32 {
-    theme::stock_or(Color32::from_rgb(21, 21, 21), |p| {
-        theme::mix(p.background, p.border, 0.5)
-    })
+    theme::mix(theme::background(), theme::border(), 0.5)
 }
 const SUCCESS: Color32 = Color32::from_rgb(0, 188, 125); // --success
 /// The summary column: the row minus padding, the switch and its gap.

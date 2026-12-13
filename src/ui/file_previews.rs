@@ -126,9 +126,9 @@ pub(crate) fn parse_delimited(text: &str, delimiter: char) -> (Vec<Vec<String>>,
     (rows, truncated || quoted)
 }
 
-/// A parsed table laid out for one width and theme.
+/// A parsed table laid out for one width.
 pub(crate) struct TableLayout {
-    key: (usize, usize, usize, u32, bool),
+    key: (usize, usize, usize, u32),
     truncated: bool,
     /// Cell galleys by row (the first is the header).
     cells: Vec<Vec<Arc<Galley>>>,
@@ -482,7 +482,6 @@ impl App {
             text.len(),
             Arc::as_ptr(&probe) as usize,
             rect.width().to_bits(),
-            theme::palette().dark,
         );
         if self
             .files
@@ -658,7 +657,7 @@ fn lay_out_table(
     text: &str,
     delimiter: char,
     available: f32,
-    key: (usize, usize, usize, u32, bool),
+    key: (usize, usize, usize, u32),
 ) -> TableLayout {
     let (rows, truncated) = parse_delimited(text, delimiter);
     let columns = rows.iter().map(Vec::len).max().unwrap_or_default();

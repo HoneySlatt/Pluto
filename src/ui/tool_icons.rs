@@ -27,10 +27,11 @@ fn image_url(value: &Value) -> Option<String> {
     matches!(url.scheme(), "http" | "https" | "data").then(|| url.into())
 }
 
-fn direct_url(icon: &Value, dark: bool) -> Option<String> {
+/// The icon's URL for a dark canvas, the only one the client draws.
+fn direct_url(icon: &Value) -> Option<String> {
     match icon["_tag"].as_str()? {
         "themed-logo" => {
-            let chosen = if dark && icon["logoUrlDark"].is_string() {
+            let chosen = if icon["logoUrlDark"].is_string() {
                 &icon["logoUrlDark"]
             } else {
                 &icon["logoUrl"]
@@ -43,24 +44,15 @@ fn direct_url(icon: &Value, dark: bool) -> Option<String> {
                 .filter(|s| s.len() <= 4096)
                 .and_then(|s| url::Url::parse(s).ok())
                 .filter(|u| matches!(u.scheme(), "http" | "https"));
-            let themed = page
+            let github = page
                 .as_ref()
                 .filter(|p| p.host_str() == Some("github.com"))
-                .map(|_| {
-                    format!(
-                        "https://github.githubassets.com/favicons/favicon{}.svg",
-                        if dark { "-dark" } else { "" }
-                    )
-                });
+                .map(|_| "https://github.githubassets.com/favicons/favicon-dark.svg".to_owned());
             let fallback = || page.as_ref()?.join("/favicon.ico").ok().map(Into::into);
-            if dark {
-                image_url(&icon["faviconUrlDark"])
-                    .or(themed)
-                    .or_else(|| image_url(&icon["faviconUrl"]))
-                    .or_else(fallback)
-            } else {
-                image_url(&icon["faviconUrl"]).or(themed).or_else(fallback)
-            }
+            image_url(&icon["faviconUrlDark"])
+                .or(github)
+                .or_else(|| image_url(&icon["faviconUrl"]))
+                .or_else(fallback)
         }
         _ => None,
     }
@@ -77,7 +69,6 @@ impl App {
         muted: bool,
     ) -> bool {
         let icon = icon(item);
-        let dark = theme::background().r() < 128;
         let native = icon["_tag"] == "native-app";
         let (key, direct) = if native && icon["app"].is_object() {
             // Native app identities belong to the connected environment.
@@ -85,7 +76,7 @@ impl App {
                 format!("tool-app:{}:{}", self.connect.server, icon["app"]),
                 None,
             )
-        } else if let Some(url) = direct_url(icon, dark) {
+        } else if let Some(url) = direct_url(icon) {
             (format!("tool-icon:{url}"), Some(url))
         } else {
             return false;
@@ -95,11 +86,7 @@ impl App {
                 let size = if native { 20.0 } else { 16.0 };
                 let rect = Rect::from_center_size(rect.center(), Vec2::splat(size));
                 ui.painter().rect_filled(rect, 2.0, theme::background());
-                let brightness = if !dark && muted { 0.6 } else { 1.0 };
-                let tint = theme::alpha(
-                    egui::Color32::from_gray((255.0 * brightness) as u8),
-                    if muted { 0.7 } else { 1.0 },
-                );
+                let tint = theme::alpha(egui::Color32::WHITE, if muted { 0.7 } else { 1.0 });
                 attachments::paint_contain(ui, rect, &key, &image, tint);
                 true
             }
@@ -134,25 +121,15 @@ mod tests {
     fn website_variants_follow_upstream_precedence() {
         let icon = json!({"_tag":"website", "pageUrl":"https://github.com/example/repo", "faviconUrl":"https://example.test/light.png"});
         assert_eq!(
-            direct_url(&icon, false).as_deref(),
-            Some("https://example.test/light.png")
-        );
-        assert_eq!(
-            direct_url(&icon, true).as_deref(),
+            direct_url(&icon).as_deref(),
             Some("https://github.githubassets.com/favicons/favicon-dark.svg")
         );
         let page = json!({"_tag":"website", "pageUrl":"https://example.test/path?q=1", "faviconUrlDark":"file:///private/icon.png"});
         assert_eq!(
-            direct_url(&page, true).as_deref(),
+            direct_url(&page).as_deref(),
             Some("https://example.test/favicon.ico")
         );
-        assert!(
-            direct_url(
-                &json!({"_tag":"website", "pageUrl":"file:///tmp/icon"}),
-                true
-            )
-            .is_none()
-        );
+        assert!(direct_url(&json!({"_tag":"website", "pageUrl":"file:///tmp/icon"})).is_none());
     }
 
     #[test]
@@ -162,7 +139,7 @@ mod tests {
         item.data
             .insert("toolSource".into(), json!({"icon":source}));
         assert_eq!(
-            direct_url(icon(&item), true).as_deref(),
+            direct_url(icon(&item)).as_deref(),
             Some("https://example.test/dark.svg")
         );
         item.data.insert(
@@ -170,7 +147,7 @@ mod tests {
             json!({"_tag":"native-app", "app":{"_tag":"app-id", "appId":"org.example.App"}}),
         );
         assert_eq!(icon(&item)["_tag"], "native-app");
-        assert!(direct_url(icon(&item), false).is_none());
+        assert!(direct_url(icon(&item)).is_none());
     }
 
     #[test]

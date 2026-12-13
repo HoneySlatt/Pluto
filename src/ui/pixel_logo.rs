@@ -1,4 +1,4 @@
-//! Pluto's pixel logo in the active theme's colors (`theme::logo_colors`):
+//! Pluto's pixel logo in its own colors (`theme::LOGO_COLORS`):
 //! the planet's SVG with the colors filled in, rasterized at the exact pixel
 //! size it is shown at and cached per context, and the moon painted over it.
 //! The logo never moves: an animated moon drew six frames every 1.25 s at
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 
-use crate::theme::{self, LogoColors};
+use crate::theme;
 
 /// The artwork's box in SVG units (the viewBox, cropped to the planet).
 const VIEW: Rect = Rect {
@@ -32,21 +32,21 @@ const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="72 72 384
 <path d="M88 256v48h24v24h48v24h80v-24h48v-24h48v-24h24v-48" fill="none" stroke="{front}" stroke-width="20"/>
 </svg>"##;
 
-type Cache = HashMap<(LogoColors, [u32; 2]), TextureHandle>;
+type Cache = HashMap<[u32; 2], TextureHandle>;
 
 fn hex(color: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
 
-/// The planet in `colors` at `size` physical pixels, rasterized once.
-fn texture(ctx: &egui::Context, colors: LogoColors, size: [u32; 2]) -> Option<TextureHandle> {
+/// The planet at `size` physical pixels, rasterized once.
+fn texture(ctx: &egui::Context, size: [u32; 2]) -> Option<TextureHandle> {
     let id = egui::Id::new("pluto-logo-textures");
-    let key = (colors, size);
     if let Some(texture) =
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Cache>(id).get(&key).cloned())
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Cache>(id).get(&size).cloned())
     {
         return Some(texture);
     }
+    let colors = theme::LOGO_COLORS;
     let svg = SVG
         .replace("{ring}", &hex(colors.ring))
         .replace("{planet}", &hex(colors.planet))
@@ -70,11 +70,11 @@ fn texture(ctx: &egui::Context, colors: LogoColors, size: [u32; 2]) -> Option<Te
     );
     ctx.data_mut(|d| {
         let cache = d.get_temp_mut_or_default::<Cache>(id);
-        // A theme change leaves the old colors behind.
+        // A change of scale leaves the old sizes behind.
         if cache.len() >= 12 {
             cache.clear();
         }
-        cache.insert(key, texture.clone());
+        cache.insert(size, texture.clone());
     });
     Some(texture)
 }
@@ -98,8 +98,7 @@ pub fn paint(ui: &Ui, rect: Rect) {
         Pos2::new((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp),
         size,
     );
-    let colors = theme::logo_colors();
-    if let Some(texture) = texture(ui.ctx(), colors, pixels) {
+    if let Some(texture) = texture(ui.ctx(), pixels) {
         ui.painter().image(
             texture.id(),
             logo,
@@ -110,7 +109,8 @@ pub fn paint(ui: &Ui, rect: Rect) {
     let scale = logo.width() / VIEW.width();
     let to_screen = |p: Pos2| logo.min + (p - VIEW.min) * scale;
     let moon_rect = Rect::from_min_max(to_screen(MOON.min), to_screen(MOON.max));
-    ui.painter().rect_filled(moon_rect, 0.0, colors.moon);
+    ui.painter()
+        .rect_filled(moon_rect, 0.0, theme::LOGO_COLORS.moon);
 }
 
 #[cfg(test)]
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn the_template_fills_every_color() {
-        let colors = theme::LogoColors::for_palette(&theme::pluto_stock());
+        let colors = theme::LOGO_COLORS;
         let svg = SVG
             .replace("{ring}", &hex(colors.ring))
             .replace("{planet}", &hex(colors.planet))

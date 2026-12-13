@@ -226,21 +226,15 @@ const ROW_PAD_Y: f32 = 12.0;
 const DESCRIPTION_MAX: f32 = 576.0; // max-w-xl
 /// `bg-card/40` over the page.
 pub(crate) fn card_fill() -> Color32 {
-    theme::stock_or(Color32::from_rgb(13, 13, 13), |p| {
-        theme::mix(p.background, p.card, 0.4)
-    })
+    theme::mix(theme::background(), theme::card(), 0.4)
 }
 /// `border-border/60`.
 pub(crate) fn card_border() -> Color32 {
-    theme::stock_or(Color32::from_rgb(22, 22, 22), |p| {
-        theme::mix(p.background, p.border, 0.6)
-    })
+    theme::mix(theme::background(), theme::border(), 0.6)
 }
 /// `border-border/50` between rows.
 pub(crate) fn row_divider() -> Color32 {
-    theme::stock_or(Color32::from_rgb(21, 21, 21), |p| {
-        theme::mix(p.background, p.border, 0.5)
-    })
+    theme::mix(theme::background(), theme::border(), 0.5)
 }
 
 /// Where a setting lives.

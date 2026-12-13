@@ -1,6 +1,6 @@
 package app.pluto.mobile.ui
 
-// Pluto stock (desktop `theme::pluto_stock()`), laid out for a phone after
+// Pluto stock (desktop `theme::PLUTO`), laid out for a phone after
 // Grok's Android app: the Dioxus app's main.css tokens, in Compose. CSS
 // pixels are dp; font sizes are sp.
 
