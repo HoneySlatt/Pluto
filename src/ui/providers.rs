@@ -355,8 +355,12 @@ impl InstanceRow {
 /// `getProviderVersionLabel`.
 fn version_label(version: Option<&str>) -> Option<String> {
     let version = version.filter(|v| !v.is_empty())?;
-    if let Some(rest) = version.strip_prefix("agy_acp_server_") {
-        let date = rest.get(..8)?;
+    // Antigravity's build: a date of eight digits, then a build and a release candidate.
+    if let Some(rest) = version.strip_prefix("agy_acp_server_")
+        && let Some(date) = rest
+            .get(..8)
+            .filter(|date| date.bytes().all(|byte| byte.is_ascii_digit()))
+    {
         let candidate = rest.split('_').nth(2);
         return Some(format!(
             "{}-{}-{}{}",
@@ -2301,6 +2305,12 @@ mod tests {
         assert_eq!(
             version_label(Some("agy_acp_server_20260818_01_RC01")).as_deref(),
             Some("2026-08-18 RC01")
+        );
+        // A version the server sends with a character of several bytes where the date's digits
+        // go is shown as it came, never sliced inside that character.
+        assert_eq!(
+            version_label(Some("agy_acp_server_123é567_x")).as_deref(),
+            Some("agy_acp_server_123é567_x")
         );
         let provider = json!({"enabled": true, "installed": true, "status": "ready",
             "auth": {"status": "authenticated", "label": "Pro"}});
