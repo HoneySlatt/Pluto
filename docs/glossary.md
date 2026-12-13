@@ -55,8 +55,8 @@ Terms this project uses in a sense of its own.
   third-party I/O crate enters ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
 - **Host services**: what an engine asks of Pluto: to run a tool, ask an approval, read files, open
   a terminal, declare a child, report usage ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
-- **A data root**: one of Pluto's four folders (config, data, state, cache), each platform's own or
-  all under `PLUTO_HOME`; the data root holds the truth
+- **A root**: one of Pluto's four folders (config, data, state, cache), each platform's own or all
+  under `PLUTO_HOME`; **the data root** is the one that holds the truth
   ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)).
 - **A segment**: one file of a session's log, its header naming its format's version; a closed one
   may be compressed ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)).

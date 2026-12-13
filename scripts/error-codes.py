@@ -11,11 +11,13 @@ The registry lists each declared code with its class, its English text and its f
 *Retired*, every code once declared and no longer: a code is never reused. The check fails when:
 - the registry differs from what --write would make of the sources;
 - a code is declared twice;
-- a code's part, its first word, is not its crate's (`platform-` in pluto-platform);
+- a code does not start with its crate's part: the crate's name without `pluto-`
+  (`platform-` in pluto-platform, `engine-claude-` in pluto-engine-claude), or the prefix its
+  manifest names as `[package.metadata.pluto] error-prefix = "provider"`;
 - a retired code is declared again;
 - a call to `ErrorCode::new` is not one this script can read, so that none escapes the registry.
 
-Comments, and a file's test module (`#[cfg(test)] mod …`, kept last in a file, as the crates'
+Comments (never inside a string), and a file's test module (`#[cfg(test)] mod …`, kept last in a file, as the crates'
 tests are), are not read.
 
     scripts/error-codes.py [ROOT]            check the registry
@@ -24,6 +26,7 @@ tests are), are not read.
 
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 REGISTRY = Path("docs/error-codes.md")
@@ -39,7 +42,8 @@ DECLARATION = re.compile(
     r'ErrorCode::new\(\s*"([^"\\]*)"\s*,\s*ErrorClass::(\w+)\s*,\s*"((?:\\.|[^"\\])*)"\s*,?\s*\)'
 )
 CALL = re.compile(r"ErrorCode::new\(")
-COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+# A string literal, kept, or a comment, removed: matched together so that `//` in a string stays.
+STRING_OR_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 TEST_MODULE = re.compile(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 
 HEADER = """# Error codes
@@ -62,9 +66,11 @@ def declarations(root):
     found, errors = [], []
     for manifest in sorted((root / "crates").glob("*/Cargo.toml")):
         crate = manifest.parent.name
-        part = crate.removeprefix("pluto-")
+        with open(manifest, "rb") as file:
+            metadata = tomllib.load(file).get("package", {}).get("metadata", {}).get("pluto", {})
+        part = metadata.get("error-prefix", crate.removeprefix("pluto-"))
         for file in sorted((manifest.parent / "src").rglob("*.rs")):
-            source = COMMENT.sub("", file.read_text())
+            source = STRING_OR_COMMENT.sub(lambda match: match.group(1) or "", file.read_text())
             test_module = TEST_MODULE.search(source)
             if test_module:
                 source = source[: test_module.start()]
@@ -76,7 +82,7 @@ def declarations(root):
                 if class_name not in CLASSES:
                     errors.append(f"{relative}: {code} has an unknown class {class_name}")
                     continue
-                if code.split("-")[0] != part:
+                if not code.startswith(part + "-"):
                     errors.append(f"{relative}: {code} is declared in {crate}, whose codes start with {part}-")
                 found.append((code, CLASSES[class_name], unescape(text), relative))
     return found, errors

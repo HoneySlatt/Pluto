@@ -199,6 +199,22 @@ class PureLayer(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("low is pure but reaches tokio, which pure crates never do: low -> middle -> tokio", errors)
 
+    def test_features_another_crate_turns_on_do_not_count(self):
+        # `extra` turns on `middle`'s feature that pulls in the forbidden crate; `low` does not.
+        write_crate(self.workspace / "crates/middle", "middle", 'tokio = { path = "../tokio", optional = true }\n')
+        with open(self.workspace / "crates/middle/Cargo.toml", "a") as manifest:
+            manifest.write('\n[features]\nruntime = ["dep:tokio"]\n')
+        write_crate(self.workspace / "crates/extra", "extra", 'middle = { path = "../middle", features = ["runtime"] }\n')
+        # `middle` sits in a lowest layer that is not pure, so that only its use by `low` counts.
+        self.rules.write_text(
+            '[[layer]]\nname = "deps"\ncrates = ["middle", "tokio"]\n\n'
+            '[[layer]]\nname = "base"\npure = true\ncrates = ["low"]\n\n'
+            '[[layer]]\nname = "top"\ncrates = ["high", "extra"]\n\n'
+            '[pure]\nforbidden-crates = ["tokio"]\n'
+        )
+        self.write_low("", 'middle = { path = "../middle" }\n')
+        self.assertEqual(self.run_check(), (0, ""))
+
     def test_a_dev_dependency_on_a_forbidden_crate_is_allowed(self):
         self.write_low("")
         with open(self.workspace / "crates/low/Cargo.toml", "a") as manifest:
@@ -219,6 +235,11 @@ class PureLayer(unittest.TestCase):
             ("pub fn f() -> u8 { rand::random() }", "rand"),
             ('unsafe extern "C" { fn getpid() -> i32; }', "foreign calls (extern)"),
             ("pub fn f(x: &T) { x.now(); }", "the clock (now())"),
+            ("pub fn f() { let _: std::collections::HashMap<u8, u8> = Default::default(); }", "a randomly seeded hash (HashMap)"),
+            ("use std::*;", "a glob import of std"),
+            ("use std as platform;", "std renamed"),
+            ("use std::{self as s, fmt};", "std renamed"),
+            ("pub fn f() { let read = std::io::stdin; }", "the standard streams (stdin)"),
         ]:
             with self.subTest(what=what):
                 self.write_low(source)

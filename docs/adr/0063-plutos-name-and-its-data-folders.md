@@ -1,6 +1,7 @@
 # 0063. Pluto keeps its name; its data in each platform's folders
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0071](0071-the-data-layouts-compatibility.md) (the data
+  root's layout version)
 - Date: 2026-12-13
 
 ## Context

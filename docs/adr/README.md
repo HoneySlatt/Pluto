@@ -85,7 +85,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0060](0060-errors-with-stable-string-codes-and-diagnostics.md) | Errors with stable string codes, and diagnostics that stay on the machine | Accepted |
 | [0061](0061-the-interfaces-languages.md) | The interface's languages: English until going public, messages from the first screen | Accepted |
 | [0062](0062-engines-plutos-loop-and-their-seams.md) | The engines, Pluto's loop, and the contracts to add an engine, a provider or a tool | Accepted; supersedes 0006, 0031, 0032 and 0052; supersedes in part 0003 and 0020 |
-| [0063](0063-plutos-name-and-its-data-folders.md) | Pluto keeps its name; its data in each platform's folders | Accepted |
+| [0063](0063-plutos-name-and-its-data-folders.md) | Pluto keeps its name; its data in each platform's folders | Accepted; superseded in part by 0071 |
 | [0064](0064-identifiers-uuid-v7.md) | Identifiers are UUID v7, made in the core from inputs | Accepted |
 | [0065](0065-the-session-logs-lasting-rules.md) | The session log's lasting rules | Accepted |
 | [0066](0066-the-durable-write-and-the-one-writer-lock.md) | One durable write and one writer's lock, on every platform | Accepted |
@@ -93,3 +93,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0068](0068-the-command-line-and-pluto-agent.md) | The command line reaches `pluto-agent` by its socket, and follows it by its log | Accepted |
 | [0069](0069-authentication-and-authorization.md) | Who may connect: sockets on the machine, keys between devices, no secret in the environment | Accepted |
 | [0070](0070-updates-and-migrations.md) | No updater of Pluto's own; logs never migrated, the rest migrated with a way back | Accepted |
+| [0071](0071-the-data-layouts-compatibility.md) | The data root's layout names the oldest version it stays compatible with | Accepted; supersedes in part 0063 |

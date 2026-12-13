@@ -7,9 +7,8 @@ issue.
 
 ## The repository's two halves
 
-- **The root is the new foundation**: a Cargo workspace whose crates are in `crates/`. Today they
-  are Stage 1's tools (below); the new foundation's crates join them from Stage 2. New work goes
-  here.
+- **The root is the new foundation**: a Cargo workspace whose crates are in `crates/`: its first
+  crates, `pluto-base` and `pluto-platform`, beside Stage 1's tools (below). New work goes here.
 - **`frozen/` is the frozen code**: the egui desktop client, the shared core `pluto-core`, and the
   Android app's Rust core `pluto-ffi`, a workspace of its own. It takes fixes only, and leaves at
   Stage 5 ([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
@@ -44,7 +43,8 @@ Both workspaces build into the one `target/` folder at the root. Builds of the f
 heavy: on a machine with little memory, give cargo `-j2`.
 
 CI runs `scripts/check.sh` on every push and pull request; builds and tests on Windows and macOS
-the root workspace's crates that do not need Linux, today the fake model alone; and builds the
+the root workspace's crates that do not need Linux (the fake model, `pluto-base` and
+`pluto-platform`); and builds the
 Android app when a change reaches it ([ADR-0056](docs/adr/0056-the-checks-and-ci.md)). A pull
 request passes when all of it does.
 

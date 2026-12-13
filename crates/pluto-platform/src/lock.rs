@@ -7,8 +7,8 @@
 //! lock outlives its holder. Windows may release it after a delay, so a taker waits a bounded time
 //! before it reports the lock held.
 //!
-//! The holder writes who it is beside the lock, in `<lock>.holder`: its process id, its start, and
-//! on Linux its boot and its unit. A refused taker names them, since a frozen holder looks alive.
+//! The holder writes who it is beside the lock, in `<lock>.holder`: its process id, when it took
+//! the lock, and on Linux its boot and its control group, which names its unit. A refused taker names them, since a frozen holder looks alive.
 //! That file is text for people, never parsed, so it carries no version.
 //!
 //! Std opens files with close-on-exec, so a child process started while the lock is held never
@@ -103,26 +103,30 @@ impl std::error::Error for LockError {}
 
 impl Lock {
     /// Takes the lock held on the file at `path`, created if needed (mode 0600 on Unix), waiting
-    /// at most `wait` while another process holds it.
+    /// at most `wait` while another process holds it; a wait too long to count is endless. It
+    /// blocks the calling thread while it waits, and for the durable write of its note: an async
+    /// caller runs it on its blocking pool (docs/adr/0058-tokio-at-the-edges-a-pure-core.md).
     pub fn acquire(path: &Path, wait: Duration) -> Result<Self, LockError> {
         let failed = |error| LockError::Failed {
             path: path.to_owned(),
             error,
         };
         let file = open_lock_file(path).map_err(failed)?;
-        let deadline = Instant::now() + wait;
+        let deadline = Instant::now().checked_add(wait);
         loop {
             match file.try_lock() {
                 Ok(()) => break,
                 Err(TryLockError::WouldBlock) => {
                     let now = Instant::now();
-                    if now >= deadline {
+                    let left =
+                        deadline.map_or(RETRY, |deadline| deadline.saturating_duration_since(now));
+                    if left.is_zero() {
                         return Err(LockError::Held {
                             path: path.to_owned(),
                             holder: read_holder(&holder_path(path)),
                         });
                     }
-                    std::thread::sleep(RETRY.min(deadline - now));
+                    std::thread::sleep(RETRY.min(left));
                 }
                 Err(TryLockError::Error(error)) => return Err(failed(error)),
             }
@@ -234,7 +238,9 @@ mod tests {
             !holder_path(&path).exists(),
             "the holder's note goes with the lock"
         );
-        Lock::acquire(&path, Duration::ZERO).unwrap();
+        drop(Lock::acquire(&path, Duration::ZERO).unwrap());
+        // A wait too long to count is endless, never an overflow.
+        Lock::acquire(&path, Duration::MAX).unwrap();
     }
 
     #[test]

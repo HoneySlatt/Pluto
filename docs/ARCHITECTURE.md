@@ -18,7 +18,8 @@ exists.
 
 The repository holds two Cargo workspaces
 ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)). The root's is the new
-foundation's: today Stage 1's tools, in `crates/`. `frozen/` is the frozen code's: the desktop
+foundation's, in `crates/`: its first crates, `pluto-base` and `pluto-platform`, and Stage 1's
+tools. `frozen/` is the frozen code's: the desktop
 client, `pluto-core`, `pluto-ffi` and `uniffi-bindgen`, with its own lock file, `deny` policy and
 fuzzing targets. Both build into the root's `target/`. The root never depends on the frozen code:
 `cargo deny` refuses its crates there, and `scripts/dependency-direction.py` checks the direction
@@ -39,6 +40,8 @@ the Harness process themselves.
 | Fake model | `crates/pluto-fake-model` | A scripted model service over Anthropic's Messages, OpenAI's Responses and Chat Completions, and Ollama's APIs, for the rivals' bench ([ADR-0026](adr/0026-the-rivals-measured-how.md)), with a chat mode for chat applications ([ADR-0028](adr/0028-the-open-rivals-and-the-web-chats-measured.md)). Used by no client | 3,000 lines |
 | Input tool | `crates/pluto-input` | The rivals' bench's one virtual keyboard and pointer for a whole run, on Wayland's virtual input protocols, driven through a pipe ([ADR-0028](adr/0028-the-open-rivals-and-the-web-chats-measured.md)). Used by no client | 600 lines |
 | Measuring from outside | `crates/pluto-measure` | Samples a cgroup's processes and threads: memory, processor, wake-ups, for the rivals' bench. Used by no client | 1,100 lines |
+| Base | `crates/pluto-base` | The pure core's lowest crate: stable error codes and UUID v7 ids, made from given inputs ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md), [ADR-0064](adr/0064-identifiers-uuid-v7.md)) | 350 lines of Rust |
+| Platform | `crates/pluto-platform` | The one platform boundary: Pluto's folders, the data root's layout, the durable write and the one writer's lock, on Linux, macOS and Windows ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md), [ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)) | 1,500 lines of Rust |
 | Recordings | `crates/pluto-recording` | Agents' sessions recorded and replayed, for the drivers' tests; with a harness that replays them into the fork ([ADR-0025](adr/0025-agents-sessions-recorded-and-replayed.md)). No UI, used by no client | 5,100 lines of Rust, 2,000 of TypeScript in `fork-harness/` |
 
 What depends on what:
@@ -280,7 +283,8 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 
 ## The new foundation's target
 
-What M2.0b and M2.0c decided, before most of it exists (today only the bench tools' crates do):
+What M2.0b and M2.0c decided, before most of it exists (today `pluto-base`, `pluto-platform` and
+the bench tools' crates do):
 the crates, their seams as contracts, who owns each state, what holds when something fails, and the
 data on disk. The decisions are [ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)
 to [ADR-0070](adr/0070-updates-and-migrations.md); the steps that build each part are in

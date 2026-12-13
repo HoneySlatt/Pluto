@@ -14,7 +14,7 @@ code is never reused: one no longer declared moves to *Retired* and stays there.
 | `platform-layout-failed` | outside Pluto | `{path} could not be read or written: {reason}` | `crates/pluto-platform/src/layout.rs` |
 | `platform-layout-malformed` | a person must act | `{path} does not name a layout: it holds {content}` | `crates/pluto-platform/src/layout.rs` |
 | `platform-layout-missing` | a person must act | `{path} holds files but no layout file: it is not Pluto's data, or it was damaged` | `crates/pluto-platform/src/layout.rs` |
-| `platform-layout-newer` | a person must act | `{path} holds layout {found}, newer than the {known} this Pluto knows: update Pluto` | `crates/pluto-platform/src/layout.rs` |
+| `platform-layout-newer` | a person must act | `{path} holds layout {found}, which needs layout {compatible} at least; this Pluto knows {known}: update Pluto` | `crates/pluto-platform/src/layout.rs` |
 | `platform-lock-failed` | outside Pluto | `{path} could not be locked: {reason}` | `crates/pluto-platform/src/lock.rs` |
 | `platform-lock-held` | try again | `{path} is held by another process ({holder})` | `crates/pluto-platform/src/lock.rs` |
 | `platform-write-failed` | outside Pluto | `{path} was not written durably, at the step {step}: {reason}` | `crates/pluto-platform/src/durable.rs` |

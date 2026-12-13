@@ -83,6 +83,25 @@ class ErrorCodes(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("platform-lock-held is declared in pluto-base, whose codes start with base-", errors)
 
+    def test_a_crate_named_with_several_words_declares_its_codes(self):
+        self.source("pluto-engine-claude", 'const X: ErrorCode = ErrorCode::new("engine-claude-session-lost", ErrorClass::Outside, "x");\n')
+        self.assertEqual(self.run_script("--write"), (0, ""))
+        self.source("pluto-engine-claude", 'const X: ErrorCode = ErrorCode::new("engine-session-lost", ErrorClass::Outside, "x");\n')
+        code, errors = self.run_script("--write")
+        self.assertEqual(code, 1)
+        self.assertIn("whose codes start with engine-claude-", errors)
+
+    def test_a_crate_may_name_its_prefix(self):
+        self.source("pluto-providers", 'const X: ErrorCode = ErrorCode::new("provider-rate-limited", ErrorClass::TryAgain, "x");\n')
+        with open(self.root / "crates/pluto-providers/Cargo.toml", "a") as manifest:
+            manifest.write('\n[package.metadata.pluto]\nerror-prefix = "provider"\n')
+        self.assertEqual(self.run_script("--write"), (0, ""))
+
+    def test_a_url_in_a_text_is_read(self):
+        self.source("pluto-platform", 'const X: ErrorCode = ErrorCode::new("platform-see", ErrorClass::Defect, "see https://example.org/x");\n')
+        self.assertEqual(self.run_script("--write"), (0, ""))
+        self.assertIn("`see https://example.org/x`", self.registry())
+
     def test_a_declaration_the_script_cannot_read_fails(self):
         self.source("pluto-platform", "const X: ErrorCode = ErrorCode::new(NAME, ErrorClass::Defect, TEXT);\n")
         code, errors = self.run_script("--write")

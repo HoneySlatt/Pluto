@@ -51,6 +51,7 @@ crates = []
 [pure]
 forbidden-crates = [
     "async-std",
+    "fastrand",
     "getrandom",
     "hyper",
     "iroh",

@@ -15,8 +15,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Stage 1 is closed by its [audit of 2026-11-18](audits/2026-11-18-stage-1.md)**: its fixes,
   the owner's decisions, the debt triaged; its fixes,
   [M1.7](history.md#m17--the-fixes-of-stage-1s-audit), are done.
-  [M2.0](#m20--the-new-foundations-architecture) runs in four milestones: M2.0a and M2.0b are
-  done; M2.0c's decisions are taken, its code is under way.
+  [M2.0](#m20--the-new-foundations-architecture) runs in four milestones: M2.0a, M2.0b and
+  M2.0c are done, M2.0d is next.
 - The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, where the
   fork is absent. What needs the fork or the desktop waits for its return
   ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
@@ -47,7 +47,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | [M1.7](history.md#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | Done |
 | [M2.0a](#m20a--the-repositorys-base) | The frozen client apart, the dependencies' direction checked, the way in for contributors | Done |
 | [M2.0b](#m20b--the-parts-and-their-seams) | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Done |
-| [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | In progress: decided; code under way |
+| [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | Done |
 | [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Planned |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Planned |
 | [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Planned |
@@ -216,6 +216,27 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
   included, on Linux, Windows and macOS in CI.
 - **How to test.** `scripts/check.sh`; CI's Windows and macOS jobs.
 - **Measured.** The durable write's time, `fsync` included, labelled with its machine.
+- **Done** on 2026-12-14.
+  - Delivered as listed: `pluto-base` and `pluto-platform`; the direction check's purity rules,
+    which also refuse std's randomly seeded hash maps and a renamed or globbed std, and read each
+    core crate's dependencies with its own features alone; clippy's refused ways to write, the bench
+    tools linted apart; `strace` checking the durable write's order of calls; the registry of 11
+    error codes, a crate's prefix its name's part or one its manifest names; the corpus; `fuzz/` for
+    the new foundation's targets, which call public readers and are replayed by each crate's tests.
+  - The closing review's finding on the layout became the owner's decision: the layout names the
+    oldest version it stays compatible with, so that a rollback after an additive change still
+    opens the data root ([ADR-0071](adr/0071-the-data-layouts-compatibility.md)).
+  - Precisions: a lock's holder writes when it took the lock, not when its process started; a
+    command id is a UUID v7, as every id, so a client in another language makes a v7.
+  - Verified: `scripts/check.sh`; CI on Linux, Windows (21 tests of `pluto-platform`) and macOS
+    (22), the write killed before each step and the killed lock holder included; fuzzing, 60 s per
+    target, the layout's again for 30 s after its change, no failure. Measured on the Steam Deck: a
+    durable write of 4 KiB in 1.56 ms at the median
+    ([`measurements.md`](measurements.md#the-durable-write-m20c)).
+  - Not verified: power loss (by reasoning only; on Windows the rename is atomic, not durable); a
+    frozen lock holder; the HP's and the desktop's figures; the branch `stage2-design`.
+  - Left as debt: stale temporaries, folder creation's sync, network file systems
+    ([`debt.md`](debt.md#paid-by-the-new-foundation-stage-2-to-stage-5)).
 
 #### M2.0d — Trust and what Pluto loads
 
@@ -249,7 +270,8 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
 - **Decided first.** The encoding, the entries, the provenance of content, and how a torn write is
   repaired: options put to the owner, then an ADR. The entries must hold, from the first line
   ([audit of 2026-11-17](audits/2026-11-17-architecture-and-contribution.md)): an intent before
-  each effect Pluto runs and its outcome after, paired by the call's id, an interruption appended
+  each effect Pluto runs and its outcome after, paired by the intent entry's sequence number
+  ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)), an interruption appended
   on resume and nothing run again by itself; the id a client chose, and a gapless sequence per
   session; each entry's class, so that an unknown critical one is refused; the parent session and
   its time limit, and who gave each approval under which grant (ADR-0043); the digest of each

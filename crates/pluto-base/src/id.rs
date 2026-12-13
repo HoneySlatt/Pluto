@@ -23,8 +23,12 @@ pub const ID_MALFORMED: ErrorCode = ErrorCode::new(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdError {
     kind: &'static str,
-    text: String,
+    /// The text's first characters, escaped: it came from outside, and is kept cut, never whole.
+    shown: String,
 }
+
+/// How many characters of a malformed text an error keeps.
+const SHOWN_CHARACTERS: usize = 64;
 
 impl IdError {
     /// The error's code: [`ID_MALFORMED`].
@@ -35,15 +39,7 @@ impl IdError {
 
 impl fmt::Display for IdError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The text came from outside: shown escaped and cut, never whole.
-        let shown: String = self
-            .text
-            .chars()
-            .take(64)
-            .collect::<String>()
-            .escape_debug()
-            .to_string();
-        formatter.write_str(&ID_MALFORMED.render(&[("text", &shown), ("kind", &self.kind)]))
+        formatter.write_str(&ID_MALFORMED.render(&[("text", &self.shown), ("kind", &self.kind)]))
     }
 }
 
@@ -53,7 +49,12 @@ impl std::error::Error for IdError {}
 fn parse_v7(text: &str, kind: &'static str) -> Result<Uuid, IdError> {
     let malformed = || IdError {
         kind,
-        text: text.to_owned(),
+        shown: text
+            .chars()
+            .take(SHOWN_CHARACTERS)
+            .collect::<String>()
+            .escape_debug()
+            .to_string(),
     };
     let uuid = Uuid::try_parse(text).map_err(|_| malformed())?;
     let canonical =
@@ -110,7 +111,8 @@ id_kind!(
 
 id_kind!(
     /// A command's id, chosen by the client that sends it, so that a retry acts once
-    /// (docs/adr/0068-the-command-line-and-pluto-agent.md).
+    /// (docs/adr/0068-the-command-line-and-pluto-agent.md). A v7, as every id: a client in
+    /// another language makes one too (a v4 from `crypto.randomUUID()` is refused).
     CommandId,
     "command id"
 );
@@ -163,11 +165,13 @@ mod tests {
             "{error}"
         );
         let long = "é".repeat(500);
-        let shown = SessionId::parse(&long).unwrap_err().to_string();
+        let error = SessionId::parse(&long).unwrap_err();
+        let shown = error.to_string();
         assert!(
             shown.len() < 300,
             "an outside text is cut: {} bytes",
             shown.len()
         );
+        assert!(format!("{error:?}").len() < 300, "and so is its debug form");
     }
 }

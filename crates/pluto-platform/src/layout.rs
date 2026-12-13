@@ -1,13 +1,20 @@
 //! The data root's layout version (docs/adr/0063-plutos-name-and-its-data-folders.md).
 //!
-//! The data root holds one small file, `layout`, whose one line names the version of the folders'
-//! arrangement: `layout 1` and a line feed. An older Pluto refuses a newer layout rather than
-//! misread it; a root that holds files but no `layout` is not Pluto's, or was damaged, and is
-//! refused too. The file is outside input, read bounded, and fuzzed (`fuzz/`); each version Pluto
-//! ever wrote has its file in `corpus/data-layout/`, which the tests read.
+//! The data root holds one small file, `layout`, whose one line names two versions of the folders'
+//! arrangement: the one written, and the oldest it stays compatible with, `layout 2 compatible 1`
+//! and a line feed (docs/adr/0071-the-data-layouts-compatibility.md). A Pluto that knows at least
+//! the compatible version uses the root, so that a rollback after an additive change still works;
+//! one older than that refuses it rather than misread it, and says to update. A root that holds
+//! files but no `layout` is not Pluto's, or was damaged, and is refused too. The file is outside
+//! input, read bounded, and fuzzed (`fuzz/`); each version Pluto ever wrote has its file in
+//! `corpus/data-layout/`, which the tests read.
+//!
+//! Whoever opens the layout holds the data root's lock first, [`LOCK_NAME`] in the root
+//! ([`crate::lock::Lock`]), so that two programs never write it at once, and stale temporaries a
+//! killed first start left can be removed safely.
 //!
 //! The versions:
-//! - 1: the data root as M2.0c made it, holding only this file.
+//! - 1: the data root as M2.0c made it: this file, and the root's lock.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -18,20 +25,37 @@ use pluto_base::error::{ErrorClass, ErrorCode};
 
 use crate::durable::write_durably;
 
-/// The layout this Pluto writes and the newest it reads.
-pub const CURRENT: u32 = 1;
+/// The layout this Pluto writes: its version, and the oldest version that can still use a root it
+/// wrote. A change raises `compatible` only when an older Pluto would misread or damage the root.
+pub const CURRENT: Layout = Layout {
+    version: 1,
+    compatible: 1,
+};
+
+/// A data root's layout, as its file names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// The version that wrote the root.
+    pub version: u32,
+    /// The oldest version that can use it, at most `version`.
+    pub compatible: u32,
+}
 
 /// The file's name, in the data root.
 pub const FILE_NAME: &str = "layout";
 
+/// The name of the data root's lock, in the data root: one program at a time uses a data root
+/// (docs/adr/0063-plutos-name-and-its-data-folders.md).
+pub const LOCK_NAME: &str = "lock";
+
 /// The most bytes the file may hold: its one line, with room to spare.
-const MAX_BYTES: u64 = 32;
+const MAX_BYTES: u64 = 64;
 
 /// The code of a layout newer than this Pluto knows.
 pub const LAYOUT_NEWER: ErrorCode = ErrorCode::new(
     "platform-layout-newer",
     ErrorClass::PersonMustAct,
-    "{path} holds layout {found}, newer than the {known} this Pluto knows: update Pluto",
+    "{path} holds layout {found}, which needs layout {compatible} at least; this Pluto knows {known}: update Pluto",
 );
 
 /// The code of a layout file that does not say a layout.
@@ -58,12 +82,12 @@ pub const LAYOUT_FAILED: ErrorCode = ErrorCode::new(
 /// Why the data root's layout was refused.
 #[derive(Debug)]
 pub enum LayoutError {
-    /// A layout newer than [`CURRENT`].
+    /// A layout whose compatible version is newer than [`CURRENT`]'s.
     Newer {
         /// The layout file.
         path: PathBuf,
-        /// The version it names.
-        found: u32,
+        /// What it names.
+        found: Layout,
     },
     /// A file that does not name a layout.
     Malformed {
@@ -103,8 +127,9 @@ impl fmt::Display for LayoutError {
         let text = match self {
             Self::Newer { path, found } => LAYOUT_NEWER.render(&[
                 ("path", &path.display()),
-                ("found", found),
-                ("known", &CURRENT),
+                ("found", &found.version),
+                ("compatible", &found.compatible),
+                ("known", &CURRENT.version),
             ]),
             Self::Malformed { path, content } => LAYOUT_MALFORMED.render(&[
                 ("path", &path.display()),
@@ -124,26 +149,42 @@ impl fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
-/// The version a layout file's bytes name, or `None` if they do not hold exactly `layout <n>` and
-/// a line feed, `<n>` a decimal number from 1 without leading zeros.
-pub fn parse(bytes: &[u8]) -> Option<u32> {
-    let digits = bytes.strip_prefix(b"layout ")?.strip_suffix(b"\n")?;
-    let well_formed =
-        !digits.is_empty() && digits[0] != b'0' && digits.iter().all(u8::is_ascii_digit);
-    if !well_formed {
-        return None;
-    }
-    std::str::from_utf8(digits).ok()?.parse().ok()
+/// The layout a file's bytes name, or `None` if they do not hold exactly
+/// `layout <version> compatible <compatible>` and a line feed: decimal numbers from 1 without
+/// leading zeros, the compatible one at most the version.
+pub fn parse(bytes: &[u8]) -> Option<Layout> {
+    let line = bytes.strip_prefix(b"layout ")?.strip_suffix(b"\n")?;
+    let line = std::str::from_utf8(line).ok()?;
+    let (version, compatible) = line.split_once(" compatible ")?;
+    let (version, compatible) = (number(version)?, number(compatible)?);
+    (compatible <= version).then_some(Layout {
+        version,
+        compatible,
+    })
 }
 
-/// The bytes of the layout file for `version`.
-pub fn encode(version: u32) -> Vec<u8> {
-    format!("layout {version}\n").into_bytes()
+/// A decimal number from 1, written without a sign or leading zeros.
+fn number(text: &str) -> Option<u32> {
+    let well_formed = !text.is_empty()
+        && !text.starts_with('0')
+        && text.bytes().all(|byte| byte.is_ascii_digit());
+    if well_formed { text.parse().ok() } else { None }
 }
 
-/// The data root's layout version, after checking that this Pluto can use it. An empty or new data
-/// root gets the current layout, written durably; the root must exist.
-pub fn open(data_root: &Path) -> Result<u32, LayoutError> {
+/// The bytes of the layout file for `layout`.
+pub fn encode(layout: Layout) -> Vec<u8> {
+    format!(
+        "layout {} compatible {}\n",
+        layout.version, layout.compatible
+    )
+    .into_bytes()
+}
+
+/// The data root's layout version, after checking that this Pluto can use it, the root's lock held
+/// ([`LOCK_NAME`]). A new data root, holding nothing but its lock and the stale temporaries of a
+/// first start that was killed, which are removed, gets the current layout, written durably; the
+/// root must exist.
+pub fn open(data_root: &Path) -> Result<Layout, LayoutError> {
     let path = data_root.join(FILE_NAME);
     let failed = |path: &Path, error| LayoutError::Failed {
         path: path.to_owned(),
@@ -153,11 +194,22 @@ pub fn open(data_root: &Path) -> Result<u32, LayoutError> {
     match File::open(&path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes)) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let mut entries = fs::read_dir(data_root).map_err(|error| failed(data_root, error))?;
-            if entries.next().is_some() {
-                return Err(LayoutError::Missing {
-                    path: data_root.to_owned(),
-                });
+            let entries = fs::read_dir(data_root).map_err(|error| failed(data_root, error))?;
+            let mut stale_temporaries = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|error| failed(data_root, error))?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(".layout.") && name.ends_with(".tmp") {
+                    stale_temporaries.push(entry.path());
+                } else if name != LOCK_NAME && name != format!("{LOCK_NAME}.holder") {
+                    return Err(LayoutError::Missing {
+                        path: data_root.to_owned(),
+                    });
+                }
+            }
+            for temporary in stale_temporaries {
+                fs::remove_file(&temporary).map_err(|error| failed(&temporary, error))?;
             }
             write_durably(&path, &encode(CURRENT)).map_err(|error| failed(&path, error.error))?;
             return Ok(CURRENT);
@@ -165,8 +217,10 @@ pub fn open(data_root: &Path) -> Result<u32, LayoutError> {
         Err(error) => return Err(failed(&path, error)),
     }
     match parse(&bytes) {
-        Some(found) if found > CURRENT => Err(LayoutError::Newer { path, found }),
-        Some(version) => Ok(version),
+        Some(found) if found.compatible > CURRENT.version => {
+            Err(LayoutError::Newer { path, found })
+        }
+        Some(layout) => Ok(layout),
         None => {
             bytes.truncate(MAX_BYTES as usize);
             Err(LayoutError::Malformed {
@@ -181,24 +235,41 @@ pub fn open(data_root: &Path) -> Result<u32, LayoutError> {
 mod tests {
     use super::*;
     use crate::durable::tests::scratch;
+    use std::time::Duration;
+
+    const fn layout(version: u32, compatible: u32) -> Layout {
+        Layout {
+            version,
+            compatible,
+        }
+    }
 
     #[test]
     fn parse_reads_only_the_exact_line() {
-        assert_eq!(parse(b"layout 1\n"), Some(1));
-        assert_eq!(parse(b"layout 4294967295\n"), Some(u32::MAX));
+        assert_eq!(parse(b"layout 1 compatible 1\n"), Some(layout(1, 1)));
+        assert_eq!(parse(b"layout 7 compatible 3\n"), Some(layout(7, 3)));
+        assert_eq!(
+            parse(b"layout 4294967295 compatible 4294967295\n"),
+            Some(layout(u32::MAX, u32::MAX))
+        );
         for refused in [
             &b""[..],
-            b"layout 1",
-            b"layout 1\r\n",
-            b"layout 01\n",
-            b"layout 0\n",
-            b"layout -1\n",
-            b"layout +1\n",
-            b"layout  1\n",
-            b"Layout 1\n",
-            b"layout 1\n\n",
-            b"layout 4294967296\n",
-            b"layout \n",
+            b"layout 1\n",
+            b"layout 1 compatible 1",
+            b"layout 1 compatible 1\r\n",
+            b"layout 01 compatible 1\n",
+            b"layout 1 compatible 01\n",
+            b"layout 0 compatible 0\n",
+            b"layout -1 compatible 1\n",
+            b"layout +1 compatible 1\n",
+            b"layout  1 compatible 1\n",
+            b"layout 1  compatible 1\n",
+            b"Layout 1 compatible 1\n",
+            b"layout 1 compatible 1\n\n",
+            b"layout 1 compatible 2\n",
+            b"layout 4294967296 compatible 1\n",
+            b"layout 2 compatible 1 compatible 1\n",
+            b"layout  compatible \n",
         ] {
             assert_eq!(
                 parse(refused),
@@ -211,11 +282,33 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_layout_compatible_with_this_one_is_used() {
+        let root = scratch("layout-compatible");
+        let newer = layout(CURRENT.version + 1, CURRENT.version);
+        write_durably(&root.join(FILE_NAME), &encode(newer)).unwrap();
+        assert_eq!(open(&root).unwrap(), newer);
+    }
+
+    #[test]
     fn a_new_root_gets_the_current_layout_and_reads_it_back() {
         let root = scratch("layout-new");
         assert_eq!(open(&root).unwrap(), CURRENT);
         assert_eq!(fs::read(root.join(FILE_NAME)).unwrap(), encode(CURRENT));
         assert_eq!(open(&root).unwrap(), CURRENT);
+    }
+
+    #[test]
+    fn a_root_holding_its_lock_and_a_killed_starts_temporary_is_new() {
+        let root = scratch("layout-locked");
+        let _lock = crate::lock::Lock::acquire(&root.join(LOCK_NAME), Duration::ZERO).unwrap();
+        write_durably(&root.join(".layout.4242-0.tmp"), b"layout").unwrap();
+        assert_eq!(open(&root).unwrap(), CURRENT);
+        let mut names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["layout", "lock", "lock.holder"]);
     }
 
     #[test]
@@ -229,7 +322,8 @@ mod tests {
     #[test]
     fn a_newer_or_malformed_layout_is_refused() {
         let root = scratch("layout-refused");
-        write_durably(&root.join(FILE_NAME), &encode(CURRENT + 1)).unwrap();
+        let incompatible = layout(CURRENT.version + 1, CURRENT.version + 1);
+        write_durably(&root.join(FILE_NAME), &encode(incompatible)).unwrap();
         let error = open(&root).unwrap_err();
         assert_eq!(error.code().name(), "platform-layout-newer");
         assert!(error.to_string().contains("update Pluto"), "{error}");
@@ -251,14 +345,15 @@ mod tests {
         for entry in fs::read_dir(&corpus).unwrap() {
             let entry = entry.unwrap();
             let version: u32 = entry.file_name().to_str().unwrap().parse().unwrap();
-            let root = entry.path();
-            assert_eq!(open(&root).unwrap(), version, "{}", root.display());
+            let bytes = fs::read(entry.path().join(FILE_NAME)).unwrap();
+            let read = parse(&bytes).unwrap();
+            assert_eq!(read.version, version, "{}", entry.path().display());
             found.push(version);
         }
         found.sort_unstable();
         assert_eq!(
             found,
-            (1..=CURRENT).collect::<Vec<_>>(),
+            (1..=CURRENT.version).collect::<Vec<_>>(),
             "each version has its file in the corpus"
         );
     }

@@ -12,4 +12,4 @@ of its folder, and `scripts/check.sh` runs them.
 
 | Folder | Format | Read by |
 |---|---|---|
-| `data-layout/<version>/layout` | The data root's layout ([ADR-0063](../docs/adr/0063-plutos-name-and-its-data-folders.md)) | `pluto-platform`'s `layout` module |
+| `data-layout/<version>/layout` | The data root's layout ([ADR-0071](../docs/adr/0071-the-data-layouts-compatibility.md)) | `pluto-platform`'s `layout` module |

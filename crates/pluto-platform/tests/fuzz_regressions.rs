@@ -12,8 +12,8 @@ fn every_kept_input_passes_the_targets_check() {
     let mut replayed = 0;
     for entry in std::fs::read_dir(&folder).unwrap() {
         let data = std::fs::read(entry.unwrap().path()).unwrap();
-        if let Some(version) = layout::parse(&data) {
-            assert_eq!(layout::encode(version), data);
+        if let Some(read) = layout::parse(&data) {
+            assert_eq!(layout::encode(read), data);
         }
         replayed += 1;
     }

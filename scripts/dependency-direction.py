@@ -14,8 +14,10 @@ The table lists layers, lowest first, and the crates of each. The check fails wh
   or build dependencies, a crate the table's `[pure]` section forbids (an async runtime, a
   database, the network, randomness);
 - a pure crate's sources (`src/`, comments and strings left out) name the disk, the network,
-  processes, the environment, threads, the clock, the standard streams, printing, randomness or
-  foreign calls.
+  processes, the environment, threads, the clock, the standard streams, printing, randomness
+  (std's randomly seeded hash maps included) or foreign calls, or rename std or import all of it,
+  which would hide those names. The scan reads names, not types: it is a tripwire that catches the
+  plain forms, and review catches the rest.
 
 Every kind of dependency counts (normal, build and dev), with every feature turned on, so that
 nothing turned on later breaks the direction unseen. Third-party crates are cargo deny's (deny.toml).
@@ -40,11 +42,17 @@ ROOT = Path(__file__).resolve().parent.parent
 IMPURE_SOURCE = [
     (re.compile(r"\bstd\s*::\s*(fs|net|process|env|thread|os)\b"), "std::{0}"),
     (re.compile(r"\bstd\s*::\s*\{[^;]*?\b(fs|net|process|env|thread|os)\b"), "std::{0}"),
+    # The forms that would hide those names from the patterns above.
+    (re.compile(r"\bstd\s*::\s*\*"), "a glob import of std"),
+    (re.compile(r"\bstd\s+as\b|\bstd\s*::\s*\{[^;]*?\bself\s+as\b"), "std renamed"),
     (re.compile(r"\b(SystemTime|Instant|UNIX_EPOCH)\b"), "the clock ({0})"),
     (re.compile(r"\bnow\s*\("), "the clock (now())"),
-    (re.compile(r"\b(stdin|stdout|stderr)\s*\("), "the standard streams ({0})"),
+    (re.compile(r"\b(stdin|stdout|stderr)\b"), "the standard streams ({0})"),
+    # std's hash maps seed themselves from the system, so their order changes from run to run,
+    # which replays cannot have: the core uses BTreeMap and BTreeSet.
+    (re.compile(r"\b(HashMap|HashSet|RandomState)\b"), "a randomly seeded hash ({0})"),
     (re.compile(r"\b(print|println|eprint|eprintln|dbg)\s*!"), "printing ({0}!)"),
-    (re.compile(r"\b(tokio|rand|getrandom|libc|rustix|nix)\s*::"), "{0}"),
+    (re.compile(r"\b(tokio|rand|fastrand|getrandom|libc|rustix|nix)\s*::"), "{0}"),
     (re.compile(r"\bextern\b(?!\s+crate\b)"), "foreign calls (extern)"),
 ]
 
@@ -96,32 +104,40 @@ def impure_uses(source):
     return sorted(set(found))
 
 
-def check_pure(report, pure, forbidden):
+def closure(manifest_path, crate):
+    """Each crate `crate` reaches through its normal and build dependencies, on every target, its
+    own features all on and no other crate's: cargo tree resolves it alone, where cargo metadata
+    would add the features other members turn on. Each with the path that reaches it first."""
+    output = subprocess.run(
+        ["cargo", "tree", "--locked", "--manifest-path", str(manifest_path), "--package", crate,
+         "--edges", "normal,build", "--all-features", "--target", "all", "--prefix", "depth",
+         "--format", "{p}"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    stack, paths = [], {}
+    for line in output.splitlines():
+        match = re.match(r"(\d+)(\S+)", line)
+        if not match:
+            continue
+        depth, name = int(match.group(1)), match.group(2)
+        del stack[depth:]
+        stack.append(name)
+        paths.setdefault(name, list(stack))
+    return paths
+
+
+def check_pure(manifest_path, report, pure, forbidden):
     """The errors of the pure crates: a forbidden crate in their closure, or an impure source."""
     packages = {package["id"]: package for package in report["packages"]}
-    nodes = {node["id"]: node for node in report["resolve"]["nodes"]}
     errors = []
     for member in report["workspace_members"]:
         crate = packages[member]["name"]
         if crate not in pure:
             continue
-        # The closure through normal and build dependencies: what the crate ships with. A path to
-        # each forbidden crate is kept, to say how it is reached.
-        path_to = {member: [crate]}
-        queue = [member]
-        while queue:
-            current = queue.pop(0)
-            for dependency in nodes[current]["deps"]:
-                if not any(kind["kind"] in (None, "build") for kind in dependency["dep_kinds"]):
-                    continue
-                if dependency["pkg"] in path_to:
-                    continue
-                path_to[dependency["pkg"]] = path_to[current] + [packages[dependency["pkg"]]["name"]]
-                queue.append(dependency["pkg"])
-        for package_id, path in sorted(path_to.items(), key=lambda item: item[1]):
-            if package_id != member and packages[package_id]["name"] in forbidden:
+        for name, path in sorted(closure(manifest_path, crate).items()):
+            if name != crate and name in forbidden:
                 errors.append(
-                    f"{crate} is pure but reaches {path[-1]}, which pure crates never do: "
+                    f"{crate} is pure but reaches {name}, which pure crates never do: "
                     f"{' -> '.join(path)}"
                 )
         source_folder = Path(packages[member]["manifest_path"]).parent / "src"
@@ -214,7 +230,7 @@ def main(arguments):
     layer_of, layer_names, pure, forbidden, errors = read_layers(rules_path)
     report = metadata(manifest_path)
     errors += check(report, layer_of, layer_names, rules_path.name)
-    errors += check_pure(report, pure, forbidden)
+    errors += check_pure(manifest_path, report, pure, forbidden)
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:

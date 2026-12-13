@@ -95,7 +95,7 @@ done
 step "Root workspace: the durable write's order of system calls"
 if [ "$(uname -s)" = Linux ]; then
   cargo build --package pluto-platform --example durable-write --locked --quiet
-  python3 -I scripts/durable-write-order.py target/debug/examples/durable-write
+  python3 -I scripts/durable-write-order.py "${CARGO_TARGET_DIR:-target}/debug/examples/durable-write"
 else
   echo "skipped: strace is Linux's"
 fi

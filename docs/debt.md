@@ -62,6 +62,15 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   protocol's in [ADR-0067](adr/0067-plutos-protocol.md) (M2.0c); the others remain.
 - `AGENTS.md` counts about 1,600 words against about 1,500, `docs/ROADMAP.md` about 5,300; M2.0's
   documents pass shortens them.
+- `pluto-platform`'s limits, left to the milestones that need them (M2.0c's review):
+  - a write killed midway leaves its temporary beside its target; the layout removes its own, and
+    each later owner of a folder (M2.1's sessions' folders first) removes its own when it opens it;
+  - a folder created by `Roots::create` is not synced into its parent; M2.1's sessions' folders
+    are, by the durable write's own folder sync or a primitive of their own;
+  - a data root on a network file system is unsupported
+    ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)) but not yet detected: on macOS such
+    a file system may refuse `F_FULLFSYNC` and fail every durable write; detection comes with the
+    server's lock of the data root (Stage 5).
 - The HP's figures wait for the owner's hand: its commands are in
   [`measurements.md`](measurements.md#the-hp) (M1.2). M2.1 needs its `fsync` time first.
 

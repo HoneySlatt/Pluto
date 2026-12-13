@@ -9,13 +9,23 @@
 //!    macOS, `FlushFileBuffers` on Windows);
 //! 3. it is renamed over the target;
 //! 4. on Unix the folder is synced, so that the rename itself is durable. Windows offers no
-//!    documented way to flush a folder without administrator rights; NTFS journals the rename.
+//!    documented way to flush a folder without administrator rights (see the limits below).
 //!
 //! A failed sync is never retried: the kernel reports a lost write-back once and may drop the data
 //! (PostgreSQL's finding of 2018), so the error is returned and the data counted as not durable.
-//! On Windows another program may hold the target for a moment (an indexer, an antivirus): the
-//! rename is retried for at most a second. A process killed during a write may leave its
-//! temporary file, named `.<target>.<pid>-<n>.tmp`, beside the target.
+//!
+//! Limits, stated:
+//! - On Windows the rename is atomic, since NTFS journals it, but nothing makes it durable: after a
+//!   power loss Windows may give back the old content. Another program may also hold the target
+//!   for a moment (an indexer, an antivirus): the rename is retried for at most a second.
+//! - A process killed during a write may leave its temporary file, named
+//!   `.<target>.<pid>-<n>.tmp`, beside the target. Whoever owns a folder removes its own stale
+//!   temporaries when it opens it, as [`crate::layout::open`] does.
+//! - A symbolic link at the target is replaced by a regular file; the link's own target is left as
+//!   it was.
+//! - It blocks the calling thread for two syncs, milliseconds on an SSD
+//!   (docs/measurements.md): an async caller runs it on its blocking pool, never on its runtime's
+//!   thread (docs/adr/0058-tokio-at-the-edges-a-pure-core.md).
 //!
 //! Every other way to write a file is refused by clippy outside this crate (`clippy.toml`).
 
@@ -92,11 +102,7 @@ impl fmt::Display for WriteError {
     }
 }
 
-impl std::error::Error for WriteError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
-    }
-}
+impl std::error::Error for WriteError {}
 
 /// Replaces the content of the file at `path` with `bytes`, durably; see the module's
 /// documentation. The folder must exist.
@@ -253,8 +259,31 @@ pub(crate) mod tests {
         }
     }
 
-    /// A new, empty folder for one test, under the system's temporary folder.
-    pub(crate) fn scratch(name: &str) -> PathBuf {
+    /// A new, empty folder for one test, under the system's temporary folder, removed with what
+    /// it holds when the test ends.
+    pub(crate) struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(crate) fn scratch(name: &str) -> Scratch {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let folder = std::env::temp_dir().join(format!(
             "pluto-platform-test-{name}-{}-{}",
@@ -263,7 +292,7 @@ pub(crate) mod tests {
         ));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
-        folder
+        Scratch(folder)
     }
 
     /// The names in `folder`, sorted.
@@ -391,12 +420,29 @@ pub(crate) mod tests {
                 .status()
                 .unwrap();
             assert!(!status.success(), "the child must abort before {step:?}");
+            // It died of its abort, not of something else that a passing check would hide.
+            #[cfg(unix)]
+            assert_eq!(
+                std::os::unix::process::ExitStatusExt::signal(&status),
+                Some(6),
+                "SIGABRT"
+            );
             assert_eq!(
                 fs::read(&target).unwrap(),
                 expected,
                 "killed before {step:?}"
             );
-            // What a killed write may leave: its own temporary, never another file.
+            // What a killed write may leave: its own temporary, until the rename, never another
+            // file.
+            let temporaries = entries(&folder)
+                .iter()
+                .filter(|name| name.ends_with(".tmp"))
+                .count();
+            assert_eq!(
+                temporaries,
+                usize::from(step != Step::SyncFolder),
+                "{step:?}"
+            );
             for name in entries(&folder) {
                 assert!(
                     name == "file" || (name.starts_with(".file.") && name.ends_with(".tmp")),
