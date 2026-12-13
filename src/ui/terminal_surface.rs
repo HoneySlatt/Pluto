@@ -237,6 +237,10 @@ fn extract_links(line: &[char]) -> Vec<LinkMatch> {
     }
     let mut paths = Vec::new();
     let word_ends = word_ends(line);
+    // The URLs are in order and never overlap, and the candidates move forward: the first URL
+    // that ends after a candidate's start is the only one it may overlap, so one cursor serves
+    // the whole line.
+    let mut next_url = 0;
     let mut i = 0;
     while i < line.len() {
         let Some(end) = path_match(line, i, &word_ends) else {
@@ -246,9 +250,12 @@ fn extract_links(line: &[char]) -> Vec<LinkMatch> {
         let path = trim_link(line[i..end].iter().collect(), false);
         let candidate_end = i + path.chars().count();
         let lowered = path.to_ascii_lowercase();
+        while links.get(next_url).is_some_and(|l: &LinkMatch| l.end <= i) {
+            next_url += 1;
+        }
         let overlaps = links
-            .iter()
-            .any(|l: &LinkMatch| i < l.end && l.start < candidate_end);
+            .get(next_url)
+            .is_some_and(|l: &LinkMatch| l.start < candidate_end);
         if !path.is_empty()
             && !lowered.starts_with("http://")
             && !lowered.starts_with("https://")
@@ -1594,10 +1601,13 @@ mod tests {
         let closers: Vec<char> = format!("https://example.com/{}", ")".repeat(50_000))
             .chars()
             .collect();
+        // URLs and paths taking turns: each path is checked against the URLs once, not all.
+        let mixed: Vec<char> = "https://e.co/x /a/b ".repeat(2_500).chars().collect();
         let started = std::time::Instant::now();
         assert!(extract_links(&words).is_empty());
         let links = extract_links(&closers);
         assert_eq!(links[0].text, "https://example.com/");
+        assert_eq!(extract_links(&mixed).len(), 5_000);
         let elapsed = started.elapsed();
         assert!(
             elapsed < std::time::Duration::from_secs(1),
