@@ -43,14 +43,15 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)): before then, the
   recordings are replayed through Pluto's own engines and the stamp's mechanism replaced, or no
   update of `pluto-recording`'s dependencies is possible after it.
-- `frozen/deny.toml` ignores seven advisories of unmaintained crates with no maintained release
+- `frozen/deny.toml` ignores eight advisories of unmaintained crates with no maintained release
   their parents accept: bincode (syntect), ttf-parser and rustybuzz (resvg 0.45, which egui_extras
   requires), zvariant, zvariant_derive and zbus_names (AccessKit's zbus 5), all still required by
-  their newest parents at Stage 1's audit; and chrono, unmaintained since 2026-11-17, a direct
-  dependency of the egui client, `pluto-core` and `pluto-ffi`, ignored by the owner's decision of
-  2026-11-18. The new foundation takes jiff ([ADR-0054](adr/0054-the-root-workspaces-rules.md)), and
-  the root's `deny.toml` refuses chrono; the others leave with the egui client and the core at Stage
-  5.
+  their newest parents at Stage 1's audit; basic-toml, through uniffi 0.32's code generator, which
+  the policy saw first at M2.0a, when it began to check `pluto-ffi`'s graph; and chrono,
+  unmaintained since 2026-11-17, a direct dependency of the egui client, `pluto-core` and
+  `pluto-ffi`, ignored by the owner's decision of 2026-11-18. The new foundation takes jiff
+  ([ADR-0054](adr/0054-the-root-workspaces-rules.md)), and the root's `deny.toml` refuses chrono;
+  the others leave with the egui client and the core at Stage 5.
 - The ADRs' chains of amendments: each topic is consolidated by the milestone that next decides it,
   as Stage 1's audit plans ([the plan](audits/2026-11-18-stage-1.md#the-adrs-chains)); ADR-0003's
   and ADR-0006's statuses still cite ADR-0011, superseded by ADR-0032, until the engines' topic is
@@ -68,8 +69,7 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and the
   decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal` target runs
   some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI, and
-  `scripts/check.sh` never builds `frozen/fuzz/`, whose own lock holds `serde_json` 1.0.157 and
-  `serde` 1.0.230 where the client ships 1.0.154 and 1.0.229.
+  `scripts/check.sh` never builds `frozen/fuzz/`.
 - The Content-Security-Policy of agents' pages and MCP apps (M1.7) cannot stop a page from
   navigating itself or opening a window to a URL that carries data out: CSP has no rule for
   navigation. The client does not warn when an app declares external origins, which the MCP Apps

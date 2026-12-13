@@ -91,7 +91,10 @@ step "Frozen workspace: tests"
 cargo test --manifest-path "$frozen" --workspace --locked --quiet
 
 step "Frozen workspace: dependencies (licenses, advisories, sources)"
-cargo deny --locked --config frozen/deny.toml --manifest-path "$frozen" check --hide-inclusion-graph
+# --workspace: frozen/Cargo.toml is also the client's package, which would otherwise be the graph's
+# only root, leaving out pluto-ffi and uniffi-bindgen.
+cargo deny --locked --config frozen/deny.toml --manifest-path "$frozen" --workspace check \
+  --hide-inclusion-graph
 # The fuzzing targets' own lock (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md).
 cargo deny --locked --config frozen/deny.toml --manifest-path frozen/fuzz/Cargo.toml check \
   --hide-inclusion-graph

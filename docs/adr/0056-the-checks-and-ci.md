@@ -31,8 +31,10 @@ recording through the fork and writes the stamp.
 **cargo-deny for the dependencies, one policy per workspace.** The root's `deny.toml` and
 `frozen/deny.toml` list the licenses accepted, fail on any advisory but those they name with their
 reason, refuse crates from unknown registries or git, and list duplicate versions without refusing
-them. The root's refuses the frozen code's crates and its exceptions. It fetches the RustSec
-database at each run, so this step needs the network.
+them. The root's refuses the frozen code's crates and its exceptions. The frozen one runs over the
+whole workspace (`--workspace`): its manifest is also the client's package, which would otherwise
+be the graph's only root and leave out the Android core. It fetches the RustSec database at each
+run, so this step needs the network.
 
 **lychee for the links**, offline, with anchors, over every Markdown file git tracks.
 
