@@ -125,7 +125,8 @@ app and the fork, which are frozen and leave at Stage 5
   their versions are read from the frames. The roadmap's grid of tests on recorded sessions also
   wants steering, the plan and usage, which no scenario records yet. A Grok recording's prompt is
   compared whole, the fork's instructions included. The scan misses an opaque token longer than
-  200 characters under an ordinary key, and a `password=` split across streamed deltas.
+  200 characters under an ordinary key, and a `password=` split across streamed deltas; a web
+  token followed by a sentence's full stop is reported one character too long, the stop included.
 - `shellcheck` is not in the Nix shell, so the recording, replay and bench scripts are not linted.
 
 ## Paid by the rivals' campaigns (Stage 5)
