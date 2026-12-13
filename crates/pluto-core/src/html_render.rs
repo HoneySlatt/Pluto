@@ -8,6 +8,14 @@ use serde_json::Value;
 
 use crate::model::TurnItem;
 
+/// The Content-Security-Policy of an agent's published page: the page itself, its inline code
+/// and `data:` images, nothing from elsewhere, no network, no frames (the owner's choice of
+/// 2026-12-12; a page that loads a script from a CDN shows without it).
+pub const PAGE_POLICY: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; \
+    style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; \
+    media-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; \
+    base-uri 'self'; form-action 'none'";
+
 pub const MIN_HEIGHT: f32 = 80.0;
 pub const MAX_HEIGHT: f32 = 2000.0;
 const MAX_TITLE_LENGTH: usize = 200;
@@ -127,6 +135,24 @@ impl HtmlRender {
 
 #[cfg(test)]
 mod tests {
+    /// A published page reaches nothing outside itself.
+    #[test]
+    fn a_page_reaches_nothing_outside_itself() {
+        for directive in [
+            "default-src 'none'",
+            "connect-src 'none'",
+            "frame-src 'none'",
+            "object-src 'none'",
+            "form-action 'none'",
+        ] {
+            assert!(
+                super::PAGE_POLICY.contains(directive),
+                "{directive} missing"
+            );
+        }
+        assert!(!super::PAGE_POLICY.contains("https:"));
+    }
+
     use super::*;
     use serde_json::json;
 

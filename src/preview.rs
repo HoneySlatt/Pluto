@@ -151,6 +151,8 @@ enum Request {
         tab: u64,
         url: String,
         html: String,
+        /// The Content-Security-Policy of the app's documents.
+        policy: String,
     },
     /// Runs a script in the page (an MCP app host's message to its app).
     Evaluate {
@@ -282,8 +284,13 @@ impl Preview {
             .unwrap_or_default()
     }
     /// A render tab showing `html` as the document at `url`.
-    pub fn open_app(&self, tab: u64, url: String, html: String) {
-        self.send(Request::OpenApp { tab, url, html });
+    pub fn open_app(&self, tab: u64, url: String, html: String, policy: String) {
+        self.send(Request::OpenApp {
+            tab,
+            url,
+            html,
+            policy,
+        });
     }
     /// Runs `expression` in the tab's page.
     pub fn evaluate(&self, tab: u64, expression: String) {
@@ -386,6 +393,22 @@ const HEIGHT_BINDING: &str = "__plutoContentHeight";
 /// The binding an MCP app's host page relays the app's messages through
 /// (`crate::ui::mcp_apps`).
 pub const APP_BINDING: &str = "__plutoMcpApp";
+
+/// An MCP app's tab: the host page the client answers at `host`, and the policy of the app's
+/// documents.
+struct AppPage {
+    host: String,
+    html: String,
+    policy: String,
+}
+
+/// A document's response headers with `policy` added. A policy the document sent itself stays:
+/// browsers enforce every policy given, so it can only narrow what `policy` allows.
+fn with_policy(headers: &Value, policy: &str) -> Value {
+    let mut headers = headers.as_array().cloned().unwrap_or_default();
+    headers.push(json!({"name": "Content-Security-Policy", "value": policy}));
+    Value::Array(headers)
+}
 
 /// Reports the content height as the server measures it and as the
 /// render bootstrap reports it to a framed client (`size-changed`): the
@@ -616,8 +639,8 @@ fn run(
     let mut pages: HashMap<u64, Page> = HashMap::new();
     // Windows a render tab's page opened, by target, with the tab.
     let mut popups: HashMap<String, u64> = HashMap::new();
-    // MCP app host pages: their URL and document, by tab.
-    let mut app_pages: HashMap<u64, (String, String)> = HashMap::new();
+    // MCP app host pages: their URL, document and the app's policy, by tab.
+    let mut app_pages: HashMap<u64, AppPage> = HashMap::new();
     let update = |tab: u64, f: &mut dyn FnMut(&mut TabState)| {
         if let Ok(mut tabs) = tabs.lock() {
             f(tabs.entry(tab).or_default());
@@ -635,8 +658,20 @@ fn run(
                     pages.get(&tab).map(|p| p.session.clone())
                 };
                 match command {
-                    Request::OpenApp { tab, url, html } => {
-                        app_pages.insert(tab, (url.clone(), html));
+                    Request::OpenApp {
+                        tab,
+                        url,
+                        html,
+                        policy,
+                    } => {
+                        app_pages.insert(
+                            tab,
+                            AppPage {
+                                host: url.clone(),
+                                html,
+                                policy,
+                            },
+                        );
                         update(tab, &mut |state| state.loading = true);
                         devtools.send(
                             None,
@@ -939,15 +974,23 @@ fn run(
                             json!({"name": APP_BINDING}),
                             Pending::Ignore,
                         )?;
-                        // An app's host page answers its own URL.
-                        if let Some((url, _)) = app_pages.get(&tab) {
-                            devtools.send(
-                                Some(&session),
-                                "Fetch.enable",
-                                json!({"patterns": [{"urlPattern": url, "requestStage": "Request"}]}),
-                                Pending::Ignore,
-                            )?;
+                        // Every document's response, to give it its policy; an app's host
+                        // page, answered by the client itself.
+                        let mut patterns = vec![json!({
+                            "urlPattern": "*",
+                            "resourceType": "Document",
+                            "requestStage": "Response",
+                        })];
+                        if let Some(app) = app_pages.get(&tab) {
+                            patterns
+                                .push(json!({"urlPattern": app.host, "requestStage": "Request"}));
                         }
+                        devtools.send(
+                            Some(&session),
+                            "Fetch.enable",
+                            json!({"patterns": patterns}),
+                            Pending::Ignore,
+                        )?;
                         devtools.send(
                             Some(&session),
                             "Page.addScriptToEvaluateOnNewDocument",
@@ -1113,30 +1156,44 @@ fn run(
             }
             "Fetch.requestPaused" => {
                 let request = params["requestId"].clone();
-                let host = tab_of(session).and_then(|tab| app_pages.get(&tab));
-                match host {
-                    Some((url, html))
-                        if params["request"]["url"].as_str() == Some(url.as_str()) =>
-                    {
-                        devtools.send(
-                            session,
-                            "Fetch.fulfillRequest",
-                            json!({
-                                "requestId": request,
-                                "responseCode": 200,
-                                "responseHeaders": [{"name": "Content-Type", "value": "text/html; charset=utf-8"}],
-                                "body": base64::engine::general_purpose::STANDARD.encode(html),
-                            }),
-                            Pending::Ignore,
-                        )?;
+                let app = tab_of(session).and_then(|tab| app_pages.get(&tab));
+                let url = params["request"]["url"].as_str();
+                let host = app.filter(|app| url == Some(app.host.as_str()));
+                let (method, answer) = match (host, params["responseStatusCode"].as_u64()) {
+                    // The host page, which the client answers itself, with its own policy.
+                    (Some(app), None) => (
+                        "Fetch.fulfillRequest",
+                        json!({
+                            "requestId": request,
+                            "responseCode": 200,
+                            "responseHeaders": [
+                                {"name": "Content-Type", "value": "text/html; charset=utf-8"},
+                                {"name": "Content-Security-Policy", "value": crate::ui::mcp_apps::HOST_POLICY},
+                            ],
+                            "body": base64::engine::general_purpose::STANDARD.encode(&app.html),
+                        }),
+                    ),
+                    // Any other document: the app's policy in an app's tab, else a page's.
+                    (None, Some(status)) => {
+                        let policy =
+                            app.map_or(crate::html_render::PAGE_POLICY, |app| app.policy.as_str());
+                        let mut answer = json!({
+                            "requestId": request,
+                            "responseCode": status,
+                            "responseHeaders": with_policy(&params["responseHeaders"], policy),
+                        });
+                        if let Some(phrase) = params["responseStatusText"]
+                            .as_str()
+                            .filter(|phrase| !phrase.is_empty())
+                        {
+                            answer["responsePhrase"] = json!(phrase);
+                        }
+                        ("Fetch.continueResponse", answer)
                     }
-                    _ => devtools.send(
-                        session,
-                        "Fetch.continueRequest",
-                        json!({"requestId": request}),
-                        Pending::Ignore,
-                    )?,
-                }
+                    (Some(_), Some(_)) => ("Fetch.continueResponse", json!({"requestId": request})),
+                    (None, None) => ("Fetch.continueRequest", json!({"requestId": request})),
+                };
+                devtools.send(session, method, answer, Pending::Ignore)?;
             }
             "Runtime.bindingCalled" if params["name"] == APP_BINDING => {
                 let message = params["payload"]
@@ -1294,6 +1351,26 @@ fn cast(devtools: &mut Devtools, page: &mut Page, on: bool) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document keeps its headers and its own policy, and gains the client's.
+    #[test]
+    fn a_document_gains_the_policy_and_keeps_its_own() {
+        let headers = json!([
+            {"name": "Content-Type", "value": "text/html"},
+            {"name": "Content-Security-Policy", "value": "img-src 'none'"},
+        ]);
+        let given = with_policy(&headers, "default-src 'none'");
+        let policies: Vec<&str> = given
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["name"] == "Content-Security-Policy")
+            .filter_map(|h| h["value"].as_str())
+            .collect();
+        assert_eq!(policies, ["img-src 'none'", "default-src 'none'"]);
+        assert_eq!(given[0]["name"], "Content-Type");
+        assert_eq!(with_policy(&Value::Null, "x").as_array().unwrap().len(), 1);
+    }
 
     /// A browser found but unable to start leaves no profile behind.
     #[test]

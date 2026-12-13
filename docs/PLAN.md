@@ -75,9 +75,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
     client's own files and the phone's settings are written durably
     (`pluto_core::durable::write`), the desktop's through one writer off the interface's thread
     (`src/persist.rs`), and a write that fails shows as a toast.
-  - Next: the
-    Content-Security-Policy; the clean-ups; the CI job for `--apk` and its ADR; `vendors.md`;
-    the provider-marks test made to wait for its image ([`debt.md`](debt.md)).
+  - Done: agents' pages and MCP apps load under a Content-Security-Policy, set on each document
+    through DevTools: a page reaches nothing outside itself (the owner's choice, of three, on
+    2026-12-13), an app only the origins its `_meta.ui.csp` declares; checked in the real browser.
+  - Next: the clean-ups (the light theme's dead paths, `mask.rs`'s mutants, `runs.rs`'s silent
+    return, `features.md`); the CI job for `--apk` and its ADR; `vendors.md`.
   - Waits for the desktop: running the client against the fixture server, which needs the fork;
     `serde_json`'s update past three advisories, ignored until then ([`debt.md`](debt.md)).
 

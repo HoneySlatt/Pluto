@@ -127,6 +127,11 @@ impl Default for AppState {
     }
 }
 
+/// The policy of the page that frames an app: its own inline relay, and the app's frame on the
+/// same server, nothing else.
+pub(crate) const HOST_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+    style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'";
+
 /// The page that frames the app and relays its messages.
 fn host_page(url: &str, allow: &str) -> String {
     let attribute = |value: &str| {
@@ -382,7 +387,8 @@ impl App {
             };
             self.preview.next_tab += 1;
             let tab = self.preview.next_tab;
-            self.preview_engine(ctx).open_app(tab, host, page);
+            let policy = mcp_app::content_security_policy(&entry.app.csp);
+            self.preview_engine(ctx).open_app(tab, host, page, policy);
             if let Some(state) = self.mcp_apps.apps.get_mut(&id) {
                 state.tab = Some(tab);
                 state.shown = true;

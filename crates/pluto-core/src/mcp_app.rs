@@ -112,10 +112,118 @@ pub fn allow_attribute(app: &McpApp) -> String {
         .join("; ")
 }
 
+/// The Content-Security-Policy of an app's document (MCP Apps 2026-01-26, *Security*): what its
+/// `_meta.ui.csp` declares and nothing more, each origin checked; with nothing declared, the
+/// specification's default, which reaches no network.
+pub fn content_security_policy(csp: &Value) -> String {
+    let declared = |key: &str| -> String {
+        csp[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|origin| plain_origin(origin))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let resources = declared("resourceDomains");
+    let with = |base: &str| [base, &resources].join(" ").trim_end().to_owned();
+    let or = |list: String, otherwise: &str| {
+        if list.is_empty() {
+            otherwise.to_owned()
+        } else {
+            list
+        }
+    };
+    [
+        "default-src 'none'".to_owned(),
+        format!("script-src {}", with("'self' 'unsafe-inline'")),
+        format!("style-src {}", with("'self' 'unsafe-inline'")),
+        format!("img-src {}", with("'self' data:")),
+        format!("font-src {}", with("'self'")),
+        format!("media-src {}", with("'self' data:")),
+        // Not `'self'` as the specification's example adds: the Pluto server is no origin the
+        // app declared.
+        format!("connect-src {}", or(declared("connectDomains"), "'none'")),
+        format!("frame-src {}", or(declared("frameDomains"), "'none'")),
+        "object-src 'none'".to_owned(),
+        format!("base-uri {}", or(declared("baseUriDomains"), "'self'")),
+    ]
+    .join("; ")
+}
+
+/// A scheme, `://`, a host (its first label may be `*`) and an optional port: what an app may
+/// declare. A keyword, a lone wildcard or scheme, a path, a space or a `;` is refused, so that
+/// nothing declared widens the policy beyond named origins.
+fn plain_origin(origin: &str) -> bool {
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    matches!(scheme, "https" | "http" | "wss" | "ws")
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An app reaches only the origins it declared, and only for the use it declared them for;
+    /// with none, the specification's default, which reaches no network at all.
+    #[test]
+    fn an_app_reaches_only_the_origins_it_declared() {
+        let none = content_security_policy(&Value::Null);
+        for directive in [
+            "default-src 'none'",
+            "script-src 'self' 'unsafe-inline'",
+            "img-src 'self' data:",
+            "connect-src 'none'",
+            "frame-src 'none'",
+            "object-src 'none'",
+            "base-uri 'self'",
+        ] {
+            assert!(none.contains(directive), "{directive} missing from {none}");
+        }
+        let declared = content_security_policy(&json!({
+            "connectDomains": ["https://api.example.com", "wss://live.example.com:8443"],
+            "resourceDomains": ["https://*.cdn.example.org"],
+            "frameDomains": ["https://maps.example.net"],
+        }));
+        assert!(
+            declared.contains("connect-src https://api.example.com wss://live.example.com:8443;")
+        );
+        assert!(declared.contains("script-src 'self' 'unsafe-inline' https://*.cdn.example.org;"));
+        assert!(declared.contains("img-src 'self' data: https://*.cdn.example.org;"));
+        assert!(declared.contains("frame-src https://maps.example.net;"));
+        assert!(!declared.contains("connect-src 'self'"), "{declared}");
+    }
+
+    /// A declared value that is no plain origin never reaches the header: a keyword, a wildcard,
+    /// a scheme alone, or a `;` that would start a directive of its own.
+    #[test]
+    fn a_declared_value_that_is_no_origin_is_dropped() {
+        let policy = content_security_policy(&json!({
+            "connectDomains": ["*", "https:", "'unsafe-eval'", "https://a.example.com; script-src *",
+                "javascript:alert(1)", "https://ok.example.com", 7, "https://*", "data:"],
+        }));
+        assert!(
+            policy.contains("connect-src https://ok.example.com;"),
+            "{policy}"
+        );
+        assert_eq!(policy.matches("script-src").count(), 1, "{policy}");
+        assert!(!policy.contains("unsafe-eval") && !policy.contains("javascript"));
+    }
 
     #[test]
     fn references_need_a_ui_resource_and_their_own_tool() {

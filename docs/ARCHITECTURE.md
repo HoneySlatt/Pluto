@@ -108,13 +108,17 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **Terminal.** `src/terminal.rs` uses `alacritty_terminal` as an emulator only. The shell runs on
   the server; its input and size go out as `terminal.write` and `terminal.resize`.
 - **Preview.** `src/preview.rs` drives a local headless Chromium-family browser over the DevTools
-  protocol and paints its screencast frames. `src/server_browser.rs` shows the server's own browser
+  protocol and paints its screencast frames. In a tab that shows an agent's page or an MCP app,
+  every document it loads gets a Content-Security-Policy header on its way in (DevTools' `Fetch`
+  domain): a page reaches nothing outside itself (`html_render::PAGE_POLICY`), an app only the
+  origins it declares (`mcp_app::content_security_policy`). `src/server_browser.rs` shows the server's own browser
   tabs, streamed as JPEG frames over a second WebSocket (`/api/preview-stream/ws`). The files of
   the same names in `src/ui/` are their views.
 - **Theme.** `src/theme.rs` holds Pluto's own palette, set once at start-up. Fonts and icons are
   in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
 - **Local files.** Settings, window size, drafts and the interface's state are JSON files in
-  `$XDG_CONFIG_HOME/pluto/`. Nothing secret is stored there. Besides them: the notifications' icon
+  `$XDG_CONFIG_HOME/pluto/`, written durably by one thread (`src/persist.rs`); a write that fails
+  shows as a toast. Nothing secret is stored there. Besides them: the notifications' icon
   in `$XDG_CACHE_HOME/pluto/`, the socket that receives `pluto://` links in `$XDG_RUNTIME_DIR`, and
   in the temporary directory the preview browser's throwaway profile and pasted images.
 - **One model outside `src/ui/`.** `src/snooze.rs` holds the rules of snoozed threads.
@@ -238,7 +242,8 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   real failure shows "Image unavailable".
   The egui client has no sandbox, so the rule's "under the thread's sandbox network rule" waits for
   Pluto's own server. Agents' pages and MCP apps are outside the rule: they load in the client's
-  Chromium, whose requests reach any host (see the [debt](debt.md)).
+  Chromium under a Content-Security-Policy, a page reaching nothing outside itself and an app only
+  the origins it declares.
 - The desktop and `pluto-ffi` each draw their own presentation from the core: the desktop in
   `src/ui/`, the phone in `crates/pluto-ffi/src/views.rs` and Compose. Reconnecting is also written
   twice, with different policies.

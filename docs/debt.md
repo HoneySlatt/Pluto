@@ -19,10 +19,6 @@ app and the fork, which are frozen and leave at Stage 5
   client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and
   the decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal`
   target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI.
-- Agents' pages (`html_render`) and MCP apps load in the client's Chromium with no limit on the
-  network: a page's image or `fetch()` reaches any host, private ones included, without a click
-  (`src/preview.rs`). M1.7 sets a default-deny Content-Security-Policy, an app's declared domains
-  alone allowed.
 - CI runs neither the Android app's Kotlin tests nor its APK build
   ([ADR-0012](adr/0012-the-checks-and-ci.md)); `scripts/check.sh --apk` does, locally, and every
   commit touching `android/`, `pluto-ffi` or `pluto-core` runs it (AGENTS.md). M1.7 adds a CI job.
@@ -61,6 +57,11 @@ app and the fork, which are frozen and leave at Stage 5
 
 ## Leaves with the egui client and the Android app (Stage 5)
 
+- The Content-Security-Policy of agents' pages and MCP apps (M1.7) cannot stop a page from
+  navigating itself or opening a window to a URL that carries data out: CSP has no rule for
+  navigation. The client does not warn when an app declares external origins, which the MCP Apps
+  specification recommends, and offers no click to load a page's external content (ADR-0022's
+  rule), which the owner left to the client on uwui.
 - The desktop client's settings file carries no version.
 - The egui client misses every accessibility need of the bar: its text is painted, about 260
   controls have no name, no focus ring is drawn, a thread is renamed, archived or deleted only by
