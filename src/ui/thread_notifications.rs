@@ -46,7 +46,7 @@ fn notify_desktop(event: Event, opened: mpsc::Sender<String>, ctx: egui::Context
         if let Some(icon) = &icon {
             command.arg(format!("--icon={}", icon.display()));
         }
-        command.args(["--", event.title, &event.body]);
+        command.args(["--", event.title, &notification_body(&event.body)]);
         let Ok(output) = command
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -59,6 +59,15 @@ fn notify_desktop(event: Event, opened: mpsc::Sender<String>, ctx: egui::Context
             ctx.request_repaint();
         }
     });
+}
+
+/// The notification's body: a thread's title, from the server, escaped, since notification
+/// servers read the body as markup (the Desktop Notifications specification's `body-markup`).
+fn notification_body(title: &str) -> String {
+    title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Pluto's mark in the cache directory, written on first use.
@@ -130,5 +139,21 @@ impl App {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Notification servers read the body as markup: a thread's title is shown as written,
+    /// never taken for a tag, a link or an image.
+    #[test]
+    fn a_threads_title_is_never_read_as_markup() {
+        assert_eq!(
+            notification_body("Fix <b>x</b> & <img src=\"https://e.test/a.png\"/>"),
+            "Fix &lt;b&gt;x&lt;/b&gt; &amp; &lt;img src=\"https://e.test/a.png\"/&gt;"
+        );
+        assert_eq!(notification_body("Plain title"), "Plain title");
     }
 }
