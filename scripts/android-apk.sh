@@ -2,7 +2,8 @@
 # Builds the Android app for one ABI (arm64 by default, x86_64 for the
 # emulator): the Rust core in release, the app minified, signed with
 # Gradle's debug key for installing by hand. Checks the APK carries that ABI
-# only. Run it in `nix develop .#mobile`.
+# only, and Pluto's license for its notice screen. Run it in
+# `nix develop .#mobile`.
 #
 #   scripts/android-apk.sh            # arm64-v8a
 #   scripts/android-apk.sh x86_64     # x86_64
@@ -20,6 +21,12 @@ cp "$built" "$apk"
 abis=$(unzip -Z1 "$apk" 'lib/*' | cut -d/ -f2 | sort -u | tr '\n' ' ')
 if [ "$abis" != "$abi " ]; then
   echo "error: $apk carries [$abis], expected [$abi]" >&2
+  exit 1
+fi
+# The notice screen shows Pluto's license from this file: Gradle's copy skips a missing source
+# without a word.
+if ! unzip -p "$apk" assets/notice/texts/LICENSE | grep -q "Permission is hereby granted"; then
+  echo "error: $apk carries no license text for Pluto (assets/notice/texts/LICENSE)" >&2
   exit 1
 fi
 echo "APK ($abi, signed with the debug key): $apk"

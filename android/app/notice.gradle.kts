@@ -204,7 +204,11 @@ val androidNotice = tasks.register("androidNotice") {
 
 val noticeFiles = tasks.register<Copy>("noticeFiles") {
     description = "Copies Pluto's license and the fonts' and icons' licenses."
-    from(File(repo, "LICENSE"))
+    // Pluto's MIT text, under the name the notice screen reads; a missing source would be skipped
+    // without a word, so its absence fails the build.
+    val license = File(repo, "LICENSE-MIT")
+    doFirst { check(license.isFile) { "missing $license" } }
+    from(license) { rename { "LICENSE" } }
     from(File(projectDir, "licenses/OFL.txt"))
     from(File(core, "assets/LUCIDE-LICENSE"))
     into(noticeRoot.map { it.dir("assets/notice/texts") })

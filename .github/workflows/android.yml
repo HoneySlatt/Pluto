@@ -23,6 +23,7 @@ on:
       - "Cargo.toml"
       - "flake.lock"
       - "flake.nix"
+      - "LICENSE-MIT"
       - "scripts/check.sh"
       - "scripts/android-apk.sh"
       - ".github/workflows/android.yml"
