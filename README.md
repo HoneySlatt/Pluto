@@ -194,6 +194,9 @@ frame rates, latency and battery remain to be measured on a phone.
 nix develop --command scripts/check.sh   # every check CI runs; its head lists them
 ```
 
+[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to set up, where to start, and how a contribution is
+accepted.
+
 `scripts/fixture-server.sh` starts a disposable server on :3999 with synthetic threads, for the
 bench and the measurements below.
 

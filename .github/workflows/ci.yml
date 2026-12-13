@@ -1,6 +1,8 @@
-# Runs scripts/check.sh, unchanged, in the project's Nix shell, at every push to any branch and once a
-# week (docs/adr/0056-the-checks-and-ci.md). Actions are pinned to commit SHAs, with the release
-# they correspond to in a comment.
+# Runs scripts/check.sh, unchanged, in the project's Nix shell, at every push to any branch, on every
+# pull request and once a week; builds and tests the root workspace's portable crates on Windows and
+# macOS; checks a pull request's sign-off (docs/adr/0056-the-checks-and-ci.md). Actions are pinned to
+# commit SHAs, with the release they correspond to in a comment. Pull requests run with
+# `pull_request`, never `pull_request_target`: no secret, and read-only permissions.
 name: CI
 
 # A new push to the same branch supersedes the run in progress.
@@ -10,6 +12,7 @@ concurrency:
 
 on:
   push:
+  pull_request:
   # Every Monday at 06:17 UTC, without a push: a project at rest still learns of new advisories
   # against its dependencies. Off the hour, when GitHub delays scheduled runs. GitHub runs it on the
   # default branch only.
@@ -33,6 +36,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       # The crates downloaded and built, kept from one run to the next. The key changes with the
       # dependencies and the toolchain; a run with a new key starts from the latest cache.
@@ -59,3 +64,63 @@ jobs:
             ~/.cargo/git/db
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml') }}
+
+  # The root workspace's crates that need no platform, built and tested on Windows and macOS
+  # (docs/adr/0044-five-platforms-at-going-public.md), with the toolchain rust-toolchain.toml names:
+  # Nix does not run on Windows. Every crate is covered unless listed here for needing Linux, so that
+  # a new crate is checked by default.
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # The crates that need Linux: Wayland's virtual input, cgroups, and the recorder's signals
+      # and process groups.
+      LINUX_ONLY: --exclude pluto-input --exclude pluto-measure --exclude pluto-recording
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: portable-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: portable-${{ runner.os }}-
+      # Installs the toolchain rust-toolchain.toml names, with its components.
+      - run: rustup toolchain install
+      - run: cargo test --workspace --locked $LINUX_ONLY
+        shell: bash
+      - if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: portable-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+  # Every commit of a pull request carries its author's sign-off
+  # (docs/adr/0055-outside-contributions-under-a-dco.md).
+  sign-off:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: python3 -I scripts/sign-off.py "$BASE" "$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
