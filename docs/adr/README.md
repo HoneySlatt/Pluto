@@ -72,3 +72,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0047](0047-stage-numbers-in-adrs-before-the-reordering.md) | Stage numbers in ADRs written before the stages were reordered | Accepted; supersedes in part 0015, 0018, 0020, 0025 and 0033 |
 | [0048](0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md) | Fuzzing with cargo-fuzz, what it finds replayed as tests | Accepted |
 | [0049](0049-the-android-app-checked-in-ci.md) | The Android app checked in CI, when what it is built from changes and weekly | Accepted; supersedes in part 0012 |
+| [0050](0050-a-watch-of-what-is-new-at-each-stages-audit.md) | A watch of what is new, at each stage's audit and at each major release | Accepted |

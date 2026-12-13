@@ -292,6 +292,11 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 Stage 1, the ground measured and triaged, is in [`history.md`](history.md): its milestones are done
 or moved, and it closes with its stage audit.
 
+Each stage's audit also holds a watch of what is new around Pluto since the last one: the rivals'
+and vendors' features, the protocols, the Rust crates, the hardware. Each item is sourced and
+triaged, and each one taken is put to the owner. A watch also runs at each major release
+([ADR-0050](adr/0050-a-watch-of-what-is-new-at-each-stages-audit.md)).
+
 ### Stage 2 — The bench and the session log
 
 **Goal.** Pluto can measure any harness on the owner's own work and on a public benchmark, and
