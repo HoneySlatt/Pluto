@@ -26,8 +26,7 @@ app and the fork, which are frozen and leave at Stage 5
   each stage's end does not exist. M1.7 writes it.
 - Mutation testing left 14 mutants alive in `crates/pluto-recording/src/mask.rs` (`strip`,
   `strip_claude`, `strip_grok`) and `wait_for_agent`, where a recording's secrets are masked, and
-  its full run (1,300 mutants) was cut. `crates/pluto-measure/tests/runs.rs` returns silently
-  without a systemd user manager, so it checks nothing in CI. M1.7 adds the tests that kill them.
+  its full run (1,300 mutants) was cut. M1.7 adds the tests that kill them.
 - `docs/features.md` speaks in the present of the cut client and cites five files that no longer
   exist. M1.7 brings it to the present.
 
@@ -49,6 +48,10 @@ app and the fork, which are frozen and leave at Stage 5
   consolidated at M2.0.
 - `AGENTS.md` counts about 1,600 words against about 1,500, `docs/ROADMAP.md` about 5,300; M2.0's
   documents pass shortens them.
+- CI's runner has no systemd user manager, so `pluto-measure`'s scope test
+  (`crates/pluto-measure/tests/runs.rs`) is ignored there, which its output says, and runs only
+  through `scripts/check.sh` on a machine that has one. The sessions' own units
+  ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)) will need one in CI too.
 - The HP's figures wait for the owner's hand: its commands are in
   [`measurements.md`](measurements.md#the-hp) (M1.2). M2.1 needs its `fsync` time first.
 

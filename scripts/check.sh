@@ -6,7 +6,8 @@
 # - formatting, then clippy with warnings as errors, over the whole workspace: the desktop client,
 #   pluto-core, the Android app's Rust core pluto-ffi and its uniffi-bindgen, and Stage 1's tools
 #   (pluto-fake-model, pluto-input, pluto-measure, pluto-recording);
-# - the workspace's tests;
+# - the workspace's tests; those that need a systemd user manager only where one answers, said
+#   skipped otherwise (as on CI's runner);
 # - the dependencies: their licenses, the advisories against them and where they come from
 #   (cargo deny, policy in deny.toml; it fetches the advisory database, so it needs the network),
 #   the workspace's and the fuzzing targets' in fuzz/;
@@ -58,6 +59,15 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 step "Tests"
 cargo test --workspace --locked --quiet
+
+# The tests ignored for needing a systemd user manager, which CI's runner lacks: run here when one
+# answers, where they must pass; skipped, and said so, when none does.
+step "Tests that need a systemd user manager"
+if systemd-run --user --scope --quiet -- true 2>/dev/null; then
+  cargo test --locked --quiet -p pluto-measure --test runs -- --ignored
+else
+  echo "skipped: no systemd user manager answers here (as on CI's runner)"
+fi
 
 step "Dependencies (licenses, advisories, sources)"
 cargo deny --locked check --hide-inclusion-graph

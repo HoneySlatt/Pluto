@@ -142,20 +142,18 @@ fn cgroup_of(pid: impl std::fmt::Display) -> Option<String> {
     Some(format!("/sys/fs/cgroup{path}"))
 }
 
+/// Needs a systemd user manager, which CI's runner lacks: ignored there, so that its output says
+/// so, and run by `scripts/check.sh` with `--ignored` where one answers. Run that way, a missing
+/// manager fails it.
 #[test]
+#[ignore = "needs a systemd user manager; scripts/check.sh runs it where one answers"]
 fn a_scope_that_ends_early_still_gives_its_figures() {
     let out = temp("scope.json");
-    let mut scope = match Command::new("systemd-run")
+    let mut scope = Command::new("systemd-run")
         .args(["--user", "--scope", "--quiet", "--", "sleep", "1"])
         .stderr(Stdio::null())
         .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            eprintln!("systemd-run is not available here: {error}");
-            return;
-        }
-    };
+        .expect("systemd-run starts");
     // `systemd-run --scope` moves itself into the scope, then becomes the command.
     let started = Instant::now();
     let own_cgroup = cgroup_of("self");
@@ -167,13 +165,12 @@ fn a_scope_that_ends_early_still_gives_its_figures() {
             }
             _ => {}
         }
-        // A child that already ended never reached a scope: no user manager here (as on CI).
+        // A child that already ended never reached a scope: no user manager answered.
         let ended = matches!(scope.try_wait(), Ok(Some(_)));
         if ended || started.elapsed() > Duration::from_secs(5) {
             let _ = scope.kill();
             let _ = scope.wait();
-            eprintln!("no user scope could be made here");
-            return;
+            panic!("no user scope could be made: is a systemd user manager running?");
         }
         std::thread::sleep(Duration::from_millis(5));
     };
