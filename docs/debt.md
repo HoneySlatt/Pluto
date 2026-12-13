@@ -27,8 +27,6 @@ app and the fork, which are frozen and leave at Stage 5
 - Mutation testing left 14 mutants alive in `crates/pluto-recording/src/mask.rs` (`strip`,
   `strip_claude`, `strip_grok`) and `wait_for_agent`, where a recording's secrets are masked, and
   its full run (1,300 mutants) was cut. M1.7 adds the tests that kill them.
-- `docs/features.md` speaks in the present of the cut client and cites five files that no longer
-  exist. M1.7 brings it to the present.
 
 ## Paid by the new foundation (Stage 2 to Stage 5)
 

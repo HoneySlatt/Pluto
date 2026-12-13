@@ -1,7 +1,7 @@
 # Features
 
-Every feature of Pluto today, by family, and what the owner decided for each: keep, rethink or cut
-([ADR-0010](adr/0010-todays-features-triaged.md)). The marks are the start of the specification of
+Every feature Pluto had when the owner triaged it, by family, and what the owner decided for each:
+keep, rethink or cut ([ADR-0010](adr/0010-todays-features-triaged.md)). The marks are the start of the specification of
 the Rust server and of the uwui client ([M1.3](history.md#m13--the-triage)).
 
 - **Keep**: the family and its form go to the specification. A row kept may name what it gains.
@@ -16,24 +16,30 @@ the terminal's mark was corrected and the rows of the rethought families marked 
 [`specification.md`](specification.md). Paths are under `src/` unless named otherwise; sizes are
 lines of Rust, rounded.
 
+This file records the client and the phone as they stood at the triage, on 2026-11-10; it is not
+kept up to date with the code. The features marked Cut left the egui client and the Android app at
+[M1.4](history.md#m14--the-cuts), but three that
+[ADR-0024](adr/0024-cuts-kept-in-the-egui-client-until-uwui.md) keeps until uwui. The paths of the
+files they took away stay, to trace each row, marked *(removed)*; the sizes are that day's.
+
 ## The desktop
 
-| # | Family | What it does today | Where | Size | Mark | Direction |
+| # | Family | What it did | Where | Size | Mark | Direction |
 |---|---|---|---|---|---|---|
-| 1 | Threads and the sidebar | Thread cards and their state, pinned and settled shelves, snooze, auto-settle, the thread's menu, ordering by drag | `ui/sidebar*.rs`, `ui/legacy_sidebar.rs`, `ui/thread_menu.rs`, `snooze.rs`, `ui/park.rs` | 7,400 | Rethink | The dashboard of ADR-0003 becomes the home screen; a compact list beside an open thread; the legacy sidebar removed ([rows](#1-threads-and-the-sidebar)) |
+| 1 | Threads and the sidebar | Thread cards and their state, pinned and settled shelves, snooze, auto-settle, the thread's menu, ordering by drag | `ui/sidebar*.rs`, `ui/legacy_sidebar.rs` *(removed)*, `ui/thread_menu.rs`, `snooze.rs`, `ui/park.rs` | 7,400 | Rethink | The dashboard of ADR-0003 becomes the home screen; a compact list beside an open thread; the legacy sidebar removed ([rows](#1-threads-and-the-sidebar)) |
 | 2 | The timeline and its Markdown | Folded turns, tool groups, thinking, Mermaid, citations, a subset of HTML, highlighted code | `ui/markdown.rs`, `ui/md_*.rs`, `ui/cite*.rs`, `ui/timeline_view.rs`, `highlight.rs`, `crates/pluto-core/src/timeline.rs` | 8,600 | Rethink | Too close to T3, too dense, too heavy, things missing: a summary per turn, details folded ([rows](#2-the-timeline-and-its-markdown)) |
 | 3 | The composer and attachments | The prompt's editor, mentions, drafts per thread, prompt history, context chips, the queue, steering | `ui/composer*.rs`, `ui/attachments.rs`, `ui/mentions.rs`, `ui/drafts.rs`, `ui/prompt_*.rs`, `ui/queue.rs` | 8,800 | Keep | Local dictation added |
 | 4 | Agents' requests | Approvals, the agent's questions, secrets entered privately | `ui/requests_panel.rs`, `ui/secret_request.rs`, `crates/pluto-core/src/requests.rs` | 1,000 | Keep | In the grid of agents' abilities ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)) |
 | 5 | Plans | The proposed plan's card: refine, implement, save, implement in a new thread | `ui/plan_card.rs` | 1,100 | Keep | Supplied to every agent (ADR-0017) |
 | 6 | The diff and review | Working tree, branch and turn scopes, the changed files' card | `ui/diff_panel.rs`, `diff_review.rs`, `changed_files.rs`, `crates/pluto-core/src/diff.rs` | 3,500 | Rethink | The market's best review view, comments sent to an agent (ADR-0018) |
 | 7 | The terminal | A real terminal per thread, in a drawer, on the server | `terminal.rs`, `ui/terminal_drawer.rs`, `ui/terminal_surface.rs` | 2,500 | Keep | Marked Rethink by mistake on 2026-11-08, corrected by the owner |
-| 8 | Files | A tree, search, a highlighted view, small edits, media previews | `ui/files.rs`, `ui/file_*.rs`, `ui/project_file.rs` | 2,700 | Rethink | The editor's light mode, then the editor of Stage 7 ([ADR-0019](adr/0019-a-code-editor-in-pluto.md)); the editor an idea since [ADR-0040](adr/0040-out-of-the-plan.md) |
+| 8 | Files | A tree, search, a highlighted view, small edits, media previews | `ui/files.rs`, `ui/file_*.rs`, `ui/project_file.rs` *(removed)* | 2,700 | Rethink | The editor's light mode, then the editor of Stage 7 ([ADR-0019](adr/0019-a-code-editor-in-pluto.md)); the editor an idea since [ADR-0040](adr/0040-out-of-the-plan.md) |
 | 9 | The browser | A preview panel, server-side tabs that agents drive, a Device surface | `preview.rs`, `ui/preview.rs`, `server_browser.rs`, `ui/server_browser.rs` | 3,200 | Rethink | One browser on the server, watched in a tab, which also shows computer use; optional where Chromium is installed |
-| 10 | Git and worktrees | A quick action, commit, push, pull, branches, stash, worktrees' setup, publishing, Bitbucket | `ui/git_actions.rs`, `branch_picker.rs`, `source_control.rs`, `stash.rs`, `worktree_setup.rs`, `publish.rs`, `bitbucket.rs` | 6,200 | Keep | Worktrees' size shown and cleaned, checkpoints at each turn (ADR-0017); GitHub, GitLab and Forgejo kept, Bitbucket and Azure DevOps cut |
+| 10 | Git and worktrees | A quick action, commit, push, pull, branches, stash, worktrees' setup, publishing, Bitbucket | `ui/git_actions.rs`, `branch_picker.rs`, `source_control.rs`, `stash.rs`, `worktree_setup.rs`, `publish.rs`, `bitbucket.rs` *(removed)* | 6,200 | Keep | Worktrees' size shown and cleaned, checkpoints at each turn (ADR-0017); GitHub, GitLab and Forgejo kept, Bitbucket and Azure DevOps cut |
 | 11 | Pull requests | A page of pull requests, those linked to each thread and their state | `ui/pull_requests.rs`, `linked_pull_requests.rs`, `thread_pull_requests.rs`, `crates/pluto-core/src/change_request.rs` | 2,700 | Rethink | A state of the thread and of the dashboard; followed to the merge (ADR-0018) |
 | 12 | Search | Find in a thread, search among threads, search in their content | `ui/thread_find.rs`, `thread_search.rs`, `content_search.rs` | 1,800 | Rethink | One search, everywhere, every machine, the phone too |
 | 13 | The palette and menus | Ctrl+K, Ctrl+P to a file, context menus, `pluto://` links | `ui/palette.rs`, `command_menu.rs`, `context_menu.rs`, `ui/prompt_links.rs` | 3,100 | Keep | Duplicates merged |
-| 14 | Keybindings | Bindings resolved by the server, a when-clause builder, the shortcuts' page | `ui/keybindings.rs`, `when_builder.rs`, `shortcuts.rs` | 2,800 | Rethink | Remappable by zone, no when-clause builder; the editor's Vim and Helix modes shared |
+| 14 | Keybindings | Bindings resolved by the server, a when-clause builder, the shortcuts' page | `ui/keybindings.rs`, `when_builder.rs` *(removed)*, `shortcuts.rs` | 2,800 | Rethink | Remappable by zone, no when-clause builder; the editor's Vim and Helix modes shared |
 | 15 | Agents' pages and MCP apps | A page an agent publishes, shown in the thread; MCP applications' frames | `ui/html_render.rs`, `mcp_apps.rs`, `crates/pluto-core/src/html_render.rs`, `mcp_app.rs` | 1,300 | Rethink | Heavy, and not powerful enough: a preview in the thread, the page in a panel, in uwui's web view; living artifacts ([rows](#15-agents-pages-and-mcp-apps)) |
 | 16 | Providers and models | Each provider's settings, instances, the model picker, custom models | `ui/providers.rs`, `providers/`, `pickers.rs`, `custom_model_editor.rs` | 6,700 | Rethink | One configuration for every agent (ADR-0018); one picker, local and remote equal, quotas beside |
 | 17 | Local models | Ollama's driver in the fork; code through the OpenCode companion | the fork's `packages/provider-ollama` | none in the client | Rethink | Managed in Pluto, as ADR-0003; coded by Pluto's own agent ([ADR-0011](adr/0011-plutos-own-harness-minimal-and-measured.md), now [ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)) |
@@ -46,29 +52,29 @@ lines of Rust, rounded.
 | 24 | Sandboxed Python | `code_run`: Python in bubblewrap, for the chat | the fork | none in the client | Rethink | Under ADR-0009's one sandbox |
 | 25 | Design projects | The design surface and its home, the server's design charter | `ui/design.rs`, `ui/design_home.rs` | 2,000 | Rethink | A kind of project, its studio the artifacts panel ([rows](#25-design-projects)) |
 | 26 | Scheduled tasks | An agent started at a time or at intervals, the list of tasks | `ui/scheduled_tasks.rs`, `ui/tasks.rs` | 1,500 | Keep | Event triggers added (ADR-0018) |
-| 27 | Subagents and the agents panel | Subagents shown in their thread; an Agents panel that T3 v0.1.0 removed | `subagents.rs`, `ui/agents_panel.rs` | 1,300 | Rethink | Subagents under their parent, delegation alike; the panel replaced by the dashboard |
-| 28 | Projects and scripts | The projects' page, a project's actions, scripts imported, the actions' editor, "open in" | `ui/projects_page.rs`, `project_*.rs`, `script_import.rs`, `action_editor.rs`, `open_in.rs` | 3,500 | Rethink | Too many pages and settings: one page per project, actions found by Pluto ([rows](#28-projects-and-scripts)) |
+| 27 | Subagents and the agents panel | Subagents shown in their thread; an Agents panel that T3 v0.1.0 removed | `subagents.rs` *(removed)*, `ui/agents_panel.rs` *(removed)* | 1,300 | Rethink | Subagents under their parent, delegation alike; the panel replaced by the dashboard |
+| 28 | Projects and scripts | The projects' page, a project's actions, scripts imported, the actions' editor, "open in" | `ui/projects_page.rs`, `project_*.rs`, `script_import.rs` *(removed)*, `action_editor.rs`, `open_in.rs` | 3,500 | Rethink | Too many pages and settings: one page per project, actions found by Pluto ([rows](#28-projects-and-scripts)) |
 | 29 | Rewind, undo and fork | Rewind a thread to a message, undo, fork, answers' versions | `ui/rewind.rs`, `undo.rs`, `chat_versions.rs` | 1,300 | Keep | Files rewound too, for every agent, by Pluto's checkpoints |
 | 30 | Media | The lightbox, video, Codex's generated images, tools' images | `ui/media.rs`, `video.rs`, `lightbox.rs`, `tool_images.rs`, `crates/pluto-core/src/generated_images.rs` | 1,900 | Keep | Decoded off the interface's thread, in a bounded cache |
 
 ## The phone
 
-| # | Family | What it does today | Where | Mark | Direction |
+| # | Family | What it did | Where | Mark | Direction |
 |---|---|---|---|---|---|
 | 31 | The Android application | Connection, threads, a thread, the diff, settings, projects, tasks, usage, personalisation, notifications by a foreground service | `android/app/src/main/kotlin/app/pluto/mobile/`, `crates/pluto-ffi` | Rethink | The chat as readily as the dashboard, code not neglected: start, review, follow and unblock; notifications through UnifiedPush; offline, and models on the phone itself; files, a terminal, git; the desktop's marks apply family by family (ADR-0018) |
 
 ## The rows
 
 Each family marked Rethink, and the phone, has its rows below: one feature a user would recognise,
-its place in the code, its problem today, the rival that does it best, whether it is core or
+its place in the code, its problem then, the rival that does it best, whether it is core or
 optional ([ADR-0003](adr/0003-what-pluto-is-to-become.md)), and the owner's mark. The rows were
-listed from the code, `docs/parity/`, the README and the fork's `PLUTO.md` on 2026-11-10; the
+listed from the code, `docs/parity/` *(removed)*, the README and the fork's `PLUTO.md` on 2026-11-10; the
 rivals come from the vendors' documentation read that day (the Codex app, Claude's desktop
 application, Cursor, Zed, Warp, T3 Code, LM Studio, Claude Design, Paseo), not from use. The marks
 were given in the interview of 2026-11-10 ([ADR-0022](adr/0022-the-triage-row-by-row.md)).
 
 Marks: **Keep**; **Cut**; **Rethink**, followed by how; **Added**, a feature the row's family gains.
-*Problem today* holds only facts with a source (a parity gap, a debt of the PLAN, a figure, a limit
+*Problem then* holds only facts with a source (a parity gap, a debt of the PLAN, a figure, a limit
 written in the code); `—` when none was found. Paths are under `src/` unless named; `server:` is the
 fork. C is core, O optional.
 
@@ -77,7 +83,7 @@ fork. C is core, O optional.
 Not one of the 31 families: the panel that holds the surfaces (`ui/surfaces.rs`, 576 lines;
 `ui/proactive_panels.rs`, 126). No rival was surveyed for it.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 0.1 | Open a surface: the launcher and its "+" menu, by letter | `ui/surfaces.rs` `surface_launcher` | Lists Agents, which T3 v0.1.0 removed, and Device, which only shows a notice | C | Rethink: the surfaces left (review, files, terminal, browser, artifacts) |
 | 0.2 | Tab bar, one tab per surface, middle-click close | `panel_tab_bar` | No reorder or overflow | C | Keep |
@@ -88,7 +94,7 @@ Not one of the 31 families: the panel that holds the surfaces (`ui/surfaces.rs`,
 | 0.7 | Proactive panels: the diff or the pull request opens after a turn | `ui/proactive_panels.rs` | — | C | Keep, as a setting: the review opens after a turn; a pull request shows in its thread's strip (11.8) |
 | 0.8 | Pull request surface | `surfaces.rs:100` | Always unavailable | — | Cut: the pull request's strip in its thread (11) |
 | 0.9 | Device surface | `surfaces.rs:69` | Opens a notice only | — | Cut: the emulator is an app of computer use's session (9) |
-| 0.10 | Agents surface | `ui/agents_panel.rs` | A T3 v0.0.45 leftover | — | Cut: the dashboard and the lineage card (27) |
+| 0.10 | Agents surface | `ui/agents_panel.rs` *(removed)* | A T3 v0.0.45 leftover | — | Cut: the dashboard and the lineage card (27) |
 | 0.11 | Design surface | `ui/design.rs` | — | O | Rethink: the artifacts panel (15, 25) |
 
 ### 1. Threads and the sidebar
@@ -96,7 +102,7 @@ Not one of the 31 families: the panel that holds the surfaces (`ui/surfaces.rs`,
 Rivals: T3 Code for the thread's states (pin, snooze, settle, archive, undo); the Codex app's
 Activity view and Devin Desktop's Agent Command Center for an overview of live agents.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 1.0 | The dashboard as the home screen: a grid of thread cards | — | — | C | Added |
 | 1.1 | Pinned, active, snoozed and settled shelves | `ui/sidebar.rs` `sections` | Their folding is not saved | C | Rethink: the dashboard's sections; folding saved |
@@ -119,7 +125,7 @@ Activity view and Devin Desktop's Agent Command Center for an overview of live a
 | 1.18 | Drop files on a thread to attach them | `row_file_drop` | — | C | Keep |
 | 1.19 | Sidebar width, collapse, sheet | `sidebar_width` | Fixed limits | C | Rethink: a compact list of threads beside an open thread; a key returns to the dashboard |
 | 1.20 | Sidebar footer and empty states | `sidebar_footer` | "No threads yet" also for an empty search | C | Rethink: the dashboard's strip and empty states |
-| 1.21 | Legacy sidebar: project trees, sorts, paging | `ui/legacy_sidebar.rs` (2,433) | Duplicates the sidebar | — | Cut |
+| 1.21 | Legacy sidebar: project trees, sorts, paging | `ui/legacy_sidebar.rs` *(removed)* (2,433) | Duplicates the sidebar | — | Cut |
 | 1.22 | Legacy sidebar: project menu, rename and grouping dialogs | `legacy_project_menu` | No "project not empty" step | — | Cut |
 | 1.23 | Legacy sidebar: glyphs, archive on hover, Mod+digit chips | `legacy_thread_row` | The terminal glyph does nothing | — | Cut |
 | 1.24 | Status line under the last message: snoozed, settled, woke | `ui/chat.rs` `thread_status_line` | — | C | Keep |
@@ -134,7 +140,7 @@ The owner's reasons for rethinking it: too close to T3, too dense to follow, too
 things missing. Rival: Claude's desktop application (views by detail, tool calls summarised); T3
 Code next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 2.1 | Markdown: paragraphs, headings, lists, quotes, tables, images | `ui/markdown.rs` (4,003) | — | C | Keep; math (LaTeX) added |
 | 2.2 | Code blocks: highlighting, language, copy, wrap, run in the terminal | `markdown.rs` `code_block`, `highlight.rs` | Tokens differ from Shiki's | C | Rethink: also open in the editor or save to a file, line numbers, long blocks folded; running asks first |
@@ -161,7 +167,7 @@ Code next.
 Rival: the Codex app (scopes, comments sent back, a hunk staged or reverted, a review's findings as
 comments); Claude's desktop application and T3 Code next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 6.0 | A full-window review mode: files, diff, comments | — | — | C | Added; the panel stays for a quick look |
 | 6.1 | Scopes: the thread, uncommitted, latest turn, a chosen turn | `ui/diff_panel.rs` `diff_scope_dropdown` | — | C | Keep |
@@ -186,7 +192,7 @@ comments); Claude's desktop application and T3 Code next.
 
 Rival: Zed (the agent edits the same buffers, review per hunk); Warp next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 8.1 | The project's tree, search, refresh | `ui/files.rs` `file_tree` | No keyboard, no drag | C | Rethink: by keyboard; drag a file into the composer |
 | 8.2 | The tree's file menu: open with, reveal | `ui/file_menu.rs` | — | C | Keep |
@@ -200,7 +206,7 @@ Rival: Zed (the agent edits the same buffers, review per hunk); Warp next.
 | 8.10 | Video | `workspace_video` | No menu | C | Keep |
 | 8.11 | HTML and PDF sent to the browser | `open_file_in_preview` | Not shown in place | C | Rethink: shown in place |
 | 8.12 | Reloaded after an agent's edit | `workspace_mutated` | — | C | Keep |
-| 8.13 | The repository's `t3.json` | `ui/project_file.rs` | — | — | Cut: the project's own TOML (28); a `t3.json` found is offered for import once |
+| 8.13 | The repository's `t3.json` | `ui/project_file.rs` *(removed)* | — | — | Cut: the project's own TOML (28); a `t3.json` found is offered for import once |
 | 8.14 | Comment a file's line for the agent, batched like the review | — | — | C | Added |
 
 ### 9. The browser
@@ -208,7 +214,7 @@ Rival: Zed (the agent edits the same buffers, review per hunk); Warp next.
 Rival: the Codex app (a shared browser, comments on elements, computer use; not on Linux); Claude's
 desktop application and Antigravity next. Optional, where Chromium is installed.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 9.1 | Back, forward, reload, address, loading bar | `ui/preview.rs` | No DevTools, zoom or clearing | O | Keep; DevTools added |
 | 9.2 | The local dev servers to open | `no_preview` | — | O | Keep |
@@ -235,7 +241,7 @@ Rival: T3 Code (PRs linked to threads, an agent woken on failed checks); Claude'
 application next (CI fixed, merge when ready). The forges kept are GitHub, GitLab and Forgejo
 (Codeberg); Bitbucket and Azure DevOps are cut.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 11.1 | A page of every PR of every host | `ui/pull_requests.rs` (1,377) | No detail; a row click shows a notice | C | Rethink: the PRs of Pluto's threads (open, in review, CI red), from the dashboard |
 | 11.2 | Search among PRs | `matches_query` | Promises host qualifiers that match nothing | — | Cut |
@@ -260,7 +266,7 @@ application next (CI fixed, merge when ready). The forges kept are GitHub, GitLa
 
 Rival: Cursor (find in a thread, a local index of transcripts); T3 Code next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 12.0 | One search, in the palette: threads, messages, files, code, commands, settings, on every machine, by section | — | — | C | Added |
 | 12.1 | Find in the thread (Mod+F) | `ui/thread_find.rs` | — | C | Keep; also in an open file |
@@ -272,7 +278,7 @@ Rival: Cursor (find in a thread, a local index of transcripts); T3 Code next.
 
 Rival: Zed (every action remappable, base keymaps, Vim and Helix modes).
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 14.1 | A key resolved to a command | `ui/shortcuts.rs` | Thirteen bound commands do nothing | C | Rethink: by zone (thread, composer, review, terminal…) |
 | 14.2 | When-clauses evaluated against the window | `run_shortcuts` | — | — | Cut: zones replace them |
@@ -285,7 +291,7 @@ Rival: Zed (every action remappable, base keymaps, Vim and Helix modes).
 | 14.9 | The page: record, save, reset, remove | `ui/keybindings.rs` | "Open keybindings.json" shows a notice | C | Rethink: by zone, with search; the same in a readable TOML file |
 | 14.10 | Conflict warnings | `conflict_labels` | — | C | Keep |
 | 14.11 | Add a binding, search | `new_keybinding_control` | — | C | Keep |
-| 14.12 | The when-clause builder | `ui/when_builder.rs` (1,013) | — | — | Cut |
+| 14.12 | The when-clause builder | `ui/when_builder.rs` *(removed)* (1,013) | — | — | Cut |
 | 14.13 | The table of defaults | `DEFAULTS` | — | C | Keep |
 | 14.14 | A command's key shown beside it | `effective_shortcut_label` | The palette's labels are fixed | C | Keep |
 | 14.15 | Digit chips while Mod is held | `legacy_jump_labels` | Legacy sidebar only | — | Cut |
@@ -298,7 +304,7 @@ Rival: Zed (every action remappable, base keymaps, Vim and Helix modes).
 The owner's reasons: heavy (a Chromium off screen draws each page) and not powerful enough. Rival: T3
 Code (pages and MCP apps in the thread); Claude's artifacts (versions, publishing) next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 15.1 | An agent's page shown in the thread | `ui/html_render.rs` | Drawn through an off-screen Chromium | C | Rethink: a preview in the thread, the page whole in the artifacts panel, in uwui's isolated web view (no network or files by default) |
 | 15.2 | The page's reference, height and theme | `pluto-core` `html_render.rs` | — | C | Keep |
@@ -318,7 +324,7 @@ Code (pages and MCP apps in the thread); Claude's artifacts (versions, publishin
 Rival: T3 Code (several accounts per provider, one prompt to several models); OpenCode and Zed
 next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 16.1 | The providers' page: instances and an editor | `ui/providers.rs` (2,534) | Rows overflow a fixed card | C | Rethink: each driver describes its fields; part of the one configuration (ADR-0018) |
 | 16.2 | A provider's row: mark, version, status, switch | `provider_list_row` | The status's detail is dropped | C | Keep, the detail shown |
@@ -365,7 +371,7 @@ next.
 Rival: LM Studio (a downloader, memory estimated before loading, served to coding agents); Ollama
 and Jan next. Core; Ollama is installed by the owner.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 17.1 | An Ollama instance, for chats | `provider-ollama` | A code project's thread is refused | C | Rethink: chat and code, code through Pluto's agent (Stage 4; Stage 3 since ADR-0039) |
 | 17.2 | Its models, thinking levels, vision, context | `modelCatalog.ts` | — | C | Keep |
@@ -389,7 +395,7 @@ and Jan next. Core; Ollama is installed by the owner.
 Rival: T3 Code (one usage page across providers, several accounts pooled); Claude's desktop
 application next. No rival warns before a quota runs out.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 18.1 | Cost, tokens, limits; periods; refresh | `ui/usage.rs` | No saved preferences | C | Keep |
 | 18.2 | Cost and tokens per provider, by day | `ui/usage_summary.rs` | — | C | Keep; DeepSeek Harness and local models included |
@@ -416,7 +422,7 @@ application next. No rival warns before a quota runs out.
 
 Rival: T3 Code (scope and inheritance shown per value); Zed next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 19.1 | Thirteen pages, a header, back | `ui/settings.rs` (4,603) | Diagnostics and licences have no page, only buttons that show a notice | C | Rethink: a few pages by subject: General, Agents, Appearance, Keybindings, Machines and devices, Privacy, Storage |
 | 19.2 | Search over the settings | `ui/settings_search.rs` | Some rows missing | C | Keep |
@@ -444,19 +450,19 @@ Rival: T3 Code (scope and inheritance shown per value); Zed next.
 | 19.24 | Archive: unarchive, delete | `archive_sections` | — | C | Keep |
 | 19.25 | The project page | `ui/projects_page.rs` | — | C | Rethink: family 28 |
 | 19.26 | server: settings saved, checked, announced | `serverSettings.ts` | — | C | Keep, versioned |
-| 19.27 | Defaults read from `t3.json` | `project_file.rs` | — | — | Cut, with 8.13 |
+| 19.27 | Defaults read from `t3.json` | `project_file.rs` *(removed)* | — | — | Cut, with 8.13 |
 
 ### 20. Themes and typography
 
 Rival: Zed (themes previewed live, light and dark apart, interface and code fonts). T3's
 environment themes are T3 Chat, Grove, Ocean, Ember and Iris.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 20.1 | The theme the server names | `app.rs` `sync_theme` | No selector | — | Cut |
 | 20.2 | T3's five themes | `assets/themes/built-in-dark.json` | Dark only | — | Cut |
 | 20.3 | Themes a machine publishes | `server: environmentTheme.ts` | — | — | Cut |
-| 20.4 | Pluto's own dark theme, its violet and glow | `theme.rs` `pluto_stock` | — | C | Rethink: Pluto's theme on uwui, dark and light, and high contrast |
+| 20.4 | Pluto's own dark theme, its violet and glow | `theme.rs` `PLUTO` | — | C | Rethink: Pluto's theme on uwui, dark and light, and high contrast |
 | 20.5 | Dark only | `theme.rs` | — | C | Rethink: dark and light, following the system |
 | 20.6 | Code colours, pierre-dark | `highlight.rs` | — | C | Rethink: Pluto's code theme, light and dark; a code theme imported (VS Code, Helix) for the editor |
 | 20.7 | Diff colours: red and green, or blue and orange | `theme.rs` | — | C | Keep |
@@ -472,7 +478,7 @@ environment themes are T3 Chat, Grove, Ocean, Ember and Iris.
 Rival: Claude (code execution and files, on every surface); Open WebUI next. Optional: it needs
 bubblewrap and Python.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 24.1 | `code_run`: Python for a chat, with numpy, pandas, matplotlib | `server: toolkits/code` | — | O | Keep; charts and files shown in the chat and exportable |
 | 24.2 | bubblewrap: no network, the system read-only | `sandboxCommand` | — | O | Rethink: under the one sandbox of [ADR-0009](adr/0009-secrets-privacy-and-the-sandbox.md); network opened per chat on request |
@@ -487,7 +493,7 @@ The owner uses them for mockups of the owner's applications and for pages and si
 Claude Design (a canvas, comments, several proposals, handed to Claude Code); Cursor's design mode
 next. Optional, a kind of project.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 25.1 | The Design surface | `ui/design.rs` (1,030) | — | O | Rethink: the artifacts panel (15) is the studio |
 | 25.2 | Versions of a design | `thread_pages` | — | O | Keep; two versions compared side by side |
@@ -510,7 +516,7 @@ next. Optional, a kind of project.
 
 Rival: Claude Code (a tasks pane: subagents and workflows, opened or stopped); the Codex app next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 27.1 | A card per subagent in the thread | `ui/lifecycle.rs` `subagent_card` | No hover card | C | Keep |
 | 27.2 | Neighbouring subagents folded into one row | `subagent_group` | — | C | Keep |
@@ -518,7 +524,7 @@ Rival: Claude Code (a tasks pane: subagents and workflows, opened or stopped); t
 | 27.4 | Stop a working child | `stop_of` | — | C | Keep |
 | 27.5 | Merge a fork back | `merge_back_run` | — | C | Keep |
 | 27.6 | "Subagent of" at the thread's head | `chat.rs` | — | C | Keep |
-| 27.7 | The Agents surface | `ui/agents_panel.rs` (850), `subagents.rs` | Removed by T3 v0.1.0 | — | Cut |
+| 27.7 | The Agents surface | `ui/agents_panel.rs` *(removed)* (850), `subagents.rs` *(removed)* | Removed by T3 v0.1.0 | — | Cut |
 | 27.8 | server: `delegate_task` | `toolkits/orchestrator` | Refused tools still listed to a child | C | Keep |
 | 27.9 | server: a child's narrower credential | `McpSessionRegistry.ts` | A shell can read another token | C | Keep, under the sandbox |
 | 27.10 | server: a child's status and cancellation | `task_status`, `task_cancel` | — | C | Keep |
@@ -532,7 +538,7 @@ Rival: Claude Code (a tasks pane: subagents and workflows, opened or stopped); t
 The owner's reason: too many pages and settings. Rival: the Codex app (a project's environment in
 files, setup scripts, actions in its bar); T3 Code next.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 28.1 | The project's settings page | `ui/projects_page.rs` | One project, not a group | C | Rethink: one page per project: its threads, worktrees and their size, PRs, settings, its MCP servers, skills and instructions, actions |
 | 28.2 | Its icon: Lucide, emoji, monogram, favicon | `ui/project_icon.rs`, `favicon.rs` | — | C | Rethink: a coloured monogram by default, or one chosen |
@@ -540,8 +546,8 @@ files, setup scripts, actions in its bar); T3 Code next.
 | 28.4 | The project's defaults for new threads | `projects_page.rs` | — | C | Keep |
 | 28.5 | Actions in the thread's header, run in the terminal | `ui/project_actions.rs` | — | C | Rethink: actions found by Pluto (package.json, Justfile, Makefile, Cargo, the flake's apps), in the palette and a button of the thread |
 | 28.6 | The action editor | `ui/action_editor.rs` (1,157) | — | — | Cut: the owner's actions in the project's TOML or a small form |
-| 28.7 | Actions imported from `t3.json` | `ui/script_import.rs` | — | — | Cut |
-| 28.8 | `t3.json` read and checked | `ui/project_file.rs` | — | — | Cut |
+| 28.7 | Actions imported from `t3.json` | `ui/script_import.rs` *(removed)* | — | — | Cut |
+| 28.8 | `t3.json` read and checked | `ui/project_file.rs` *(removed)* | — | — | Cut |
 | 28.9 | Open in the owner's editor | `ui/open_in.rs` | — | C | Keep |
 | 28.10 | Project groups | `ui/project_grouping.rs` | One machine only | C | Rethink: one project is one repository, on every machine |
 | 28.11 | The legacy project menu | `legacy_project_menu` | — | — | Cut |
@@ -553,7 +559,7 @@ Rivals: T3 Code's mobile application (live notifications, push, reviews offline)
 source, an encrypted relay of its own) next; Claude's application for the chat. Optional, an
 application of its own. Family numbers in brackets are the desktop's.
 
-| Id | Feature | Where | Problem today | C/O | Mark |
+| Id | Feature | Where | Problem then | C/O | Mark |
 |---|---|---|---|---|---|
 | 31.1 | Connect: address and token, kept by the Keystore | `ui/Connect.kt`, `Secret.kt` | https not tried | O | Rethink: paired by a QR code from the desktop, its own key and rights; typed by hand as a fallback |
 | 31.2 | Reconnect at launch, or "Can't reach your server" | `ui/Connect.kt`, `App.kt` | — | O | Rethink: every machine, by the fastest path (ADR-0018) |
@@ -591,7 +597,7 @@ application of its own. Family numbers in brackets are the desktop's.
 
 ## Added on 2026-11-08
 
-Features Pluto does not have today, decided on 2026-11-08:
+Features Pluto did not have at the triage, decided on 2026-11-08:
 
 - [ADR-0018](adr/0018-the-markets-features-and-the-triage.md): event triggers and pull requests
   followed to their merge; one configuration for every agent; side questions; local dictation;
