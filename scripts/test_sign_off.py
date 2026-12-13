@@ -78,6 +78,22 @@ class SignOff(unittest.TestCase):
         self.commit(f"Add a thing\n\nAs in `Signed-off-by: {AUTHOR}` elsewhere.")
         self.assertEqual(len(self.missing()), 1)
 
+    def test_a_sign_off_outside_the_trailers_does_not_count(self):
+        self.commit(f"Add a thing\n\nSigned-off-by: {AUTHOR}\n\nMore text after it.")
+        self.assertEqual(len(self.missing()), 1)
+
+    def test_a_sign_off_without_a_name_does_not_count(self):
+        self.commit("Add a thing\n\nSigned-off-by: <ada@example.org>")
+        self.assertEqual(len(self.missing()), 1)
+
+    def test_a_merge_commit_is_skipped(self):
+        self.git("switch", "--quiet", "-c", "side")
+        self.commit(f"Side\n\nSigned-off-by: {AUTHOR}")
+        self.git("switch", "--quiet", "main")
+        self.commit(f"Main\n\nSigned-off-by: {AUTHOR}")
+        self.git("merge", "--quiet", "--no-ff", "--no-verify", "-m", "Merge side", "side")
+        self.assertEqual(self.missing(), [])
+
     def test_each_commit_is_checked(self):
         self.commit(f"First\n\nSigned-off-by: {AUTHOR}")
         self.commit("Second")

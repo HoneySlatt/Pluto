@@ -19,7 +19,10 @@ Linux kernel and many others use the [Developer Certificate of Origin](https://d
 
 **Every commit of a pull request carries `Signed-off-by:`**, by which its author certifies the
 Developer Certificate of Origin 1.1: the right to submit it under the license of the code it
-touches. A CI job on pull requests checks it, with no third-party application.
+touches. A CI job on pull requests checks it, with no third-party application: a trailer at the
+message's end, as `git commit -s` writes it, with a name and the author's e-mail address. Merge
+commits are left out, such as the one GitHub makes to bring a branch up to date: the pull request
+is merged by squash, and the owner reads the whole change, a merge's own lines included.
 
 **A contribution enters under the license of the code it touches**: MIT in `frozen/`, MIT OR
 Apache-2.0 elsewhere, or the license a crate's manifest states if it differs.
