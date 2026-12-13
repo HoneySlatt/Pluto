@@ -4,15 +4,18 @@
 //! app's private files.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
 
 const FILE: &str = "settings.json";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct Prefs {
     values: Value,
     dir: Option<PathBuf>,
+    /// Where a write that failed is told, as a toast.
+    hub: Weak<crate::Hub>,
 }
 
 impl Prefs {
@@ -34,7 +37,16 @@ impl Prefs {
         if let (Some(target), Some(Value::Object(saved))) = (values.as_object_mut(), saved) {
             target.extend(saved);
         }
-        Self { values, dir }
+        Self {
+            values,
+            dir,
+            hub: Weak::new(),
+        }
+    }
+
+    /// Tells `hub` of a write that fails, once it exists.
+    pub fn report_to(&mut self, hub: &Arc<crate::Hub>) {
+        self.hub = Arc::downgrade(hub);
     }
 
     pub fn get(&self, key: &str) -> &Value {
@@ -47,8 +59,8 @@ impl Prefs {
 
     pub fn set(&mut self, key: &str, value: Value) {
         self.values[key] = value;
-        // Written off the caller's thread (the interface's), through a
-        // temporary file so a crash never leaves half a file.
+        // Written off the caller's thread (the interface's), durably, so a
+        // crash never leaves half a file; a failure shows as a toast.
         // The latest settings wait in `LATEST`; each writer takes them, so
         // two quick changes never land out of order.
         static LATEST: std::sync::Mutex<Option<(PathBuf, String)>> = std::sync::Mutex::new(None);
@@ -56,14 +68,19 @@ impl Prefs {
         if let Some(dir) = self.dir.clone() {
             *LATEST.lock().unwrap_or_else(|p| p.into_inner()) =
                 Some((dir, self.values.to_string()));
-            std::thread::spawn(|| {
+            let hub = self.hub.clone();
+            std::thread::spawn(move || {
                 let _writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
                 let latest = LATEST.lock().unwrap_or_else(|p| p.into_inner()).take();
-                if let Some((dir, text)) = latest {
-                    let partial = dir.join(format!("{FILE}.partial"));
-                    if std::fs::write(&partial, text).is_ok() {
-                        let _ = std::fs::rename(partial, dir.join(FILE));
-                    }
+                let Some((dir, text)) = latest else {
+                    return;
+                };
+                let written = pluto_core::durable::write(&dir.join(FILE), text.as_bytes());
+                if let (Err(error), Some(hub)) = (written, hub.upgrade()) {
+                    hub.update(|app, _| {
+                        app.session
+                            .show_toast(format!("Settings could not be saved: {error}"));
+                    });
                 }
             });
         }
@@ -73,6 +90,38 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Silent;
+    impl crate::Listener for Silent {
+        fn changed(&self) {}
+    }
+
+    /// Settings the phone cannot write say so in a toast, rather than the change being lost
+    /// unseen: here the files' folder is a file.
+    #[test]
+    fn a_write_that_fails_is_shown() {
+        let root = std::env::temp_dir().join(format!("pluto-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let blocker = root.join("not-a-folder");
+        std::fs::write(&blocker, "").unwrap();
+        let core = crate::Core::new(
+            blocker.to_string_lossy().into_owned(),
+            true,
+            std::sync::Arc::new(Silent),
+        );
+        core.set_notifications(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let toast = loop {
+            let toast = core.hub.lock().session.toast.clone();
+            if toast.is_some() || std::time::Instant::now() > deadline {
+                break toast;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        std::fs::remove_dir_all(&root).unwrap();
+        let (text, _) = toast.expect("no toast said the settings were not saved");
+        assert!(text.contains("could not be saved"), "{text}");
+    }
 
     #[test]
     fn defaults_follow_the_desktop() {

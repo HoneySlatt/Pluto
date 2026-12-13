@@ -2,6 +2,7 @@ pub mod app;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod fuzzing;
 pub mod highlight;
+mod persist;
 pub mod preview;
 pub mod server_browser;
 pub mod snooze;

@@ -147,6 +147,8 @@ pub struct App {
     pub(crate) turn_sends: std::collections::HashMap<String, crate::ui::composer::TurnSend>,
     /// The drafts of the composers not open, and of the messages on their way.
     pub(crate) drafts: crate::ui::drafts::Drafts,
+    /// Writes the client's own files beside its settings, off this thread.
+    pub(crate) file_writer: crate::persist::Writer,
     block_turn_starts: bool,
     /// The next toast: its kind and text (`notify`).
     pub(crate) status: Option<(crate::ui::toasts::Kind, String)>,
@@ -735,6 +737,10 @@ impl App {
             incoming_images: Default::default(),
             turn_sends: Default::default(),
             drafts: crate::ui::drafts::load(options.client_settings_path.as_deref()),
+            file_writer: crate::persist::Writer::new({
+                let ctx = cc.egui_ctx.clone();
+                move || ctx.request_repaint()
+            }),
             lightbox: None,
             video_overlay: None,
             typography: Default::default(),
@@ -1545,10 +1551,26 @@ impl App {
             return;
         };
         if let Ok(text) = serde_json::to_string(&self.last_visited) {
-            let temp = path.with_extension("json.tmp");
-            if std::fs::write(&temp, text).is_ok() {
-                let _ = std::fs::rename(&temp, &path);
+            self.file_writer
+                .write(crate::persist::File::Visits, path, text);
+        }
+    }
+
+    /// The client's files that could not be written, shown; the drafts are written again at
+    /// their next change.
+    fn show_write_failures(&mut self) {
+        for failure in self.file_writer.take_failures() {
+            if failure.file == crate::persist::File::Drafts {
+                self.drafts_not_written();
             }
+            self.toasts.notice(
+                crate::ui::toasts::Kind::Error,
+                format!(
+                    "{} could not be saved: {}",
+                    failure.file.label(),
+                    failure.error
+                ),
+            );
         }
     }
 
@@ -1942,17 +1964,23 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
-        self.save_drafts_now();
+        self.save_drafts();
         if let (Some(path), Some(([width, height], maximized))) = (
             window_path(self.client_settings_path.as_deref()),
             self.window,
         ) {
             let value =
                 serde_json::json!({"width": width, "height": height, "maximized": maximized});
-            let temp = path.with_extension("json.tmp");
-            if std::fs::write(&temp, value.to_string()).is_ok() {
-                let _ = std::fs::rename(&temp, &path);
-            }
+            self.file_writer
+                .write(crate::persist::File::Window, path, value.to_string());
+        }
+        // No window is left to show a failure in: it goes to the log.
+        for failure in self.file_writer.finish() {
+            eprintln!(
+                "pluto: {} could not be saved: {}",
+                failure.file.label(),
+                failure.error
+            );
         }
     }
 
@@ -1995,6 +2023,7 @@ impl eframe::App for App {
         if self.connected() {
             self.request_favicons();
         }
+        self.show_write_failures();
         self.save_drafts_when_idle(ui.ctx());
         self.watch_project_clones();
         self.watch_worktree_setup();
@@ -2688,10 +2717,11 @@ pub(crate) fn save_ui_state(app: &App) {
             .filter(|id| id.starts_with("server-version:") || id.starts_with("permission-update:"))
             .collect::<Vec<_>>(),
     });
-    let temp = path.with_extension("json.tmp");
-    if std::fs::write(&temp, value.to_string()).is_ok() {
-        let _ = std::fs::rename(&temp, &path);
-    }
+    app.file_writer.write(
+        crate::persist::File::InterfaceState,
+        path,
+        value.to_string(),
+    );
 }
 
 /// The persisted thread visits (empty without a settings path).
@@ -2716,6 +2746,38 @@ pub(crate) fn offline_harness() -> egui_kittest::Harness<'static, App> {
             },
         )
     })
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    /// A file of the client's that cannot be written says so, rather than the change being lost
+    /// unseen: here the settings' folder is a file.
+    #[test]
+    fn a_write_that_fails_is_shown() {
+        let root = std::env::temp_dir().join(format!("pluto-write-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let blocker = root.join("not-a-folder");
+        std::fs::write(&blocker, "").unwrap();
+        let mut harness = offline_harness();
+        harness.state_mut().client_settings_path = Some(blocker.join("settings.json"));
+        harness.state_mut().save_visits();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let shown = loop {
+            harness.step();
+            let titles = harness.state().toasts.titles().join("\n");
+            if titles.contains("could not be saved") {
+                break true;
+            }
+            if std::time::Instant::now() > deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(shown, "no toast said the visits were not saved");
+    }
 }
 
 #[cfg(test)]

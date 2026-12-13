@@ -19,17 +19,6 @@ app and the fork, which are frozen and leave at Stage 5
   client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and
   the decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal`
   target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI.
-- `tests/ui.rs`'s `sidebar_cards_draw_provider_marks_for_all_supported_drivers` failed once on
-  the Steam Deck under load, then passed eleven runs: it draws five frames, while Antigravity's
-  mark, the one PNG among SVGs, decodes on a thread of its own. M1.7 makes it wait for the
-  image rather than for a count of frames.
-- The drafts are written through a temporary file and a rename with no `fsync`; four of the seven
-  write sites ignore their error (`src/app.rs` three times, `crates/pluto-ffi/src/prefs.rs`). M1.7
-  makes the drafts' write durable off the interface's thread and those errors visible. The other
-  sites (`src/ui/stash.rs`, `src/ui/settings.rs`, `src/app.rs`'s visits and window) leave with the
-  egui client; on ext4 with its default options a replace by rename already forces the data out
-  first, so a power loss leaves the old file rather than an empty one. The client's settings
-  carry no version.
 - Agents' pages (`html_render`) and MCP apps load in the client's Chromium with no limit on the
   network: a page's image or `fetch()` reaches any host, private ones included, without a click
   (`src/preview.rs`). M1.7 sets a default-deny Content-Security-Policy, an app's declared domains
@@ -51,6 +40,9 @@ app and the fork, which are frozen and leave at Stage 5
 
 ## Paid by the new foundation (Stage 2 to Stage 5)
 
+- `pluto_core::durable::write`, which the clients use today, flushes a folder's entry by opening
+  the folder, which works on Linux and Android alone; M2.0's durable write is designed for
+  Windows and macOS too.
 - `deny.toml` ignores seven advisories of unmaintained crates with no maintained release their
   parents accept: bincode (syntect), ttf-parser and rustybuzz (resvg 0.45, which egui_extras
   requires), zvariant, zvariant_derive and zbus_names (AccessKit's zbus 5), all still required by
@@ -69,6 +61,7 @@ app and the fork, which are frozen and leave at Stage 5
 
 ## Leaves with the egui client and the Android app (Stage 5)
 
+- The desktop client's settings file carries no version.
 - The egui client misses every accessibility need of the bar: its text is painted, about 260
   controls have no name, no focus ring is drawn, a thread is renamed, archived or deleted only by
   the pointer, its primary button's label is at 2.7:1, reduced motion is not followed. The Android

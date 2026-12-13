@@ -71,7 +71,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   - Done: fuzzing with cargo-fuzz ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)),
     seven targets over the client's and the core's readers of outside text; two runs of three
     minutes a target; six defects found and fixed, each kept in `fuzz/regressions/`.
-  - Next: the drafts' durable write and the four write errors; the
+  - Done: the provider-marks test waits for its image to decode rather than for five frames; the
+    client's own files and the phone's settings are written durably
+    (`pluto_core::durable::write`), the desktop's through one writer off the interface's thread
+    (`src/persist.rs`), and a write that fails shows as a toast.
+  - Next: the
     Content-Security-Policy; the clean-ups; the CI job for `--apk` and its ADR; `vendors.md`;
     the provider-marks test made to wait for its image ([`debt.md`](debt.md)).
   - Waits for the desktop: running the client against the fixture server, which needs the fork;

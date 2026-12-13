@@ -124,12 +124,12 @@ impl Core {
             clock_24h,
             answers: Default::default(),
         };
-        Arc::new(Self {
-            hub: Arc::new(Hub {
-                app: Mutex::new(app),
-                listener,
-            }),
-        })
+        let hub = Arc::new(Hub {
+            app: Mutex::new(app),
+            listener,
+        });
+        hub.lock().session.prefs.report_to(&hub);
+        Arc::new(Self { hub })
     }
 }
 

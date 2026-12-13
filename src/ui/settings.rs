@@ -482,21 +482,17 @@ impl App {
         self.update_setting(Store::Client, "favorites", Value::Array(entries));
     }
 
-    /// Writes the client settings next to the other app config (atomic rename).
+    /// Writes the client settings next to the other app config, off this thread
+    /// ([`crate::persist`]).
     pub(crate) fn save_client_settings(&self) {
-        let Some(path) = self.client_settings_path.as_deref() else {
+        let Some(path) = self.client_settings_path.clone() else {
             return;
         };
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let temp = path.with_extension("json.tmp");
-            std::fs::write(&temp, serde_json::to_vec_pretty(&self.client_settings)?)?;
-            std::fs::rename(temp, path)
-        };
-        if let Err(error) = write() {
-            eprintln!("could not save client settings: {error}");
+        match serde_json::to_string_pretty(&self.client_settings) {
+            Ok(text) => self
+                .file_writer
+                .write(crate::persist::File::Settings, path, text),
+            Err(error) => eprintln!("could not save client settings: {error}"),
         }
     }
 

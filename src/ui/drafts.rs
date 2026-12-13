@@ -111,8 +111,6 @@ pub(crate) struct Drafts {
     seen: u64,
     changed_at: Option<Instant>,
     written: u64,
-    /// Set by a background write that failed: the drafts are written again.
-    write_failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Encoded images, by id, so a write does not encode them again.
     encoded: HashMap<String, String>,
 }
@@ -627,15 +625,6 @@ impl App {
 
     /// Writes the drafts a moment after the last change (every frame).
     pub(crate) fn save_drafts_when_idle(&mut self, ctx: &eframe::egui::Context) {
-        // A write that failed counts as not written: it is tried again.
-        if self
-            .drafts
-            .write_failed
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            self.drafts.written = 0;
-            self.drafts.changed_at = Some(Instant::now());
-        }
         let print = self.drafts_fingerprint();
         if print != self.drafts.seen {
             self.drafts.seen = print;
@@ -651,25 +640,19 @@ impl App {
         }
     }
 
-    /// Writes the drafts now, off the UI thread.
+    /// Writes the drafts, off the UI thread ([`crate::persist`]).
     pub(crate) fn save_drafts(&mut self) {
-        let Some((path, text)) = self.drafts_text() else {
-            return;
-        };
-        let failed = self.drafts.write_failed.clone();
-        std::thread::spawn(move || {
-            if !write_drafts(&path, Some(text)) {
-                failed.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
+        if let Some((path, text)) = self.drafts_text() {
+            self.file_writer
+                .write(crate::persist::File::Drafts, path, text);
+        }
     }
 
-    /// Writes the drafts on this thread, before the app goes (`on_exit`):
-    /// the last change and a write still running both land.
-    pub(crate) fn save_drafts_now(&mut self) {
-        if let Some((path, text)) = self.drafts_text() {
-            write_drafts(&path, Some(text));
-        }
+    /// A write of the drafts failed: they count as not written, and the next change writes
+    /// them again, rather than a retry every moment while the disk refuses.
+    pub(crate) fn drafts_not_written(&mut self) {
+        self.drafts.written = 0;
+        self.drafts.changed_at = None;
     }
 
     /// The drafts file's path and contents, marking them written.
@@ -722,28 +705,6 @@ impl App {
         let text = json!({"version": 1, "drafts": entries, "sessions": sessions}).to_string();
         Some((path, text))
     }
-}
-
-/// Writes the latest drafts given (one writer at a time, through one
-/// temporary file, so two saves never interleave or land out of order);
-/// whether the file holds them.
-fn write_drafts(path: &std::path::Path, text: Option<String>) -> bool {
-    use std::sync::Mutex;
-    static LATEST: Mutex<Option<String>> = Mutex::new(None);
-    static WRITING: Mutex<()> = Mutex::new(());
-    if let Some(text) = text {
-        *LATEST.lock().unwrap_or_else(|p| p.into_inner()) = Some(text);
-    }
-    let _writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(text) = LATEST.lock().unwrap_or_else(|p| p.into_inner()).take() else {
-        // A later save already wrote them.
-        return true;
-    };
-    let temporary = path.with_extension("json.tmp");
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    std::fs::write(&temporary, text).is_ok() && std::fs::rename(&temporary, path).is_ok()
 }
 
 #[cfg(test)]

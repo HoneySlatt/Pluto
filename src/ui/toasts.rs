@@ -134,6 +134,15 @@ pub(crate) struct Toasts {
 }
 
 impl Toasts {
+    /// The titles shown, oldest first.
+    #[cfg(test)]
+    pub(crate) fn titles(&self) -> Vec<&str> {
+        self.list
+            .iter()
+            .map(|(_, toast)| toast.title.as_str())
+            .collect()
+    }
+
     pub(crate) fn add(&mut self, toast: Toast) -> u64 {
         self.next_id += 1;
         self.list.push((self.next_id, toast));

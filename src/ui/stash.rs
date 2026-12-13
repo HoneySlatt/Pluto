@@ -109,14 +109,8 @@ impl App {
             })
             .collect();
         let text = json!({"version": 1, "entries": entries}).to_string();
-        let temp = path.with_extension("json.tmp");
-        let written = std::fs::write(&temp, text).is_ok() && std::fs::rename(&temp, &path).is_ok();
-        if !written {
-            self.toasts.add(
-                Toast::new(Kind::Error, "Could not stash this prompt")
-                    .description("The stash file could not be written."),
-            );
-        }
+        self.file_writer
+            .write(crate::persist::File::Stash, path, text);
     }
 
     /// `composer.stash` (Mod+S).
