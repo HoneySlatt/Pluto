@@ -103,9 +103,9 @@ gnome-keyring, appimage-run, skopeo, umoci, Chromium) and the agents' CLIs, with
 on the PATH for Pluto's subject:
 
 ```sh
-cargo build --release -j2                     # the client, target/release/pluto
+cargo build --release -j2 --manifest-path frozen/Cargo.toml   # the client, target/release/pluto
 cargo build --release -p pluto-fake-model -p pluto-measure -p pluto-input
-cargo build --release -p pluto-core --example drive
+cargo build --release --manifest-path frozen/Cargo.toml -p pluto-core --example drive
 scripts/rivals/fetch.sh jan                   # once per version of a vendor's package or image
 scripts/rivals/run.sh prepare 1 pluto t3code zed  # once per version of a subject
 BUSY_LIMIT=0.6 scripts/rivals/run.sh rest 3 pluto t3code zed

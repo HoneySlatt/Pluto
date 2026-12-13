@@ -15,10 +15,10 @@ makes sense.
 
 | Feature | Upstream file(s) | Port status | What is missing | Port location | Size |
 |---|---|---|---|---|---|
-| Sidebar nav, breadcrumb, page list | SettingsSidebarNav.tsx, SettingsBreadcrumb.tsx, routes/settings.tsx | done | Diagnostics and Licenses have no pages, so they have no breadcrumb either | src/ui/settings.rs `settings_sidebar`, `settings_page_view` | – |
+| Sidebar nav, breadcrumb, page list | SettingsSidebarNav.tsx, SettingsBreadcrumb.tsx, routes/settings.tsx | done | Diagnostics and Licenses have no pages, so they have no breadcrumb either | frozen/src/ui/settings.rs `settings_sidebar`, `settings_page_view` | – |
 | Restore device defaults | routes/settings.tsx, SettingsPanels.tsx `useSettingsRestore` | partial | No "Restore default settings? This will reset: …" confirmation listing the changed labels; it resets right away | settings.rs `settings_page_view` | S |
-| Settings search | settingsSearch.ts | partial | Catalog lacks the v0.1.0 entries: storage-delete-now, storage-worktrees-location, storage-worktree-keep-when, composer-context, project-order, snooze/auto-resume-limited-threads, app-version, update-track, cli-command, privacy-policy, telemetry-export, project-actions. It also lacks keybinding commands rightPanel.new, view.reopenClosed, composer.sendAlternate/sendBackground/sendAndNewThread/cycleHost. A legacy-row hit does not unfold "Legacy features" (`LEGACY_FEATURE_TARGET_IDS`), so it never pulses. The quit-confirmation hit points at a row that does not exist | src/ui/settings_search.rs | S |
-| Scope sentence, pickers, project overrides, inheritance popover | SettingsScopeSentence.tsx, settingsScope*.ts, scopedSettings.ts, SettingInheritance.tsx, SettingsScopeNotice.tsx, ScopedSwitch.tsx | done | "Mixed" values are N/A with one environment | src/ui/settings_scope.rs, src/ui/setting_inheritance.rs | – |
+| Settings search | settingsSearch.ts | partial | Catalog lacks the v0.1.0 entries: storage-delete-now, storage-worktrees-location, storage-worktree-keep-when, composer-context, project-order, snooze/auto-resume-limited-threads, app-version, update-track, cli-command, privacy-policy, telemetry-export, project-actions. It also lacks keybinding commands rightPanel.new, view.reopenClosed, composer.sendAlternate/sendBackground/sendAndNewThread/cycleHost. A legacy-row hit does not unfold "Legacy features" (`LEGACY_FEATURE_TARGET_IDS`), so it never pulses. The quit-confirmation hit points at a row that does not exist | frozen/src/ui/settings_search.rs | S |
+| Scope sentence, pickers, project overrides, inheritance popover | SettingsScopeSentence.tsx, settingsScope*.ts, scopedSettings.ts, SettingInheritance.tsx, SettingsScopeNotice.tsx, ScopedSwitch.tsx | done | "Mixed" values are N/A with one environment | frozen/src/ui/settings_scope.rs, frozen/src/ui/setting_inheritance.rs | – |
 
 ### General, Diagnostics, Licenses
 
@@ -51,14 +51,14 @@ makes sense.
 | Interface: Composer context | SettingsPanels.tsx (`persistComposerContextStrip`) | missing | v0.1.0 row "Keep branch and worktree controls below the composer after a thread starts". The key is absent from the port and from the README | – | S |
 | Interface: Diff colors, Chat width | SettingsPanels.tsx | done | – | settings.rs `appearance_sections` | – |
 | Motion | SettingsPanels.tsx, PanelAnimationsPreview.tsx | missing | Panel animation duration slider with live preview (`panelAnimationDurationMs`) | – | M |
-| Typography | FontFamilyPicker.tsx, SettingsFontPreviews.tsx, appearanceFonts.ts | partial | Family names are not drawn in their own face; the prompt preview is not editable; the Advanced toggle is not persisted. Font smoothing is macOS-only (N/A). `queryLocalFonts` is replaced by `fc-list` and fontconfig, a sound native equivalent | src/ui/typography.rs | S |
+| Typography | FontFamilyPicker.tsx, SettingsFontPreviews.tsx, appearanceFonts.ts | partial | Family names are not drawn in their own face; the prompt preview is not editable; the Advanced toggle is not persisted. Font smoothing is macOS-only (N/A). `queryLocalFonts` is replaced by `fc-list` and fontconfig, a sound native equivalent | frozen/src/ui/typography.rs | S |
 
 ### Keybindings, Archive, Storage, SnapShots
 
 | Feature | Upstream file(s) | Port status | What is missing | Port location | Size |
 |---|---|---|---|---|---|
-| Keybindings page | KeybindingsSettings.tsx, KeybindingsSettings.logic.ts | partial | "Open keybindings.json" shows the notice (`shell.openInEditor` with `keybindingsConfigPath` needs no Electron). No "Unknown condition(s)" warning. The `DEFAULTS` table lacks five v0.1.0 defaults (`composer.sendAlternate`, `composer.sendAndNewThread`, `composer.sendBackground`, `rightPanel.new`, `view.reopenClosed`). Those bindings therefore show as Custom with Remove instead of Reset to default. No `mergeWithDefaultKeybindings` | src/ui/keybindings.rs `DEFAULTS`, when_builder.rs, settings.rs `keybindings_list` | S |
-| Keybindings reload toast and invalid-config warning | KeybindingsUpdateToast.logic.ts, KeybindingsConfigWarning.tsx | missing | No "Keybindings updated" toast (2 s cooldown). No warning toast for `keybindings.*` issues with its "Open keybindings.json" action; `keybindingsUpdated` ignores `issues` | crates/pluto-core/src/model.rs | S |
+| Keybindings page | KeybindingsSettings.tsx, KeybindingsSettings.logic.ts | partial | "Open keybindings.json" shows the notice (`shell.openInEditor` with `keybindingsConfigPath` needs no Electron). No "Unknown condition(s)" warning. The `DEFAULTS` table lacks five v0.1.0 defaults (`composer.sendAlternate`, `composer.sendAndNewThread`, `composer.sendBackground`, `rightPanel.new`, `view.reopenClosed`). Those bindings therefore show as Custom with Remove instead of Reset to default. No `mergeWithDefaultKeybindings` | frozen/src/ui/keybindings.rs `DEFAULTS`, when_builder.rs, settings.rs `keybindings_list` | S |
+| Keybindings reload toast and invalid-config warning | KeybindingsUpdateToast.logic.ts, KeybindingsConfigWarning.tsx | missing | No "Keybindings updated" toast (2 s cooldown). No warning toast for `keybindings.*` issues with its "Open keybindings.json" action; `keybindingsUpdated` ignores `issues` | frozen/crates/pluto-core/src/model.rs | S |
 | Archive page | SettingsPanels.tsx `ArchivedThreadsPanel`, routes/settings.archived.tsx | done | – | settings.rs `archive_sections`, `archive_context_menu` | – |
 | Storage | StorageSettings.tsx, FoldedSettingsSection.tsx | partial | Missing rows: **Worktree location** (`worktreesDirectory`), **Delete settled worktrees** (`worktreeSettledAfterDays`), **Keep worktrees with local changes** (`worktreeKeepWhen`), all capability-gated. Also missing the project-scope Inherit/Off/Custom cleanup mode, the only one the README lists | settings.rs `storage_sections`, `cleanup_sections` | S each, M for project mode |
 | SnapShots page and capture | SnapShotSettings*.ts(x), SnapShotSetupDialog*.ts(x), CaptureShortcutConfig.tsx, useSnapShotShortcutRecorder.tsx, desktop/SnapShotCoordinator.tsx, desktop/SnapShotShortcutKeys.tsx | stub | Only a disabled switch reading "Only available in the desktop app.". Missing: include app text, shortcut recorder, sound, flash, animations, setup wizard, and the capture-to-draft pipeline. **Electron** (Hyprland/niri helpers on Linux). Natively: `grim` with `hyprctl`/`niri msg`, or the portal Screenshot API, attaching to the draft | settings.rs `snap_shot_sections` | L |
@@ -67,7 +67,7 @@ makes sense.
 
 | Feature | Upstream file(s) | Port status | What is missing | Port location | Size |
 |---|---|---|---|---|---|
-| Instance list | ProviderSettingsPanel.tsx, ProviderInstanceCard.tsx (list), providerStatus.ts | partial | No "Add provider" row at the end of the list. The list does not scroll inside its fixed card. Refresh sends `{}` instead of `{refreshModels:true}`. No error toast when a save fails | src/ui/providers.rs `providers_page`, `provider_list_row` | S |
+| Instance list | ProviderSettingsPanel.tsx, ProviderInstanceCard.tsx (list), providerStatus.ts | partial | No "Add provider" row at the end of the list. The list does not scroll inside its fixed card. Refresh sends `{}` instead of `{refreshModels:true}`. No error toast when a save fails | frozen/src/ui/providers.rs `providers_page`, `provider_list_row` | S |
 | Header actions | ProviderSettingsPanel.tsx, ProviderUpdatesAction.tsx | partial | No "Update all" / "Updating…" | providers.rs | S |
 | Instance writes | hooks/useSettings.ts, `server.mutateProviderInstance` | partial (differs) | The port rewrites the whole `providerInstances` map through `updateSettings`, which can clobber concurrent edits. It also does not clear `textGenerationModelSelection` when the text-generation instance is disabled | providers.rs `save_instance`, `replace_provider_instances` | S |
 | Editor title | ProviderInstanceCard.tsx | partial | No "Reset <driver> provider settings" for an edited default instance. An unknown driver shows an empty Runtime section instead of "Driver … not available in this build" | providers.rs `provider_editor` | S |
@@ -77,11 +77,11 @@ makes sense.
 | Runtime fields | ProviderSettingsForm.tsx, contracts provider settings schemas | partial | Fields are hard-coded rather than schema-driven, and have drifted. Antigravity lacks `authMethod` and `apiKey`. OpenCode lacks `serverPassword`. Cursor shows Binary path and API endpoint, which v0.1.0 hides | providers.rs `driver_fields`, `driver_selects`, `driver_secrets` | S |
 | Muse and Pi drivers | providerDriverMeta.ts | missing | Not in `DRIVERS`: no label, mark or fields, and they cannot be added | providers.rs `DRIVERS`, add_instance.rs | S |
 | Secret inputs | SecretInput.tsx | partial | Only Z Code's key is write-only editable; Antigravity's API key and OpenCode's server password are not | providers.rs `Control::Secret` | S |
-| Environment variables | ProviderInstanceCard.tsx `ProviderEnvironmentSection` | done | – | src/ui/providers/environment.rs | – |
+| Environment variables | ProviderInstanceCard.tsx `ProviderEnvironmentSection` | done | – | frozen/src/ui/providers/environment.rs | – |
 | Models section | ProviderModelsSection.tsx | partial | "Filter models" field (above `FILTER_THRESHOLD`) and "No models match."; "· N hidden" missing from the count | providers.rs `provider_models` | S |
-| Custom models | ProviderModelsSection.tsx, CustomModelEditor.tsx, customModelEditor.logic.ts | done | – | providers.rs, src/ui/custom_model_editor.rs | – |
-| Accent color picker | ProviderAccentColorPicker.tsx | done | – | src/ui/accent_picker.rs | – |
-| Add provider instance wizard | AddProviderInstanceDialog.tsx/.logic.ts, AddProviderInstanceWizardSteps.tsx | partial | The driver step still shows v0.0.45's `COMING_SOON` tiles (Github Copilot, Gemini, ACP Registry, Pi Agent; Pi is a real v0.1.0 driver). "Continue with ChatGPT" is a notice | src/ui/providers/add_instance.rs | S (M with ChatGPT) |
+| Custom models | ProviderModelsSection.tsx, CustomModelEditor.tsx, customModelEditor.logic.ts | done | – | providers.rs, frozen/src/ui/custom_model_editor.rs | – |
+| Accent color picker | ProviderAccentColorPicker.tsx | done | – | frozen/src/ui/accent_picker.rs | – |
+| Add provider instance wizard | AddProviderInstanceDialog.tsx/.logic.ts, AddProviderInstanceWizardSteps.tsx | partial | The driver step still shows v0.0.45's `COMING_SOON` tiles (Github Copilot, Gemini, ACP Registry, Pi Agent; Pi is a real v0.1.0 driver). "Continue with ChatGPT" is a notice | frozen/src/ui/providers/add_instance.rs | S (M with ChatGPT) |
 | Provider sign-in section | ProviderAuthenticationSection.tsx, ProviderAuthTerminal.tsx, ProviderWizardAuthenticationStep.tsx | missing | Account row, sign-in method, Sign in / Retry / Change account, copy or open link, Cancel, embedded sign-in PTY. Server-driven; could reuse terminal_surface.rs and xdg-open | – | L |
 | Antigravity managed runtime | ProviderSetupSection.tsx | missing | Enable, install/update/reinstall/retry/cancel, remove downloaded runtime, "Update required" (`provider.setup`) | – | M |
 | Cursor setup rows | provider-cursor client `environmentFields` | missing | Dedicated `CURSOR_API_KEY` field and the "Cursor account" row; the key can only go in as a generic variable | – | S |
@@ -95,20 +95,20 @@ makes sense.
 
 | Feature | Upstream file(s) | Port status | What is missing | Port location | Size |
 |---|---|---|---|---|---|
-| Header | UsagePage.tsx, usagePagePreferences.ts | partial | Missing: provider filter crumb (`UsageProviderFilter`, `hiddenProviders`), window label ("Sep 1 to Sep 30"), scan status in the environments menu (Ready / Scanning… / Update required), `UsageCoverageNotice`, persisted preferences, compact select for narrow windows | src/ui/usage.rs | S–M |
-| Cost and Tokens views | UsagePage.tsx, UsageProviderChart.tsx, usageBreakdown.ts, UsageShareBar.tsx | partial | `UsageShareBar` sections (Tokens by type, Cost by type, Cost by speed) missing; `categoryCost`/`speedCost` are not merged. "ChatGPT shared usage" / Manage usage row missing | src/ui/usage_summary.rs | M |
+| Header | UsagePage.tsx, usagePagePreferences.ts | partial | Missing: provider filter crumb (`UsageProviderFilter`, `hiddenProviders`), window label ("Sep 1 to Sep 30"), scan status in the environments menu (Ready / Scanning… / Update required), `UsageCoverageNotice`, persisted preferences, compact select for narrow windows | frozen/src/ui/usage.rs | S–M |
+| Cost and Tokens views | UsagePage.tsx, UsageProviderChart.tsx, usageBreakdown.ts, UsageShareBar.tsx | partial | `UsageShareBar` sections (Tokens by type, Cost by type, Cost by speed) missing; `categoryCost`/`speedCost` are not merged. "ChatGPT shared usage" / Manage usage row missing | frozen/src/ui/usage_summary.rs | M |
 | Model detail dialog | UsageModelDialog.tsx | missing | Breakdown rows are not clickable. Missing dialog: cost, tokens, per-1M, cache hit, share bars, "Set price" | – | M |
-| Model prices dialog | UsagePriceOverrides.tsx, usagePrice*.ts | partial | Model suggestions; opening it on a single model (needs the model dialog) | src/ui/usage_prices.rs | S |
-| Limits view | UsageLimits.tsx, UsageLimitsPooled.tsx | partial | Reset credits ("Use reset" and its confirmation), hub accounts (`usageLimitSources`), external "Manage usage" cards, hidden-provider filtering | src/ui/usage.rs | M |
+| Model prices dialog | UsagePriceOverrides.tsx, usagePrice*.ts | partial | Model suggestions; opening it on a single model (needs the model dialog) | frozen/src/ui/usage_prices.rs | S |
+| Limits view | UsageLimits.tsx, UsageLimitsPooled.tsx | partial | Reset credits ("Use reset" and its confirmation), hub accounts (`usageLimitSources`), external "Manage usage" cards, hidden-provider filtering | frozen/src/ui/usage.rs | M |
 | Usage shortcuts | usageShortcuts.ts | done | – | keybindings.rs, shortcuts.rs | – |
 
 ### Projects, Scheduled Tasks, Integrations, Source Control
 
 | Feature | Upstream file(s) | Port status | What is missing | Port location | Size |
 |---|---|---|---|---|---|
-| Project page | ProjectsSettings.tsx, ProjectSettingsPanel*.ts(x), ProjectIconPickerDialog.tsx, ProjectFaviconPickerDialog.tsx | partial | Edits one project, not a group. Missing: group-wide rename, the Checkouts section (per-member Remove), and the Danger variants "Remove checkout" / "Remove this project everywhere". No external image pick (`onPickExternal`; Linux: the FileChooser portal already used by the composer). No "This connection cannot change this project." gate | src/ui/projects_page.rs, icon_picker.rs | M |
+| Project page | ProjectsSettings.tsx, ProjectSettingsPanel*.ts(x), ProjectIconPickerDialog.tsx, ProjectFaviconPickerDialog.tsx | partial | Edits one project, not a group. Missing: group-wide rename, the Checkouts section (per-member Remove), and the Danger variants "Remove checkout" / "Remove this project everywhere". No external image pick (`onPickExternal`; Linux: the FileChooser portal already used by the composer). No "This connection cannot change this project." gate | frozen/src/ui/projects_page.rs, icon_picker.rs | M |
 | Project defaults and actions | ProjectDefaultsSettings.tsx, ProjectActionsSettings.tsx, ProjectActionsList.tsx, useProjectScriptSettings.ts | done | "Different actions across environments" is N/A with one environment | projects_page.rs, action_editor.rs, script_import.rs | – |
-| Scheduled tasks list | ScheduledTasksSettings.tsx, scheduledTasksSettings.logic.ts | partial | Webhook "Deliveries" item and `WebhookDeliveriesDialog` | src/ui/scheduled_tasks.rs | M |
+| Scheduled tasks list | ScheduledTasksSettings.tsx, scheduledTasksSettings.logic.ts | partial | Webhook "Deliveries" item and `WebhookDeliveriesDialog` | frozen/src/ui/scheduled_tasks.rs | M |
 | Scheduled task editor | ScheduledTasksSettings.tsx `ScheduledTaskEditorDialog` | partial | Webhook URL with Copy and Rotate (and its confirmation); "Require signature" (header, prefix, encoding, secret); base branch picker (typed); "Runs on" selector (N/A, one environment) | scheduled_tasks.rs | M |
 | Integrations: agent browser access | ProjectDefaultsSettings `category="integrations"` | done | – | settings.rs `integrations_sections` | – |
 | Integrations: browser defaults | IntegrationsSettings.tsx | inert | Shown as "Only available in the desktop app" with hard-coded values; profiles is a static "Default" row. Upstream gates these on the **Electron** preview bridge, but Pluto has its own Browser surface, so they could be made live | settings.rs:1530 | M |
@@ -116,7 +116,7 @@ makes sense.
 | Browser profile import wizard | BrowserImportWizard.tsx, browserImportWizard.logic.ts | missing | Cookie and login import. **Electron**, plus a macOS keychain checklist. Linux: read Chromium/Firefox profile stores for the Pluto browser | – | L |
 | Devices: hub and agent device access | IntegrationsSettings.tsx `DeviceIntegrationSettings` | partial | Read-only: switches show "Device setup is not implemented yet". iOS/Android platform support row missing | settings.rs:1610, :1658 | M |
 | Devices: device hosts | DeviceHostsSettings.tsx, DeviceHostEditor.tsx, deviceHostConnectionChecks.ts, useHostConnectionChecks.ts | missing | "No device hosts." is a hard-coded string (settings.rs:1457), so configured hosts never show. Missing: host editor (SSH host and identity), connection checks; "Add host" is a notice | settings.rs | M |
-| Source Control: repositories, discovery, Git fetch interval, Bitbucket | SourceControlSettings.tsx, SourceControlHostSettings.tsx, RedactedSensitiveText.tsx | done | Scan button tooltip only | src/ui/source_control.rs, bitbucket.rs | – |
+| Source Control: repositories, discovery, Git fetch interval, Bitbucket | SourceControlSettings.tsx, SourceControlHostSettings.tsx, RedactedSensitiveText.tsx | done | Scan button tooltip only | frozen/src/ui/source_control.rs, bitbucket.rs | – |
 | GitHub details panel | GitHubTokenSettings.tsx, GitHubAccountSettings*.ts(x) | missing | Saved GitHub token (works without `gh`), per-host "Use GitHub on <host>", account picker, reveal/hide | source_control.rs (`has_details` covers git and bitbucket only) | M |
 | Other hosts' settings panels | SourceControlHostSettings.tsx | partial | Only Bitbucket's definition is ported | – | S |
 | Text generation: writing | SourceControlWritingSettings.tsx | partial | The "Custom instructions" style textarea and its "Write custom instructions for all" action | settings.rs:1280 | S |
@@ -133,16 +133,16 @@ makes sense.
 | Connections: environments | ConnectionsSettings.tsx, EnvironmentRow.tsx, EnvironmentRoutesList.tsx, src/connection/*, environments/primary/target.ts | missing | Multi-environment catalog, saved remotes, bearer refresh, SSH provisioning, routes. Shows an empty list; "Add environment" is a notice | settings.rs:1671, :1714 | L |
 | Load balancing, GitHub routing | LoadBalancingSettings.tsx, GitHubRoutingSettings.tsx | blocked | Only render with 2+ environments | – | M |
 | T3 Connect in Connections | ConnectionsSettings.tsx, src/cloud/* | missing (hosted) | Cloud link row, Publish agent activity, Hold webhooks while offline | – | L |
-| Pairing screen | routes/pair.tsx, auth/PairingRouteSurface.tsx, AuthSurfaceShell.tsx | partial (different flow) | The port takes a server URL and a long-lived bearer token (`t3 auth session issue`). Missing: one-time pairing token/link exchange (`exchangeBootstrapCredential`), pairing-URL parsing, auth-mode descriptions. Card eyebrow still says "T3 CODE (ALPHA)" | src/ui/connect.rs:30 | M |
+| Pairing screen | routes/pair.tsx, auth/PairingRouteSurface.tsx, AuthSurfaceShell.tsx | partial (different flow) | The port takes a server URL and a long-lived bearer token (`t3 auth session issue`). Missing: one-time pairing token/link exchange (`exchangeBootstrapCredential`), pairing-URL parsing, auth-mode descriptions. Card eyebrow still says "T3 CODE (ALPHA)" | frozen/src/ui/connect.rs:30 | M |
 | Agent access approval | routes/connect-agent.tsx, auth/ConnectAgentSurface.tsx | missing | Approve or deny an agent's request with a scope and a one-time code (self-hosted) | – | M |
 | T3 Connect CLI auth | routes/connect.tsx, cloud/ConnectCliAuthSurface.tsx, connectCliAuth.ts, dpop.ts | missing (hosted) | – | – | M |
 | T3 Connect account (Clerk) | components/clerk/*, cloud/ConnectOnboardingDialog.tsx, RelayClientInstallDialog.tsx, CloudEnvironmentConnectList.tsx, hostedPairing.ts | missing (hosted) | The whole Clerk/T3 Connect layer; probably out of scope for Pluto | – | L |
 | First-run gate and Welcome wizard | onboarding/FirstRunGate.tsx, WelcomeWizard.tsx, src/onboarding/* | missing | `onboardingCompletedAt` gate; connection step; "Connect your agents" (readiness, install/login in a setup terminal); "Import your projects" (`agentSessionScan`/`agentSessionImport` of Claude Code and Codex history, upstream's only UI for that import). All self-hosted | – | L |
 | Permission update notice | PermissionUpdateNotice.tsx | missing | "Permissions have changed for <env>" toast with Open Connections, from `/api/auth/session` (the port never reads the session) | – | S |
 | Native permission checklist | permissions/PermissionChecklist.tsx, usePermissionStatus.ts | missing | **Electron**/macOS (screen recording, accessibility, keychain) for SnapShots and browser import. Linux: portal consent dialogs | – | M |
-| App activation (open a folder from the OS or CLI) | desktop/DesktopAppActivationCoordinator.tsx, desktopAppActivation.ts | missing | **Electron**. `main.rs` takes only `--server` and `--token-file`. Linux: a `pluto <path>` argument plus single-instance D-Bus activation | src/main.rs | M |
+| App activation (open a folder from the OS or CLI) | desktop/DesktopAppActivationCoordinator.tsx, desktopAppActivation.ts | missing | **Electron**. `main.rs` takes only `--server` and `--token-file`. Linux: a `pluto <path>` argument plus single-instance D-Bus activation | frozen/src/main.rs | M |
 | OS links (`t3code://`, default-browser links) | desktop/DesktopWebLinkCoordinator.tsx | missing | **Electron**. Linux: `.desktop` `MimeType=x-scheme-handler/pluto;` and forwarding to the running instance | – | M |
-| Running-thread keep-alive | desktop/RunningThreadKeepAlive.tsx | partial | Upstream keeps every running thread subscribed (not a power blocker). The port only retains left threads for 5 minutes (`threadRetention`) | crates/pluto-core/src/model.rs | S |
+| Running-thread keep-alive | desktop/RunningThreadKeepAlive.tsx | partial | Upstream keeps every running thread subscribed (not a power blocker). The port only retains left threads for 5 minutes (`threadRetention`) | frozen/crates/pluto-core/src/model.rs | S |
 | SSH password prompt | desktop/SshPasswordPromptDialog.tsx | missing | **Electron**, tied to SSH environments. Linux: `SSH_ASKPASS` back into the app, or ssh-agent | – | S |
 
 ## 2. Done items
@@ -239,11 +239,22 @@ makes sense.
   - **Connections and auth:** pairing-token exchange, connect-agent, permission-update notice.
   - **Projects:** group checkouts.
 - **Stale module docs:**
-  - `src/ui/settings.rs`: says search, scope pickers, model pickers and "the other pages" are not ported, and that client settings live in memory. All are ported, and client settings persist to `$XDG_CONFIG_HOME/pluto/client-settings.json`. It also cites a "token-streaming warning" that v0.1.0 no longer has.
-  - `src/ui/providers.rs`: lists adding/deleting instances, accent picker, env vars and custom models as not ported. All are ported, in add_instance.rs, accent_picker.rs, providers/environment.rs and custom_model_editor.rs.
-  - `src/ui/usage.rs`: lists segment popovers and keyboard shortcuts as not ported. Both exist.
-  - `src/ui/usage_summary.rs`: lists "price overrides" as not ported. usage_prices.rs ports them; only the per-model "Set price" entry is missing.
-  - `src/ui/source_control.rs`: says the Git fetch interval and Bitbucket panels are not ported. Both are. The GitHub panel is the one missing.
-  - `src/ui/settings_search.rs`: drops "the project overview (no project scope here)". A project scope now exists.
-  - `src/ui/keybindings.rs`: "Conflicts show their warning icon only". The conflict tooltip text is shown too.
-  - `src/ui/projects_page.rs` (~line 141): "actions (read-only here)". Rows open the action editor.
+  - `frozen/src/ui/settings.rs`: says search, scope pickers, model pickers and "the other pages" are
+    not ported, and that client settings live in memory. All are ported, and client settings persist
+    to `$XDG_CONFIG_HOME/pluto/client-settings.json`. It also cites a "token-streaming warning" that
+    v0.1.0 no longer has.
+  - `frozen/src/ui/providers.rs`: lists adding/deleting instances, accent picker, env vars and
+    custom models as not ported. All are ported, in add_instance.rs, accent_picker.rs,
+    providers/environment.rs and custom_model_editor.rs.
+  - `frozen/src/ui/usage.rs`: lists segment popovers and keyboard shortcuts as not ported. Both
+    exist.
+  - `frozen/src/ui/usage_summary.rs`: lists "price overrides" as not ported. usage_prices.rs ports
+    them; only the per-model "Set price" entry is missing.
+  - `frozen/src/ui/source_control.rs`: says the Git fetch interval and Bitbucket panels are not
+    ported. Both are. The GitHub panel is the one missing.
+  - `frozen/src/ui/settings_search.rs`: drops "the project overview (no project scope here)". A
+    project scope now exists.
+  - `frozen/src/ui/keybindings.rs`: "Conflicts show their warning icon only". The conflict tooltip
+    text is shown too.
+  - `frozen/src/ui/projects_page.rs` (~line 141): "actions (read-only here)". Rows open the action
+    editor.

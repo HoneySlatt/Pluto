@@ -3,3 +3,10 @@
 # (Development) gives the one-time exception.
 [registry]
 global-min-publish-age = "3 days"
+
+# One target folder for the root workspace and frozen/'s, from any folder: the egui client's binary
+# stays at target/release/pluto, where the owner's launcher starts it, and CI caches one folder
+# (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md). A path here is relative to the
+# folder that holds .cargo/.
+[build]
+target-dir = "target"

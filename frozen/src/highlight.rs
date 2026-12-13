@@ -139,7 +139,7 @@ impl Default for Engine {
     fn default() -> Self {
         Self {
             syntaxes: SyntaxSet::load_defaults_newlines(),
-            theme: pierre(include_str!("../assets/pierre-dark.json")),
+            theme: pierre(include_str!("../../assets/pierre-dark.json")),
         }
     }
 }

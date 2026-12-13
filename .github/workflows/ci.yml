@@ -1,5 +1,5 @@
 # Runs scripts/check.sh, unchanged, in the project's Nix shell, at every push to any branch and once a
-# week (docs/adr/0012-the-checks-and-ci.md). Actions are pinned to commit SHAs, with the release
+# week (docs/adr/0056-the-checks-and-ci.md). Actions are pinned to commit SHAs, with the release
 # they correspond to in a comment.
 name: CI
 
@@ -44,7 +44,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock') }}
           restore-keys: cargo-${{ runner.os }}-
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
       - run: nix develop --no-update-lock-file --command scripts/check.sh
@@ -58,4 +58,4 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock') }}

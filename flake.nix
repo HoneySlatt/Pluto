@@ -70,7 +70,7 @@
           dbus
         ]
       );
-      # What scripts/check.sh runs besides cargo (docs/adr/0012-the-checks-and-ci.md).
+      # What scripts/check.sh runs besides cargo (docs/adr/0056-the-checks-and-ci.md).
       checkTools = [
         pkgs.cargo-deny
         pkgs.lychee

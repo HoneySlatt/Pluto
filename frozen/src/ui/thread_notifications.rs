@@ -17,7 +17,7 @@ use crate::app::App;
 use crate::ui::toasts;
 
 /// The icon the notifications show: Pluto's mark, written once to the cache.
-const ICON: &[u8] = include_bytes!("../../assets/icon.svg");
+const ICON: &[u8] = include_bytes!("../../../assets/icon.svg");
 
 pub(crate) struct ThreadNotifications {
     scanner: Scanner,

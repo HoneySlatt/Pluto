@@ -1,5 +1,5 @@
 # Runs scripts/check.sh --apk, unchanged, in the project's mobile Nix shell: every check, then the
-# Android app's Kotlin unit tests and its build (docs/adr/0049-the-android-app-checked-in-ci.md).
+# Android app's Kotlin unit tests and its build (docs/adr/0056-the-checks-and-ci.md).
 # Only on a push that changes what the app is built from, and once a week. Actions are pinned to
 # commit SHAs, with the release they correspond to in a comment, as in ci.yml.
 name: Android
@@ -16,11 +16,13 @@ on:
     # workflow that build it.
     paths:
       - "android/**"
-      - "crates/pluto-ffi/**"
-      - "crates/pluto-core/**"
-      - "crates/uniffi-bindgen/**"
-      - "Cargo.lock"
-      - "Cargo.toml"
+      - "assets/**"
+      - "frozen/crates/pluto-ffi/**"
+      - "frozen/crates/pluto-core/**"
+      - "frozen/crates/uniffi-bindgen/**"
+      - "frozen/Cargo.lock"
+      - "frozen/Cargo.toml"
+      - ".cargo/config.toml"
       - "flake.lock"
       - "flake.nix"
       - "LICENSE-MIT"
@@ -59,7 +61,7 @@ jobs:
             ~/.cargo/git/db
             ~/.gradle/caches
             target
-          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          key: android-${{ runner.os }}-${{ hashFiles('frozen/Cargo.lock', 'flake.lock', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
           restore-keys: android-${{ runner.os }}-
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
       - run: nix develop .#mobile --no-update-lock-file --command scripts/check.sh --apk
@@ -74,4 +76,4 @@ jobs:
             ~/.cargo/git/db
             ~/.gradle/caches
             target
-          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          key: android-${{ runner.os }}-${{ hashFiles('frozen/Cargo.lock', 'flake.lock', 'android/**/*.gradle.kts', 'android/gradle.properties') }}

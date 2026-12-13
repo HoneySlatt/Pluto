@@ -30,8 +30,9 @@ and again against SlimeEngine's ADR-0213 to ADR-0220 on 2026-11-07:
 - *Precision*: they hold it in general terms, and Pluto says what it needs exactly.
 - *New*: they do not mention it.
 
-The needs come from the egui client as it is (`src/`, `crates/pluto-core`) and from the
-requirements of 2026-11-06 (ADR-0003). Module paths are under `src/` unless they name a crate.
+The needs come from the egui client as it is (`frozen/src/`, `frozen/crates/pluto-core`) and from
+the requirements of 2026-11-06 (ADR-0003). Module paths are under `frozen/src/` unless they name a
+crate.
 
 ## Pluto's state, for M6d.1b3
 
@@ -85,7 +86,7 @@ SlimeEngine's ADR-0202 does not script either case yet.
 | A virtual list of items of variable height (Markdown, code, images, cards), 5,000 and more, heights measured when first shown; appended at the end at stream rate; anchored to the end while following, to the item read otherwise; jumped to any item at once | The timeline (`ui/chat.rs`, `ui/minimap.rs`) | Precision: ADR-0190 has a table of millions of rows, of one height |
 | Text that streams in: a block appended many times a second, at the cost of the appended part and not of the block; Markdown parsed incrementally, the open code block highlighted as it grows | Every agent's answer (`ui/markdown.rs`, `highlight.rs`) | Precision: ADR-0190 lists "text that streams in" and Markdown shown, not their incremental cost |
 | Many streams changing state that is not on screen, at the cost of the change and with nothing built or drawn for hidden views | 15 threads at once, one visible | Precision: the state model |
-| State changed from other threads in bursts (one network thread per server), gathered into the next frame, the interface's thread never waiting | Every server connection (`crates/pluto-core/src/protocol.rs`) | Precision: ADR-0190's two executors; the state model decides how |
+| State changed from other threads in bursts (one network thread per server), gathered into the next frame, the interface's thread never waiting | Every server connection (`frozen/crates/pluto-core/src/protocol.rs`) | Precision: ADR-0190's two executors; the state model decides how |
 | Timers bound to what is visible: a clock that ticks each second only while its text is on screen, and at the granularity it shows ("2 min ago" wakes once a minute) | Elapsed and relative times; today 46 `request_repaint_after` calls | New |
 | A list changed in place by key: items reordered, inserted and removed, animated, the selection kept by identity | The sidebar, the dashboard | Precision: Opium asks the same of its table |
 | A 3D viewport for a glTF model: orbited and lit, in a thread and a panel, drawing nothing while untouched | A model an agent generated or changed, previewed in place ([specification §8](specification.md#8-features-from-other-harnesses-add-ons)); until it exists, a turning image rendered by the server | New |
@@ -151,7 +152,7 @@ These stay in Pluto. uwui gives them only the general pieces above.
   agents' drivers, the storage, the relay, the sandbox, the server's own keyring access, the
   pseudo-terminals and the browser driven through CDP.
 - The timeline's model: tool calls grouped into work folds, plans, approvals, questions, subagents,
-  checkpoints (`crates/pluto-core`).
+  checkpoints (`frozen/crates/pluto-core`).
 - Pluto's Markdown: thread links, alerts, footnotes, prompt links. uwui's Markdown crate needs only
   a way to add inline and block kinds.
 - Finding the secrets to mask, and the masking.

@@ -2,8 +2,8 @@
 // the Licenses page reads (`notice/` in the APK):
 //
 // - rust.json: every crate linked into the Rust core (cargo-about over
-//   crates/pluto-ffi, offline, licenses from the crates' own files, policy
-//   in crates/pluto-ffi/about.toml), the direct dependencies of pluto-ffi
+//   frozen/crates/pluto-ffi, offline, licenses from the crates' own files, policy
+//   in frozen/crates/pluto-ffi/about.toml), the direct dependencies of pluto-ffi
 //   and pluto-core, and the full notice text;
 // - android.json: every library of the app's runtime classpath, with its
 //   license and any NOTICE file it carries. A library from a group that is
@@ -21,7 +21,9 @@ val noticeRoot = layout.buildDirectory.dir("generated/notice")
 // The assets directory build.gradle.kts adds: `notice/` in the APK.
 val noticeDir = noticeRoot.map { it.dir("assets/notice") }
 val repo = rootDir.parentFile
-val core = File(repo, "crates/pluto-ffi")
+// The Rust core's workspace, and its crate.
+val workspace = File(repo, "frozen")
+val core = File(workspace, "crates/pluto-ffi")
 
 // The libraries' groups and the license each ships under. JNA is offered
 // under Apache-2.0 or LGPL-2.1; Pluto takes it under Apache-2.0.
@@ -40,16 +42,16 @@ val rustAbout = tasks.register<Exec>("rustAbout") {
     description = "Lists the Rust core's crates and their licenses with cargo-about."
     workingDir = core
     val out = noticeRoot.map { it.file("about.json") }
-    inputs.files(File(repo, "Cargo.lock"), File(core, "Cargo.toml"), File(core, "about.toml"), File(repo, "crates/pluto-core/Cargo.toml"))
+    inputs.files(File(workspace, "Cargo.lock"), File(core, "Cargo.toml"), File(core, "about.toml"), File(workspace, "crates/pluto-core/Cargo.toml"))
     outputs.file(out)
     commandLine("cargo", "about", "generate", "--offline", "--format", "json", "-o", out.get().asFile.path)
 }
 
 val rustMetadata = tasks.register<Exec>("rustMetadata") {
     description = "Reads the direct dependencies of the Rust core."
-    workingDir = repo
+    workingDir = workspace
     val out = noticeRoot.map { it.file("metadata.json") }
-    inputs.files(File(repo, "Cargo.lock"), File(core, "Cargo.toml"), File(repo, "crates/pluto-core/Cargo.toml"))
+    inputs.files(File(workspace, "Cargo.lock"), File(core, "Cargo.toml"), File(workspace, "crates/pluto-core/Cargo.toml"))
     outputs.file(out)
     commandLine("cargo", "metadata", "--offline", "--no-deps", "--format-version", "1")
     doFirst { standardOutput = out.get().asFile.outputStream() }
@@ -77,6 +79,9 @@ val rustNotice = tasks.register("rustNotice") {
                 if (dep["kind"] == null && dep["name"] !in own) direct += dep["name"] as String
             }
         }
+        // Empty only if cargo metadata ran in a workspace without the core: the page would list
+        // no crate, and every check below would pass on nothing.
+        check(direct.isNotEmpty()) { "cargo metadata listed no dependency of $own" }
         val expressions = sortedMapOf<String, String>()
         val versions = sortedMapOf<String, MutableSet<String>>()
         @Suppress("UNCHECKED_CAST")

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Takes the figures of docs/measurements.md that need the client running against the fixture:
 #
-# - the bench (examples/bench.rs): each frame's CPU cost, the 5,000-message thread, 15 streams;
-# - the start, warm and cold, to the first useful frame (examples/live.rs, hyperfine);
+# - the bench (frozen/examples/bench.rs): each frame's CPU cost, the 5,000-message thread, 15 streams;
+# - the start, warm and cold, to the first useful frame (frozen/examples/live.rs, hyperfine);
 # - at rest, the 15 "Flux" threads and the long one opened: the frames drawn, the resident memory
 #   and the wake-ups of each thread (pidstat);
 # - the heap at rest, split by what holds it (heaptrack);
@@ -84,12 +84,12 @@ step "The fork at rest, before the client"
 fork_at_rest before
 
 step "Build"
-cargo build --release --locked --example bench --example live
+cargo build --release --locked --manifest-path frozen/Cargo.toml --example bench --example live
 live=$PWD/target/release/examples/live
 if [ -z "${SKIP_HEAP:-}" ]; then
   # Line tables let heaptrack name inlined frames; the binary is otherwise the same.
   CARGO_TARGET_DIR=$PWD/target/measure-heap CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
-    cargo build --release --locked --example live
+    cargo build --release --locked --manifest-path frozen/Cargo.toml --example live
 fi
 
 # From here on the client sees only the sandbox (the build above needed the real HOME): its own

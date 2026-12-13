@@ -9,11 +9,12 @@ Ignored: Pluto additions (Chat mode, Kimi/Vibe/Z drivers, mobile), ACP registry,
 selectors (BranchToolbarEnvironmentSelector: the port connects to one environment on purpose),
 CommandBlock.tsx (used only by onboarding, outside the chat view).
 
-Since this report: drafts are kept per thread and server (src/ui/drafts.rs), a refused or
+Since this report: drafts are kept per thread and server (frozen/src/ui/drafts.rs), a refused or
 lost message comes back with its attachments, the thread error banner is drawn
-(src/ui/thread_error.rs), `timestampFormat` and `sendShortcut` apply, and a subset of raw HTML
-renders (src/ui/md_html.rs). Still read only by src/ui/settings.rs: `composerCollapseOnScroll`,
-`proactivePanelsEnabled` and "Rich text composer"; no revertCheckpoint, minimap or scroll-to-end.
+(frozen/src/ui/thread_error.rs), `timestampFormat` and `sendShortcut` apply, and a subset of raw
+HTML renders (frozen/src/ui/md_html.rs). Still read only by frozen/src/ui/settings.rs:
+`composerCollapseOnScroll`, `proactivePanelsEnabled` and "Rich text composer"; no revertCheckpoint,
+minimap or scroll-to-end.
 
 ## 1. Done (brief)
 
@@ -58,7 +59,7 @@ Chat view shell
 
 | Feature | Upstream file(s) | Status | What is missing | Port location | Size |
 |---|---|---|---|---|---|
-| Edit from here (rewind) | MessagesTimeline `RevertUserMessageButton`, ChatView `onRevertToTurnCount` | done | The message's attachments do not return to the composer with its prompt | src/ui/rewind.rs, chat.rs `user_row` | - |
+| Edit from here (rewind) | MessagesTimeline `RevertUserMessageButton`, ChatView `onRevertToTurnCount` | done | The message's attachments do not return to the composer with its prompt | frozen/src/ui/rewind.rs, chat.rs `user_row` | - |
 | Checkpoint rollback from inspector | V2ItemInspector, ChatView `onRollbackCheckpoint` | done | Roll back on an expanded checkpoint row, with its confirmation | chat.rs | - |
 | Timeline minimap | MessagesTimeline `TimelineMinimap`, timelineMinimapItems.ts, timelineMinimapWheel.ts | done | Turn strip, hover preview, Previous/Next, wheel and scrub (`minimap.rs`) | minimap.rs | - |
 | Scroll-to-end pill, page scroll | ChatView (pill), timelineScrollTarget.ts, pageScrollController.ts, ChatView `handleKeyDown` | done | Pill and page keys; position memory per thread is not ported | chat.rs `timeline` | - |
@@ -97,7 +98,7 @@ Chat view shell
 | Placeholders | ChatComposer ~7458-7473, composerPlaceholder | partial | Default should be "Ask anything, @tag files/folders, $use skills, or / for commands"; the port shows upstream's disconnected text. Missing "Choose an option above", "Choose a project above to start a thread", "Enable a provider in Settings to send a message" | composer.rs | S |
 | Resting (collapsed) composer | composerScrollGesture, restingComposerControlsMeasurement, composerFooterLayout `shouldUseRestingComposerLayout`, ChatView `onComposerRestingChange` | missing | Collapse to one line on timeline scroll, lift on interaction; `composerCollapseOnScroll` setting unread | settings.rs:833 only | M |
 | Banner stack and notices | ComposerBanner, ComposerBannerStack, ChatView `composerBannerItems`/`systemComposerBannerItems`, ComposerServerUpdateStatus | done | Stack with priority and peek; offline/reconnecting, server update, branch changed, child waiting, goal, background work, project clone, usage limit | composer_notices.rs | - |
-| Thread error banner | chat/ThreadErrorBanner.tsx, ChatView `threadError` | done | Drawn by src/ui/thread_error.rs | thread_error.rs | — |
+| Thread error banner | chat/ThreadErrorBanner.tsx, ChatView `threadError` | done | Drawn by frozen/src/ui/thread_error.rs | thread_error.rs | — |
 | Provider status banner | chat/ProviderStatusBanner.tsx | done | Above the thread error, dismissible by key | thread_error.rs | - |
 | Usage-limit banners | UsageLimitRecoveryBanner, ComposerUsageLimits | done | Resume at reset, Cancel auto-resume, Snooze until reset | composer_notices.rs | - |
 | Provider update and feedback banners | useAutoBalanceUpdateBanner, ComposerFeedback | missing | "Update available for … / Update all / Manual update required"; Codex feedback thread-id notice | none | M / S |
@@ -150,6 +151,7 @@ Chat view shell
 - Settings that do nothing: "Collapse composer on scroll" (`composerCollapseOnScroll`), proactive panels (`proactivePanelsEnabled`), "Rich text composer", "Send shortcut" are all editable in Settings but read only by settings.rs.
 - Keybindings: composer.*, modelPicker.toggle, thread.copyReference, thread.stop, rightPanel.toggleMaximized and `script.*.run` show on the Keybindings page but are not dispatched. The shortcuts.rs doc mentions the composer controls only.
 - Stale module docs, not README:
-  - crates/pluto-core/src/timeline.rs:14-15 says MCP apps are not ported, but they are (`Row::McpApp`, mcp_apps.rs).
-  - src/ui/terminal_surface.rs:176-177 says "Add to chat is not ported", but it is.
-  - src/ui/surfaces.rs says only the Diff surface is rendered there.
+  - frozen/crates/pluto-core/src/timeline.rs:14-15 says MCP apps are not ported, but they are
+    (`Row::McpApp`, mcp_apps.rs).
+  - frozen/src/ui/terminal_surface.rs:176-177 says "Add to chat is not ported", but it is.
+  - frozen/src/ui/surfaces.rs says only the Diff surface is rendered there.

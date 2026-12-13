@@ -14,14 +14,19 @@ only path its terms allow, Pluto drives it under the same thread model. The owne
 2026-11-15 ([ADR-0030](docs/adr/0030-pluto-becomes-a-harness.md)); after Stage 1's audit, Stage 2
 builds the bench that judges the harness, and the session log every engine writes. What exists today:
 
-- a native desktop client on [egui](https://github.com/emilk/egui) (`src/`), frozen except fixes
-  until the client on uwui, the owner's UI framework, replaces it;
-- an Android app in Kotlin and Compose (`android/`) over the same Rust core (`crates/pluto-core`);
+- a native desktop client on [egui](https://github.com/emilk/egui) (`frozen/src/`), frozen except
+  fixes until the client on uwui, the owner's UI framework, replaces it;
+- an Android app in Kotlin and Compose (`android/`) over the same Rust core
+  (`frozen/crates/pluto-core`);
 - both speak to `pluto-server`, a frozen fork of [T3 Code](https://t3.codes)'s server, in its
   protocol (Effect RPC envelopes, orchestration protocol 2). Pluto's own server, in Rust, replaces
   it at Stage 5 ([ADR-0038](docs/adr/0038-a-new-foundation-beside-the-fork.md));
 - the tools of Stage 1's measures: a fake model service, a bench of the rivals, and recorded agent
   sessions.
+
+The frozen code is a Cargo workspace of its own, `frozen/`; the repository's root is the new
+foundation's, whose crates are in `crates/`
+([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
 
 How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the direction in
 [`docs/ROADMAP.md`](docs/ROADMAP.md); the current work in [`docs/PLAN.md`](docs/PLAN.md). The
@@ -31,7 +36,7 @@ sections from *What is ported* on describe the desktop client as it is, frozen m
 
 ```sh
 # NixOS: the toolchain, and the Vulkan/Wayland/X11 libraries eframe loads at runtime.
-nix develop --command cargo run --release -- --server http://127.0.0.1:3774
+nix develop --command cargo run --release --manifest-path frozen/Cargo.toml -- --server http://127.0.0.1:3774
 ```
 
 The connection screen asks for the server address and an access token. Issue a
@@ -100,9 +105,9 @@ fades them in on hover or scroll, and fades the overflowing edge of the question
 
 ## Android app (`android/`)
 
-A Kotlin and Jetpack Compose app over a Rust core. `crates/pluto-ffi` holds
+A Kotlin and Jetpack Compose app over a Rust core. `frozen/crates/pluto-ffi` holds
 the phone's session with the server and builds what each screen shows from
-`crates/pluto-core` (the connection, model, timeline, requests, diff, context
+`frozen/crates/pluto-core` (the connection, model, timeline, requests, diff, context
 references and Chat | Code spaces the desktop client uses too); UniFFI
 exposes it to Kotlin, and Compose draws it, laid out after the validated
 mobile prototype (Grok's Android layout, Pluto stock theme). Build it in the
@@ -192,30 +197,31 @@ nix develop --command scripts/check.sh   # every check CI runs; its head lists t
 `scripts/fixture-server.sh` starts a disposable server on :3999 with synthetic threads, for the
 bench and the measurements below.
 
-`scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `fuzz/` for a bounded time and
-memory each; every input it found failing is kept in `fuzz/regressions/` and replayed by
+`scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `frozen/fuzz/` for a bounded time
+and memory each; every input it found failing is kept in `frozen/fuzz/regressions/` and replayed by
 `scripts/check.sh` ([ADR-0048](docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
 
 The toolchain is named in `flake.nix` (`rustVersion`) and in every manifest's `rust-version`: a
-new compiler is its own commit. Cargo takes no version published less than three days ago
-(`.cargo/config.toml`). For an urgent fix, such as a security release, take that one version
-alone, by name, and say why in its commit:
+new compiler is its own commit. Cargo takes no version published less than three
+days ago (`.cargo/config.toml`). For an urgent fix, such as a security release, take that one
+version alone, by name, and say why in its commit:
 
 ```sh
 CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 cargo update -p <crate> --precise <version>
 ```
+
+That is the root workspace's lock; add `--manifest-path frozen/Cargo.toml` for the frozen code's.
 
 `scripts/check.sh --fork`, on the owner's machine, also replays the agents' recorded sessions
 through the fork's adapters and writes the stamp CI checks. `scripts/record-session.sh` records
 those sessions with real agents, so only the owner runs it; its procedure is in
 [`crates/pluto-recording/README.md`](crates/pluto-recording/README.md).
 
-`cargo run --release --example bench -- http://127.0.0.1:3999 /tmp/t3-egui-fixture/bearer`
-measures the per-frame CPU cost (idle, hover, scrolling the fixture's long
-thread, switching threads, opening settings, the 5,000-message thread, 15
-replayed streams) against the same fixture. `scripts/measure.sh`, in
-`nix develop .#measure`, takes every figure of `docs/measurements.md`: the
-bench, the start, the memory and wake-ups at rest, and the fork's.
+`cargo run --release --manifest-path frozen/Cargo.toml --example bench -- http://127.0.0.1:3999
+/tmp/t3-egui-fixture/bearer` measures the per-frame CPU cost (idle, hover, scrolling the fixture's
+long thread, switching threads, opening settings, the 5,000-message thread, 15 replayed streams)
+against the same fixture. `scripts/measure.sh`, in `nix develop .#measure`, takes every figure of
+`docs/measurements.md`: the bench, the start, the memory and wake-ups at rest, and the fork's.
 
 `scripts/gen-icons.mjs` and `scripts/gen-lang-icons.mjs` regenerate the icon
 assets from the upstream packages; `scripts/gen-lucide-catalog.mjs` bundles the

@@ -13,13 +13,15 @@ Its direction changed on 2026-11-06 ([ADR-0003](docs/adr/0003-what-pluto-is-to-b
 on 2026-11-15: Pluto becomes a harness ([ADR-0030](docs/adr/0030-pluto-becomes-a-harness.md) to
 [ADR-0040](docs/adr/0040-out-of-the-plan.md)). Its state today:
 
-- **New foundation**: new crates from Stage 2, beside the frozen code below
-  ([ADR-0038](docs/adr/0038-a-new-foundation-beside-the-fork.md)).
-- **Desktop client**: on egui (`src/`, about 100,000 lines), frozen except fixes. The client on
-  uwui, the owner's UI framework, replaces it at Stage 5.
-- **Shared core**: the connection, model and timeline, shared with the phone (`crates/pluto-core`).
-- **Android app**: Kotlin and Compose over the core through UniFFI (`android/`, `crates/pluto-ffi`),
-  frozen except fixes; on Pluto's protocol at Stage 5.
+- **New foundation**: the root workspace, `crates/`, beside the frozen code
+  ([ADR-0038](docs/adr/0038-a-new-foundation-beside-the-fork.md)); the frozen code is a workspace of
+  its own in `frozen/` ([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
+- **Desktop client**: on egui (`frozen/src/`, about 100,000 lines), frozen except fixes. The
+  client on uwui, the owner's UI framework, replaces it at Stage 5.
+- **Shared core**: the connection, model and timeline, shared with the phone
+  (`frozen/crates/pluto-core`).
+- **Android app**: Kotlin and Compose over the core through UniFFI (`android/`,
+  `frozen/crates/pluto-ffi`), frozen except fixes; on Pluto's protocol at Stage 5.
 - **Server**: a frozen TypeScript fork of T3 Code's server, `pluto-server`, at
   `~/Projects/pluto-server`, branch `pluto` (see its `PLUTO.md`). Pluto's own server replaces it at
   Stage 5.
@@ -53,8 +55,9 @@ nix develop                   # the toolchain, the checks' tools, eframe's libra
 scripts/check.sh              # every check CI runs (its head lists them); `--apk` builds Android too;
                               # `--fork` replays the recordings through the fork, on the owner's machine
 scripts/fixture-server.sh     # a disposable server on :3999 with synthetic threads
-cargo run --release --example bench -- http://127.0.0.1:3999 /tmp/t3-egui-fixture/bearer
-cargo build --release -j2     # the binary the owner's shortcut starts; more jobs get OOM-killed
+cargo run --release --manifest-path frozen/Cargo.toml --example bench -- http://127.0.0.1:3999 /tmp/t3-egui-fixture/bearer
+cargo build --release -j2 --manifest-path frozen/Cargo.toml  # the binary the owner's shortcut starts,
+                              # target/release/pluto; more jobs get OOM-killed
 ```
 
 The README's *Development* section has the rest: the measurements, the icon generators, and the
@@ -153,7 +156,7 @@ check to make it pass (a skipped test, a raised budget, a silenced lint) without
 
 - Commit and push whenever the work needs it, without asking (the owner's decision of
   2026-11-07), once `scripts/check.sh` passes; then follow CI to the end.
-- A commit that touches `android/`, `crates/pluto-ffi` or `crates/pluto-core` passes
+- A commit that touches `android/`, `frozen/crates/pluto-ffi` or `frozen/crates/pluto-core` passes
   `scripts/check.sh --apk` first, in `nix develop .#mobile`.
 - One logical change per commit, in English, its subject in the imperative.
 - Never commit code that fails the checks. A check that fails on the main branch is fixed before

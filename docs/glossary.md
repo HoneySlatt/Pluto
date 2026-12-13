@@ -41,6 +41,11 @@ Terms this project uses in a sense of its own.
   client speaks to it ([ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)).
 - **The new foundation**: the crates built from Stage 2, beside the frozen egui client, its core and
   the fork ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)).
+- **The root workspace** and **the frozen workspace**: the repository's two Cargo workspaces, the
+  new foundation's at the root and the frozen code's in `frozen/`
+  ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
+- **A layer**: a group of the root workspace's crates in `dependency-direction.toml`; a crate
+  depends only on crates of its own layer or a lower one.
 - **Harness**: the loop, tools, prompts and context management around a model that make it a coding
   agent.
 - **Pluto's bench**: the owner's saved briefs replayed with their hidden checks, beside a subset of
@@ -87,8 +92,8 @@ Terms this project uses in a sense of its own.
   in the whole.
 - **The headline memory**: a program's private memory, swap and GPU memory, summed over all its
   processes; the quality bar's memory figure since [ADR-0026](adr/0026-the-rivals-measured-how.md).
-- **The frame bench**: `examples/bench.rs`, which measures each frame's CPU cost of the client
-  against a server; not to be confused with the bench above.
+- **The frame bench**: `frozen/examples/bench.rs`, which measures each frame's CPU cost of the
+  client against a server; not to be confused with the bench above.
 - **uwui's agent bench**: the fixed tasks that uwui gives the same agents with uwui and with its
   rivals, to measure how well agents build applications on it (SlimeEngine's ADR-0213); not to be
   confused with Pluto's bench.

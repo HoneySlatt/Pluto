@@ -1,0 +1,12 @@
+# The direction of the root workspace's dependencies, which scripts/dependency-direction.py checks
+# (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md).
+#
+# Layers are listed lowest first. A crate depends only on crates of its own layer or of a layer
+# listed before it, never on a path crate outside crates/. Every crate of the workspace is in
+# exactly one layer: a new crate is added here, to the layer it belongs to. The new foundation's
+# layers come with its crates, at M2.0b.
+
+[[layer]]
+name = "tools"
+# Stage 1's tools, which the bench uses to drive and measure programs from outside.
+crates = ["pluto-fake-model", "pluto-input", "pluto-measure", "pluto-recording"]

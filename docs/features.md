@@ -10,11 +10,12 @@ the Rust server and of the uwui client ([M1.3](history.md#m13--the-triage)).
   ([ADR-0003](adr/0003-what-pluto-is-to-become.md)).
 - **Cut**: it leaves the egui client in M1.4, and the specification.
 
-The families were marked on 2026-11-08 ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md));
-the terminal's mark was corrected and the rows of the rethought families marked on 2026-11-10
+The families were marked on 2026-11-08
+([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)); the terminal's mark was corrected and
+the rows of the rethought families marked on 2026-11-10
 ([ADR-0022](adr/0022-the-triage-row-by-row.md)). What they become is
-[`specification.md`](specification.md). Paths are under `src/` unless named otherwise; sizes are
-lines of Rust, rounded.
+[`specification.md`](specification.md). Paths are under `frozen/src/` unless named otherwise; sizes
+are lines of Rust, rounded.
 
 This file records the client and the phone as they stood at the triage, on 2026-11-10; it is not
 kept up to date with the code. The features marked Cut left the egui client and the Android app at
@@ -27,27 +28,27 @@ files they took away stay, to trace each row, marked *(removed)*; the sizes are 
 | # | Family | What it did | Where | Size | Mark | Direction |
 |---|---|---|---|---|---|---|
 | 1 | Threads and the sidebar | Thread cards and their state, pinned and settled shelves, snooze, auto-settle, the thread's menu, ordering by drag | `ui/sidebar*.rs`, `ui/legacy_sidebar.rs` *(removed)*, `ui/thread_menu.rs`, `snooze.rs`, `ui/park.rs` | 7,400 | Rethink | The dashboard of ADR-0003 becomes the home screen; a compact list beside an open thread; the legacy sidebar removed ([rows](#1-threads-and-the-sidebar)) |
-| 2 | The timeline and its Markdown | Folded turns, tool groups, thinking, Mermaid, citations, a subset of HTML, highlighted code | `ui/markdown.rs`, `ui/md_*.rs`, `ui/cite*.rs`, `ui/timeline_view.rs`, `highlight.rs`, `crates/pluto-core/src/timeline.rs` | 8,600 | Rethink | Too close to T3, too dense, too heavy, things missing: a summary per turn, details folded ([rows](#2-the-timeline-and-its-markdown)) |
+| 2 | The timeline and its Markdown | Folded turns, tool groups, thinking, Mermaid, citations, a subset of HTML, highlighted code | `ui/markdown.rs`, `ui/md_*.rs`, `ui/cite*.rs`, `ui/timeline_view.rs`, `highlight.rs`, `frozen/crates/pluto-core/src/timeline.rs` | 8,600 | Rethink | Too close to T3, too dense, too heavy, things missing: a summary per turn, details folded ([rows](#2-the-timeline-and-its-markdown)) |
 | 3 | The composer and attachments | The prompt's editor, mentions, drafts per thread, prompt history, context chips, the queue, steering | `ui/composer*.rs`, `ui/attachments.rs`, `ui/mentions.rs`, `ui/drafts.rs`, `ui/prompt_*.rs`, `ui/queue.rs` | 8,800 | Keep | Local dictation added |
-| 4 | Agents' requests | Approvals, the agent's questions, secrets entered privately | `ui/requests_panel.rs`, `ui/secret_request.rs`, `crates/pluto-core/src/requests.rs` | 1,000 | Keep | In the grid of agents' abilities ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)) |
+| 4 | Agents' requests | Approvals, the agent's questions, secrets entered privately | `ui/requests_panel.rs`, `ui/secret_request.rs`, `frozen/crates/pluto-core/src/requests.rs` | 1,000 | Keep | In the grid of agents' abilities ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)) |
 | 5 | Plans | The proposed plan's card: refine, implement, save, implement in a new thread | `ui/plan_card.rs` | 1,100 | Keep | Supplied to every agent (ADR-0017) |
-| 6 | The diff and review | Working tree, branch and turn scopes, the changed files' card | `ui/diff_panel.rs`, `diff_review.rs`, `changed_files.rs`, `crates/pluto-core/src/diff.rs` | 3,500 | Rethink | The market's best review view, comments sent to an agent (ADR-0018) |
+| 6 | The diff and review | Working tree, branch and turn scopes, the changed files' card | `ui/diff_panel.rs`, `diff_review.rs`, `changed_files.rs`, `frozen/crates/pluto-core/src/diff.rs` | 3,500 | Rethink | The market's best review view, comments sent to an agent (ADR-0018) |
 | 7 | The terminal | A real terminal per thread, in a drawer, on the server | `terminal.rs`, `ui/terminal_drawer.rs`, `ui/terminal_surface.rs` | 2,500 | Keep | Marked Rethink by mistake on 2026-11-08, corrected by the owner |
 | 8 | Files | A tree, search, a highlighted view, small edits, media previews | `ui/files.rs`, `ui/file_*.rs`, `ui/project_file.rs` *(removed)* | 2,700 | Rethink | The editor's light mode, then the editor of Stage 7 ([ADR-0019](adr/0019-a-code-editor-in-pluto.md)); the editor an idea since [ADR-0040](adr/0040-out-of-the-plan.md) |
 | 9 | The browser | A preview panel, server-side tabs that agents drive, a Device surface | `preview.rs`, `ui/preview.rs`, `server_browser.rs`, `ui/server_browser.rs` | 3,200 | Rethink | One browser on the server, watched in a tab, which also shows computer use; optional where Chromium is installed |
 | 10 | Git and worktrees | A quick action, commit, push, pull, branches, stash, worktrees' setup, publishing, Bitbucket | `ui/git_actions.rs`, `branch_picker.rs`, `source_control.rs`, `stash.rs`, `worktree_setup.rs`, `publish.rs`, `bitbucket.rs` *(removed)* | 6,200 | Keep | Worktrees' size shown and cleaned, checkpoints at each turn (ADR-0017); GitHub, GitLab and Forgejo kept, Bitbucket and Azure DevOps cut |
-| 11 | Pull requests | A page of pull requests, those linked to each thread and their state | `ui/pull_requests.rs`, `linked_pull_requests.rs`, `thread_pull_requests.rs`, `crates/pluto-core/src/change_request.rs` | 2,700 | Rethink | A state of the thread and of the dashboard; followed to the merge (ADR-0018) |
+| 11 | Pull requests | A page of pull requests, those linked to each thread and their state | `ui/pull_requests.rs`, `linked_pull_requests.rs`, `thread_pull_requests.rs`, `frozen/crates/pluto-core/src/change_request.rs` | 2,700 | Rethink | A state of the thread and of the dashboard; followed to the merge (ADR-0018) |
 | 12 | Search | Find in a thread, search among threads, search in their content | `ui/thread_find.rs`, `thread_search.rs`, `content_search.rs` | 1,800 | Rethink | One search, everywhere, every machine, the phone too |
 | 13 | The palette and menus | Ctrl+K, Ctrl+P to a file, context menus, `pluto://` links | `ui/palette.rs`, `command_menu.rs`, `context_menu.rs`, `ui/prompt_links.rs` | 3,100 | Keep | Duplicates merged |
 | 14 | Keybindings | Bindings resolved by the server, a when-clause builder, the shortcuts' page | `ui/keybindings.rs`, `when_builder.rs` *(removed)*, `shortcuts.rs` | 2,800 | Rethink | Remappable by zone, no when-clause builder; the editor's Vim and Helix modes shared |
-| 15 | Agents' pages and MCP apps | A page an agent publishes, shown in the thread; MCP applications' frames | `ui/html_render.rs`, `mcp_apps.rs`, `crates/pluto-core/src/html_render.rs`, `mcp_app.rs` | 1,300 | Rethink | Heavy, and not powerful enough: a preview in the thread, the page in a panel, in uwui's web view; living artifacts ([rows](#15-agents-pages-and-mcp-apps)) |
+| 15 | Agents' pages and MCP apps | A page an agent publishes, shown in the thread; MCP applications' frames | `ui/html_render.rs`, `mcp_apps.rs`, `frozen/crates/pluto-core/src/html_render.rs`, `mcp_app.rs` | 1,300 | Rethink | Heavy, and not powerful enough: a preview in the thread, the page in a panel, in uwui's web view; living artifacts ([rows](#15-agents-pages-and-mcp-apps)) |
 | 16 | Providers and models | Each provider's settings, instances, the model picker, custom models | `ui/providers.rs`, `providers/`, `pickers.rs`, `custom_model_editor.rs` | 6,700 | Rethink | One configuration for every agent (ADR-0018); one picker, local and remote equal, quotas beside |
 | 17 | Local models | Ollama's driver in the fork; code through the OpenCode companion | the fork's `packages/provider-ollama` | none in the client | Rethink | Managed in Pluto, as ADR-0003; coded by Pluto's own agent ([ADR-0011](adr/0011-plutos-own-harness-minimal-and-measured.md), now [ADR-0032](adr/0032-plutos-loop-and-its-provider-clients.md)) |
 | 18 | Usage and limits | Cost and token charts, limits, prices, the context meter | `ui/usage*.rs`, `context_meter.rs` | 4,400 | Rethink | Quotas in the dashboard, warned before they run out, a switch suggested; Pluto's own tokens shown (ADR-0017) |
 | 19 | Settings | Pages, search, scope and inheritance, project overrides, defaults restored | `ui/settings*.rs`, `setting_inheritance.rs` | 7,200 | Rethink | Fewer, each useful, triaged row by row; inheritance by machine, project and thread kept |
 | 20 | Themes and typography | T3's environment themes, the accent picker, fonts, Lucide icons | `theme.rs`, `ui/accent_picker.rs`, `typography.rs`, `lucide.rs` | 3,000 | Rethink | Pluto's own look of ADR-0003 and ADR-0016, dark and light; T3's environment themes cut |
-| 21 | Notifications | A thread finished or waiting, toasts, the composer's notices | `ui/thread_notifications.rs`, `toasts.rs`, `composer_notices.rs`, `crates/pluto-core/src/notifications.rs` | 2,100 | Keep | The triggers' notices added |
-| 22 | Chat mode | The chat space, its projects, research, image chats, answers' versions, temporary chats, export | `ui/chat_*.rs`, `crates/pluto-core/src/spaces.rs` | 3,500 | Keep | Every model equal; it grows into the owner's only chat ([ADR-0020](adr/0020-the-chat.md)) |
+| 21 | Notifications | A thread finished or waiting, toasts, the composer's notices | `ui/thread_notifications.rs`, `toasts.rs`, `composer_notices.rs`, `frozen/crates/pluto-core/src/notifications.rs` | 2,100 | Keep | The triggers' notices added |
+| 22 | Chat mode | The chat space, its projects, research, image chats, answers' versions, temporary chats, export | `ui/chat_*.rs`, `frozen/crates/pluto-core/src/spaces.rs` | 3,500 | Keep | Every model equal; it grows into the owner's only chat ([ADR-0020](adr/0020-the-chat.md)) |
 | 23 | Memory and instructions | What Pluto remembers between conversations; the owner's instructions | `ui/memory_settings.rs`, the fork's memory tools | 700 | Keep | In the one configuration; its tokens counted |
 | 24 | Sandboxed Python | `code_run`: Python in bubblewrap, for the chat | the fork | none in the client | Rethink | Under ADR-0009's one sandbox |
 | 25 | Design projects | The design surface and its home, the server's design charter | `ui/design.rs`, `ui/design_home.rs` | 2,000 | Rethink | A kind of project, its studio the artifacts panel ([rows](#25-design-projects)) |
@@ -55,13 +56,13 @@ files they took away stay, to trace each row, marked *(removed)*; the sizes are 
 | 27 | Subagents and the agents panel | Subagents shown in their thread; an Agents panel that T3 v0.1.0 removed | `subagents.rs` *(removed)*, `ui/agents_panel.rs` *(removed)* | 1,300 | Rethink | Subagents under their parent, delegation alike; the panel replaced by the dashboard |
 | 28 | Projects and scripts | The projects' page, a project's actions, scripts imported, the actions' editor, "open in" | `ui/projects_page.rs`, `project_*.rs`, `script_import.rs` *(removed)*, `action_editor.rs`, `open_in.rs` | 3,500 | Rethink | Too many pages and settings: one page per project, actions found by Pluto ([rows](#28-projects-and-scripts)) |
 | 29 | Rewind, undo and fork | Rewind a thread to a message, undo, fork, answers' versions | `ui/rewind.rs`, `undo.rs`, `chat_versions.rs` | 1,300 | Keep | Files rewound too, for every agent, by Pluto's checkpoints |
-| 30 | Media | The lightbox, video, Codex's generated images, tools' images | `ui/media.rs`, `video.rs`, `lightbox.rs`, `tool_images.rs`, `crates/pluto-core/src/generated_images.rs` | 1,900 | Keep | Decoded off the interface's thread, in a bounded cache |
+| 30 | Media | The lightbox, video, Codex's generated images, tools' images | `ui/media.rs`, `video.rs`, `lightbox.rs`, `tool_images.rs`, `frozen/crates/pluto-core/src/generated_images.rs` | 1,900 | Keep | Decoded off the interface's thread, in a bounded cache |
 
 ## The phone
 
 | # | Family | What it did | Where | Mark | Direction |
 |---|---|---|---|---|---|
-| 31 | The Android application | Connection, threads, a thread, the diff, settings, projects, tasks, usage, personalisation, notifications by a foreground service | `android/app/src/main/kotlin/app/pluto/mobile/`, `crates/pluto-ffi` | Rethink | The chat as readily as the dashboard, code not neglected: start, review, follow and unblock; notifications through UnifiedPush; offline, and models on the phone itself; files, a terminal, git; the desktop's marks apply family by family (ADR-0018) |
+| 31 | The Android application | Connection, threads, a thread, the diff, settings, projects, tasks, usage, personalisation, notifications by a foreground service | `android/app/src/main/kotlin/app/pluto/mobile/`, `frozen/crates/pluto-ffi` | Rethink | The chat as readily as the dashboard, code not neglected: start, review, follow and unblock; notifications through UnifiedPush; offline, and models on the phone itself; files, a terminal, git; the desktop's marks apply family by family (ADR-0018) |
 
 ## The rows
 
@@ -75,8 +76,8 @@ were given in the interview of 2026-11-10 ([ADR-0022](adr/0022-the-triage-row-by
 
 Marks: **Keep**; **Cut**; **Rethink**, followed by how; **Added**, a feature the row's family gains.
 *Problem then* holds only facts with a source (a parity gap, a debt of the PLAN, a figure, a limit
-written in the code); `—` when none was found. Paths are under `src/` unless named; `server:` is the
-fork. C is core, O optional.
+written in the code); `—` when none was found. Paths are under `frozen/src/` unless named; `server:`
+is the fork. C is core, O optional.
 
 ### 0. The right panel
 

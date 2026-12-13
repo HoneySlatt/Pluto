@@ -543,26 +543,29 @@ pub fn install(ctx: &egui::Context) {
 pub fn install_fonts(ctx: &egui::Context, custom: &CustomFonts) {
     let mut fonts = FontDefinitions::empty();
     let faces: [(&str, &'static [u8]); 6] = [
-        ("Geist", include_bytes!("../assets/fonts/Geist-Regular.otf")),
+        (
+            "Geist",
+            include_bytes!("../../assets/fonts/Geist-Regular.otf"),
+        ),
         (
             "Geist Medium",
-            include_bytes!("../assets/fonts/Geist-Medium.otf"),
+            include_bytes!("../../assets/fonts/Geist-Medium.otf"),
         ),
         (
             "Geist SemiBold",
-            include_bytes!("../assets/fonts/Geist-SemiBold.otf"),
+            include_bytes!("../../assets/fonts/Geist-SemiBold.otf"),
         ),
         (
             "Geist Bold",
-            include_bytes!("../assets/fonts/Geist-Bold.otf"),
+            include_bytes!("../../assets/fonts/Geist-Bold.otf"),
         ),
         (
             "Geist Mono",
-            include_bytes!("../assets/fonts/GeistMono-Regular.otf"),
+            include_bytes!("../../assets/fonts/GeistMono-Regular.otf"),
         ),
         (
             "Geist Mono Bold",
-            include_bytes!("../assets/fonts/GeistMono-Bold.otf"),
+            include_bytes!("../../assets/fonts/GeistMono-Bold.otf"),
         ),
     ];
     for (name, bytes) in faces {
@@ -702,13 +705,13 @@ fn install_styles(ctx: &egui::Context) {
 pub fn icon(name: &str) -> egui::ImageSource<'static> {
     if name == "provider-antigravity" {
         // A raster mark (upstream embeds the same PNG in its SVG).
-        return egui::include_image!("../assets/icons/provider-antigravity.png");
+        return egui::include_image!("../../assets/icons/provider-antigravity.png");
     }
     macro_rules! icons {
         ($($name:literal),* $(,)?) => {
             match name {
-                $($name => egui::include_image!(concat!("../assets/icons/", $name, ".svg")),)*
-                _ => egui::include_image!("../assets/icons/circle-alert.svg"),
+                $($name => egui::include_image!(concat!("../../assets/icons/", $name, ".svg")),)*
+                _ => egui::include_image!("../../assets/icons/circle-alert.svg"),
             }
         };
     }

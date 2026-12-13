@@ -6,7 +6,7 @@ package app.pluto.mobile.ui
 // display choices, the confirmations, thread notifications (with the
 // battery exemption that keeps them coming), the server's address and token,
 // Disconnect, and About. Each choice opens its sheet (`SettingSheet`); the
-// core reads and writes them (crates/pluto-ffi/src/settings.rs).
+// core reads and writes them (frozen/crates/pluto-ffi/src/settings.rs).
 //
 // Open source licenses (Settings → About): Pluto (MIT), the fonts and
 // icons (Geist under OFL-1.1, Lucide under ISC, the provider marks as their

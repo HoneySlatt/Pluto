@@ -14,80 +14,80 @@ Sizes: S = under a day / a few hundred lines, M = a few days, L = a subsystem.
 | Feature | Upstream file(s) | Port status | What is missing | Port location | Size |
 |---|---|---|---|---|---|
 | **Layout / surface switching** | | | | | |
-| "Open a surface" launcher + "+" menu, letter shortcuts, arrows/Enter | `RightPanelTabs.tsx` (`SurfaceLauncher`, `SURFACE_UNAVAILABLE_HINTS`) | Partial | Lists **Agents (A)**, which v0.1.0 removed (see §3); Device is shown *available* (`_ => true`) but opens a "not implemented" status; Files/Terminal availability is not tied to an open project; Browser "profiles" submenu; Device row description ("Watch an iOS Simulator or Android Emulator.") | `src/ui/surfaces.rs` | S |
-| Tab bar: one tab per surface, hover close glyph | `RightPanelTabs.tsx` | Partial | Rename for device, Mute/Unmute for browser tabs; drag-to-reorder; overflow arrows; page favicon and audio button on browser tabs (the menu with Copy path / Close / Close others / Close to the right / Close all and middle-click close are ported) | `src/ui/surfaces.rs` `panel_tab_bar`, `panel_tab_menu` | M |
-| Panel state per thread, persisted | `rightPanelStore.ts` (`t3code:right-panel-state:v2`, v14, `maximized`) | Done | Browser tabs are not restored (their pages live in the run's browser) | `src/app.rs` (`panels_to_json`, `ui-state.json` `panels`) | — |
-| Reopen closed tab/view (Mod+Shift+T) | `closedViewStore.ts`, `reopenClosedView.ts`, `view.reopenClosed` | Done | — | `src/ui/surfaces.rs` | — |
-| `rightPanel.new` (Mod+T while panel open) | `packages/shared/src/keybindings.ts` | Done | — | `src/ui/shortcuts.rs` | — |
-| Panel resize, min chat width 360, maximize/restore | `PreviewPanelShell.tsx`, `RightPanelResizeHandle.tsx`, `RightPanelMaximizeControl` | Done | — | `src/app.rs`, `src/ui/diff_panel.rs` (`panel_controls`, `resize_handle`) | — |
-| Narrow window: panel as right sheet (≤980px, popover presentation) | `rightPanelLayout.ts`, `RightPanelSheet.tsx`, `toggleThreadPanel` | Missing | Port only clamps the inline panel; no sheet presentation | `src/app.rs` layout | M |
-| Proactive panels (diff opens on Changes after a completed turn; linked PR panel) | `ChatView.tsx` ~5670-5780, `rightPanelStore.openProactive` | Done | The user-choice check compares the panel at turn start and end | `src/ui/proactive_panels.rs` | — |
-| Back/forward navigation (Mod+[ / Mod+]) | `AppSidebarLayout.tsx` `NavigationHistoryShortcuts` | Missing | Bindings listed, not dispatched; no route history stack | `src/ui/shortcuts.rs` | M |
-| Resizable, persisted sidebar width | `AppSidebarLayout.tsx`, `threadSidebarWidth.ts` | Done | (Code labels it a Pluto addition; it is upstream behaviour) | `src/ui/sidebar.rs` `sidebar_width` | — |
-| Pull request / Linked pull requests surfaces | `components/pullRequest/*`, `RightPanelTabs.tsx` | Missing | Always disabled in the launcher (covered by the pull-request inventory) | `src/ui/surfaces.rs` | L |
+| "Open a surface" launcher + "+" menu, letter shortcuts, arrows/Enter | `RightPanelTabs.tsx` (`SurfaceLauncher`, `SURFACE_UNAVAILABLE_HINTS`) | Partial | Lists **Agents (A)**, which v0.1.0 removed (see §3); Device is shown *available* (`_ => true`) but opens a "not implemented" status; Files/Terminal availability is not tied to an open project; Browser "profiles" submenu; Device row description ("Watch an iOS Simulator or Android Emulator.") | `frozen/src/ui/surfaces.rs` | S |
+| Tab bar: one tab per surface, hover close glyph | `RightPanelTabs.tsx` | Partial | Rename for device, Mute/Unmute for browser tabs; drag-to-reorder; overflow arrows; page favicon and audio button on browser tabs (the menu with Copy path / Close / Close others / Close to the right / Close all and middle-click close are ported) | `frozen/src/ui/surfaces.rs` `panel_tab_bar`, `panel_tab_menu` | M |
+| Panel state per thread, persisted | `rightPanelStore.ts` (`t3code:right-panel-state:v2`, v14, `maximized`) | Done | Browser tabs are not restored (their pages live in the run's browser) | `frozen/src/app.rs` (`panels_to_json`, `ui-state.json` `panels`) | — |
+| Reopen closed tab/view (Mod+Shift+T) | `closedViewStore.ts`, `reopenClosedView.ts`, `view.reopenClosed` | Done | — | `frozen/src/ui/surfaces.rs` | — |
+| `rightPanel.new` (Mod+T while panel open) | `packages/shared/src/keybindings.ts` | Done | — | `frozen/src/ui/shortcuts.rs` | — |
+| Panel resize, min chat width 360, maximize/restore | `PreviewPanelShell.tsx`, `RightPanelResizeHandle.tsx`, `RightPanelMaximizeControl` | Done | — | `frozen/src/app.rs`, `frozen/src/ui/diff_panel.rs` (`panel_controls`, `resize_handle`) | — |
+| Narrow window: panel as right sheet (≤980px, popover presentation) | `rightPanelLayout.ts`, `RightPanelSheet.tsx`, `toggleThreadPanel` | Missing | Port only clamps the inline panel; no sheet presentation | `frozen/src/app.rs` layout | M |
+| Proactive panels (diff opens on Changes after a completed turn; linked PR panel) | `ChatView.tsx` ~5670-5780, `rightPanelStore.openProactive` | Done | The user-choice check compares the panel at turn start and end | `frozen/src/ui/proactive_panels.rs` | — |
+| Back/forward navigation (Mod+[ / Mod+]) | `AppSidebarLayout.tsx` `NavigationHistoryShortcuts` | Missing | Bindings listed, not dispatched; no route history stack | `frozen/src/ui/shortcuts.rs` | M |
+| Resizable, persisted sidebar width | `AppSidebarLayout.tsx`, `threadSidebarWidth.ts` | Done | (Code labels it a Pluto addition; it is upstream behaviour) | `frozen/src/ui/sidebar.rs` `sidebar_width` | — |
+| Pull request / Linked pull requests surfaces | `components/pullRequest/*`, `RightPanelTabs.tsx` | Missing | Always disabled in the launcher (covered by the pull-request inventory) | `frozen/src/ui/surfaces.rs` | L |
 | **Diff panel** | | | | | |
-| Scope picker | `DiffPanel.tsx` 703-790, `diffPanelStore.ts` | Done | — | `src/ui/diff_panel.rs` | — |
-| Unified/split, word-alt emphasis, expand unchanged context, base-ref picker (Branch/Remote, Automatic, search), HEAD → base label, file tree, collapse all, wrap, whitespace, refresh, copy path, empty/error notes | `DiffPanel.tsx`, `DiffPanelShell.tsx`, `DiffFileTree.tsx`, `diffFileTree.logic.ts`, `StyledDiffCodeView.tsx`, `DiffFilePathCopyButton.tsx` | Done | Minor: file-tree open state not persisted (`t3code.diffFileTreeOpen`) | `src/ui/diff_panel.rs` | — |
-| Highlighting off the UI thread | `DiffWorkerPoolProvider.tsx` (Shiki worker pool) | Done (native) | syntect on a worker thread | `src/highlight.rs` | — |
-| Filename opens the file; header right-click file menu | `diffFileActions.ts` `openDiffFilePrimaryAction`, `fileContextMenu.ts`, `DiffPanel.tsx` 1100-1150 | Done | The repository root is taken to be the workspace (worktrees inside a repository resolve from the workspace) | `src/ui/diff_panel.rs` `diff_file_header`, `src/ui/file_menu.rs` | — |
-| Review comments on diff lines | `diffs/AnnotatableCodeView.tsx`, `diffs/DiffCommentAnnotation.tsx`, `diffs/commentSubmitShortcut.ts`, `reviewCommentContext.ts` | Done | Only the patch's lines can be commented (expanded context cannot); comments live in memory with the composer draft | `src/ui/diff_review.rs` | — |
-| Large diffs: per-file lazy patches, truncated files | `diffs/useReviewFilePatches.ts`, `diffs/DiffFileStatus.tsx`, `diffs/DiffFileLoadingBoundary.tsx` | Done | A file's patch loads when it opens (upstream also loads the first four ahead); the notes are rows, not header icons | `src/ui/diff_panel.rs` `lazy_file_body` | — |
-| Refresh after workspace mutations | `hooks/useWorkspaceMutationRefresh.ts` | Done | — | `src/ui/diff_panel.rs`, `src/ui/files.rs` (`workspace_mutated`) | — |
+| Scope picker | `DiffPanel.tsx` 703-790, `diffPanelStore.ts` | Done | — | `frozen/src/ui/diff_panel.rs` | — |
+| Unified/split, word-alt emphasis, expand unchanged context, base-ref picker (Branch/Remote, Automatic, search), HEAD → base label, file tree, collapse all, wrap, whitespace, refresh, copy path, empty/error notes | `DiffPanel.tsx`, `DiffPanelShell.tsx`, `DiffFileTree.tsx`, `diffFileTree.logic.ts`, `StyledDiffCodeView.tsx`, `DiffFilePathCopyButton.tsx` | Done | Minor: file-tree open state not persisted (`t3code.diffFileTreeOpen`) | `frozen/src/ui/diff_panel.rs` | — |
+| Highlighting off the UI thread | `DiffWorkerPoolProvider.tsx` (Shiki worker pool) | Done (native) | syntect on a worker thread | `frozen/src/highlight.rs` | — |
+| Filename opens the file; header right-click file menu | `diffFileActions.ts` `openDiffFilePrimaryAction`, `fileContextMenu.ts`, `DiffPanel.tsx` 1100-1150 | Done | The repository root is taken to be the workspace (worktrees inside a repository resolve from the workspace) | `frozen/src/ui/diff_panel.rs` `diff_file_header`, `frozen/src/ui/file_menu.rs` | — |
+| Review comments on diff lines | `diffs/AnnotatableCodeView.tsx`, `diffs/DiffCommentAnnotation.tsx`, `diffs/commentSubmitShortcut.ts`, `reviewCommentContext.ts` | Done | Only the patch's lines can be commented (expanded context cannot); comments live in memory with the composer draft | `frozen/src/ui/diff_review.rs` | — |
+| Large diffs: per-file lazy patches, truncated files | `diffs/useReviewFilePatches.ts`, `diffs/DiffFileStatus.tsx`, `diffs/DiffFileLoadingBoundary.tsx` | Done | A file's patch loads when it opens (upstream also loads the first four ahead); the notes are rows, not header icons | `frozen/src/ui/diff_panel.rs` `lazy_file_body` | — |
+| Refresh after workspace mutations | `hooks/useWorkspaceMutationRefresh.ts` | Done | — | `frozen/src/ui/diff_panel.rs`, `frozen/src/ui/files.rs` (`workspace_mutated`) | — |
 | Find in diff | Pierre CodeView search, `onRevealSearchMatch` (unfolds the collapsed file) | Missing | No find in the code view | — | M |
 | **Files surface** | | | | | |
-| Tree (`projects.listEntries`), search, refresh, expand/collapse all, ignored dimmed, explorer toggle | `FileBrowserPanel.tsx`, `useDirectoryEntries.ts`, `fileTreeExpansion.ts`, `projectFilesQueryState.ts` | Done | Keyboard navigation of the tree | `src/ui/files.rs` | — |
-| Tree context menu | `FileBrowserPanel.tsx` 170-235, `fileContextMenu.ts` | Done | — | `src/ui/files.rs` `file_tree_menu` | — |
+| Tree (`projects.listEntries`), search, refresh, expand/collapse all, ignored dimmed, explorer toggle | `FileBrowserPanel.tsx`, `useDirectoryEntries.ts`, `fileTreeExpansion.ts`, `projectFilesQueryState.ts` | Done | Keyboard navigation of the tree | `frozen/src/ui/files.rs` | — |
+| Tree context menu | `FileBrowserPanel.tsx` 170-235, `fileContextMenu.ts` | Done | — | `frozen/src/ui/files.rs` `file_tree_menu` | — |
 | Drag a tree entry into the composer | `fileTreeDragMention.ts` | Missing | — | — | S |
-| Breadcrumbs | `FileBreadcrumbs.tsx` | Partial | Port draws static text; upstream crumbs are buttons ("Browse <folder>") opening a folder listing ("This folder is empty.") and scroll the current crumb into view | `src/ui/files.rs` 326-385 | S |
-| Read-only source view: highlighting, line numbers, wrap, reveal line, 1 MB notice, binary notice, "Open in" picker, file tabs replacing the bare Files tab | `FilePreviewPanel.tsx`, `ReadOnlySourcePreview.tsx`, `fileLineReveal.ts`, `fileSurfaceChrome.tsx`, `rightPanelStore.openFile` | Done | — | `src/ui/files.rs` | — |
-| **File editing and saving** | `FilePreviewPanel.tsx` `EditableFileSurface` (@pierre/diffs `Editor`), `fileSaveCoordinator.ts`, `useFileSaveCoordinator.ts`, `fileEditorDismissal.ts`, `fileContentRevision.ts` | Done | A click in the read-only view starts the editor (upstream's view is always an editor); truncated files stay read-only; no write-scope message | `src/ui/file_editor.rs` | — |
+| Breadcrumbs | `FileBreadcrumbs.tsx` | Partial | Port draws static text; upstream crumbs are buttons ("Browse <folder>") opening a folder listing ("This folder is empty.") and scroll the current crumb into view | `frozen/src/ui/files.rs` 326-385 | S |
+| Read-only source view: highlighting, line numbers, wrap, reveal line, 1 MB notice, binary notice, "Open in" picker, file tabs replacing the bare Files tab | `FilePreviewPanel.tsx`, `ReadOnlySourcePreview.tsx`, `fileLineReveal.ts`, `fileSurfaceChrome.tsx`, `rightPanelStore.openFile` | Done | — | `frozen/src/ui/files.rs` | — |
+| **File editing and saving** | `FilePreviewPanel.tsx` `EditableFileSurface` (@pierre/diffs `Editor`), `fileSaveCoordinator.ts`, `useFileSaveCoordinator.ts`, `fileEditorDismissal.ts`, `fileContentRevision.ts` | Done | A click in the read-only view starts the editor (upstream's view is always an editor); truncated files stay read-only; no write-scope message | `frozen/src/ui/file_editor.rs` | — |
 | File line comments | `fileCommentAnnotations.ts` | Missing | Comment ranges in a file → review_comment context | — | M |
-| Re-read open file / tree on workspace mutation | `useWorkspaceMutationRefresh` in `FilePreviewPanel.tsx` | Done | — | `src/ui/files.rs` | — |
-| Markdown rendered/source toggle | `FileMarkdownPreview.tsx`, `filePreviewMode.ts` | Done | Task markers are the ☐/☑ glyphs, not inputs | `src/ui/file_previews.rs` | — |
-| CSV/TSV table | `DelimitedTablePreview.tsx` | Done | — | `src/ui/file_previews.rs` | — |
-| Image preview + media menu | `FilePreviewPanel.tsx` `WorkspaceImagePreview` | Done (AVIF partial) | `.avif` is routed to the image preview but the `image` crate is built without AVIF, so it fails with "Unable to load workspace image." | `src/ui/file_previews.rs` 23-35, `Cargo.toml` | S |
-| HTML rendered in place ("Show rendered page" / "Show HTML source") | `FilePreviewPanel.tsx` `WorkspaceBrowserPreview`, `BrowserDocumentFrame.tsx` | Missing | Port only offers "Open file in preview browser" (new Browser tab) | `src/ui/files.rs` 418-425 | M |
-| PDF in place | `BrowserDocumentFrame.tsx` (`pdf`) | Missing | Same as HTML; only the Browser-tab hand-off | `src/ui/files.rs` | M |
-| Video preview | `FilePreviewPanel.tsx` `WorkspaceVideoPreview` | Done | Media menu | `src/ui/file_previews.rs` `workspace_video` | — |
+| Re-read open file / tree on workspace mutation | `useWorkspaceMutationRefresh` in `FilePreviewPanel.tsx` | Done | — | `frozen/src/ui/files.rs` | — |
+| Markdown rendered/source toggle | `FileMarkdownPreview.tsx`, `filePreviewMode.ts` | Done | Task markers are the ☐/☑ glyphs, not inputs | `frozen/src/ui/file_previews.rs` | — |
+| CSV/TSV table | `DelimitedTablePreview.tsx` | Done | — | `frozen/src/ui/file_previews.rs` | — |
+| Image preview + media menu | `FilePreviewPanel.tsx` `WorkspaceImagePreview` | Done (AVIF partial) | `.avif` is routed to the image preview but the `image` crate is built without AVIF, so it fails with "Unable to load workspace image." | `frozen/src/ui/file_previews.rs` 23-35, `Cargo.toml` | S |
+| HTML rendered in place ("Show rendered page" / "Show HTML source") | `FilePreviewPanel.tsx` `WorkspaceBrowserPreview`, `BrowserDocumentFrame.tsx` | Missing | Port only offers "Open file in preview browser" (new Browser tab) | `frozen/src/ui/files.rs` 418-425 | M |
+| PDF in place | `BrowserDocumentFrame.tsx` (`pdf`) | Missing | Same as HTML; only the Browser-tab hand-off | `frozen/src/ui/files.rs` | M |
+| Video preview | `FilePreviewPanel.tsx` `WorkspaceVideoPreview` | Done | Media menu | `frozen/src/ui/file_previews.rs` `workspace_video` | — |
 | Audio preview | `AudioPreview.tsx`, `WorkspaceAudioPreview` | Missing | `<audio>` player, "Unable to load audio." | — | M |
 | Attachment surfaces (chat attachments opened in the panel) | `AttachmentFilePreview.tsx`, `rightPanelStore.openAttachment` | Missing | Copy contents/preview, Save file, Remove from draft, word wrap, media modes (blocked on file attachments, not ported) | — | M |
-| Go to file | `ProjectFilePicker.tsx`, `ProjectFilePicker.logic.ts` | Done | Lives in the palette with upstream labels | `src/ui/palette.rs` | — |
+| Go to file | `ProjectFilePicker.tsx`, `ProjectFilePicker.logic.ts` | Done | Lives in the palette with upstream labels | `frozen/src/ui/palette.rs` | — |
 | **Browser / preview** | | | | | |
-| Chrome row: back, forward, refresh/stop, address field (`normalizePreviewUrl`), "Open in system browser", loading bar, tab title | `PreviewChromeRow.tsx`, `PreviewView.tsx` | Done | Annotate, capture/record buttons, more menu (rows below) | `src/ui/preview.rs` | — |
-| Empty state: "Local servers" | `PreviewEmptyState.tsx`, `PreviewLocalServerCard.tsx`, `useDiscoveredLocalServers.ts`, `openDiscoveredPort.ts` | Done | — | `src/ui/preview.rs`, `src/app.rs` | — |
+| Chrome row: back, forward, refresh/stop, address field (`normalizePreviewUrl`), "Open in system browser", loading bar, tab title | `PreviewChromeRow.tsx`, `PreviewView.tsx` | Done | Annotate, capture/record buttons, more menu (rows below) | `frozen/src/ui/preview.rs` | — |
+| Empty state: "Local servers" | `PreviewEmptyState.tsx`, `PreviewLocalServerCard.tsx`, `useDiscoveredLocalServers.ts`, `openDiscoveredPort.ts` | Done | — | `frozen/src/ui/preview.rs`, `frozen/src/app.rs` | — |
 | Empty state: "Recently used" | `PreviewRecentUrlCard.tsx`, `browserHistoryStore.ts` | Missing | Recent URLs per thread with remove | — | S |
-| **Server-managed preview sessions** | `packages/client-runtime/src/state/preview.ts`, `previewStateStore.ts`, `usePreviewSession.ts`, `openPreviewSession.ts`, `closePreviewSession.ts` | Done (server runtime) | With `serverBrowser`, Browser tabs are server tabs (`preview.open` `runtime: "server"`), listed per thread and kept in step by `subscribePreviewEvents` (epoch, revisions); an agent's revealed tab opens in the panel (no mini player); tabs come back after a restart. Local tabs are not reported (`reportStatus`) | `src/server_browser.rs`, `src/ui/server_browser.rs` | — |
-| Server-browser tabs (stream, control, dialogs, uploads, downloads) | `browser/ServerBrowserSurface.tsx`, `client-runtime/src/preview/serverBrowserStream.ts` | Partial | Stream (JPEG frames with acks, viewport, input while in control), control labels with Take / Release control, page dialogs, popups, clipboard, agent pointer are ported; file chooser uploads and downloads are not | `src/server_browser.rs`, `src/ui/server_browser.rs` | M |
-| Agent cursor | `AgentBrowserCursor.tsx`, `agentBrowserCursorLogic.ts`, `browserPointerStore.ts` | Partial | A dot at the agent's pointer, not the animated cursor | `src/ui/server_browser.rs` | S |
+| **Server-managed preview sessions** | `packages/client-runtime/src/state/preview.ts`, `previewStateStore.ts`, `usePreviewSession.ts`, `openPreviewSession.ts`, `closePreviewSession.ts` | Done (server runtime) | With `serverBrowser`, Browser tabs are server tabs (`preview.open` `runtime: "server"`), listed per thread and kept in step by `subscribePreviewEvents` (epoch, revisions); an agent's revealed tab opens in the panel (no mini player); tabs come back after a restart. Local tabs are not reported (`reportStatus`) | `frozen/src/server_browser.rs`, `frozen/src/ui/server_browser.rs` | — |
+| Server-browser tabs (stream, control, dialogs, uploads, downloads) | `browser/ServerBrowserSurface.tsx`, `client-runtime/src/preview/serverBrowserStream.ts` | Partial | Stream (JPEG frames with acks, viewport, input while in control), control labels with Take / Release control, page dialogs, popups, clipboard, agent pointer are ported; file chooser uploads and downloads are not | `frozen/src/server_browser.rs`, `frozen/src/ui/server_browser.rs` | M |
+| Agent cursor | `AgentBrowserCursor.tsx`, `agentBrowserCursorLogic.ts`, `browserPointerStore.ts` | Partial | A dot at the agent's pointer, not the animated cursor | `frozen/src/ui/server_browser.rs` | S |
 | Floating mini player | `ThreadPreviewMiniPlayer.tsx`, `previewMiniPlayerLayout.ts`, `previewMiniPlayerStore.ts`, `showPreviewPopup.ts` | Missing | Floating preview over the chat, "Open in right panel", "Close floating preview", "Auto-show floating preview" | — | M |
 | More menu | `PreviewMoreMenu.tsx` | Missing | Hard reload, Open DevTools, separate preview window (PiP, `serverPictureInPicture.ts`), Show/Hide device toolbar, Appearance (System/Light/Dark), Zoom row, Profile, Clear cookies, Clear cache | — | M |
 | Zoom + indicator + shortcuts | `ZoomIndicator.tsx`, `preview.zoomIn/zoomOut/resetZoom` | Missing | — | — | S |
-| Preview shortcuts | `preview.toggle`, `preview.refresh`, `preview.focusUrl` | Missing | Listed in defaults, not dispatched | `src/ui/shortcuts.rs` | S |
+| Preview shortcuts | `preview.toggle`, `preview.refresh`, `preview.focusUrl` | Missing | Listed in defaults, not dispatched | `frozen/src/ui/shortcuts.rs` | S |
 | Device toolbar / responsive viewport | `browser/BrowserDeviceToolbar.tsx`, `browserViewportLayout.ts`, `BrowserViewportResizeHandles.tsx`, `useBrowserViewportResize.ts`, `browserViewportActions.ts`, `browserDeviceToolbarState.ts` | Missing | Presets, width/height fields, rotate, edge/corner resize handles, default viewport setting | — | M |
 | Annotations | `PreviewView.tsx` (annotation mode), `PreviewChromeRow.tsx` ("Annotate preview"), `annotationTheme.ts` | Missing | Element pick + cropped screenshot sent as a preview-annotation context | — | M |
 | Screenshot capture and recording | `PreviewChromeRow.tsx` ("Capture screenshot" / "Stop recording"), `browser/browserRecording.ts`, `recordingCompositor.ts` | Missing | Screenshot to composer; recording with key/mouse press overlays and fps setting | — | S (screenshot) / L (recording) |
-| Browser profiles | `BrowserProfileReporter.tsx`, `browserDefaults.ts`, `preview.reportProfiles` | Missing | Port uses a throwaway profile per run (logins lost) | `src/preview.rs` | M |
-| JS dialogs | `ServerBrowserSurface.tsx` ("Browser dialog", "Dialog response") | Done (server tabs) | Local tabs still block on `alert()` | `src/ui/server_browser.rs` | S |
-| File chooser and downloads | `ServerBrowserSurface.tsx` ("Choose files for the page"), `PreviewStreamDownload` | Missing | `<input type=file>` does nothing; downloads go nowhere | `src/preview.rs` | S/M |
-| Load-failure page | `PreviewUnreachable.tsx`, `errorCodeMessages.ts` | Partial | Port shows a generic centered note ("Could not open the page"); upstream shows the error code message, the checklist ("Checking your connection", "Confirming the dev server is running", "Checking the proxy and the firewall") and retry; `PreviewFileNotShown` | `src/ui/preview.rs` 199 | S |
-| Popups / `target=_blank` from a Browser tab | `showPreviewPopup.ts`, `ServerBrowserSurface.tsx` `onPopup` | Missing | Port only intercepts popups of html_render tabs; a Browser tab's new window appears to be dropped | `src/preview.rs` 1110-1147 | S |
-| Link routing ("Open links in" app vs system; Ctrl-click escape) | `browserLinkTarget.ts`, `useOpenLink.ts`, `openTerminalLinkInPreview.ts` | Missing | Chat and terminal links always go to the system browser; the setting row is marked "Only available in the desktop app" | `src/ui/settings.rs` 1530-1600 | S |
-| Page favicons, per-tab mute | `browserFaviconStore.ts`, `PreviewFaviconIcon.tsx`, `RightPanelTabs.tsx` mute | Missing | Browser runs with `--mute-audio` | `src/preview.rs` 435 | S |
-| Crash recovery | `webviewCrashRecovery.ts` | Partial | "The page crashed" note, no automatic reload | `src/preview.rs` 1167 | S |
+| Browser profiles | `BrowserProfileReporter.tsx`, `browserDefaults.ts`, `preview.reportProfiles` | Missing | Port uses a throwaway profile per run (logins lost) | `frozen/src/preview.rs` | M |
+| JS dialogs | `ServerBrowserSurface.tsx` ("Browser dialog", "Dialog response") | Done (server tabs) | Local tabs still block on `alert()` | `frozen/src/ui/server_browser.rs` | S |
+| File chooser and downloads | `ServerBrowserSurface.tsx` ("Choose files for the page"), `PreviewStreamDownload` | Missing | `<input type=file>` does nothing; downloads go nowhere | `frozen/src/preview.rs` | S/M |
+| Load-failure page | `PreviewUnreachable.tsx`, `errorCodeMessages.ts` | Partial | Port shows a generic centered note ("Could not open the page"); upstream shows the error code message, the checklist ("Checking your connection", "Confirming the dev server is running", "Checking the proxy and the firewall") and retry; `PreviewFileNotShown` | `frozen/src/ui/preview.rs` 199 | S |
+| Popups / `target=_blank` from a Browser tab | `showPreviewPopup.ts`, `ServerBrowserSurface.tsx` `onPopup` | Missing | Port only intercepts popups of html_render tabs; a Browser tab's new window appears to be dropped | `frozen/src/preview.rs` 1110-1147 | S |
+| Link routing ("Open links in" app vs system; Ctrl-click escape) | `browserLinkTarget.ts`, `useOpenLink.ts`, `openTerminalLinkInPreview.ts` | Missing | Chat and terminal links always go to the system browser; the setting row is marked "Only available in the desktop app" | `frozen/src/ui/settings.rs` 1530-1600 | S |
+| Page favicons, per-tab mute | `browserFaviconStore.ts`, `PreviewFaviconIcon.tsx`, `RightPanelTabs.tsx` mute | Missing | Browser runs with `--mute-audio` | `frozen/src/preview.rs` 435 | S |
+| Crash recovery | `webviewCrashRecovery.ts` | Partial | "The page crashed" note, no automatic reload | `frozen/src/preview.rs` 1167 | S |
 | Cursor shapes, page clipboard | `HostedBrowserWebview.tsx` | Missing | (README lists both) | — | S |
-| Open workspace HTML/PDF in a Browser tab | `browser/openFileInPreview.ts` | Done | — | `src/ui/file_previews.rs` 469-510 | — |
+| Open workspace HTML/PDF in a Browser tab | `browser/openFileInPreview.ts` | Done | — | `frozen/src/ui/file_previews.rs` 469-510 | — |
 | **Device** | | | | | |
-| Device surface | `components/device/*` (`DevicePanel`, `DeviceSetup`, `DeviceStreamView`, `DeviceControlsRail`, `DeviceToolsPanel`, `DevicePhoneViewport`, `DeviceDuoViewport`, `DeviceAndroidFoldControls`, `deviceHubApi.ts`, GLB models), `client-runtime/src/device/*`, `device.*` RPCs, `rightPanelStore.openDevice/renameDevice` | Missing | Everything: device list per host, setup ("Enable the device hub"), stream view with touch/keyboard, controls rail (rotate, fold, appearance, text size, location, Liquid Glass…), tools/events panel, agent control toggle, rename. Only the Settings rows and `subscribeDeviceState` exist | `src/ui/surfaces.rs` (stub), `src/ui/settings.rs` | L |
+| Device surface | `components/device/*` (`DevicePanel`, `DeviceSetup`, `DeviceStreamView`, `DeviceControlsRail`, `DeviceToolsPanel`, `DevicePhoneViewport`, `DeviceDuoViewport`, `DeviceAndroidFoldControls`, `deviceHubApi.ts`, GLB models), `client-runtime/src/device/*`, `device.*` RPCs, `rightPanelStore.openDevice/renameDevice` | Missing | Everything: device list per host, setup ("Enable the device hub"), stream view with touch/keyboard, controls rail (rotate, fold, appearance, text size, location, Liquid Glass…), tools/events panel, agent control toggle, rename. Only the Settings rows and `subscribeDeviceState` exist | `frozen/src/ui/surfaces.rs` (stub), `frozen/src/ui/settings.rs` | L |
 | **Terminal** | | | | | |
-| Terminal surface + bottom drawer: attach stream, VT grid, scrollback, alt screen, SGR 16/256/truecolor, bracketed paste, resize, new/close, splits (≤4, side by side / stacked), groups sidebar, drawer resize, Add to chat / Copy / Paste, font family/size from Typography | `ThreadTerminalDrawer.tsx`, `terminal/ghostty/{surface,renderer}.ts` | Done | — | `src/ui/terminal_surface.rs`, `src/ui/terminal_drawer.rs`, `src/terminal.rs` | — |
-| Context menu | `ThreadTerminalDrawer.tsx` `terminalContextMenuItems` | Done | — | `src/ui/terminal_surface.rs` | — |
-| Links | `terminal-links.ts`, `ghostty/surface.ts` (link hit-testing, `hyperlinkAt`), `openTerminalLinkInPreview.ts` | Done (no preview routing) | URLs open in the system browser, not the preview browser | `src/ui/terminal_surface.rs` | S |
-| VT completeness | `terminal/ghostty/core.ts` (ghostty-vt wasm) | Done (`alacritty_terminal`) | Kitty keyboard protocol (off; programs fall back to legacy keys) | `src/terminal.rs` | M |
-| Cursor blinking | `ghostty/surface.ts` `shouldBlinkTerminalCursor` | Done | Reduced motion is not read | `src/ui/terminal_surface.rs` | — |
-| Close confirmation | `lib/terminalCloseConfirm.ts` | Done | — | `src/ui/terminal_surface.rs`, `src/ui/terminal_drawer.rs` | — |
-| Persisted groups + reattach after restart | `terminalUiStateStore.ts` (`t3code:terminal-state:v1`) | Done (drawer) | Panel terminal tabs are not persisted (panel state is in-memory) | `src/ui/terminal_drawer.rs` (`ui-state.json` `terminalDrawers`) | S |
-| Terminal shortcuts | `terminal.split`, `terminal.splitVertical`, `terminal.new`, `terminal.close` (terminalFocus) | Missing | Buttons exist; bindings not dispatched | `src/ui/shortcuts.rs` | S |
-| Server labels, read-only mode, clear/restart | `@t3tools/shared/terminalLabels` `resolveTerminalSessionLabel`, `AuthTerminalOperateScope`, `terminal.clear`/`terminal.restart` | Missing | Port names tabs "Terminal N" only; no read-only state | `src/ui/terminal_surface.rs` | S |
+| Terminal surface + bottom drawer: attach stream, VT grid, scrollback, alt screen, SGR 16/256/truecolor, bracketed paste, resize, new/close, splits (≤4, side by side / stacked), groups sidebar, drawer resize, Add to chat / Copy / Paste, font family/size from Typography | `ThreadTerminalDrawer.tsx`, `terminal/ghostty/{surface,renderer}.ts` | Done | — | `frozen/src/ui/terminal_surface.rs`, `frozen/src/ui/terminal_drawer.rs`, `frozen/src/terminal.rs` | — |
+| Context menu | `ThreadTerminalDrawer.tsx` `terminalContextMenuItems` | Done | — | `frozen/src/ui/terminal_surface.rs` | — |
+| Links | `terminal-links.ts`, `ghostty/surface.ts` (link hit-testing, `hyperlinkAt`), `openTerminalLinkInPreview.ts` | Done (no preview routing) | URLs open in the system browser, not the preview browser | `frozen/src/ui/terminal_surface.rs` | S |
+| VT completeness | `terminal/ghostty/core.ts` (ghostty-vt wasm) | Done (`alacritty_terminal`) | Kitty keyboard protocol (off; programs fall back to legacy keys) | `frozen/src/terminal.rs` | M |
+| Cursor blinking | `ghostty/surface.ts` `shouldBlinkTerminalCursor` | Done | Reduced motion is not read | `frozen/src/ui/terminal_surface.rs` | — |
+| Close confirmation | `lib/terminalCloseConfirm.ts` | Done | — | `frozen/src/ui/terminal_surface.rs`, `frozen/src/ui/terminal_drawer.rs` | — |
+| Persisted groups + reattach after restart | `terminalUiStateStore.ts` (`t3code:terminal-state:v1`) | Done (drawer) | Panel terminal tabs are not persisted (panel state is in-memory) | `frozen/src/ui/terminal_drawer.rs` (`ui-state.json` `terminalDrawers`) | S |
+| Terminal shortcuts | `terminal.split`, `terminal.splitVertical`, `terminal.new`, `terminal.close` (terminalFocus) | Missing | Buttons exist; bindings not dispatched | `frozen/src/ui/shortcuts.rs` | S |
+| Server labels, read-only mode, clear/restart | `@t3tools/shared/terminalLabels` `resolveTerminalSessionLabel`, `AuthTerminalOperateScope`, `terminal.clear`/`terminal.restart` | Missing | Port names tabs "Terminal N" only; no read-only state | `frozen/src/ui/terminal_surface.rs` | S |
 
 ## 2. Details
 
@@ -126,7 +126,7 @@ streams complete JPEG frames over a WebSocket and takes JSON input (mouse, wheel
 navigate, viewport, takeControl/releaseControl, dialog), plus HTTP upload and download
 routes. The port already decodes JPEG screencast frames into egui textures and maps the
 pointer and keys to page CSS pixels, so a `ServerBrowserStream` client could reuse
-`src/ui/preview.rs`'s drawing and input code almost unchanged. That would also bring
+`frozen/src/ui/preview.rs`'s drawing and input code almost unchanged. That would also bring
 control status, dialogs, uploads, downloads, agent cursor, profiles and zoom
 (`previewAdjust`), and would remove the need for a local Chromium. Keep the local CDP
 browser for `html_render` and Design, where it works well.
@@ -170,7 +170,7 @@ saves through a coordinator: debounced `projects.writeFile`, echo suppression wi
 revisions, a read-only notice that keeps unsaved edits, and dismissal handling. This is
 web-only (Pierre's editor), but the native path is straightforward: an egui
 `TextEdit::multiline` with a layouter fed by the existing syntect worker
-(`src/highlight.rs`), the line-number gutter the read-only view already draws, and the
+(`frozen/src/highlight.rs`), the line-number gutter the read-only view already draws, and the
 `projects.writeFile` call the plan card already uses. A crate such as `egui_code_editor`
 is an alternative. Once writes exist, Markdown task toggling is small. Also missing: the
 tree context menu, drag-to-mention, browsable breadcrumbs, and re-reading the open file
@@ -179,9 +179,9 @@ agent's edits do not show until the tab is reopened.
 
 **Media previews.** Upstream uses the browser for all of them: `<video>`, `<audio>`, and an
 iframe for HTML and PDF (`BrowserDocumentFrame.tsx`). Native options:
-- HTML: reuse the offscreen rendering that `src/ui/html_render.rs` and `src/ui/design.rs`
-  already do with the preview browser (signed `workspace-file` URL, frames drawn in the
-  surface, input forwarded). Add the "Show rendered page" / "Show HTML source" toggle.
+- HTML: reuse the offscreen rendering that `frozen/src/ui/html_render.rs` and
+  `frozen/src/ui/design.rs` already do with the preview browser (signed `workspace-file` URL, frames
+  drawn in the surface, input forwarded). Add the "Show rendered page" / "Show HTML source" toggle.
 - PDF: try the same offscreen tab with Chromium's viewer, which needs checking under
   `--headless=new`. Otherwise rasterize pages with `pdfium-render` or MuPDF into textures.
 - Video: an offscreen Chromium tab on the `media-file` URL works visually; for sound,
@@ -230,11 +230,11 @@ drag reorder, overflow arrows, reopen closed (Mod+Shift+T), `rightPanel.new` (Mo
 2. **Diff scopes.** README "Diff panel" ("Working tree, branch and per-turn scopes") and
    the code use the old labels, order and default. v0.1.0 is Changes (default) /
    Uncommitted / Latest turn / Turn ▸ (`DiffPanel.tsx` 303-310, 746-760).
-3. **`src/ui/surfaces.rs` module doc** says "Only the Diff surface is rendered here; the
+3. **`frozen/src/ui/surfaces.rs` module doc** says "Only the Diff surface is rendered here; the
    others report that they are not implemented". Out of date: Files, Terminal, Browser,
    Agents and Design all open. Only Device (and the PR surfaces) still give the
    not-implemented notice.
-4. **`src/ui/terminal_surface.rs` module doc** says "Not ported: font settings". Out of
+4. **`frozen/src/ui/terminal_surface.rs` module doc** says "Not ported: font settings". Out of
    date: cells use `theme::terminal_font`, i.e. the terminal family and size from
    Settings → Typography (README Settings row).
 5. **Device in the launcher** is shown as available (`surface_available` falls through to
@@ -248,7 +248,7 @@ drag reorder, overflow arrows, reopen closed (Mod+Shift+T), `rightPanel.new` (Mo
 8. **AVIF.** README says AVIF is not ported, which is true. But `.avif` is in
    `IMAGE_EXTENSIONS`, so such files open the image preview and fail with "Unable to load
    workspace image." instead of falling back.
-9. **Sidebar width** is commented as a Pluto addition (`src/ui/sidebar.rs` 297). Upstream
+9. **Sidebar width** is commented as a Pluto addition (`frozen/src/ui/sidebar.rs` 297). Upstream
    has a resizable, persisted thread sidebar (`AppSidebarLayout.tsx`,
    `threadSidebarWidth.ts`).
 10. **Gaps missing from README's not-ported list:**

@@ -59,10 +59,10 @@ tests 1 min 03 s; the APK 2 min 16 s.
 every figure below except the database's ([ADR-0014](adr/0014-how-today-is-measured.md)). Its head
 says what each step does; it writes its raw output to `/tmp/pluto-measure`. The client runs in a
 headless weston, 1920 × 1080 at scale 1, in its default window of 1440 × 900, with a throwaway home
-and session bus; turns are blocked. The frame bench, `examples/bench.rs`, runs without a window, in
-a screen of 1440 × 900 points at scale 1, and counts each frame's CPU time only: neither the GPU's
-work nor the compositor's. A window of the high tier's 3840 × 2160 lays out more rows a frame, so
-the costs there are likely higher than these.
+and session bus; turns are blocked. The frame bench, `frozen/examples/bench.rs`, runs without a
+window, in a screen of 1440 × 900 points at scale 1, and counts each frame's CPU time only: neither
+the GPU's work nor the compositor's. A window of the high tier's 3840 × 2160 lays out more rows a
+frame, so the costs there are likely higher than these.
 
 The fixture, since M1.2: the threads of before, plus "Fil de 5 000 messages" (2,500 turns of a
 prompt, a command and a Markdown answer with a list, a code block and a table), and "Flux 01" to
@@ -87,10 +87,10 @@ seconds.
 | The heap, live | 34 MB (32.1 MiB), split below |
 
 Of the 4 frames, one is the measurement's own timer; which of the client's 46
-`request_repaint_after` calls (counted in `src/`) asked for the 3 others is not known. The connection
-thread's wake-up a second is known debt ([`debt.md`](debt.md)). `blocking-1` belongs to zbus,
-which only AccessKit, egui's accessibility, brings in; it woke as often in the first runs, before
-the sandbox had a session bus of its own, as with one.
+`request_repaint_after` calls (counted in `frozen/src/`) asked for the 3 others is not known. The
+connection thread's wake-up a second is known debt ([`debt.md`](debt.md)). `blocking-1` belongs to
+zbus, which only AccessKit, egui's accessibility, brings in; it woke as often in the first runs,
+before the sandbox had a session bus of its own, as with one.
 
 The mapped files are the binary, 74.5 MB unstripped, and the libraries, the GPU driver's among
 them. The anonymous memory is the heap, plus the allocator's slack, the threads' stacks and the
@@ -109,9 +109,9 @@ The heap at rest, by what holds it (heaptrack, `heap_split` in the script):
 | The rest | 0.37 | 1.1 % |
 | In all | 32.05 | |
 
-The fonts' share holds the same bytes several times: `install_fonts` (`src/theme.rs`) reads font
-files, then egui copies each one again (`blob_from_font_data`, 4.9 MiB). The timeline's share is
-small because each thread opens on its last ten turns.
+The fonts' share holds the same bytes several times: `install_fonts` (`frozen/src/theme.rs`) reads
+font files, then egui copies each one again (`blob_from_font_data`, 4.9 MiB). The timeline's share
+is small because each thread opens on its last ten turns.
 
 ## The start
 
@@ -126,17 +126,17 @@ before the compositor presents it.
 | From `main`: the first useful frame painted, median of 10 | 123 ms | 184 ms |
 | In all | 125 ms | 195 ms |
 
-Warm is a start after the last one, every file cached. Cold drops from the page cache every file
-the client maps, those other programs map excepted; it is not a reboot. Files the client reads
-without mapping them stay cached: the system's symbol fonts read by `src/theme.rs`, the `fc-match`
-it runs, fontconfig's caches. The cold figure is therefore optimistic. Between the GPU ready and
-the useful frame, the frame bench's `startup` lines put 19.5 ms in `App::new` and 31 ms more until
-the shell is shown: the connection and the server's first answers. (In the run before, the frame
-bench ran before anything had filled the throwaway home's font cache: `App::new` took 212 ms. The
-script now starts the client once first.) In each of two runs of the script, two warm starts of ten
-painted it near 330 to 365 ms, and one cold start once. Their likely cause, not proven: a probe of
-the frames' times found the frame after the useful one beginning 183 ms after it, its own CPU work
-done in 5 ms, which points at the headless weston's pacing. The median is not moved by them.
+Warm is a start after the last one, every file cached. Cold drops from the page cache every file the
+client maps, those other programs map excepted; it is not a reboot. Files the client reads without
+mapping them stay cached: the system's symbol fonts read by `frozen/src/theme.rs`, the `fc-match` it
+runs, fontconfig's caches. The cold figure is therefore optimistic. Between the GPU ready and the
+useful frame, the frame bench's `startup` lines put 19.5 ms in `App::new` and 31 ms more until the
+shell is shown: the connection and the server's first answers. (In the run before, the frame bench
+ran before anything had filled the throwaway home's font cache: `App::new` took 212 ms. The script
+now starts the client once first.) In each of two runs of the script, two warm starts of ten painted
+it near 330 to 365 ms, and one cold start once. Their likely cause, not proven: a probe of the
+frames' times found the frame after the useful one beginning 183 ms after it, its own CPU work done
+in 5 ms, which points at the headless weston's pacing. The median is not moved by them.
 
 ## A long thread and streams
 

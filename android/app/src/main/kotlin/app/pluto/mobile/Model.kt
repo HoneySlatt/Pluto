@@ -1,6 +1,6 @@
 package app.pluto.mobile
 
-// The interface's handle on the core: the Rust session (crates/pluto-ffi)
+// The interface's handle on the core: the Rust session (frozen/crates/pluto-ffi)
 // tells it something changed, and every screen reading `revision` reads
 // its data again. Changes coalesce to one per frame on the main thread.
 

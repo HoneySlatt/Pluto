@@ -1,4 +1,4 @@
-// Pluto on Android: the Compose app over the Rust core (crates/pluto-ffi).
+// Pluto on Android: the Compose app over the Rust core (frozen/crates/pluto-ffi).
 // `preBuild` builds the core for the ABI asked (`-Pabi=x86_64` for the
 // emulator, arm64-v8a by default) with cargo-ndk and generates its Kotlin
 // bindings with UniFFI. Run it in `nix develop .#mobile`.
@@ -8,7 +8,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val workspace = rootDir.parentFile
+val repo = rootDir.parentFile
+// The Rust core's workspace; its builds go to the repository's target/ (.cargo/config.toml).
+val workspace = File(repo, "frozen")
 val abi = (findProperty("abi") as String?) ?: "arm64-v8a"
 val rustLibs = layout.buildDirectory.dir("rust/jniLibs")
 val bindings = layout.buildDirectory.dir("generated/uniffi")
@@ -80,7 +82,7 @@ val generateBindings by tasks.registering(Exec::class) {
     val target = if (abi == "x86_64") "x86_64-linux-android" else "aarch64-linux-android"
     commandLine(
         "cargo", "run", "-q", "-p", "uniffi-bindgen", "--", "generate",
-        "--library", "target/$target/$profile/libpluto_ffi.so",
+        "--library", File(repo, "target/$target/$profile/libpluto_ffi.so").path,
         "--language", "kotlin", "--no-format",
         "--out-dir", bindings.get().asFile.path,
     )

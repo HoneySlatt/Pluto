@@ -205,7 +205,7 @@ pub fn markup(name: &str) -> &'static str {
 fn catalog() -> &'static HashMap<&'static str, &'static str> {
     static CATALOG: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        let text: &'static str = include_str!("../../../assets/lucide/catalog.txt");
+        let text: &'static str = include_str!("../../../../assets/lucide/catalog.txt");
         let (index, icons) = text.split_once("\n\n").unwrap_or((text, ""));
         let files: HashMap<&str, &str> = icons
             .lines()

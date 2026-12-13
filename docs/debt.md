@@ -16,11 +16,12 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   once it is back, run it against the fixture server and check each fix of M1.7 on screen (the
   paste, the drafts during a queued edit, the toasts of a failed write, the CSP on a real page,
   the palette unchanged), and the lightbox's texture limit on a real GPU.
-- `serde_json` stays at 1.0.154, under three advisories, among them a stack overflow on untrusted
-  input, and `serde` at a yanked 1.0.229; `deny.toml` ignores them, by the owner's decision of
-  2026-12-12. 1.0.157 fixes them, but `pluto-recording` depends on it, and its recordings' stamp
-  is written again only by a replay through the fork, which is on the owner's desktop, out of
-  order. Once it is back: update both, run `scripts/check.sh --fork`, and remove those lines.
+- In the root workspace, `serde_json` stays at 1.0.154, under three advisories, among them a
+  stack overflow on untrusted input, and `serde` at a yanked 1.0.229; the root's `deny.toml`
+  ignores them, by the owner's decision of 2026-12-12. 1.0.157 fixes them, but `pluto-recording`
+  depends on it, and the stamp covers its resolved dependencies, which share the root's lock: no
+  crate of the root may raise them, nor any other dependency of `pluto-recording`, until then.
+  Once the desktop is back: update both, run `scripts/check.sh --fork`, and remove those lines.
 - The masker's limits that mutation testing brought out (M1.7): a secret key's value that starts
   with `<masked:` and ends with `>` is left whole, since `is_masked` checks only both ends; two
   learned values that overlap in a text are not both masked whole, a character of one stays.
@@ -32,13 +33,18 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
 - `pluto_core::durable::write`, which the clients use today, flushes a folder's entry by opening
   the folder, which works on Linux and Android alone; M2.0's durable write is designed for
   Windows and macOS too.
-- `deny.toml` ignores seven advisories of unmaintained crates with no maintained release their
-  parents accept: bincode (syntect), ttf-parser and rustybuzz (resvg 0.45, which egui_extras
+- The recordings' stamp is written only by a replay through the fork, which stops at Stage 5
+  ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)): before then, the
+  recordings are replayed through Pluto's own engines and the stamp's mechanism replaced, or no
+  update of `pluto-recording`'s dependencies is possible after it.
+- `frozen/deny.toml` ignores seven advisories of unmaintained crates with no maintained release
+  their parents accept: bincode (syntect), ttf-parser and rustybuzz (resvg 0.45, which egui_extras
   requires), zvariant, zvariant_derive and zbus_names (AccessKit's zbus 5), all still required by
   their newest parents at Stage 1's audit; and chrono, unmaintained since 2026-11-17, a direct
   dependency of the egui client, `pluto-core` and `pluto-ffi`, ignored by the owner's decision of
-  2026-11-18. M2.0 chooses jiff or time for the new foundation; the others leave with the egui
-  client and the core at Stage 5.
+  2026-11-18. The new foundation takes jiff ([ADR-0054](adr/0054-the-root-workspaces-rules.md)), and
+  the root's `deny.toml` refuses chrono; the others leave with the egui client and the core at Stage
+  5.
 - The ADRs' chains of amendments: each topic is consolidated by the milestone that next decides it,
   as Stage 1's audit plans ([the plan](audits/2026-11-18-stage-1.md#the-adrs-chains)); ADR-0003's
   and ADR-0006's statuses still cite ADR-0011, superseded by ADR-0032, until the engines' topic is
@@ -50,22 +56,22 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
 
 ## Leaves with the egui client and the Android app (Stage 5)
 
-- Fuzzing ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)) leaves out what
-  needs more than text to call: mermaid's renderer (`md_mermaid::render`, five seconds a diagram),
+- Fuzzing ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)) leaves out what needs
+  more than text to call: mermaid's renderer (`md_mermaid::render`, five seconds a diagram),
   syntect's highlighting, the preview's screencast frames (`preview::decode_frame`, from the
-  client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and
-  the decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal`
-  target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI, and
-  `scripts/check.sh` never builds `fuzz/`, whose own lock holds `serde_json` 1.0.157 and `serde`
-  1.0.230 where the client ships 1.0.154 and 1.0.229.
+  client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and the
+  decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal` target runs
+  some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI, and
+  `scripts/check.sh` never builds `frozen/fuzz/`, whose own lock holds `serde_json` 1.0.157 and
+  `serde` 1.0.230 where the client ships 1.0.154 and 1.0.229.
 - The Content-Security-Policy of agents' pages and MCP apps (M1.7) cannot stop a page from
   navigating itself or opening a window to a URL that carries data out: CSP has no rule for
   navigation. The client does not warn when an app declares external origins, which the MCP Apps
   specification recommends, and offers no click to load a page's external content (ADR-0022's
   rule), which the owner left to the client on uwui.
-- The Content-Security-Policy's injection through DevTools (`src/preview.rs`) has no automated
-  test, only M1.7's check in a real browser; an MCP app's policy sets no `form-action`, while its
-  frame allows forms.
+- The Content-Security-Policy's injection through DevTools (`frozen/src/preview.rs`) has no
+  automated test, only M1.7's check in a real browser; an MCP app's policy sets no `form-action`,
+  while its frame allows forms.
 - The desktop client's settings file carries no version.
 - The egui client misses every accessibility need of the bar: its text is painted, about 260
   controls have no name, no focus ring is drawn, a thread is renamed, archived or deleted only by
@@ -79,27 +85,28 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   the fork at rest, 394 to 892 MB against 80 and 4 to 30 wake-ups a second against 0. M1.4's start
   and Stage 1's audit's figures were taken on a loaded machine and wait for an idle one.
 - The core's connection thread wakes at least once a second while connected (`wait` in
-  `crates/pluto-core/src/protocol.rs`): 1.1 a second, measured by M1.2. By the owner's decision of
-  2026-11-07, it stays until Pluto's own protocol replaces this code.
+  `frozen/crates/pluto-core/src/protocol.rs`): 1.1 a second, measured by M1.2. By the owner's
+  decision of 2026-11-07, it stays until Pluto's own protocol replaces this code.
 - AccessKit's D-Bus thread (`blocking-1`, zbus) wakes the client twice a second at rest, the
   largest of its wake-ups (M1.2). It comes with eframe's accessibility, which the screen reader
   needs.
 - The egui client still draws 2 frames a minute at rest, its 30-second tick of relative times
-  (`src/app.rs`). And egui shortens every delayed repaint by a predicted frame, so a countdown that
-  asks again on each frame (a tooltip's delay, a draft's save) ends in a burst of a few frames
-  rather than one.
+  (`frozen/src/app.rs`). And egui shortens every delayed repaint by a predicted frame, so a
+  countdown that asks again on each frame (a tooltip's delay, a draft's save) ends in a burst of a
+  few frames rather than one.
 - What is left of a wheel step egui spreads over frames reaches whatever the pointer is over next.
   The timeline drops what began before its thread opened (2026-11-07). The terminal
-  (`src/ui/terminal_surface.rs`) and the context menus (`src/ui/context_menu.rs`) read it too and
-  may scroll a terminal or menu shown during the glide; not reproduced. A trackpad's kinetic events
-  after a thread opens still stop the view following its end.
+  (`frozen/src/ui/terminal_surface.rs`) and the context menus (`frozen/src/ui/context_menu.rs`) read
+  it too and may scroll a terminal or menu shown during the glide; not reproduced. A trackpad's
+  kinetic events after a thread opens still stop the view following its end.
 - Three cuts of the triage stay in the egui client, by the owner's decision of 2026-11-10
   ([ADR-0024](adr/0024-cuts-kept-in-the-egui-client-until-uwui.md)): the action editor
-  (`src/ui/action_editor.rs`), the evaluation of the bindings' when-clauses (`src/ui/shortcuts.rs`)
-  and the custom model editor's option descriptors (`src/ui/custom_model_editor.rs`).
+  (`frozen/src/ui/action_editor.rs`), the evaluation of the bindings' when-clauses
+  (`frozen/src/ui/shortcuts.rs`) and the custom model editor's option descriptors
+  (`frozen/src/ui/custom_model_editor.rs`).
 - A manual connection to the same server does not ask again for the streams the client had open
-  (`connect_now` in `src/app.rs`): the sidebar's running-terminal badge, the scheduled tasks and
-  the others stay on the old connection. A dropped connection resumes them; a change of server
+  (`connect_now` in `frozen/src/app.rs`): the sidebar's running-terminal badge, the scheduled tasks
+  and the others stay on the old connection. A dropped connection resumes them; a change of server
   does too since M1.4.
 
 ## Leaves with the fork (Stage 5)
@@ -150,9 +157,9 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   subject's binaries only, not its setup; a subject still running 20 s after its stop is only
   logged; a run with no window counts with `first_window_ms: none`, which `summary.sh` skips
   silently; a campaign reads the live checkout and `target/release`, and the fingerprint hashes
-  neither the fake model nor `pluto-measure`, and checks `src/` for no change; Zed's and T3 Code's
-  retries could double a slow prompt; `summary.sh` prints large numbers as `1.343e+04`; a store
-  path is parsed three ways (`run.sh`'s `store_name`, `pluto.sh`'s `package_of`, `t3code.sh`).
+  neither the fake model nor `pluto-measure`, and checks `frozen/src/` for no change; Zed's and T3
+  Code's retries could double a slow prompt; `summary.sh` prints large numbers as `1.343e+04`; a
+  store path is parsed three ways (`run.sh`'s `store_name`, `pluto.sh`'s `package_of`, `t3code.sh`).
   None changed a figure of M1.6b1. The branch `m16b2b` carries more of it, unreviewed.
 - The rivals' bench counts frames but cannot judge them on time, and has no energy yet
   ([ADR-0026](adr/0026-the-rivals-measured-how.md)).

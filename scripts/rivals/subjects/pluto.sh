@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Pluto as it is today: the fork (`pluto-server`) and the egui client, driving the real Claude Code
 # CLI of the measure shell against the fake model. Its threads are launched through the server's
-# protocol, as the client launches them (crates/pluto-core/examples/drive.rs).
+# protocol, as the client launches them (frozen/crates/pluto-core/examples/drive.rs).
 
 PLUTO_PORT=3773
 PLUTO_URL=http://127.0.0.1:$PLUTO_PORT

@@ -14,6 +14,14 @@ egui client stop at Stage 5, never bridged to the new code
 ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)); this file describes each part once it
 exists.
 
+The repository holds two Cargo workspaces
+([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)). The root's is the new
+foundation's: today Stage 1's tools, in `crates/`. `frozen/` is the frozen code's: the desktop
+client, `pluto-core`, `pluto-ffi` and `uniffi-bindgen`, with its own lock file, `deny` policy and
+fuzzing targets. Both build into the root's `target/`. The root never depends on the frozen code:
+`cargo deny` refuses its crates there, and `scripts/dependency-direction.py` checks the direction
+between the root's crates by the layers of `dependency-direction.toml`.
+
 DeepSeek Harness is a provider of the fork ([ADR-0021](adr/0021-deepseek-harness-in-todays-pluto.md)):
 the server launches the official `dsh` local Web server and drives its protocol. The clients
 receive its models and options through the existing provider snapshots; they never connect to
@@ -21,10 +29,10 @@ the Harness process themselves.
 
 | Part | Where | What it is | Size |
 |---|---|---|---|
-| Desktop client | `src/` | The native client, on egui and eframe, for Linux. Frozen except fixes ([ADR-0010](adr/0010-todays-features-triaged.md)) | 109,000 lines of Rust |
-| Shared core | `crates/pluto-core` | The connection to the server, the model of its state, and the timeline built from it. No UI | 11,300 lines |
-| Android bindings | `crates/pluto-ffi` | The core wrapped for Kotlin with UniFFI, and the phone's screen data | 9,200 lines |
-| Bindings generator | `crates/uniffi-bindgen` | UniFFI's command line, which Gradle runs to write the Kotlin bindings | 3 lines |
+| Desktop client | `frozen/src/` | The native client, on egui and eframe, for Linux. Frozen except fixes ([ADR-0010](adr/0010-todays-features-triaged.md)) | 109,000 lines of Rust |
+| Shared core | `frozen/crates/pluto-core` | The connection to the server, the model of its state, and the timeline built from it. No UI | 11,300 lines |
+| Android bindings | `frozen/crates/pluto-ffi` | The core wrapped for Kotlin with UniFFI, and the phone's screen data | 9,200 lines |
+| Bindings generator | `frozen/crates/uniffi-bindgen` | UniFFI's command line, which Gradle runs to write the Kotlin bindings | 3 lines |
 | Android app | `android/` | Kotlin and Compose over `pluto-ffi` ([ADR-0002](adr/0002-the-android-app-until-uwui.md)) | 8,100 lines of Kotlin |
 | Fake model | `crates/pluto-fake-model` | A scripted model service over Anthropic's Messages, OpenAI's Responses and Chat Completions, and Ollama's APIs, for the rivals' bench ([ADR-0026](adr/0026-the-rivals-measured-how.md)), with a chat mode for chat applications ([ADR-0028](adr/0028-the-open-rivals-and-the-web-chats-measured.md)). Used by no client | 3,000 lines |
 | Input tool | `crates/pluto-input` | The rivals' bench's one virtual keyboard and pointer for a whole run, on Wayland's virtual input protocols, driven through a pipe ([ADR-0028](adr/0028-the-open-rivals-and-the-web-chats-measured.md)). Used by no client | 600 lines |
@@ -34,7 +42,7 @@ the Harness process themselves.
 What depends on what:
 
 ```text
-pluto (src/) ─────────────────────────┐
+pluto (frozen/src/) ──────────────────┐
                                       ├──> pluto-core ──> WebSocket and HTTP ──> the fork
 android/ ──(JNA)──> pluto-ffi ────────┘
 ```
@@ -42,14 +50,14 @@ android/ ──(JNA)──> pluto-ffi ────────┘
 `android/` loads `libpluto_ffi.so` through JNA; `pluto-ffi` depends on `pluto-core`.
 
 `pluto-core` depends on no UI crate. It reaches the interface only through `Repaint`, a callback
-each client gives it (`crates/pluto-core/src/lib.rs`).
+each client gives it (`frozen/crates/pluto-core/src/lib.rs`).
 
 ## How the clients speak to the fork
 
-The connection is in `crates/pluto-core/src/protocol.rs`, and the calls outside the socket in
-`crates/pluto-core/src/http.rs`, both shared by the two clients. Only the desktop's view of the
-server's browser tabs opens a socket of its own (`src/server_browser.rs`). It is T3's protocol,
-not yet Pluto's own ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)).
+The connection is in `frozen/crates/pluto-core/src/protocol.rs`, and the calls outside the socket in
+`frozen/crates/pluto-core/src/http.rs`, both shared by the two clients. Only the desktop's view of
+the server's browser tabs opens a socket of its own (`frozen/src/server_browser.rs`). It is T3's
+protocol, not yet Pluto's own ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)).
 
 - **Transport.** One WebSocket, `ws(s)://<server>/ws?orchestrationProtocol=2` (`socket_url`),
   through tungstenite and rustls with the system's roots. Plain `ws://` is accepted only towards
@@ -76,8 +84,8 @@ not yet Pluto's own ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)).
   connection. When the window or the app comes back to the front, a ping must be answered within 6
   seconds. A request without an answer after its threshold is reported as slow (`Event::Slow`),
   so the interface can say a command may have been accepted. Reconnecting is each client's own: the desktop retries with a growing delay
-  (`Reconnect` in `src/app.rs`), the phone three times, then shows itself offline
-  (`crates/pluto-ffi/src/session.rs`).
+  (`Reconnect` in `frozen/src/app.rs`), the phone three times, then shows itself offline
+  (`frozen/crates/pluto-ffi/src/session.rs`).
 
 ### The threads of the core
 
@@ -89,44 +97,44 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 
 ## The desktop client
 
-- **Start.** `src/main.rs` reads the arguments (`--server`, `--token-file`, `pluto://` links),
-  hands a link to an instance already running over a Unix socket (`src/ui/prompt_links.rs`), and
-  starts eframe on wgpu.
-- **State.** One `App` struct (`src/app.rs`) holds the server's state as `pluto_core::model::State`
-  and every screen's own state. Each file of `src/ui/` adds an `impl App` block for its screen:
-  there is no layer between the screens and the state.
+- **Start.** `frozen/src/main.rs` reads the arguments (`--server`, `--token-file`, `pluto://`
+  links), hands a link to an instance already running over a Unix socket
+  (`frozen/src/ui/prompt_links.rs`), and starts eframe on wgpu.
+- **State.** One `App` struct (`frozen/src/app.rs`) holds the server's state as
+  `pluto_core::model::State` and every screen's own state. Each file of `frozen/src/ui/` adds an
+  `impl App` block for its screen: there is no layer between the screens and the state.
 - **Each frame.** `App::ui` drains the connection's channel (`poll_events`), applies the events,
   then draws. egui redraws only when an input or a `request_repaint` asks it to.
 - **Work off the interface's thread.** Network, disk and slow work run on threads that send their
   result back and call `request_repaint`: the core's connection, syntax highlighting
-  (`src/highlight.rs`, a worker thread; code shows uncoloured until its colours arrive), the
-  preview browser, the writer of the client's own files (`src/persist.rs`, a thread named
-  `pluto-files` that lives as long as the app), and short threads started across `src/ui/`
+  (`frozen/src/highlight.rs`, a worker thread; code shows uncoloured until its colours arrive), the
+  preview browser, the writer of the client's own files (`frozen/src/persist.rs`, a thread named
+  `pluto-files` that lives as long as the app), and short threads started across `frozen/src/ui/`
   (attachments, images, favicons, diagrams, search).
 - **Other programs.** The client starts some of the machine's own: a Chromium-family browser for
   previews, `ffmpeg` and `ffprobe` for videos, `wl-copy`, `wl-paste` or `xclip` for the clipboard's
   images, `notify-send`, `xdg-open`, and `fc-match` and `fc-list` for fonts.
-- **Terminal.** `src/terminal.rs` uses `alacritty_terminal` as an emulator only. The shell runs on
-  the server; its input and size go out as `terminal.write` and `terminal.resize`.
-- **Preview.** `src/preview.rs` drives a local headless Chromium-family browser over the DevTools
-  protocol and paints its screencast frames. In a tab that shows an agent's page or an MCP app,
-  every document it loads gets a Content-Security-Policy header on its way in (DevTools' `Fetch`
-  domain): a page reaches nothing outside itself (`html_render::PAGE_POLICY`), an app only the
-  origins it declares (`mcp_app::content_security_policy`). `src/server_browser.rs` shows the server's own browser
-  tabs, streamed as JPEG frames over a second WebSocket (`/api/preview-stream/ws`). The files of
-  the same names in `src/ui/` are their views.
-- **Theme.** `src/theme.rs` holds Pluto's palette, one constant: the client has no light theme.
-  Fonts and icons are in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
+- **Terminal.** `frozen/src/terminal.rs` uses `alacritty_terminal` as an emulator only. The shell
+  runs on the server; its input and size go out as `terminal.write` and `terminal.resize`.
+- **Preview.** `frozen/src/preview.rs` drives a local headless Chromium-family browser over the
+  DevTools protocol and paints its screencast frames. In a tab that shows an agent's page or an MCP
+  app, every document it loads gets a Content-Security-Policy header on its way in (DevTools'
+  `Fetch` domain): a page reaches nothing outside itself (`html_render::PAGE_POLICY`), an app only
+  the origins it declares (`mcp_app::content_security_policy`). `frozen/src/server_browser.rs` shows
+  the server's own browser tabs, streamed as JPEG frames over a second WebSocket
+  (`/api/preview-stream/ws`). The files of the same names in `frozen/src/ui/` are their views.
+- **Theme.** `frozen/src/theme.rs` holds Pluto's palette, one constant: the client has no light
+  theme. Fonts and icons are in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
 - **Local files.** Settings, window size, drafts and the interface's state are JSON files in
-  `$XDG_CONFIG_HOME/pluto/`, written durably by one thread (`src/persist.rs`); a write that fails
-  shows as a toast, and one that does not parse is set aside beside itself, as
-  `<name>.unreadable-<seconds>`, before a write replaces it. Nothing secret is stored there.
-  Besides them: the notifications' icon in `$XDG_CACHE_HOME/pluto/`, the socket that receives
-  `pluto://` links in `$XDG_RUNTIME_DIR`, and in the temporary directory the preview browser's
-  throwaway profile. A pasted image stays in memory.
-- **One model outside `src/ui/`.** `src/snooze.rs` holds the rules of snoozed threads.
+  `$XDG_CONFIG_HOME/pluto/`, written durably by one thread (`frozen/src/persist.rs`); a write that
+  fails shows as a toast, and one that does not parse is set aside beside itself, as
+  `<name>.unreadable-<seconds>`, before a write replaces it. Nothing secret is stored there. Besides
+  them: the notifications' icon in `$XDG_CACHE_HOME/pluto/`, the socket that receives `pluto://`
+  links in `$XDG_RUNTIME_DIR`, and in the temporary directory the preview browser's throwaway
+  profile. A pasted image stays in memory.
+- **One model outside `frozen/src/ui/`.** `frozen/src/snooze.rs` holds the rules of snoozed threads.
 
-The screens of `src/ui/`, by group:
+The screens of `frozen/src/ui/`, by group:
 
 | Group | Files |
 |---|---|
@@ -155,7 +163,7 @@ The screens of `src/ui/`, by group:
 | `notifications.rs` | Which events of a thread deserve a notification |
 | `change_request.rs`, `worktree_setup.rs`, `html_render.rs`, `mcp_app.rs`, `generated_images.rs`, `media.rs` | Smaller pieces each one screen needs: pull request links, worktree setup, published pages, MCP apps, Codex's generated images, image sources |
 
-The desktop client re-exports most of these modules under its own name (`src/lib.rs`).
+The desktop client re-exports most of these modules under its own name (`frozen/src/lib.rs`).
 
 ## The Android app
 
@@ -197,31 +205,34 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 
 ## Checks, tests, examples and scripts
 
-- `scripts/check.sh` runs every automated check; CI runs it
-  ([ADR-0012](adr/0012-the-checks-and-ci.md)), and runs `--apk` when what the Android app is
-  built from changes, and weekly ([ADR-0049](adr/0049-the-android-app-checked-in-ci.md)).
-- Tests: in the modules of each crate, and `tests/ui.rs`, which drives the desktop's screens with
-  `egui_kittest` without rendering them, so without a GPU. The Android app has one file of Kotlin unit tests (`LocalNetworkTest.kt`), which
-  `scripts/check.sh --apk` runs.
-- `examples/bench.rs` measures the cost of each frame against a server, the 5,000-message thread
-  and 15 replayed streams among its scenarios; `examples/live.rs` runs the client in a real window
-  for the start and the rest; `examples/probe.rs` prints what a server sends at connection. The
-  examples drive `App` through a few
-  public methods marked for benches (`open_thread_titled`, `load_earlier_turns`,
-  `load_offline_shell` and their kin, in `src/app.rs`); the client itself never calls them.
-- `fuzz/`, a crate of its own with its own lock, holds the cargo-fuzz targets over the client's
-  and the core's readers of outside text; `scripts/fuzz.sh` runs them, in `nix develop .#fuzz`
-  ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)). The inputs that found a
-  defect stay in `fuzz/regressions/`, which the client's and the core's tests replay
-  (`src/fuzzing.rs`, `pluto_core::fuzzing`); no fuzzing runs in CI.
+- `scripts/check.sh` runs every automated check, over both workspaces in turn; CI runs it on every
+  push, and `--apk` when what the Android app is built from changes, and weekly
+  ([ADR-0056](adr/0056-the-checks-and-ci.md)).
+- Tests: in the modules of each crate, and `frozen/tests/ui.rs`, which drives the desktop's
+  screens with `egui_kittest` without rendering them, so without a GPU. The Android app has one
+  file of Kotlin unit tests (`LocalNetworkTest.kt`), which `scripts/check.sh --apk` runs. The
+  scripts that check the repository have their own tests, `scripts/test_*.py`.
+- `frozen/examples/bench.rs` measures the cost of each frame against a server, the 5,000-message
+  thread and 15 replayed streams among its scenarios; `frozen/examples/live.rs` runs the client in
+  a real window for the start and the rest; `frozen/examples/probe.rs` prints what a server sends
+  at connection. The examples drive `App` through a few public methods marked for benches
+  (`open_thread_titled`, `load_earlier_turns`, `load_offline_shell` and their kin, in
+  `frozen/src/app.rs`); the client itself never calls them.
+- `frozen/fuzz/`, a crate of its own with its own lock, holds the cargo-fuzz targets over the
+  client's and the core's readers of outside text; `scripts/fuzz.sh` runs them, in
+  `nix develop .#fuzz` ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)). The
+  inputs that found a defect stay in `frozen/fuzz/regressions/`, which the client's and the core's
+  tests replay (`frozen/src/fuzzing.rs`, `pluto_core::fuzzing`); no fuzzing runs in CI. The new
+  foundation's fuzzing is set with its first reader of outside input, at M2.0c
+  ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
 - `scripts/measure.sh`, in `nix develop .#measure`, takes the figures of
   [`measurements.md`](measurements.md) ([ADR-0014](adr/0014-how-today-is-measured.md)).
 - `scripts/rivals/` is the rivals' bench: Pluto or a rival in a sandbox of its own, on the fake
   model's workload, measured by `pluto-measure` ([its README](../scripts/rivals/README.md),
-  [ADR-0026](adr/0026-the-rivals-measured-how.md)). `crates/pluto-core/examples/drive.rs` launches
-  its threads on a server that speaks the fork's protocol; `crates/pluto-input` types and clicks for
-  the subjects driven by the keyboard; the web rivals' servers run from their vendors' images, in
-  bubblewrap, and their pages in Chromium
+  [ADR-0026](adr/0026-the-rivals-measured-how.md)). `frozen/crates/pluto-core/examples/drive.rs`
+  launches its threads on a server that speaks the fork's protocol; `crates/pluto-input` types and
+  clicks for the subjects driven by the keyboard; the web rivals' servers run from their vendors'
+  images, in bubblewrap, and their pages in Chromium
   ([ADR-0028](adr/0028-the-open-rivals-and-the-web-chats-measured.md)).
 - `scripts/fork-replay.sh` replays the recordings through the fork and writes their stamp
   (`scripts/check.sh --fork`); `scripts/record-session.sh` is the owner's recording of real
@@ -254,5 +265,5 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   Chromium under a Content-Security-Policy, a page reaching nothing outside itself and an app only
   the origins it declares.
 - The desktop and `pluto-ffi` each draw their own presentation from the core: the desktop in
-  `src/ui/`, the phone in `crates/pluto-ffi/src/views.rs` and Compose. Reconnecting is also written
-  twice, with different policies.
+  `frozen/src/ui/`, the phone in `frozen/crates/pluto-ffi/src/views.rs` and Compose. Reconnecting is
+  also written twice, with different policies.

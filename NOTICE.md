@@ -22,7 +22,7 @@ Bundled assets and their licenses:
 | pierre-dark code theme | @pierre/theme | MIT | `assets/PIERRE-THEME-LICENSE` |
 
 The provider logos (`assets/icons/provider-*`, `claude.svg`, `openai.svg`,
-and their copies in `crates/pluto-ffi/assets/marks`) are trademarks of their owners
+and their copies in `frozen/crates/pluto-ffi/assets/marks`) are trademarks of their owners
 (Anthropic, OpenAI, Google, Moonshot AI, Mistral AI, Zhipu AI, xAI, GitHub,
 Anysphere, Ollama, DeepSeek and the others shown). They only identify each provider;
 Pluto is not affiliated with these companies.

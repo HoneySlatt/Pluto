@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Fuzzes the targets of fuzz/ (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md), each
+# Fuzzes the targets of frozen/fuzz/ (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md), each
 # for a time and under a memory cap. Run it in `nix develop .#fuzz`:
 #
 #   scripts/fuzz.sh [--time SECONDS] [--memory MEGABYTES] [TARGET...]
 #
 # Every target by default (`cargo fuzz list --fuzz-dir fuzz`), 60 seconds and 2,048 MB each. A
-# run starts from fuzz/regressions/<target>/ and grows its corpus in target/fuzz-corpus/<target>/,
-# which is not committed. An input that fails lands in fuzz/artifacts/<target>/: shrink it with
-# `cargo fuzz tmin --fuzz-dir fuzz <target> <input>`, fix its cause with the test that fails
-# first, then move it to fuzz/regressions/<target>/ under a name that says what it found; the
+# run starts from frozen/fuzz/regressions/<target>/ and grows its corpus in target/fuzz-corpus/<target>/,
+# which is not committed. An input that fails lands in frozen/fuzz/artifacts/<target>/: shrink it with
+# `cargo fuzz tmin --fuzz-dir fuzz <target> <input>` in frozen/, fix its cause with the test that fails
+# first, then move it to frozen/fuzz/regressions/<target>/ under a name that says what it found; the
 # fuzzed crate's tests replay it from then on.
 #
 # A fuzz build instruments the whole client: it refuses to start under 20 GB free.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# The targets fuzz the frozen code, in its own workspace (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md).
+cd "$(dirname "$0")/../frozen"
 
 time=60
 memory=2048
@@ -43,7 +44,7 @@ fi
 failed=()
 for target in "${targets[@]}"; do
   printf '\n== %s, %s s under %s MB\n' "$target" "$time" "$memory"
-  corpus="target/fuzz-corpus/$target"
+  corpus="../target/fuzz-corpus/$target"
   mkdir -p "$corpus"
   # The first folder takes what the run finds; the regressions are read only.
   if ! cargo fuzz run --fuzz-dir fuzz "$target" "$corpus" "fuzz/regressions/$target" -- \
@@ -53,7 +54,7 @@ for target in "${targets[@]}"; do
 done
 
 if [ ${#failed[@]} -gt 0 ]; then
-  echo "fuzz: failures in ${failed[*]}; their inputs are in fuzz/artifacts/" >&2
+  echo "fuzz: failures in ${failed[*]}; their inputs are in frozen/fuzz/artifacts/" >&2
   exit 1
 fi
 echo "fuzz: every target ran ${time} s without a failure"

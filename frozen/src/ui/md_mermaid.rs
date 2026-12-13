@@ -80,11 +80,11 @@ fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = resvg::usvg::fontdb::Database::new();
             for font in [
-                &include_bytes!("../../assets/fonts/Geist-Regular.otf")[..],
-                &include_bytes!("../../assets/fonts/Geist-Medium.otf")[..],
-                &include_bytes!("../../assets/fonts/Geist-SemiBold.otf")[..],
-                &include_bytes!("../../assets/fonts/Geist-Bold.otf")[..],
-                &include_bytes!("../../assets/fonts/GeistMono-Regular.otf")[..],
+                &include_bytes!("../../../assets/fonts/Geist-Regular.otf")[..],
+                &include_bytes!("../../../assets/fonts/Geist-Medium.otf")[..],
+                &include_bytes!("../../../assets/fonts/Geist-SemiBold.otf")[..],
+                &include_bytes!("../../../assets/fonts/Geist-Bold.otf")[..],
+                &include_bytes!("../../../assets/fonts/GeistMono-Regular.otf")[..],
             ] {
                 db.load_font_data(font.to_vec());
             }
