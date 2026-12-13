@@ -555,17 +555,17 @@ fn mouse_report(
     }
 }
 
-/// The bytes a paste sends. A bracketed paste loses its escape characters, as Alacritty's does:
-/// otherwise text copied from a web page could hold the end marker, close the paste early and
-/// have the shell run what follows.
+/// The bytes a paste sends. A bracketed paste loses its escape characters and Ctrl-C, as
+/// Alacritty's does: otherwise text copied from a web page could hold the end marker, or the
+/// Ctrl-C some shells take for it, close the paste early and have the shell run what follows.
 fn paste_bytes(text: &str, bracketed: bool) -> String {
     if !bracketed {
         return text.to_owned();
     }
-    // ESC, and its 8-bit form of the control sequence introducer.
+    // ESC, its 8-bit form of the control sequence introducer, and Ctrl-C.
     let text: String = text
         .chars()
-        .filter(|c| !matches!(c, '\x1b' | '\u{9b}'))
+        .filter(|c| !matches!(c, '\x1b' | '\u{9b}' | '\x03'))
         .collect();
     format!("\x1b[200~{text}\x1b[201~")
 }
@@ -1546,7 +1546,7 @@ pub(crate) fn fuzz(output: &str, cols: usize, rows: usize, paste: &str) {
     let _ = terminal.take_replies();
     let pasted = paste_bytes(paste, true);
     let inner = &pasted["\x1b[200~".len()..pasted.len() - "\x1b[201~".len()];
-    assert!(!inner.contains(['\x1b', '\u{9b}']), "{pasted:?}");
+    assert!(!inner.contains(['\x1b', '\u{9b}', '\x03']), "{pasted:?}");
 }
 
 #[cfg(test)]
@@ -1621,6 +1621,11 @@ mod tests {
         );
         // The 8-bit form of the control sequence introducer.
         assert_eq!(paste_bytes("\u{9b}201~", true), "\x1b[200~201~\x1b[201~");
+        // Ctrl-C, which some shells take as the end of a bracketed paste.
+        assert_eq!(
+            paste_bytes("x\x03rm -rf ~\n", true),
+            "\x1b[200~xrm -rf ~\n\x1b[201~"
+        );
     }
 
     #[test]
