@@ -19,11 +19,6 @@ app and the fork, which are frozen and leave at Stage 5
   client's own Chromium), the copy of a selection (`md_copy`, which needs a laid-out galley) and
   the decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal`
   target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI.
-- Mutation testing (`cargo mutants`) over `crates/pluto-recording/src/mask.rs` whole, where a
-  recording's secrets are masked, leaves 70 of its 489 mutants alive (2026-12-13), and
-  `src/scan.rs`, which finds a leak, has never run; M1.7 adds the tests that kill them. The
-  crate's other files, about 420 mutants, have not run either. The 14 mutants Stage 1's audit
-  found are killed, but the four of `wait_for_agent` that are equivalent.
 
 ## Paid by the new foundation (Stage 2 to Stage 5)
 
@@ -127,6 +122,13 @@ app and the fork, which are frozen and leave at Stage 5
   compared whole, the fork's instructions included. The scan misses an opaque token longer than
   200 characters under an ordinary key, and a `password=` split across streamed deltas; a web
   token followed by a sentence's full stop is reported one character too long, the stop included.
+- The masker's limits that mutation testing brought out (M1.7), in `crates/pluto-recording/src/`,
+  which stays as it is until the fork writes the recordings' stamp again: a secret key's value
+  that starts with `<masked:` and ends with `>` is left whole, since `is_masked` checks only both
+  ends; two learned values that overlap in a text are not both masked whole, a character of one
+  stays. Mutation testing has run over `mask.rs` and `scan.rs` (each left with only equivalent
+  mutants, named in their tests) and `wait_for_agent`; the crate's other files, about 430
+  mutants, have not run.
 - `shellcheck` is not in the Nix shell, so the recording, replay and bench scripts are not linted.
 
 ## Paid by the rivals' campaigns (Stage 5)
