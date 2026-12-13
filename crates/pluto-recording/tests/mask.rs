@@ -373,3 +373,95 @@ fn account_keys_are_replaced_anywhere_in_either_agent() {
     assert_eq!(settings["params"]["subscription_tier_display"], "<account>");
     assert_eq!(settings["params"]["tips"][0], "Press Ctrl+B");
 }
+
+// --- What stripping reports --------------------------------------------------------------------
+//
+// The recorder writes whether masking changed a frame (the record's `masked`). Each stripping rule
+// alone must report it, and so must two rules on one frame. Every frame here holds nothing else
+// that masking would change, so the flag comes from stripping alone.
+
+#[test]
+fn each_stripping_rule_alone_reports_the_frame_masked() {
+    let claude_frames = [
+        // `tokenSource` is no account key: only the account's own rule replaces it.
+        json!({"type": "control_response", "response": {"response":
+            {"account": {"tokenSource": "claude.ai"}}}}),
+        json!({"type": "control_response", "response": {"response":
+            {"commands": [{"name": "mine"}]}}}),
+        json!({"type": "system", "subtype": "init", "agents": ["reviewer"]}),
+        json!({"type": "system", "subtype": "commands_changed", "commands": [{"name": "mine"}]}),
+        json!({"type": "system", "subtype": "memory_recall", "memories": [{"content": "notes"}]}),
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1}}),
+        json!({"type": "result", "subscriptionType": "max"}),
+    ];
+    for mut frame in claude_frames {
+        let before = frame.clone();
+        assert!(claude().frame(Side::Agent, &mut frame), "{before}");
+    }
+    let grok_frames = [
+        json!({"jsonrpc": "2.0", "id": 0, "result": {"_meta": {"agentId": "a1b2"}}}),
+        json!({"jsonrpc": "2.0", "id": 0, "result": {"_meta": {"agentInstanceId": "c3d4"}}}),
+        json!({"jsonrpc": "2.0", "id": 0, "result": {"_meta": {"hostname": "box-7"}}}),
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update":
+            {"availableCommands": [{"name": "mine", "_meta": {"scope": "user"}}]}}}),
+        json!({"jsonrpc": "2.0", "method": "_x.ai/settings/update",
+            "params": {"subscription_tier": "heavy"}}),
+    ];
+    for mut frame in grok_frames {
+        let before = frame.clone();
+        assert!(grok().frame(Side::Agent, &mut frame), "{before}");
+    }
+}
+
+#[test]
+fn two_stripping_rules_on_one_frame_still_report_it_masked() {
+    let mut account_and_lists = json!({"type": "control_response", "response": {"response":
+        {"account": {"tokenSource": "claude.ai"}, "commands": [{"name": "mine"}]}}});
+    assert!(claude().frame(Side::Agent, &mut account_and_lists));
+    let mut list_and_account_key = json!({"type": "system", "subtype": "init",
+        "agents": ["reviewer"], "email": "o@corp.example"});
+    assert!(claude().frame(Side::Agent, &mut list_and_account_key));
+    assert_eq!(list_and_account_key["email"], "recorder@example.invalid");
+
+    let mut identity_and_commands = json!({"jsonrpc": "2.0", "id": 0, "result": {"_meta":
+        {"agentId": "a1b2", "availableCommands": [{"name": "mine", "_meta": {"scope": "user"}}]}}});
+    assert!(grok().frame(Side::Agent, &mut identity_and_commands));
+    let mut identity_and_account_key = json!({"jsonrpc": "2.0", "id": 0, "result":
+        {"_meta": {"hostname": "box-7"}, "subscription_tier": "heavy"}});
+    assert!(grok().frame(Side::Agent, &mut identity_and_account_key));
+    let user = json!([{"name": "mine", "_meta": {"scope": "user"}}]);
+    let mut two_lists = json!({"jsonrpc": "2.0", "method": "session/update", "params":
+        {"updates": [{"availableCommands": user}, {"availableCommands": user}]}});
+    assert!(grok().frame(Side::Agent, &mut two_lists));
+    assert_eq!(
+        two_lists["params"]["updates"][1]["availableCommands"],
+        json!([])
+    );
+}
+
+#[test]
+fn a_frame_stripping_leaves_as_it_was_is_not_reported_masked() {
+    let claude_frames = [
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}),
+        json!({"type": "system", "subtype": "init", "agents": []}),
+        json!({"type": "result", "subscriptionType": "<account>"}),
+        json!({"type": "control_response", "response": {"response": {"account":
+            {"email": "recorder@example.invalid", "tokenSource": "<account>"}}}}),
+    ];
+    for mut frame in claude_frames {
+        let before = frame.clone();
+        assert!(!claude().frame(Side::Agent, &mut frame), "{before}");
+        assert_eq!(frame, before);
+    }
+    let grok_frames = [
+        json!({"jsonrpc": "2.0", "id": 0, "result": {"_meta":
+            {"agentId": "00000000-0000-4000-8000-000000000000", "hostname": "<host>"}}}),
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update":
+            {"availableCommands": [{"name": "help", "_meta": {"scope": "builtin"}}]}}}),
+    ];
+    for mut frame in grok_frames {
+        let before = frame.clone();
+        assert!(!grok().frame(Side::Agent, &mut frame), "{before}");
+        assert_eq!(frame, before);
+    }
+}

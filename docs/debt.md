@@ -21,9 +21,11 @@ app and the fork, which are frozen and leave at Stage 5
   target runs some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI.
 - The table of the vendors' paths and terms that [ADR-0020](adr/0020-the-chat.md) keeps checked at
   each stage's end does not exist. M1.7 writes it.
-- Mutation testing left 14 mutants alive in `crates/pluto-recording/src/mask.rs` (`strip`,
-  `strip_claude`, `strip_grok`) and `wait_for_agent`, where a recording's secrets are masked, and
-  its full run (1,300 mutants) was cut. M1.7 adds the tests that kill them.
+- Mutation testing (`cargo mutants`) over `crates/pluto-recording/src/mask.rs` whole, where a
+  recording's secrets are masked, leaves 70 of its 489 mutants alive (2026-12-13), and
+  `src/scan.rs`, which finds a leak, has never run; M1.7 adds the tests that kill them. The
+  crate's other files, about 420 mutants, have not run either. The 14 mutants Stage 1's audit
+  found are killed, but the four of `wait_for_agent` that are equivalent.
 
 ## Paid by the new foundation (Stage 2 to Stage 5)
 

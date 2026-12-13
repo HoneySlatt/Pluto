@@ -201,6 +201,10 @@ fn a_second_spawn_appends_a_second_process_under_one_header() {
     assert_eq!(spawns, [0, 1]);
 }
 
+/// Also the test that fails if `wait_for_agent` clears the agent's pid before the agent ends. Its
+/// other mutants are equivalent: `^` for the `|` of two disjoint flags, and the retry on EINTR,
+/// which never runs, since every forwarded signal's handler has SA_RESTART, under which Linux
+/// restarts waitid.
 #[test]
 fn a_signal_to_the_recorder_reaches_the_agent_and_is_recorded() {
     let setup = setup("signal");
