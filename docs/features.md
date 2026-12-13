@@ -68,7 +68,7 @@ files they took away stay, to trace each row, marked *(removed)*; the sizes are 
 Each family marked Rethink, and the phone, has its rows below: one feature a user would recognise,
 its place in the code, its problem then, the rival that does it best, whether it is core or
 optional ([ADR-0003](adr/0003-what-pluto-is-to-become.md)), and the owner's mark. The rows were
-listed from the code, `docs/parity/` *(removed)*, the README and the fork's `PLUTO.md` on 2026-11-10; the
+listed from the code, `docs/parity/`, the README and the fork's `PLUTO.md` on 2026-11-10; the
 rivals come from the vendors' documentation read that day (the Codex app, Claude's desktop
 application, Cursor, Zed, Warp, T3 Code, LM Studio, Claude Design, Paseo), not from use. The marks
 were given in the interview of 2026-11-10 ([ADR-0022](adr/0022-the-triage-row-by-row.md)).
