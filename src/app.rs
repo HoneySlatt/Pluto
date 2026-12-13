@@ -1951,7 +1951,7 @@ impl App {
                 self.clone_action(&project, action);
             }
             Some(crate::ui::toasts::Action::ReplaceDraft(prompt)) => {
-                self.composer = prompt;
+                self.replace_draft(prompt);
             }
             Some(crate::ui::toasts::Action::OpenProject(project)) => {
                 self.settings_page = None;

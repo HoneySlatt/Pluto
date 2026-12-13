@@ -44,6 +44,24 @@ impl ComposerDraft {
             && self.files.is_empty()
             && self.contexts.is_empty()
     }
+
+    /// Takes in a message that did not go: in place of an empty draft, else after its text, its
+    /// images, files and contexts joining the others.
+    pub(crate) fn take_back(&mut self, message: ComposerDraft) {
+        if self.is_empty() {
+            *self = message;
+            return;
+        }
+        if !message.text.trim().is_empty() {
+            if !self.text.trim().is_empty() {
+                self.text.push_str("\n\n");
+            }
+            self.text.push_str(&message.text);
+        }
+        self.images.extend(message.images);
+        self.files.extend(message.files);
+        self.contexts.extend(message.contexts);
+    }
 }
 
 /// A [`ComposerDraft`] borrowed from wherever the open thread's draft is.
@@ -524,59 +542,55 @@ impl App {
             return false;
         };
         let open = self.composer_key(false) == composer;
-        // Empty means no text, image, file or context (`is_empty`).
-        let open_empty = self.composer.trim().is_empty()
-            && self.composer_images.is_empty()
-            && self.composer_files.is_empty()
-            && self.composer_contexts.is_empty();
-        let scope = self.draft_scope(&composer);
-        if open && open_empty {
-            self.put_composer(draft);
-        } else if !open
-            && self
-                .drafts
-                .stored
-                .get(&scope)
-                .is_none_or(ComposerDraft::is_empty)
-        {
-            self.drafts.stored.insert(scope, draft);
-        } else {
-            // Both hold something: the message's text comes after what was
-            // written, and its images, files and contexts join the others.
-            let ComposerDraft {
-                text,
-                images,
-                files,
-                contexts,
-            } = draft;
-            let (target, target_images, target_files, target_contexts) = if open {
-                (
-                    &mut self.composer,
-                    &mut self.composer_images,
-                    &mut self.composer_files,
-                    &mut self.composer_contexts,
-                )
+        if open && let Some(edit) = self.queue.editing.as_mut() {
+            // A queued message holds the composer: the thread's own draft waits in the edit,
+            // and the composer takes it back when the edit ends.
+            edit.saved.take_back(draft);
+        } else if open {
+            // Empty means no text, image, file or context (`is_empty`).
+            let open_empty = self.composer.trim().is_empty()
+                && self.composer_images.is_empty()
+                && self.composer_files.is_empty()
+                && self.composer_contexts.is_empty();
+            if open_empty {
+                self.put_composer(draft);
             } else {
-                let stored = self.drafts.stored.entry(scope).or_default();
-                (
-                    &mut stored.text,
-                    &mut stored.images,
-                    &mut stored.files,
-                    &mut stored.contexts,
-                )
-            };
-            if !text.trim().is_empty() {
-                if !target.trim().is_empty() {
-                    target.push_str("\n\n");
+                // Something new was written: the message's text comes after it, and its
+                // images, files and contexts join the others.
+                let ComposerDraft {
+                    text,
+                    images,
+                    files,
+                    contexts,
+                } = draft;
+                if !text.trim().is_empty() {
+                    if !self.composer.trim().is_empty() {
+                        self.composer.push_str("\n\n");
+                    }
+                    self.composer.push_str(&text);
                 }
-                target.push_str(&text);
+                self.composer_images.extend(images);
+                self.composer_files.extend(files);
+                self.composer_contexts.extend(contexts);
             }
-            target_images.extend(images);
-            target_files.extend(files);
-            target_contexts.extend(contexts);
+        } else {
+            let scope = self.draft_scope(&composer);
+            self.drafts
+                .stored
+                .entry(scope)
+                .or_default()
+                .take_back(draft);
         }
         self.drafts.revision += 1;
         true
+    }
+
+    /// A linked prompt takes the open thread's draft's place (the toast's "Replace draft").
+    pub(crate) fn replace_draft(&mut self, prompt: String) {
+        // A queued message open in the composer ends first, or the prompt would be taken for
+        // its text, and lost when the edit ended.
+        self.close_queued_edit();
+        self.composer = prompt;
     }
 
     /// The connection dropped: every message still on its way comes back.
@@ -789,6 +803,60 @@ mod tests {
         assert_eq!(app.composer, "b's draft");
         app.select_thread(Some("a".into()));
         assert_eq!(app.composer, "a's draft");
+    }
+
+    /// A message that did not go comes back while a queued message is open in the composer:
+    /// it joins the thread's own draft, which the composer takes back when the edit ends.
+    #[test]
+    fn a_message_given_back_during_a_queued_edit_survives_the_edit() {
+        let mut harness = crate::app::offline_harness();
+        let ctx = app_with_a_draft_on_a(&mut harness);
+        let app = harness.state_mut();
+        // The message went from `a`'s composer, which held only it.
+        app.composer.clear();
+        let composer = app.composer_key(false);
+        let sent = ComposerDraft {
+            text: "the message".into(),
+            ..ComposerDraft::default()
+        };
+        app.hold_sent("k".into(), composer, sent);
+        app.begin_queued_edit(&ctx, "a", &queued("queued text"));
+        assert!(app.give_back("k"));
+        assert_eq!(app.composer, "queued text", "the edit keeps the composer");
+        app.end_queued_edit(&ctx);
+        assert_eq!(app.composer, "the message");
+    }
+
+    /// A rewind that ends while a queued message is open in the composer: its prompt joins the
+    /// thread's own draft, which the composer takes back when the edit ends.
+    #[test]
+    fn a_rewinds_prompt_during_a_queued_edit_survives_the_edit() {
+        let mut harness = crate::app::offline_harness();
+        let ctx = app_with_a_draft_on_a(&mut harness);
+        let app = harness.state_mut();
+        app.rewind = Some(crate::ui::rewind::Rewind::Pending {
+            command: "c".into(),
+            thread: "a".into(),
+            text: "Fix the bug".into(),
+        });
+        app.begin_queued_edit(&ctx, "a", &queued("queued text"));
+        app.rewind_done("c", None);
+        assert_eq!(app.composer, "queued text", "the edit keeps the composer");
+        app.end_queued_edit(&ctx);
+        assert_eq!(app.composer, "a's draft\n\nFix the bug");
+    }
+
+    /// Replacing the draft with a linked prompt while a queued message is open: the edit ends
+    /// first, so the prompt becomes the thread's draft rather than the queued message's text.
+    #[test]
+    fn a_linked_prompt_replacing_the_draft_ends_a_queued_edit() {
+        let mut harness = crate::app::offline_harness();
+        let ctx = app_with_a_draft_on_a(&mut harness);
+        let app = harness.state_mut();
+        app.begin_queued_edit(&ctx, "a", &queued("queued text"));
+        app.replace_draft("the linked prompt".into());
+        assert!(app.queue.editing.is_none());
+        assert_eq!(app.composer, "the linked prompt");
     }
 
     /// The drafts written while a queued message is open hold the thread's draft, so that

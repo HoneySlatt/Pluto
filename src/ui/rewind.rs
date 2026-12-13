@@ -116,12 +116,19 @@ impl App {
             self.notify(crate::ui::toasts::Kind::Error, error.to_owned());
             return;
         }
-        // The prompt returns after what the composer already holds.
+        // The prompt returns after what the thread's draft already holds: the composer, or the
+        // draft a queued message open in it set aside.
         if self.selected.as_deref() == Some(thread.as_str()) && !text.trim().is_empty() {
-            if self.composer.trim().is_empty() {
-                self.composer = text;
+            let prompt = crate::ui::drafts::ComposerDraft {
+                text,
+                ..Default::default()
+            };
+            if let Some(edit) = self.queue.editing.as_mut() {
+                edit.saved.take_back(prompt);
+            } else if self.composer.trim().is_empty() {
+                self.composer = prompt.text;
             } else {
-                self.composer = format!("{}\n\n{text}", self.composer);
+                self.composer = format!("{}\n\n{}", self.composer, prompt.text);
             }
         }
     }
