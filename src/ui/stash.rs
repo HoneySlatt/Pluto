@@ -162,8 +162,6 @@ impl App {
         self.save_stash();
     }
 
-    /// Brings entry `index` back: its text after the composer's, its
-    /// attachments up to the limit.
     /// The stash holds the thread's drafts, and a queued message open in the composer is not
     /// one: a restore would land in the edit and go with it. Whether one is open, said so.
     fn refuse_stash_during_queued_edit(&mut self) -> bool {
@@ -175,6 +173,8 @@ impl App {
         editing
     }
 
+    /// Brings entry `index` back: its text after the composer's, its
+    /// attachments up to the limit.
     fn restore_stash(&mut self, index: usize) {
         if index >= self.stash.entries.len() || self.refuse_stash_during_queued_edit() {
             return;

@@ -154,7 +154,8 @@ pub fn content_security_policy(csp: &Value) -> String {
 
 /// A scheme, `://`, a host (its first label may be `*`) and an optional port: what an app may
 /// declare. A keyword, a lone wildcard or scheme, a path, a space or a `;` is refused, so that
-/// nothing declared widens the policy beyond named origins.
+/// nothing declared widens the policy beyond named origins. A host without a dot, such as
+/// `localhost`, is refused too.
 fn plain_origin(origin: &str) -> bool {
     let Some((scheme, authority)) = origin.split_once("://") else {
         return false;

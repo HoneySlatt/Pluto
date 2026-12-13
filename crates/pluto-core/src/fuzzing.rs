@@ -37,16 +37,6 @@ impl<'a> Input<'a> {
         parts.resize(count, String::new());
         parts
     }
-
-    /// The rest as one text.
-    pub fn text(&self) -> String {
-        String::from_utf8_lossy(self.data).into_owned()
-    }
-
-    /// The rest as bytes.
-    pub fn bytes(&self) -> &'a [u8] {
-        self.data
-    }
 }
 
 /// The char boundary of `text` at or before `byte`, `byte` taken modulo the text's length plus

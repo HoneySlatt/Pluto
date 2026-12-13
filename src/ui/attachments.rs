@@ -933,7 +933,7 @@ pub(crate) const PASTED_TEXT_FILE_BYTES: usize = 32 * 1024;
 
 impl App {
     /// A large paste as a text file attachment (`pasted-text.txt`, then
-    /// `-2`…), kept in memory until it is uploaded.
+    /// `-2`…), kept in memory while it is attached.
     pub(crate) fn attach_pasted_text(&mut self, text: String) -> Result<String, String> {
         let taken = |name: &str| {
             self.composer_files
