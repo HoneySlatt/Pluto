@@ -61,14 +61,6 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
 - The HP's figures wait for the owner's hand: its commands are in
   [`measurements.md`](measurements.md#the-hp) (M1.2). M2.1 needs its `fsync` time first.
 
-- On macOS, the fake model's stream drifts from its pace when an answer leaves in pieces: the
-  Anthropic and Chat Completions answers of a tool-only segment take 550 to 790 ms where the
-  script asks about 350, the others about 400
-  ([issue #1](https://github.com/HoneySlatt/Pluto/issues/1)). The test that measures it,
-  `a_segment_with_only_a_tool_takes_the_same_time_on_every_api`, is ignored on macOS alone, by the
-  owner's decision of 2026-12-13. To fix before the bench runs on macOS (Stage 8), the test then
-  run there again.
-
 ## Leaves with the egui client and the Android app (Stage 5)
 
 - Fuzzing ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)) leaves out what needs
@@ -179,3 +171,13 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   ([ADR-0026](adr/0026-the-rivals-measured-how.md)).
 - The rivals' figures of M1.6a and M1.6b1 are provisional, taken while other sessions loaded the
   machine ([`measurements.md`](measurements.md#the-rivals-bench-m16b1-provisional)).
+
+## Paid before Windows and macOS (Stage 8)
+
+- On macOS, the fake model's stream drifts from its pace when an answer leaves in pieces: the
+  Anthropic and Chat Completions answers of a tool-only segment take 550 to 790 ms where the
+  script asks about 350, the others about 400
+  ([issue #1](https://github.com/HoneySlatt/Pluto/issues/1)). The test that measures it,
+  `a_segment_with_only_a_tool_takes_the_same_time_on_every_api`, is ignored on macOS alone, by the
+  owner's decision of 2026-12-13. To fix before the bench runs on macOS (Stage 8), the test then
+  run there again.

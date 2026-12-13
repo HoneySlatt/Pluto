@@ -5,15 +5,17 @@
 
 ## Context
 
-Pluto is public, and is to be open to contributors ([ADR-0038](0038-a-new-foundation-beside-the-fork.md),
-the [audit of 2026-11-17](../audits/2026-11-17-architecture-and-contribution.md)). Its license is
-MIT OR Apache-2.0 for new code ([ADR-0003](0003-what-pluto-is-to-become.md)); the frozen crates are
-MIT. Before the first outside contribution, Pluto must say how a contributor certifies the right to
-give the code.
+Pluto is public, and is to be open to contributors
+([ADR-0038](0038-a-new-foundation-beside-the-fork.md), the [audit of
+2026-11-17](../audits/2026-11-17-architecture-and-contribution.md)). Its license is MIT OR
+Apache-2.0 for new code ([ADR-0003](0003-what-pluto-is-to-become.md)); the frozen crates are MIT.
+Before the first outside contribution, Pluto must say how a contributor certifies the right to give
+the code.
 
 On 2026-12-13: Zed asks a contributor license agreement; Codex accepts no outside code; Rust, Tokio
 and Bevy rely on a sentence of their README (a contribution is under the project's license); the
-Linux kernel and many others use the [Developer Certificate of Origin](https://developercertificate.org/).
+Linux kernel and many others use the [Developer Certificate of
+Origin](https://developercertificate.org/).
 
 ## Decision
 
@@ -48,6 +50,8 @@ sign-off, and no credit to an AI, which the project's history never carries.
 
 - `CONTRIBUTING.md` explains the sign-off (`git commit -s`) and these rules.
 - The owner's own commits, pushed to `main`, are outside the check.
+- The job runs the pull request's own copy of the script, as CI runs a pull request's own copy of
+  its workflow: the owner reads a change to either before merging it.
 
 ## Validation and reconsideration
 

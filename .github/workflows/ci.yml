@@ -40,7 +40,8 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       # The crates downloaded and built, kept from one run to the next. The key changes with the
-      # dependencies and the toolchain; a run with a new key starts from the latest cache.
+      # dependencies, the manifests (which hold the build profiles) and the toolchain; a run with a new
+      # key starts from the latest cache.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
@@ -49,7 +50,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'frozen/Cargo.toml', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-${{ runner.os }}-
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
       - run: nix develop --no-update-lock-file --command scripts/check.sh
@@ -63,7 +64,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'frozen/Cargo.toml', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml') }}
 
   # The root workspace's crates that need no platform, built and tested on Windows and macOS
   # (docs/adr/0044-five-platforms-at-going-public.md), with the toolchain rust-toolchain.toml names:
@@ -93,7 +94,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: portable-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: portable-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: portable-${{ runner.os }}-
       # Installs the toolchain rust-toolchain.toml names, with its components.
       - run: rustup toolchain install
@@ -106,7 +107,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: portable-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: portable-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
 
   # Every commit of a pull request carries its author's sign-off
   # (docs/adr/0055-outside-contributions-under-a-dco.md).

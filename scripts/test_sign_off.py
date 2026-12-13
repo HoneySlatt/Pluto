@@ -83,7 +83,7 @@ class SignOff(unittest.TestCase):
         self.assertEqual(len(self.missing()), 1)
 
     def test_a_sign_off_without_a_name_does_not_count(self):
-        self.commit("Add a thing\n\nSigned-off-by: <ada@example.org>")
+        self.commit("Add a thing\n\nSigned-off-by:  <ada@example.org>")
         self.assertEqual(len(self.missing()), 1)
 
     def test_a_merge_commit_is_skipped(self):

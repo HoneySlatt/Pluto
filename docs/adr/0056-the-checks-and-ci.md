@@ -48,20 +48,21 @@ toolchain, cargo-deny, lychee and the libraries eframe loads; its Rust version i
 
 **CI on GitHub Actions**, actions pinned to commit SHAs, permissions read-only:
 - `ci.yml` runs `nix develop --no-update-lock-file --command scripts/check.sh` on every push, on
-  every pull request, and every Monday. Its cache holds the crates and `target/`, keyed by both lock
-  files, `flake.lock` and `rust-toolchain.toml`, saved even when a check fails. Its limit, 45
+  every pull request, and every Monday. Its cache holds the crates and `target/`, keyed by both
+  workspaces' manifests and lock files, `flake.lock` and `rust-toolchain.toml`, saved even when a check fails. Its limit, 45
   minutes, lets a run without the cache finish.
 - In the same workflow, a job on `windows-2025` and one on `macos-15` build and test the root
   workspace with the toolchain file, every crate but those the workflow excludes for needing Linux,
   so that a new crate is covered by default.
 - On pull requests, a job checks that every commit carries `Signed-off-by:` (ADR-0055).
 - Pull requests run with `pull_request`, never `pull_request_target`, and no secret.
-- `android.yml` runs `nix develop .#mobile --no-update-lock-file --command scripts/check.sh --apk` on
-  a push or a pull request that changes what the app is built from: `android/`, `assets/`, `frozen/crates/pluto-ffi`,
-  `frozen/crates/pluto-core`, `frozen/crates/uniffi-bindgen`, `frozen/Cargo.toml`, both lock files, `flake.nix`, `flake.lock`, `rust-toolchain.toml`, `.cargo/config.toml`,
-  `LICENSE-MIT`,
-  `scripts/check.sh`, `scripts/android-apk.sh` and the workflow itself; and every Monday, half an
-  hour after `ci.yml`. Its own cache, keyed by both lock files too, adds Gradle's downloads.
+- `android.yml` runs `nix develop .#mobile --no-update-lock-file --command scripts/check.sh --apk`
+  on a push or a pull request that changes what the app is built from: `android/`, `assets/`,
+  `frozen/crates/pluto-ffi`, `frozen/crates/pluto-core`, `frozen/crates/uniffi-bindgen`,
+  `frozen/Cargo.toml`, both lock files, `flake.nix`, `flake.lock`, `rust-toolchain.toml`,
+  `.cargo/config.toml`, `LICENSE-MIT`, `scripts/check.sh`, `scripts/android-apk.sh` and the workflow
+  itself; and every Monday, half an hour after `ci.yml`. Its own cache, keyed by both manifests and
+  both lock files too, adds Gradle's downloads.
 
 **The rule of `AGENTS.md` stays.** A commit that touches the app's paths passes `--apk` locally
 before it is pushed; CI catches what slips through, and the weekly drift.

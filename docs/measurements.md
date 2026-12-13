@@ -70,17 +70,18 @@ two workspaces in turn, and CI gained jobs on Windows and macOS
 
 How: on the Steam Deck, the wall time of `nix develop --no-update-lock-file --command
 scripts/check.sh`, the build warmed first and the run started once the load fell under 3; other
-sessions loaded the machine meanwhile, so the figures are an order of size, not a comparison to
-the second. The after run adds a second clippy and test pass and two more `cargo deny` runs, each
-fetching the advisory database. In CI, before: [run 49102716324](https://github.com/HoneySlatt/Pluto/actions/runs/49102716324)
-and [run 49102716320](https://github.com/HoneySlatt/Pluto/actions/runs/49102716320), commit
-`09861c0`; after: [run 49109305542](https://github.com/HoneySlatt/Pluto/actions/runs/49109305542)
-and [run 49109305520](https://github.com/HoneySlatt/Pluto/actions/runs/49109305520), commit
-`83526ad`, whose caches came from `main`'s through their keys' prefix, and, for Windows and macOS,
-[run 49131962621](https://github.com/HoneySlatt/Pluto/actions/runs/49131962621), commit `022d0a0`.
-All fit the budget of 20 minutes. A change to a profile in a manifest, which the cache's key does
-not hold, rebuilds the dependencies on every run until a lock file changes: the run after the
-root's profile came back took 9 min for the script.
+sessions loaded the machine meanwhile, so the figures are an order of size, not a comparison to the
+second. The after run adds a second clippy and test pass and two more `cargo deny` runs, each
+fetching the advisory database. In CI, before: [run
+49102716324](https://github.com/HoneySlatt/Pluto/actions/runs/49102716324) and [run
+49102716320](https://github.com/HoneySlatt/Pluto/actions/runs/49102716320), commit `09861c0`; after:
+[run 49109305542](https://github.com/HoneySlatt/Pluto/actions/runs/49109305542) and [run
+49109305520](https://github.com/HoneySlatt/Pluto/actions/runs/49109305520), commit `83526ad`, whose
+caches came from `main`'s through their keys' prefix, and, for Windows and macOS, [run
+49131962621](https://github.com/HoneySlatt/Pluto/actions/runs/49131962621), commit `022d0a0`. All
+fit the budget of 20 minutes. The run after the root's build profile came back took 9 min for the
+script: the caches' keys held the lock files alone, so a cache built with the old profile was
+restored and rebuilt at every run. The keys hold both workspaces' manifests since.
 
 ## How the client and the fork are measured
 

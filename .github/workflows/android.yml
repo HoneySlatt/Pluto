@@ -85,7 +85,7 @@ jobs:
             ~/.cargo/git/db
             ~/.gradle/caches
             target
-          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          key: android-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'frozen/Cargo.toml', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
           restore-keys: android-${{ runner.os }}-
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
       - run: nix develop .#mobile --no-update-lock-file --command scripts/check.sh --apk
@@ -100,4 +100,4 @@ jobs:
             ~/.cargo/git/db
             ~/.gradle/caches
             target
-          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          key: android-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'frozen/Cargo.toml', 'frozen/Cargo.lock', 'flake.lock', 'rust-toolchain.toml', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
