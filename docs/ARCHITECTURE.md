@@ -59,7 +59,7 @@ each client gives it (`frozen/crates/pluto-core/src/lib.rs`).
 The connection is in `frozen/crates/pluto-core/src/protocol.rs`, and the calls outside the socket in
 `frozen/crates/pluto-core/src/http.rs`, both shared by the two clients. Only the desktop's view of
 the server's browser tabs opens a socket of its own (`frozen/src/server_browser.rs`). It is T3's
-protocol, not yet Pluto's own ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)).
+protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
 
 - **Transport.** One WebSocket, `ws(s)://<server>/ws?orchestrationProtocol=2` (`socket_url`),
   through tungstenite and rustls with the system's roots. Plain `ws://` is accepted only towards
@@ -273,12 +273,12 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 
 ## The new foundation's target
 
-What M2.0b decided, before most of it exists (today only the bench tools' crates do): the
-crates, their seams as contracts, who owns each state, and what holds when something fails. The
-decisions are [ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md) to
-[ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md); the steps that build each part are in
-[`PLAN.md`](PLAN.md) and the [ROADMAP](ROADMAP.md#4-stages). Crate names keep `pluto-` until the
-public name is decided (M2.0c).
+What M2.0b and M2.0c decided, before most of it exists (today only the bench tools' crates do):
+the crates, their seams as contracts, who owns each state, what holds when something fails, and the
+data on disk. The decisions are [ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)
+to [ADR-0070](adr/0070-updates-and-migrations.md); the steps that build each part are in
+[`PLAN.md`](PLAN.md) and the [ROADMAP](ROADMAP.md#4-stages). The name stays Pluto, and crates keep
+the `pluto-` prefix ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)).
 
 ### The layers
 
@@ -288,7 +288,7 @@ with its first code.
 
 | Layer | Rule | Crates, with the step that creates each |
 |---|---|---|
-| Core | Pure: no I/O, no async runtime, no clock read, no randomness, no fresh id; time, randomness and ids are inputs | `pluto-base` (M2.0c: time type, error codes, `Secret`); `pluto-log` (M2.1: the log's format, its only persisted types, the context and thread views); `pluto-protocol` (M2.0c, Stage 3); `pluto-model` (Stage 3: profiles, quirks, requests and streams, the provider client's contract); `pluto-engine` (Stage 3: the contracts below); `pluto-loop` (Stage 3: the loop as a state machine); `pluto-client` (Stage 5: the client's model) |
+| Core | Pure: no I/O, no async runtime, no clock read, no randomness, no fresh id; time, randomness and ids are inputs | `pluto-base` (M2.0c: error codes, identifiers; the time type at M2.1, `Secret` at Stage 3); `pluto-log` (M2.1: the log's format, its only persisted types, the context and thread views); `pluto-protocol` (designed at M2.0c, created at Stage 3); `pluto-model` (Stage 3: profiles, quirks, requests and streams, the provider client's contract); `pluto-engine` (Stage 3: the contracts below); `pluto-loop` (Stage 3: the loop as a state machine); `pluto-client` (Stage 5: the client's model) |
 | Bench tools | Stage 1's, depending on nothing of Pluto's | `pluto-fake-model`, `pluto-input`, `pluto-measure`, `pluto-recording` (exist) |
 | Edges | The one platform boundary; one crate through which each third-party I/O crate enters | `pluto-platform` (M2.0c: folders, the durable write and the one-writer lock on every platform; processes, units, shells on Linux until Stage 8); `pluto-sandbox` (M2.3); `pluto-http`, `pluto-mcp`, `pluto-vault` (Stage 3); `pluto-store`, the relay's iroh wrapper (Stage 5) |
 | Services | A job done with the edges | `pluto-session` (M2.1: the log's one writer, its reader, the session's folder); `pluto-engine-claude`, `pluto-engine-acp` (M2.1: their mapping of vendors' events into the log; their drivers at Stage 4); `pluto-providers`, `pluto-tools`, `pluto-engine-loop` (Stage 3); `pluto-engine-codex` (Stage 4) |
@@ -338,6 +338,25 @@ command line ─(protocol's agent part)─> pluto-agent, in its own unit
     every step ──> pluto-session's writer ──> the log (intent before an effect, outcome after)
     the log ──> subscribers (the command line, later the server), each from a sequence number
 ```
+
+### The data on disk
+
+- Each platform's folders, all under `PLUTO_HOME` when it is set
+  ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)): config, the owner's settings; data,
+  the truth, the sessions' folders and the server's own records; state, the index, derived from the
+  logs and rebuilt, and diagnostics; cache. Sockets in a short runtime folder per session.
+- A session's log: segments, each with its format's version; entries with a kind, a class and a
+  checksum; never migrated, never deleted but by the owner
+  ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)).
+- Every whole file is written by `pluto-platform`'s durable write; every lock is a separate file
+  ([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)).
+- Settings and the server's records migrate with a copy and a way back; the index rebuilds
+  ([ADR-0070](adr/0070-updates-and-migrations.md)).
+- Peers negotiate the protocol's revision at connection, over JSON-RPC 2.0
+  ([ADR-0067](adr/0067-plutos-protocol.md)); on the machine they connect by Unix sockets, between
+  devices by keys at both ends ([ADR-0069](adr/0069-authentication-and-authorization.md)); the
+  command line follows a session by reading its log
+  ([ADR-0068](adr/0068-the-command-line-and-pluto-agent.md)).
 
 ### Who owns what
 

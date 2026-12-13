@@ -28,6 +28,10 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   and dependency lines. At the replay: bring it to the rules, move `missing_docs`, `unsafe_code`
   and `clippy::expect_used` into the root's lint table, remove each crate's own line for them, and
   give `pluto-recording` the workspace's fields and versions.
+- The branch `stage2-design`, prior art for the protocol that M2.0c was to read, was local to the
+  desktop: it is neither on the Steam Deck nor on `origin`. Once the desktop is back: read it
+  against [ADR-0067](adr/0067-plutos-protocol.md), propose to the owner what it would change, then
+  archive it off the machine.
 - The masker's limits that mutation testing brought out (M1.7): a secret key's value that starts
   with `<masked:` and ends with `>` is left whole, since `is_masked` checks only both ends; two
   learned values that overlap in a text are not both masked whole, a character of one stays.
@@ -54,7 +58,8 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   the others leave with the egui client and the core at Stage 5.
 - The ADRs' chains of amendments: each topic is consolidated by the milestone that next decides it,
   as Stage 1's audit plans ([the plan](audits/2026-11-18-stage-1.md#the-adrs-chains)). The engines'
-  chain is consolidated in [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md) (M2.0b); the others remain.
+  chain is consolidated in [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md) (M2.0b), the
+  protocol's in [ADR-0067](adr/0067-plutos-protocol.md) (M2.0c); the others remain.
 - `AGENTS.md` counts about 1,600 words against about 1,500, `docs/ROADMAP.md` about 5,300; M2.0's
   documents pass shortens them.
 - The HP's figures wait for the owner's hand: its commands are in

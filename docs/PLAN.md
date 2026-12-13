@@ -16,7 +16,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   the owner's decisions, the debt triaged; its fixes,
   [M1.7](history.md#m17--the-fixes-of-stage-1s-audit), are done.
   [M2.0](#m20--the-new-foundations-architecture) runs in four milestones: M2.0a and M2.0b are
-  done, M2.0c is next.
+  done; M2.0c's decisions are taken, its code is under way.
 - The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, where the
   fork is absent. What needs the fork or the desktop waits for its return
   ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
@@ -47,7 +47,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | [M1.7](history.md#m17--the-fixes-of-stage-1s-audit) | The defects Stage 1's audit found, fixed | Done |
 | [M2.0a](#m20a--the-repositorys-base) | The frozen client apart, the dependencies' direction checked, the way in for contributors | Done |
 | [M2.0b](#m20b--the-parts-and-their-seams) | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Done |
-| [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | Planned |
+| [M2.0c](#m20c--the-data-and-the-protocol) | The data's folders, identifiers, the durable write, the protocol's versions | In progress: decided; code under way |
 | [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Planned |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Planned |
 | [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Planned |
@@ -177,59 +177,41 @@ writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.
 
 - **Goal.** Every format and the protocol can change for years without losing data or breaking an
   older peer.
-- **Decided first**, in this order:
-  - The public name and the data's folders, before M2.1 fixes a path: XDG's config, data, state
-    and cache, or one folder. The audit of 2026-11-17 recommends the logs in XDG's data, the index
-    in its state, derived and rebuilt from the logs, the cache apart, and one root a test profile
-    can move. One server per data folder, locked.
-  - Identifiers unique across machines, independent of the machine and the environment.
-  - The log's lasting rules, which M2.1 writes: one writer per session, retired event types
-    readable forever, no silent deletion; costs recorded once, with cache, price tiers and billing
-    route; room for what comes later: checkpoints (Stage 3), the digest of the profile, prompt and
-    tools at each turn (for the bench), sessions with no repository (the chat, the assistant),
-    segments that can be compressed (the storage budget).
-  - One durable-write function (temporary file, `fsync`, rename, `fsync` of the folder), the
-    other ways refused by clippy in the new crates ([`debt.md`](debt.md) has the client's seven).
-    It and the log's one-writer lock are designed for Windows and macOS too, since Pluto reaches
-    them at Stage 8 ([ADR-0044](adr/0044-five-platforms-at-going-public.md)).
-  - The protocol: where its version and capabilities are carried (ADR-0005's at connection holds
-    until then), against these cases: a `pluto-agent` older than the server that an update left
-    running, the command line's one connection a command, the relay, several servers. The branch
-    `stage2-design` is read as prior art, then archived off the machine. In every option, unknown
-    entries are kept and shown but an unknown critical one is refused (the writer marks each
-    entry's class); schemas are generated for Kotlin and the mod; experiments sit behind an
-    opt-in.
-  - The command line's channel to `pluto-agent` as the protocol crate's agent part, versioned,
-    each command with an id its client chooses, the approvals only a person may give through
-    ADR-0043's channel alone (the [ROADMAP](ROADMAP.md#stage-3--pluto-agent-and-its-command-line)'s
-    Stage 3); Stage 5 keeps only the network's transport and encoding.
-  - Authentication and authorization: an authenticated local server from its first commit, bound
-    to loopback unless told otherwise (the fork listens on every address); tokens scoped by
-    device, client and child agent, as the fork's step C did late; a token never passed in an
-    environment variable (the fork's ACP, Pi and Kimi children keep theirs there, readable by the
-    owner's other processes).
-  - Updates: an updater of Pluto's own beside the system's package manager, or none; migrations
-    with a tested recovery path; turns kept across an update.
-  - The protocol's chain of ADRs superseded by one, each rule stated whole with its validation
-    section.
-  - Whether the protocol's envelope is JSON-RPC, whose integer codes would then carry a few
-    classes and Pluto's string code in their data
-    ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)); how Kotlin gets the
-    protocol's types, generated schemas or UniFFI ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)).
+- **Decided** on 2026-12-13 by the owner, after a survey of Codex, goose, Zed and OpenCode and a
+  challenger:
+  - the name stays Pluto; each platform's folders, `PLUTO_HOME` to move them; one server per data
+    root ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md));
+  - identifiers in UUID v7, made in the core from inputs ([ADR-0064](adr/0064-identifiers-uuid-v7.md));
+  - the log's lasting rules, which M2.1 writes: versions per segment, entries' classes, costs as
+    billed, no deletion of Pluto's own accord, secrets masked before the log
+    ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md));
+  - one durable write and one writer's lock on every platform, the other ways refused by clippy
+    ([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md));
+  - the protocol, negotiated at connection, on JSON-RPC 2.0, Kotlin through UniFFI, in one ADR that
+    supersedes ADR-0005 ([ADR-0067](adr/0067-plutos-protocol.md)); the command line's channel to
+    `pluto-agent` ([ADR-0068](adr/0068-the-command-line-and-pluto-agent.md));
+  - who may connect ([ADR-0069](adr/0069-authentication-and-authorization.md)): this plan asked for
+    a token per child agent; the owner chose none at Stage 3, the caller named by the kernel;
+  - no updater of Pluto's own; migrations with a copy and a way back
+    ([ADR-0070](adr/0070-updates-and-migrations.md)).
+  - The branch `stage2-design`, named as prior art, is on neither this machine nor `origin`: it
+    waits for the desktop's disk ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
 - **Delivers.**
-  - `pluto-base` and `pluto-platform`, the first crates of the core and the edges, and with them
-    the direction check's two new rules, each failing on a test crate that breaks it: no tokio,
+  - `pluto-base` (the error code type, the identifiers) and `pluto-platform` (the folders and their
+    layout's version file, the durable write, the lock), the first crates of the core and the
+    edges. The time type comes with M2.1's entries, `Secret` with its first caller at Stage 3.
+  - The direction check's two new rules, each failing on a test crate that breaks it: no tokio,
     hyper, rusqlite, rmcp or iroh in a core crate's closure, and no disk, network, process,
     environment, clock or randomness in the core's sources
     ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)); CI checks each
     core crate alone.
-  - The registry of error codes, generated from the source and checked, with the first code
+  - The registry of error codes, generated from the source and checked, with the first codes
     ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
-  - The durable-write function and the clippy rule that refuses the other ways.
-  - A corpus of every past version of the log, the protocol and the settings, read by
-    `scripts/check.sh`, and the rule that every reader of outside input (the log, the protocol,
-    the CLIs' output) is fuzzed from its first line
-    ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
+  - The clippy rule that refuses the other ways to write, with its test crate; `strace` in the
+    development shell.
+  - The corpus, read by `scripts/check.sh`, with its first file, the data root's layout; where the
+    new foundation's fuzzing targets live, and the rule that every reader of outside input is
+    fuzzed from its first line ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)).
 - **Done when.** The ADRs are accepted. The durable write passes its tests, a write cut midway
   included, on Linux, Windows and macOS in CI.
 - **How to test.** `scripts/check.sh`; CI's Windows and macOS jobs.

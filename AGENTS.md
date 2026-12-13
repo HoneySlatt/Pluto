@@ -89,7 +89,7 @@ check to make it pass (a skipped test, a raised budget, a silenced lint) without
 ## Architecture rules
 
 - The protocol is Pluto's own, described once in a shared crate
-  ([ADR-0005](docs/adr/0005-plutos-own-typed-protocol.md)). New code never speaks T3's protocol;
+  ([ADR-0067](docs/adr/0067-plutos-protocol.md)). New code never speaks T3's protocol;
   only the egui client and the Android app do, until the end of Stage 5.
 - Each agent session runs in its own `pluto-agent` process; its append-only log is the session's
   truth, the context a view of it ([ADR-0033](docs/adr/0033-one-pluto-agent-process-per-session.md)).

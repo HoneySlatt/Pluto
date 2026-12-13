@@ -27,7 +27,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0002](0002-the-android-app-until-uwui.md) | The Android app, in Kotlin until uwui | Accepted; amended by 0018 and 0038 |
 | [0003](0003-what-pluto-is-to-become.md) | What Pluto is to become | Accepted; superseded in part by 0062; amended by 0011, 0016, 0018, 0019, 0020, 0022, 0030 and 0040 |
 | [0004](0004-plutos-own-server-in-rust.md) | Pluto's own server, in Rust, in front of the frozen fork | Superseded by 0038 |
-| [0005](0005-plutos-own-typed-protocol.md) | Pluto's own typed protocol | Accepted; amended by 0033 |
+| [0005](0005-plutos-own-typed-protocol.md) | Pluto's own typed protocol | Superseded by 0067; amended by 0033 |
 | [0006](0006-agents-drivers.md) | Agents' drivers | Superseded by 0062; amended by 0011, 0021 and 0031 |
 | [0007](0007-several-servers-and-a-relay.md) | Several servers in one view, and a relay of Pluto's own | Accepted; amended by 0018 |
 | [0008](0008-storage-and-the-history-moved.md) | The server's storage, and the history moved from the fork | Accepted; amended by 0033 |
@@ -55,7 +55,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0030](0030-pluto-becomes-a-harness.md) | Pluto becomes a harness: one kernel, two products | Accepted; amends 0003; amended by 0041 and 0042 |
 | [0031](0031-three-kinds-of-engine.md) | Three kinds of engine under one thread model | Superseded by 0062; superseded in part by 0052; amends 0006 |
 | [0032](0032-plutos-loop-and-its-provider-clients.md) | Pluto's loop and its own provider clients | Superseded by 0062; supersedes 0011 |
-| [0033](0033-one-pluto-agent-process-per-session.md) | One `pluto-agent` process per session, its log on disk | Accepted; superseded in part by 0043 and 0047; amends 0005 and 0008; amended by 0042 |
+| [0033](0033-one-pluto-agent-process-per-session.md) | One `pluto-agent` process per session, its log on disk | Accepted; superseded in part by 0043, 0047 and 0067; amends 0005 and 0008; amended by 0042 |
 | [0034](0034-the-methods-mechanisms-native.md) | The method's mechanisms native, the method itself in text | Accepted |
 | [0035](0035-the-sandbox-and-the-vault.md) | The sandbox after Codex's, with a vault | Accepted; amends 0009 |
 | [0036](0036-the-inspector-appends-by-default.md) | The inspector appends by default | Accepted |
@@ -85,3 +85,11 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0060](0060-errors-with-stable-string-codes-and-diagnostics.md) | Errors with stable string codes, and diagnostics that stay on the machine | Accepted |
 | [0061](0061-the-interfaces-languages.md) | The interface's languages: English until going public, messages from the first screen | Accepted |
 | [0062](0062-engines-plutos-loop-and-their-seams.md) | The engines, Pluto's loop, and the contracts to add an engine, a provider or a tool | Accepted; supersedes 0006, 0031, 0032 and 0052; supersedes in part 0003 and 0020 |
+| [0063](0063-plutos-name-and-its-data-folders.md) | Pluto keeps its name; its data in each platform's folders | Accepted |
+| [0064](0064-identifiers-uuid-v7.md) | Identifiers are UUID v7, made in the core from inputs | Accepted |
+| [0065](0065-the-session-logs-lasting-rules.md) | The session log's lasting rules | Accepted |
+| [0066](0066-the-durable-write-and-the-one-writer-lock.md) | One durable write and one writer's lock, on every platform | Accepted |
+| [0067](0067-plutos-protocol.md) | Pluto's protocol: typed once, negotiated at connection, JSON-RPC | Accepted; supersedes 0005; supersedes in part 0033 |
+| [0068](0068-the-command-line-and-pluto-agent.md) | The command line reaches `pluto-agent` by its socket, and follows it by its log | Accepted |
+| [0069](0069-authentication-and-authorization.md) | Who may connect: sockets on the machine, keys between devices, no secret in the environment | Accepted |
+| [0070](0070-updates-and-migrations.md) | No updater of Pluto's own; logs never migrated, the rest migrated with a way back | Accepted |

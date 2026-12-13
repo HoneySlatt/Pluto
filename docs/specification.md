@@ -244,7 +244,7 @@ request, changing a sandbox, revealing a masked secret, pairing a device
 ## 3. The protocol
 
 Pluto's own typed, versioned protocol, described once in a shared crate
-([ADR-0005](adr/0005-plutos-own-typed-protocol.md)). Events are pushed; a dropped connection
+([ADR-0067](adr/0067-plutos-protocol.md)). Events are pushed; a dropped connection
 recovers within a second on the local network, losing nothing; the client never polls.
 
 ## 4. The desktop client

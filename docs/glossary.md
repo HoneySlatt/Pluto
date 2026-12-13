@@ -55,6 +55,22 @@ Terms this project uses in a sense of its own.
   third-party I/O crate enters ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
 - **Host services**: what an engine asks of Pluto: to run a tool, ask an approval, read files, open
   a terminal, declare a child, report usage ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+- **A data root**: one of Pluto's four folders (config, data, state, cache), each platform's own or
+  all under `PLUTO_HOME`; the data root holds the truth
+  ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)).
+- **A segment**: one file of a session's log, its header naming its format's version; a closed one
+  may be compressed ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)).
+- **A critical entry**: a log entry that whatever enforces must understand, or refuse; the writer
+  marks each entry critical or informational
+  ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)).
+- **The durable write**: `pluto-platform`'s one way to write a whole file: a temporary, synced,
+  renamed over the target, its folder synced
+  ([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)).
+- **A revision**: the protocol's version, an integer raised only by a breaking change, negotiated
+  at connection ([ADR-0067](adr/0067-plutos-protocol.md)).
+- **The corpus**: a file of every past version of each format and of the protocol, read by the
+  checks, so that every version stays readable
+  ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)).
 - **An error code**: the stable string that names an error, `<part>-<name>`, such as
   `log-torn-entry`; never reused ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
 - **A message** and **a literal**: the two kinds of text Pluto shows: a message is an identity and

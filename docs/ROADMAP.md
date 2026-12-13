@@ -52,7 +52,7 @@ the owner asked to hold as principles. Where an ADR decides one, it is linked:
 3. **A session is an append-only, versioned log**, outside the loop and the interface. The context
    is a view of it ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)).
 4. **Every protocol is versioned** and its capabilities negotiated
-   ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)); its schemas are generated from one source,
+   ([ADR-0067](adr/0067-plutos-protocol.md)); its schemas are generated from one source,
    its unstable parts behind an opt-in.
 5. **A small kernel**; everything else in pieces that can be turned off or replaced.
 6. **Capabilities are plain files**, loaded in layers: skills, hooks, named agents, the method
@@ -251,9 +251,13 @@ Also held, without a figure:
 | The order | The stages below ([ADR-0039](adr/0039-the-order-of-the-stages.md)) |
 | Out of the plan | The editor, office editors, calls, the smart home: ideas ([ADR-0040](adr/0040-out-of-the-plan.md)) |
 | The clients | Native Rust; egui until Stage 5, then uwui ([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md)); the phone in Kotlin and Compose over the Rust core, then uwui ([ADR-0002](adr/0002-the-android-app-until-uwui.md)) |
-| The protocol | Pluto's own, typed, versioned ([ADR-0005](adr/0005-plutos-own-typed-protocol.md)) |
+| The protocol | Pluto's own, typed once; revisions and capabilities negotiated at connection; JSON-RPC 2.0; schemas generated; Kotlin through UniFFI ([ADR-0067](adr/0067-plutos-protocol.md)); the command line reaches `pluto-agent` by its socket and follows its log ([ADR-0068](adr/0068-the-command-line-and-pluto-agent.md)) |
 | Machines | Several servers in one view, a relay on iroh ([ADR-0007](adr/0007-several-servers-and-a-relay.md)) |
 | Storage | SQLite, versioned, indexing the sessions' logs; the history imported ([ADR-0008](adr/0008-storage-and-the-history-moved.md)) |
+| The name and the data's folders | Pluto, `io.github.HoneySlatt.Pluto`; each platform's folders, `PLUTO_HOME` to move them ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)); identifiers in UUID v7 ([ADR-0064](adr/0064-identifiers-uuid-v7.md)) |
+| The session log's lasting rules | Versions per segment, entries' classes, costs as billed, no deletion of Pluto's own accord, secrets masked before the log ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)); one durable write and one writer's lock on every platform ([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)) |
+| Who may connect | Unix sockets on the machine, keys at both ends between devices, no secret in the environment ([ADR-0069](adr/0069-authentication-and-authorization.md)) |
+| Updates | No updater of Pluto's own; logs never migrated, the rest with a copy and a way back ([ADR-0070](adr/0070-updates-and-migrations.md)) |
 | Features | Today's, triaged; egui frozen ([ADR-0010](adr/0010-todays-features-triaged.md)); kept row by row, the specification accepted ([ADR-0022](adr/0022-the-triage-row-by-row.md), [ADR-0023](adr/0023-the-specification-accepted.md), [`specification.md`](specification.md)); the features of other harnesses' add-ons, built by Pluto, never installed ([ADR-0045](adr/0045-features-from-other-harnesses-add-ons.md)) |
 | The market's features | Review in Pluto, triggers, one configuration for every agent, side questions, dictation, cloud runs, computer use in an isolated session; the phone's notifications through UnifiedPush, its own models ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)) |
 | Judged against the market | The best rival measured on each criterion sets the bar, beaten by a margin per family; the stricter of that and the budgets ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)) |
@@ -268,10 +272,8 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 
 | Topic | Candidates | Decide at |
 |---|---|---|
-| The new foundation's data, protocol and trust | the data's folders, identifiers, the durable write, the protocol's compatibility, the sandbox's boundary, what Pluto loads; the list in [M2.0c](PLAN.md#m20c--the-data-and-the-protocol) and [M2.0d](PLAN.md#m20d--trust-and-what-pluto-loads) | M2.0c, M2.0d |
-| The public name | renaming later reaches crate and binary names, `~/.pluto` and the protocol's identifiers | M2.0, before a crate is published or a path fixed |
+| The new foundation's trust | the sandbox's boundary, what Pluto loads; the list in [M2.0d](PLAN.md#m20d--trust-and-what-pluto-loads) | M2.0d |
 | The way back | checkpoints of the files agents change; a trash for the assistant; how long each is kept | Stage 3, with the sandbox |
-| Updates | no updater of Pluto's own beside the system's package manager; migrations with a tested recovery path; turns kept across an update | M2.0 |
 | The session log's format | JSON Lines; a binary encoding; how entries, provenance and torn writes are handled | Stage 2, M2.1 |
 | The bench's tasks and budget | how many saved briefs, from which projects, and what of them may sit in this public repository; the Terminal-Bench subset; runs per task; the monthly budget | Stage 2 |
 | Whether Sign in with ChatGPT covers Pluto's loop | a first test on the owner's account; OpenAI's interest form | Stage 3, the provider clients' milestone |
