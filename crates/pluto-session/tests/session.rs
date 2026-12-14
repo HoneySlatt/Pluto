@@ -1360,12 +1360,10 @@ fn a_blob_no_entry_names_after_a_redaction_moves_to_its_backup_and_goes_with_it(
     );
 }
 
-// Finding 4.
+// Finding 4. Unix only, so compiled only there: it takes away the write permission of the log's
+// folder, which Windows has no equivalent for.
+#[cfg(unix)]
 #[test]
-#[cfg_attr(
-    not(unix),
-    ignore = "Unix only: it takes away the write permission of the log's folder"
-)]
 fn a_failed_roll_answers_the_entry_that_started_it_with_the_writers_stop() {
     use std::os::unix::fs::PermissionsExt;
     let root = data_root("roll-fails");
