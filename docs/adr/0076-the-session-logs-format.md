@@ -1,6 +1,7 @@
 # 0076. The session log's format: checksummed JSON Lines, one entry per finished block
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0085](0085-a-torn-tail-is-a-last-line-never-finished.md)
+  (what a torn tail is)
 - Date: 2026-12-14
 
 ## Context
