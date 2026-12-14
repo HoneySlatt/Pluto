@@ -1,0 +1,13 @@
+[package]
+name = "pluto-engine-claude"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Claude Code as an engine: today the mapping of its stream-json events into the session log, which converts Stage 1's recordings; its driver at Stage 4."
+
+[dependencies]
+
+[lints]
+workspace = true

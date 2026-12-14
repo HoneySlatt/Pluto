@@ -16,7 +16,7 @@ name = "core"
 pure = true
 # Planned, in order: pluto-base; pluto-log, pluto-protocol, pluto-model; pluto-engine; pluto-loop;
 # pluto-client.
-crates = ["pluto-base"]
+crates = ["pluto-base", "pluto-log"]
 
 [[layer]]
 name = "bench tools"
@@ -37,7 +37,7 @@ name = "services"
 # the tools. Planned, in order: pluto-session, pluto-providers, pluto-tools; then each engine
 # (pluto-engine-claude, pluto-engine-acp, pluto-engine-codex, pluto-engine-loop), none depending
 # on another engine.
-crates = []
+crates = ["pluto-session", "pluto-engine-claude", "pluto-engine-acp"]
 
 [[layer]]
 name = "programs"

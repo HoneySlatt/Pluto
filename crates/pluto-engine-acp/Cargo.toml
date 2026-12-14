@@ -1,0 +1,13 @@
+[package]
+name = "pluto-engine-acp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The agents spoken to over ACP as engines: today the mapping of their JSON-RPC traffic into the session log, which converts Stage 1's recordings; its driver at Stage 4."
+
+[dependencies]
+
+[lints]
+workspace = true

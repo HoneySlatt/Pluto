@@ -1,0 +1,20 @@
+[package]
+name = "pluto-log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The session log's format, pure: its lines and their checksum, its entries, its segments' headers, their validation, and the views a model and a person get of it."
+
+[dependencies]
+pluto-base = { path = "../pluto-base" }
+serde.workspace = true
+# `raw_value` keeps an entry's body as the bytes written, so that a kind this version does not
+# know survives whole (docs/adr/0076-the-session-logs-format.md).
+serde_json = { workspace = true, features = ["raw_value"] }
+# Blobs and commands are named by their SHA-256 (docs/adr/0076-the-session-logs-format.md).
+sha2 = { version = "0.11.3", default-features = false }
+
+[lints]
+workspace = true
