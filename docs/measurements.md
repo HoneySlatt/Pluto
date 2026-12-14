@@ -437,6 +437,33 @@ Disturbed: the load over one minute was 3.2 to 5.0, other sessions running, so t
 figures. A throwaway script of M2.0d's challenge, not kept in the repository; M2.3 measures the
 real sandbox with its seccomp filter and Landlock. The HP's figure waits for that machine.
 
+## The bench's resolution (M2.2)
+
+The smallest difference in score between two harnesses on the same tasks that a campaign detects,
+at 80 % power and a 5 % two-sided test, estimated before any task exists
+([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)). Estimated, not measured.
+
+| Tasks | 1 run | 3 runs | 5 runs |
+|---|---|---|---|
+| 20 | beyond 40 points | 25 | 20 |
+| 30 | 35 | 19 | 15 |
+| 50 | 28 | 14 | 11 |
+| 89 | 19 | 10 | 8 |
+
+How: a throwaway simulation, not kept, of 400 campaigns a cell. Each task's success rate is drawn
+from Beta(0.5, 0.5), as agents' tasks mostly pass or fail every time; the second harness adds the
+difference to each rate, clipped at 0 and 1; a paired test on the per-task difference. It leaves
+out any interaction between task and harness, so it is a best case. A fit to Terminal-Bench 4.1's
+board (task correlation 0.8) gives close figures: 15 points need 38 tasks at 3 runs, 10 points 86,
+5 points about 345. At 60 tasks, going from 3 to 5 runs moves the detectable difference from about
+12 to 11 points.
+
+What a run costs, at list prices, one trial of Terminal-Bench 4.1 in the vendor's harness, from
+its [board](https://hub.harborframework.com/datasets/terminal-bench/terminal-bench/latest), read on
+2026-12-14: Opus 5.5 $14.30, Sonnet 5.5 $22.22, Haiku 5.5 $2.89, GPT-6.2 Sol $1.06, DeepSeek V4.1
+Flash $0.56, GPT-6 Luna $0.22. A run of the owner's own tasks is not measured: M2.3's pilot of five
+tasks measures its cost and its share of each plan's weekly quota.
+
 ## The rivals' bench, M1.6b1 (provisional)
 
 Pluto, its two other agents, T3 Code and Zed measured again on 2026-11-11 by

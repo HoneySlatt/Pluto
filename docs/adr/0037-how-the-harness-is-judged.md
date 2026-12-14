@@ -1,7 +1,9 @@
 # 0037. How the harness is judged
 
 - Status: Accepted; amends [0017](0017-pluto-measured-against-the-market.md) (the harness joins
-  the bar, with its own rule)
+  the bar, with its own rule); superseded in part by
+  [0077](0077-the-benchs-tasks-runs-models-and-budget.md) (the bench's task sets, runs, models,
+  budget and accounts)
 - Date: 2026-11-15
 
 ## Context

@@ -59,7 +59,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0034](0034-the-methods-mechanisms-native.md) | The method's mechanisms native, the method itself in text | Accepted; superseded in part by 0073 |
 | [0035](0035-the-sandbox-and-the-vault.md) | The sandbox after Codex's, with a vault | Superseded by 0072; amends 0009 |
 | [0036](0036-the-inspector-appends-by-default.md) | The inspector appends by default | Accepted |
-| [0037](0037-how-the-harness-is-judged.md) | How the harness is judged | Accepted; amends 0017 |
+| [0037](0037-how-the-harness-is-judged.md) | How the harness is judged | Accepted; superseded in part by 0077; amends 0017 |
 | [0038](0038-a-new-foundation-beside-the-fork.md) | A new foundation beside the frozen fork, in the same repository | Accepted; supersedes 0004; amends 0001, 0002 and 0010 |
 | [0039](0039-the-order-of-the-stages.md) | The order of the stages, and Stage 1 closed | Accepted; amends 0017 and 0027; amended by 0042 |
 | [0040](0040-out-of-the-plan.md) | Out of the plan: the editor, office editors, calls and the smart home | Accepted; superseded in part by 0072; amends 0003, 0009, 0019, 0020 and 0022 |
@@ -98,3 +98,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0073](0073-permissions-approvals-and-provenance.md) | Permissions as typed actions, who approves them, and the provenance of content | Accepted; supersedes in part 0016, 0034, 0043, 0051 and 0068 |
 | [0074](0074-what-pluto-loads-and-the-trust-gate.md) | What Pluto loads: a trust gate engines included, few sources in a fixed order, hooks that fail closed | Accepted; supersedes 0046 |
 | [0075](0075-plutos-nix-packages-and-the-engines-clis.md) | Pluto's Nix packages and module, and its own pinned copy of each engine's CLI | Accepted; supersedes in part 0062 |
+| [0077](0077-the-benchs-tasks-runs-models-and-budget.md) | The bench's tasks, runs, models and budget | Proposed; supersedes in part 0037 |

@@ -73,9 +73,10 @@ at Stage 5 ([ADR-0039](adr/0039-the-order-of-the-stages.md)), then at each stage
 figure with its rival's version and date in [`measurements.md`](measurements.md).
 
 The harness's own rule ([ADR-0037](adr/0037-how-the-harness-is-judged.md)): on frontier models,
-the vendor's harness matched within the error margin, for fewer tokens; on local and cheap models,
-a measured lead; on Pluto's bench and a Terminal-Bench subset, each figure with its confidence
-interval, within a monthly budget the owner sets.
+the vendor's harness matched within a margin written before each campaign, for fewer tokens; on
+local and cheap models, a measured lead; on Pluto's bench and Terminal-Bench, each figure with its
+confidence interval, within a share of the owner's plans
+([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)).
 
 The margins, by family:
 
@@ -123,7 +124,7 @@ each may be tightened by the rivals' figures. Most are not met yet, and each gap
 | Long sessions | after 24 hours and after 7 days with 15 threads open, memory and wake-ups, client and server, within 10 % of a fresh start | not measured | a long session on the fake model, accelerated | at each stage's end |
 | Energy | at rest and over an hour of 15 threads streaming, at most half the best rival's | not measured | the HP's battery; the desktop's processor counters | at each stage's end |
 | Tokens | Pluto's loop: fewer tokens than the vendor's harness on the same task, at an equal score; a vendor's engine started by Pluto: at most 5 % more tokens than the same agent alone ([ADR-0037](adr/0037-how-the-harness-is-judged.md)) | not measured | the bench; the fake model counts what it receives | the vendors' from Stage 2, the loop's Stage 3, engines' Stage 4 |
-| The harness's score | on frontier models, the vendor's harness within the error margin; on local and cheap models, a measured lead | not measured | Pluto's bench and a subset of Terminal-Bench | from Stage 3 |
+| The harness's score | on frontier models, the vendor's harness within the margin set before the campaign, 10 points by default; on local and cheap models, a measured lead | not measured | Pluto's bench and Terminal-Bench's CPU tasks | from Stage 3 |
 | The chat's own delay | at most 10 ms added by Pluto from sending to the first word shown, same machine | not measured | the fake model | from Stage 6 |
 | The HP | the client, a server and three agents without swap | not measured ([its commands](measurements.md#the-hp)) | `/proc/meminfo`, `vmstat` | by hand at each stage |
 | The binary's size | each binary, client and server, at most 30 MB stripped | the client, 59.0 MB stripped ([measured](measurements.md#the-cuts-of-m14)) | the stripped binary's size | by hand at each stage |
@@ -217,7 +218,6 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 |---|---|---|
 | The way back | checkpoints of agents' changes; a trash for the assistant; how long each is kept | Stage 3 |
 | The session log's format | JSON Lines; a binary encoding; how entries, provenance and torn writes are handled | Stage 2, M2.1 |
-| The bench's tasks and budget | how many saved briefs, from where, what may be public; the Terminal-Bench subset; runs per task; the monthly budget | M2.2 |
 | Whether Sign in with ChatGPT covers Pluto's loop | a test on the owner's account; OpenAI's form | Stage 3 |
 | The budgets of `pluto-agent` and its command line, a sandbox's start included | from their first figures | Stage 3 |
 | The TUI's budgets and rivals | Claude Code's, Codex's and OpenCode's TUIs | Stage 7 |
@@ -252,8 +252,8 @@ every session from Stage 3 on has a format to write.
 
 - The new foundation's architecture, its trust and what it loads, checked in CI.
 - The session log's format, versioned, in a crate of its own.
-- Pluto's bench: saved briefs replayed with their hidden checks, in a sandbox, graded outside the
-  agent's reach; a subset of Terminal-Bench through the same runner.
+- Pluto's bench: tasks from the owner's work and public history, graded by hidden tests in a
+  sandbox, out of the agent's reach; Terminal-Bench's CPU tasks through the same runner.
 - The vendors' harnesses measured on both: the reference Pluto's loop must reach.
 
 **Exit.** The bench runs in CI on the fake model, and by hand on real models. The vendors' harnesses

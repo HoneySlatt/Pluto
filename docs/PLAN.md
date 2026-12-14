@@ -38,7 +38,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | M2.0c | The data's folders, identifiers, the durable write, the protocol's versions | Done |
 | [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Done |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Planned |
-| [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Planned |
+| [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Paused |
 | [M2.3](#m23--the-benchs-runner) | One command runs a task with an engine and a model, sandboxed, and grades it | Planned |
 | [M2.4](#m24--a-subset-of-terminal-bench) | A public reference through the same runner | Planned |
 | [M2.5](#m25--the-vendors-harnesses-measured) | The figures Pluto's loop must reach | Planned |
@@ -123,22 +123,19 @@ crates, in four milestones, each a design session ending in ADRs. M2.0a to M2.0c
 ### M2.2 — The bench's tasks and budget
 
 - **Goal.** The owner has chosen what the bench runs and what it may spend.
-- **Delivers.**
-  - A survey of the owner's saved briefs and their hidden checks: how many, from which projects,
-    which kinds of work, which still replay at their base commit, how long their checks run.
-  - A proposal: the task set; the subset of Terminal-Bench and its size against the noise (how
-    many tasks resolve which difference); runs per task; the models; the monthly budget; which
-    account each frontier run uses, under each provider's terms.
-  - Which tasks grade from outside the agent's process, so that its code cannot fool a check
-    ([trust map](trust-map.md)).
-  - What of the briefs may sit in this public repository: a manifest of ids and hashes with the
-    briefs kept on the machine, tasks from public repositories only, or another way.
-  - The decisions put to the owner one at a time, then an ADR.
-- **Done when.** The ADR is accepted.
-- **How to test.** By reading, and by a check of each chosen task: its hidden checks fail at its
-  base commit and pass on the commit that closed it.
-- **Measured.** Each candidate set's resolution, estimated from its size; a run's cost per model.
-- **By hand.** The owner's choices.
+- **Paused** on 2026-12-14, a design session without code, its work on the branch
+  `m2.2-bench-tasks`, not merged.
+  - Decided by the owner after surveys of the saved briefs, the public benches and the vendors'
+    terms, and a challenger: [ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md),
+    *Proposed*, which lists what is left before its acceptance.
+  - Why paused: the owner uses subscriptions and buys no API key, and the vendors' terms let a
+    subscription serve only the vendors' own agents. So the owner asked for a new design session,
+    which M2.1 waits for: does Pluto keep a loop of its own, or drive Claude Code, Codex,
+    Antigravity and the other agents directly, with the same bar? That session surveys each
+    vendor's agent and terms again from today's pages (Claude Code, Codex, Antigravity, Grok,
+    DeepSeek, Kimi, Copilot, OpenCode, Mistral Vibe and others), then revisits ADR-0030, ADR-0031,
+    ADR-0032, ADR-0037 and ADR-0062 and the stages.
+  - Next, after it: apply ADR-0077's open list, have it reviewed again, merge.
 
 ### M2.3 — The bench's runner
 

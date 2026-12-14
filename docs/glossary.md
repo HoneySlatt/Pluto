@@ -94,9 +94,13 @@ Terms this project uses in a sense of its own.
   such as a file's name or a vendor's own text ([ADR-0061](adr/0061-the-interfaces-languages.md)).
 - **Harness**: the loop, tools, prompts and context management around a model that make it a coding
   agent.
-- **Pluto's bench**: the owner's saved briefs replayed with their hidden checks, beside a subset of
-  Terminal-Bench, which measure a harness and each of its components
-  ([ADR-0037](adr/0037-how-the-harness-is-judged.md)); not to be confused with the rivals' bench.
+- **Pluto's bench**: the owner's set and the history set, beside Terminal-Bench's CPU tasks, which
+  measure a harness and each of its components
+  ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)); not to be confused with the
+  rivals' bench.
+- **The owner's set**: the bench's private tasks, each a delegated code task's brief with the hidden
+  behaviour test its lead wrote; **the history set**: tasks drawn from commits of the owner's public
+  repositories ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)).
 - **A rival**: a program of the market that Pluto is measured against, named only to be measured,
   with its version and date ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)).
 - **The fake model service**: a scripted service that streams the same workload to Pluto and its
