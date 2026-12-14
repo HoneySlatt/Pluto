@@ -135,6 +135,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "pluto-engine"
+version = "0.1.0"
+dependencies = [
+ "pluto-base",
+ "pluto-log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pluto-engine-acp"
+version = "0.1.0"
+dependencies = [
+ "pluto-base",
+ "pluto-engine",
+ "pluto-log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pluto-engine-claude"
+version = "0.1.0"
+dependencies = [
+ "pluto-base",
+ "pluto-engine",
+ "pluto-log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pluto-log"
 version = "0.1.0"
 dependencies = [
@@ -150,6 +182,9 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "pluto-base",
+ "pluto-engine",
+ "pluto-engine-acp",
+ "pluto-engine-claude",
  "pluto-log",
  "pluto-platform",
 ]

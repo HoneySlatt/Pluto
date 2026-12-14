@@ -1,5 +1,5 @@
 //! The scenarios' assertions, ported from `crates/pluto-recording/fork-harness/scenarios.ts` to a
-//! reference document (`pluto_log::reference`). They read only what the reference shows, as the
+//! reference document (`pluto_engine::reference`). They read only what the reference shows, as the
 //! originals read only what T3's adapter reported: an approval's decision and a question's answers
 //! are checked when shown, and otherwise through what followed.
 //!

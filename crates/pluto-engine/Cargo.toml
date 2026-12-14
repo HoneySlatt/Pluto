@@ -7,6 +7,11 @@ license.workspace = true
 publish.workspace = true
 description = "The engines' contract, pure: what every engine's mapping takes and gives, frames in and log entries out, and the converter of Stage 1's recordings that drives any of them."
 
+[features]
+# The entry point of fuzz/'s converter targets, which only fuzz/ and the engine crates' tests turn
+# on (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md).
+fuzzing = []
+
 [dependencies]
 pluto-base = { path = "../pluto-base" }
 pluto-log = { path = "../pluto-log" }

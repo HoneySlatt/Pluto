@@ -8,7 +8,7 @@ use pluto_log::content::NewBlob;
 use pluto_log::entry::{Body, EncodeFault, Entry};
 use pluto_log::header::{Header, Previous, ResumePoint};
 use pluto_log::kinds::SegmentClosed;
-use pluto_log::scan::TORN_WINDOW;
+use pluto_log::line::MAX_LINE;
 use pluto_platform::append::{AppendFile, sync_file};
 use pluto_platform::durable::{sync_folder, write_durably};
 use pluto_platform::lock::Lock;
@@ -18,6 +18,10 @@ use crate::folder::Folder;
 use crate::read::{MAX_SEGMENT_BYTES, read_blob};
 use crate::resume::Tracker;
 use crate::writer::{Append, Durable, Options, Reply};
+
+/// The most bytes of lines one batch holds, written in one write and synced once: a line's worth,
+/// 1 MiB, or a single entry (docs/adr/0076-the-session-logs-format.md, "group commit").
+pub(crate) const BATCH_BYTES: usize = MAX_LINE;
 
 /// Where the writer stands in the segment it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +99,13 @@ pub(crate) fn encode_error(session: SessionId, entry: &Entry, fault: EncodeFault
         EncodeFault::NotAnObject => SessionError::Invalid {
             session,
             reason: format!("its body of kind {} is not a JSON object", entry.kind()),
+        },
+        EncodeFault::InlineTooLong => SessionError::Invalid {
+            session,
+            reason: format!(
+                "its body of kind {} holds text or JSON past 32 KiB inline, which only a blob may hold",
+                entry.kind()
+            ),
         },
     }
 }
@@ -179,7 +190,7 @@ impl Log {
             // A segment never grows past what a reader reads, its last batch included.
             roll_bytes: options
                 .roll_bytes
-                .clamp(1, MAX_SEGMENT_BYTES - TORN_WINDOW as u64),
+                .clamp(1, MAX_SEGMENT_BYTES - BATCH_BYTES as u64),
             #[cfg(feature = "fault-hooks")]
             faults: options.faults.clone(),
         }
@@ -243,7 +254,7 @@ impl Log {
         let fits_segment =
             self.position.bytes + (batch.bytes.len() + length) as u64 <= self.roll_bytes;
         if !batch.answers.is_empty() {
-            if batch.bytes.len() + length > TORN_WINDOW || !fits_segment {
+            if batch.bytes.len() + length > BATCH_BYTES || !fits_segment {
                 return Admitted::Later(append);
             }
         } else if !fits_segment
@@ -295,7 +306,7 @@ impl Log {
                 .map_err(|fault| encode_error(self.folder.session(), &entry, fault))?;
             let length = bytes.len() + line.bytes.len();
             let fits =
-                length <= TORN_WINDOW && self.position.bytes + length as u64 <= self.roll_bytes;
+                length <= BATCH_BYTES && self.position.bytes + length as u64 <= self.roll_bytes;
             if !fits && !lines.is_empty() {
                 self.write_lines(&mut bytes, &mut lines, &mut durable)?;
             }

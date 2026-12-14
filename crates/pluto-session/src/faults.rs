@@ -2,9 +2,10 @@
 //! tests turn on and no program does.
 //!
 //! They make the writer's next write or sync of a segment fail as the system would report it, or
-//! panic, or hold the writer's thread before its next batch, so that a test can fill its queue, and
-//! they count the syncs. A failure is made before the real call: the bytes of a failed sync are
-//! written, those of a failed write are not.
+//! panic, or hold the writer's thread before its next batch, so that a test can fill its queue;
+//! they count the syncs; and they make [`crate::Writer::open`] judge a log as a later version of
+//! Pluto would, so that a test can resume a session after an upgrade. A failure is made before the
+//! real call: the bytes of a failed sync are written, those of a failed write are not.
 
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -26,6 +27,7 @@ struct Flags {
     fail_sync: bool,
     panic_write: bool,
     syncs: u64,
+    version: Option<u32>,
     hold: bool,
     holding: bool,
 }
@@ -53,6 +55,18 @@ impl Faults {
     /// Makes the writer's thread panic at its next write of a batch, the batch gathered.
     pub fn panic_next_write(&self) {
         self.flags().panic_write = true;
+    }
+
+    /// Makes [`crate::Writer::open`] take `version` as the version of the kinds this Pluto writes:
+    /// a log closed at a lower one is then a log from before an upgrade. The segments written
+    /// keep pluto-log's version in their header.
+    pub fn pretend_version(&self, version: u32) {
+        self.flags().version = Some(version);
+    }
+
+    /// The version a test pretends, if any.
+    pub(crate) fn version(&self) -> Option<u32> {
+        self.flags().version
     }
 
     /// How many syncs of a segment the writer has made, or tried, since these hooks were made.

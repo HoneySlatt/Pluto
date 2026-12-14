@@ -1,0 +1,4 @@
+{"format":"session-log","version":1,"readable_by":1,"session":"01a27341-7780-7b6b-ab6b-6b6b6b6b6b6b","segment":2,"first_seq":6,"previous":null,"resume":{"context_from":1,"open":[5],"commands":[{"id":"01a27341-784a-7d2d-ad2d-2d2d2d2d2d2d","digest":"sha256-b0dc0aa5d2be85b4fae9f3dd36f009f4d3b014179dcbe27a9f25a4f895bc2693","seq":3,"at":1797230000202}],"commands_cut":true,"engine_session":"thread-1"},"crc":"a47cddbd"}
+{"seq":6,"kind":"model.outcome","critical":true,"at":1797230000205,"refs":{"intent":5},"body":{"stop":"end_turn","usage":[],"route":"local","cost":null},"crc":"670e81b5"}
+{"seq":7,"kind":"turn.end","critical":true,"at":1797230000206,"refs":{"turn":4},"body":{"outcome":"completed"},"crc":"6c964d11"}
+{"seq":8,"kind":"segment.closed","critical":false,"at":1797230000207,"body":{},"crc":"9cfc28fc"}

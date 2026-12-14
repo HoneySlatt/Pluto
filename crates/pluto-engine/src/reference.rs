@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::content::Content;
-use crate::kinds::{From, Origin, TurnOutcome, UserPart};
-use crate::view::{Item, Thread, Tool, Turn};
+use pluto_log::content::Content;
+use pluto_log::kinds::{From, Origin, TurnOutcome, UserPart};
+use pluto_log::view::{Item, Thread, Tool, Turn};
 
 /// The format's name, in every reference.
 pub const FORMAT: &str = "pluto-thread-reference";
@@ -244,7 +244,7 @@ fn view_item(
                 .map(|question| {
                     json!({
                         "id": ids.name("question", &question.id),
-                        "question": question.text,
+                        "question": content_text(&question.text),
                         "options": question.options,
                     })
                 })
@@ -269,11 +269,11 @@ fn view_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::Digest;
-    use crate::entry::{Body, Entry};
-    use crate::kinds::*;
     use pluto_base::id::SessionId;
     use pluto_base::time::UnixMillis;
+    use pluto_log::content::Digest;
+    use pluto_log::entry::{Body, Entry};
+    use pluto_log::kinds::*;
 
     /// A shape that shows every tool under its own name, its input as text.
     struct Plain;
@@ -463,7 +463,10 @@ mod tests {
     #[test]
     fn a_blob_is_shown_by_its_reference_and_never_read() {
         let mut blobs = Vec::new();
-        let long = Content::text("x".repeat(crate::content::BLOB_THRESHOLD + 1), &mut blobs);
+        let long = Content::text(
+            "x".repeat(pluto_log::content::BLOB_THRESHOLD + 1),
+            &mut blobs,
+        );
         let shown = content_text(&long);
         assert!(shown.starts_with("[blob sha256-"), "{shown}");
     }

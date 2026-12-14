@@ -16,7 +16,9 @@
 //! `action.reported` once its status is final. Both name the tool by its ACP `kind` (`edit`,
 //! `execute`, …, or `other`): ACP gives no tool name, and a title is text for a person, which the
 //! details keep with the call's content, locations, raw output and the agent's own `_meta`, as
-//! last sent. Grok's `response_completed` gives a response's usage: `model.reported`.
+//! last sent, as JSON, a blob past 32 KiB (an edit's diff holds whole files). Grok's
+//! `response_completed` gives a response's usage: `model.reported`. The calls waiting for their
+//! final status are bounded by [`OPEN_TOOLS`].
 //!
 //! A person's `session/prompt` starts a turn, its response ends it; a response no one can read
 //! ends it `failed`, with [`crate::RESPONSE_MALFORMED`]. A turn the agent starts by itself (Grok's
@@ -33,7 +35,9 @@
 //! - a permission request (its options' names), a question (a multiple choice, a description, a
 //!   mode), a cancel's reason, Grok's `response_completed` `signature`, a prompt's response's
 //!   `_meta` beyond ids;
-//! - a tool call update whose details JSON a line cannot hold, or with a field past the call's;
+//! - a tool call update whose details JSON does not parse, or with a field past the call's;
+//! - a prompt's response whose stop reason is not `end_turn` or `cancelled`: the turn fails, its
+//!   `error`'s code the reason itself, the vendor's own code (`max_tokens`, `refusal`, …);
 //! - a prompt with a part no kind holds, such as an image.
 //!
 //! The envelope every request and update shares (`jsonrpc`, the ids, the client's tracing:
@@ -47,9 +51,8 @@ use pluto_engine::map::{
     Dropped, Fate, Frame, Made, MapState, Mapped, Mark, WireQuestion, answers_by_id, carries_all,
     flatten_usage, quantities, questions_carried, questions_of,
 };
-use pluto_log::content::{Content, NewBlob};
+use pluto_log::content::{Content, JsonContent, NewBlob};
 use pluto_log::entry::Body;
-use pluto_log::json::RawJson;
 use pluto_log::kinds::{
     ActionReported, Answerer, ApprovalAnswer, ApprovalRequest, Block, ErrorEntry, ErrorSource,
     ModelBlock, ModelReported, QuestionAnswered, QuestionAsked, Side, TurnEnd, TurnOutcome,
@@ -78,6 +81,11 @@ const TOOL_FIELDS: [&str; 10] = [
     "_meta",
 ];
 
+/// How many tool calls the mapper keeps open at most: those announced and not yet reported.
+/// A call leaves the map once reported; at the bound, the oldest open call leaves it, and what
+/// comes for it later is kept raw (docs/adr/0059-ownership-cancellation-and-limits.md).
+pub const OPEN_TOOLS: usize = 1024;
+
 /// The mapping of one session's traffic, frame by frame. It holds what a frame needs from the ones
 /// before: the open turn and block, the tool calls by their ids, the requests waiting for their
 /// answer.
@@ -93,6 +101,9 @@ pub struct Mapper {
     /// The current answer's first block, which its report names.
     first_block: Option<Mark>,
     tools: BTreeMap<String, ToolCall>,
+    /// The ids of the calls already reported, the last [`OPEN_TOOLS`] of them, oldest first: a
+    /// `tool_call` sent again for one of them is not a new call.
+    reported: VecDeque<String>,
     /// Pluto's requests waiting for the agent's response, by their id's JSON text.
     client_requests: BTreeMap<String, ClientRequest>,
     /// The agent's requests waiting for Pluto's response, by their id's JSON text.
@@ -131,7 +142,6 @@ struct ToolCall {
     raw_input: Option<String>,
     raw_output: Option<String>,
     meta: Option<String>,
-    reported: bool,
     declined: bool,
 }
 
@@ -193,6 +203,7 @@ impl Mapper {
             index: 0,
             first_block: None,
             tools: BTreeMap::new(),
+            reported: VecDeque::new(),
             client_requests: BTreeMap::new(),
             agent_requests: BTreeMap::new(),
             loading: false,
@@ -481,9 +492,12 @@ impl Mapper {
                     .as_deref()
                     .and_then(|id| self.tools.get(id))
                     .map(|tool| tool.block);
-                let (questions, ids) = questions_of(wire);
+                let mut blobs = Vec::new();
+                let (questions, ids) = questions_of(wire, &mut blobs);
                 let body = Body::QuestionAsked(QuestionAsked { questions });
-                let made = Made::new(frame.at, body).with_ref("block", block);
+                let made = Made::new(frame.at, body)
+                    .with_ref("block", block)
+                    .with_blobs(blobs);
                 let mark = self.state.make(out, made);
                 if !whole {
                     self.state.raw(out, frame);
@@ -559,11 +573,14 @@ impl Mapper {
                 else {
                     return None;
                 };
+                let mut blobs = Vec::new();
                 let body = Body::QuestionAnswered(QuestionAnswered {
-                    answers: answers_by_id(answer.answers, &ids),
+                    answers: answers_by_id(answer.answers, &ids, &mut blobs),
                     by: self.answers_by.clone(),
                 });
-                let made = Made::new(frame.at, body).with_ref("question", Some(mark));
+                let made = Made::new(frame.at, body)
+                    .with_ref("question", Some(mark))
+                    .with_blobs(blobs);
                 self.state.make(out, made);
                 if !whole {
                     self.state.raw(out, frame);
@@ -618,12 +635,15 @@ impl Mapper {
             "tool_call" | "tool_call_update" => {
                 let fields: ToolFields<'_> = serde_json::from_str(raw).ok()?;
                 let id = fields.tool_call_id.clone();
-                // A call already reported, such as a background task's later output, changes no
-                // entry; an update to a call never announced has nothing to update: kept raw.
-                let known = self.tools.get(&id).map(|tool| tool.reported);
-                match (kind, known) {
-                    (_, Some(true)) | ("tool_call_update", None) => return None,
-                    _ => {}
+                // A reported call has left the map: an update to it, such as a background task's
+                // later output, changes no entry, nor one to a call never announced, or one that
+                // left the map at its bound: kept raw. So is a `tool_call` sent again for a call
+                // already reported, as clients update a call by its id; any other `tool_call`
+                // with an id not in the map is a new call.
+                if !self.tools.contains_key(&id)
+                    && (kind == "tool_call_update" || self.reported.contains(&id))
+                {
+                    return None;
                 }
                 let whole = carries_all(raw, &TOOL_FIELDS);
                 let before = out.len();
@@ -724,6 +744,15 @@ impl Mapper {
             ),
         };
         let mark = self.write_block(at, out, block, false, blobs);
+        if self.tools.len() >= OPEN_TOOLS
+            && let Some(oldest) = self
+                .tools
+                .iter()
+                .min_by_key(|(_, tool)| tool.block)
+                .map(|(id, _)| id.clone())
+        {
+            self.tools.remove(&oldest);
+        }
         self.tools.insert(
             fields.tool_call_id,
             ToolCall {
@@ -736,7 +765,6 @@ impl Mapper {
                 raw_input,
                 raw_output: text(fields.raw_output),
                 meta: text(fields.meta),
-                reported: false,
                 declined: false,
             },
         );
@@ -744,26 +772,34 @@ impl Mapper {
 
     /// Reports a tool call whose status is final: `action.reported`, named by its kind, with its
     /// last input, its text output, and as details its kind, title, content, locations, raw
-    /// output and `_meta`. Returns whether the details were kept whole: JSON that a line cannot
-    /// hold, such as a lone surrogate's escape, leaves them out, and the frame is kept raw.
+    /// output and `_meta`, a blob past 32 KiB; the call then leaves the map. Returns whether the
+    /// details were kept whole: JSON that does not parse, such as a lone surrogate's escape,
+    /// leaves them out, and the frame is kept raw.
     fn report_if_final(&mut self, at: UnixMillis, out: &mut Vec<Made>, id: &str) -> bool {
-        let Some(tool) = self.tools.get_mut(id) else {
-            return true;
-        };
-        let status = match (tool.status.as_deref(), tool.declined) {
-            (Some("completed"), _) => "completed",
-            (Some("failed"), true) => "declined",
-            (Some("failed"), false) => "failed",
+        let status = match self
+            .tools
+            .get(id)
+            .map(|tool| (tool.status.as_deref(), tool.declined))
+        {
+            Some((Some("completed"), _)) => "completed",
+            Some((Some("failed"), true)) => "declined",
+            Some((Some("failed"), false)) => "failed",
             _ => return true,
         };
-        tool.reported = true;
+        let Some(tool) = self.tools.remove(id) else {
+            return true;
+        };
+        if self.reported.len() >= OPEN_TOOLS {
+            self.reported.pop_front();
+        }
+        self.reported.push_back(id.to_owned());
         let mut blobs = Vec::new();
         let output = tool
             .content
             .as_deref()
             .and_then(content_text)
             .map(|text| Content::text(text, &mut blobs));
-        let (details, details_kept) = details_of(tool);
+        let (details, details_kept) = details_of(&tool, &mut blobs);
         let input = tool.raw_input.clone().unwrap_or_else(|| "null".to_owned());
         let body = Body::ActionReported(ActionReported {
             id: Some(id.to_owned()),
@@ -838,7 +874,9 @@ impl Mapper {
                         Fate::Raw
                     });
                 }
-                self.end_turn(frame.at, out, ending_of(completed.stop_reason.as_deref()));
+                // The frame is kept raw already, its stop reason with it.
+                let (ending, _) = ending_of(completed.stop_reason.as_deref());
+                self.end_turn(frame.at, out, ending);
                 Some(Fate::Mapped)
             }
             "model_changed" => {
@@ -856,8 +894,9 @@ fn tool_name(kind: Option<&str>) -> String {
     kind.unwrap_or("other").to_owned()
 }
 
-/// How a prompt's turn ended, by its response, and whether the response could be read. One that
-/// cannot ends the turn `failed`, with [`RESPONSE_MALFORMED`].
+/// How a prompt's turn ended, by its response, and whether the turn's end carries all the
+/// response says: when not, the response is kept raw. One that cannot be read ends the turn
+/// `failed`, with [`RESPONSE_MALFORMED`].
 fn prompt_ending(result: Option<&RawValue>, error: Option<&RawValue>) -> (Ending, bool) {
     let unreadable = |reason: &str| {
         let message = RESPONSE_MALFORMED.render(&[("reason", &reason)]);
@@ -884,31 +923,47 @@ fn prompt_ending(result: Option<&RawValue>, error: Option<&RawValue>) -> (Ending
         (Some(result), None) => match serde_json::from_str::<PromptResult>(result.get()) {
             Ok(PromptResult {
                 stop_reason: Some(stop),
-            }) => (
-                ending_of(Some(&stop)),
-                carries_all(result.get(), &["stopReason"]),
-            ),
+            }) => {
+                let (ending, carried) = ending_of(Some(&stop));
+                (
+                    ending,
+                    carried && carries_all(result.get(), &["stopReason"]),
+                )
+            }
             _ => unreadable("its result has no stop reason"),
         },
         (None, None) => unreadable("it has neither a result nor an error"),
     }
 }
 
-/// How a turn ended, by ACP's stop reason.
-fn ending_of(stop_reason: Option<&str>) -> Ending {
+/// How a turn ended, by ACP's stop reason, and whether the reason is carried by the turn's end.
+/// Only `end_turn` completes a turn, and `cancelled` cancels it; any other reason (`max_tokens`,
+/// `max_turn_requests`, `refusal`, one this version does not know, or none) fails it, with an
+/// `error` whose code is the reason itself, the vendor's own code, as ACP names it (`none` when
+/// it gave none); the frame that gave it is then kept raw.
+fn ending_of(stop_reason: Option<&str>) -> (Ending, bool) {
     match stop_reason {
-        Some("cancelled") => Ending {
-            outcome: TurnOutcome::Cancelled,
-            error: None,
-        },
-        Some("refusal") => Ending {
-            outcome: TurnOutcome::Failed,
-            error: Some(("refusal".to_owned(), None)),
-        },
-        _ => Ending {
-            outcome: TurnOutcome::Completed,
-            error: None,
-        },
+        Some("end_turn") => (
+            Ending {
+                outcome: TurnOutcome::Completed,
+                error: None,
+            },
+            true,
+        ),
+        Some("cancelled") => (
+            Ending {
+                outcome: TurnOutcome::Cancelled,
+                error: None,
+            },
+            true,
+        ),
+        other => (
+            Ending {
+                outcome: TurnOutcome::Failed,
+                error: Some((other.unwrap_or("none").to_owned(), None)),
+            },
+            false,
+        ),
     }
 }
 
@@ -954,9 +1009,9 @@ fn content_text(content: &str) -> Option<String> {
 }
 
 /// A tool call's details: its kind, title, content, locations, raw output and `_meta`, as the
-/// agent last sent each; `None` when it sent none of them. The flag says whether they were kept:
-/// JSON a line cannot hold is not.
-fn details_of(tool: &ToolCall) -> (Option<RawJson>, bool) {
+/// agent last sent each, a blob pushed onto `blobs` when long; `None` when it sent none of them.
+/// The flag says whether they were kept: JSON that does not parse is not.
+fn details_of(tool: &ToolCall, blobs: &mut Vec<NewBlob>) -> (Option<JsonContent>, bool) {
     let quoted = |text: &Option<String>| {
         text.as_ref()
             .and_then(|text| serde_json::to_string(text).ok())
@@ -976,7 +1031,7 @@ fn details_of(tool: &ToolCall) -> (Option<RawJson>, bool) {
     if present.is_empty() {
         return (None, true);
     }
-    match RawJson::from_json_text(&format!("{{{}}}", present.join(","))) {
+    match JsonContent::from_json_text(&format!("{{{}}}", present.join(",")), blobs) {
         Ok(details) => (Some(details), true),
         Err(_) => (None, false),
     }

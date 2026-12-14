@@ -6,9 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::content::Content;
+use crate::content::{Content, JsonContent};
 use crate::entry::{Body, Entry};
-use crate::json::RawJson;
 use crate::kinds::{Answerer, Block, From, Origin, Question, TurnOutcome, UserPart};
 
 /// The status of a tool call whose session stopped before its outcome: "interrupted, outcome
@@ -34,6 +33,9 @@ pub struct ThreadSession {
     pub engine_session: Option<String>,
     /// Its turns.
     pub turns: Vec<Turn>,
+    /// What happened outside a turn, in order: before its first turn, or after one ended and
+    /// before the next, such as an engine that failed to start, or an entry of an unknown kind.
+    pub items: Vec<Item>,
 }
 
 /// One turn.
@@ -86,7 +88,7 @@ pub enum Item {
         /// The questions.
         questions: Vec<Question>,
         /// The answers, once given.
-        answer: Option<(BTreeMap<String, String>, Answerer)>,
+        answer: Option<(BTreeMap<String, Content>, Answerer)>,
     },
     /// An error.
     Error {
@@ -122,7 +124,7 @@ pub struct Tool {
     /// Its output.
     pub output: Option<Content>,
     /// Its details by type.
-    pub details: Option<RawJson>,
+    pub details: Option<JsonContent>,
     /// Whether the engine ran it by itself.
     pub reported: bool,
 }
@@ -159,18 +161,35 @@ impl Thread {
         self.sessions.last_mut()?.turns.last_mut()
     }
 
-    fn items(&mut self) -> Option<&mut Vec<Item>> {
-        self.turn().map(|turn| &mut turn.items)
+    /// Where an item goes: the running turn's items, or the session's own when no turn runs.
+    fn items(&mut self) -> &mut Vec<Item> {
+        let session = self.session();
+        let running = session
+            .turns
+            .last()
+            .is_some_and(|turn| turn.outcome.is_none());
+        match session.turns.last_mut() {
+            Some(turn) if running => &mut turn.items,
+            _ => &mut session.items,
+        }
+    }
+
+    /// Every item, the latest session first, each session's own items after its turns'.
+    fn all_items(&mut self) -> impl Iterator<Item = &mut Item> {
+        self.sessions.iter_mut().rev().flat_map(|session| {
+            session
+                .turns
+                .iter_mut()
+                .rev()
+                .flat_map(|turn| turn.items.iter_mut())
+                .chain(session.items.iter_mut())
+        })
     }
 
     fn tool(&mut self, key: u64) -> Option<&mut Tool> {
-        self.sessions.iter_mut().rev().find_map(|session| {
-            session.turns.iter_mut().rev().find_map(|turn| {
-                turn.items.iter_mut().find_map(|item| match item {
-                    Item::Tool(tool) if tool.key == key => Some(tool),
-                    _ => None,
-                })
-            })
+        self.all_items().find_map(|item| match item {
+            Item::Tool(tool) if tool.key == key => Some(tool),
+            _ => None,
         })
     }
 
@@ -241,9 +260,7 @@ impl Thread {
                         reported: false,
                     }),
                 };
-                if let Some(items) = self.items() {
-                    items.push(item);
-                }
+                self.items().push(item);
             }
             Body::ActionReported(action) => {
                 let key = reference("block");
@@ -254,8 +271,8 @@ impl Thread {
                     tool.reported = true;
                     tool.name = action.name.clone();
                     tool.input = action.input.clone();
-                } else if let Some(items) = self.items() {
-                    items.push(Item::Tool(Tool {
+                } else {
+                    self.items().push(Item::Tool(Tool {
                         key: entry.seq,
                         id: action.id.clone(),
                         name: action.name.clone(),
@@ -277,14 +294,12 @@ impl Thread {
             }
             Body::ApprovalRequest(request) => {
                 let tool = reference("block").or_else(|| reference("action"));
-                if let Some(items) = self.items() {
-                    items.push(Item::Approval {
-                        seq: entry.seq,
-                        request: request.request.clone(),
-                        tool,
-                        answer: None,
-                    });
-                }
+                self.items().push(Item::Approval {
+                    seq: entry.seq,
+                    request: request.request.clone(),
+                    tool,
+                    answer: None,
+                });
             }
             Body::ApprovalAnswer(answer) => {
                 let request = reference("request");
@@ -295,13 +310,11 @@ impl Thread {
                 }
             }
             Body::QuestionAsked(asked) => {
-                if let Some(items) = self.items() {
-                    items.push(Item::Question {
-                        seq: entry.seq,
-                        questions: asked.questions.clone(),
-                        answer: None,
-                    });
-                }
+                self.items().push(Item::Question {
+                    seq: entry.seq,
+                    questions: asked.questions.clone(),
+                    answer: None,
+                });
             }
             Body::QuestionAnswered(answered) => {
                 if let Some(Item::Question { answer, .. }) =
@@ -311,21 +324,17 @@ impl Thread {
                 }
             }
             Body::Error(error) => {
-                if let Some(items) = self.items() {
-                    items.push(Item::Error {
-                        code: error.code.clone(),
-                        message: error.message.clone(),
-                    });
-                }
+                self.items().push(Item::Error {
+                    code: error.code.clone(),
+                    message: error.message.clone(),
+                });
             }
             Body::Unknown(unknown) => {
-                if let Some(items) = self.items() {
-                    items.push(Item::Unknown {
-                        seq: entry.seq,
-                        kind: unknown.kind.clone(),
-                        critical: unknown.critical,
-                    });
-                }
+                self.items().push(Item::Unknown {
+                    seq: entry.seq,
+                    kind: unknown.kind.clone(),
+                    critical: unknown.critical,
+                });
             }
             Body::Interrupted(_) => {
                 if let Some(tool) = intent_block.and_then(|key| self.tool(key)) {
@@ -347,15 +356,9 @@ impl Thread {
     }
 
     fn item_by_seq(&mut self, seq: u64) -> Option<&mut Item> {
-        self.sessions.iter_mut().rev().find_map(|session| {
-            session.turns.iter_mut().rev().find_map(|turn| {
-                turn.items.iter_mut().find(|item| match item {
-                    Item::Approval { seq: own, .. } | Item::Question { seq: own, .. } => {
-                        *own == seq
-                    }
-                    _ => false,
-                })
-            })
+        self.all_items().find(|item| match item {
+            Item::Approval { seq: own, .. } | Item::Question { seq: own, .. } => *own == seq,
+            _ => false,
         })
     }
 }
@@ -381,7 +384,7 @@ pub enum Part {
         /// The reasoning.
         text: Content,
         /// The provider's signature.
-        signature: Option<String>,
+        signature: Option<Content>,
     },
     /// Hidden reasoning, sent back as given.
     RedactedReasoning(Content),
@@ -590,5 +593,67 @@ mod tests {
         let thread = Thread::of(&changed);
         assert_eq!(thread.sessions[0].engine_session.as_deref(), Some("a"));
         assert_eq!(thread.sessions[1].engine_session.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn what_happens_before_a_turn_or_between_two_is_shown_outside_them() {
+        use crate::entry::UnknownBody;
+        use crate::kinds::{ErrorEntry, ErrorSource, TurnEnd};
+        let unknown = |seq| {
+            entry(
+                seq,
+                Body::Unknown(UnknownBody {
+                    kind: "future.notice".into(),
+                    critical: true,
+                    json: "{}".into(),
+                }),
+            )
+        };
+        let error = |seq| {
+            entry(
+                seq,
+                Body::Error(ErrorEntry {
+                    code: "engine-failed-to-start".into(),
+                    from: ErrorSource::Engine,
+                    message: None,
+                }),
+            )
+        };
+        let entries = [
+            unknown(1),
+            error(2),
+            entry(3, Body::TurnStart(TurnStart { from: From::Person })),
+            error(4),
+            entry(
+                5,
+                Body::TurnEnd(TurnEnd {
+                    outcome: TurnOutcome::Failed,
+                }),
+            )
+            .with_ref("turn", 3),
+            unknown(6),
+        ];
+        let thread = Thread::of(&entries);
+        let session = &thread.sessions[0];
+        let kinds = |items: &[Item]| {
+            items
+                .iter()
+                .map(|item| match item {
+                    Item::Unknown { seq, .. } => format!("unknown {seq}"),
+                    Item::Error { code, .. } => format!("error {code}"),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(&session.items),
+            ["unknown 1", "error engine-failed-to-start", "unknown 6"],
+            "before the first turn, and after it ended"
+        );
+        assert_eq!(
+            kinds(&session.turns[0].items),
+            ["error engine-failed-to-start"],
+            "inside the turn"
+        );
     }
 }

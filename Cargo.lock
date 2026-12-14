@@ -180,6 +180,8 @@ dependencies = [
  "pluto-base",
  "pluto-engine",
  "pluto-log",
+ "pluto-platform",
+ "pluto-session",
  "serde",
  "serde_json",
 ]
@@ -191,6 +193,8 @@ dependencies = [
  "pluto-base",
  "pluto-engine",
  "pluto-log",
+ "pluto-platform",
+ "pluto-session",
  "serde",
  "serde_json",
 ]
@@ -218,6 +222,7 @@ name = "pluto-log"
 version = "0.1.0"
 dependencies = [
  "pluto-base",
+ "pluto-log",
  "serde",
  "serde_json",
  "sha2",

@@ -8,8 +8,9 @@ use std::path::PathBuf;
 
 use pluto_base::id::{CommandId, SessionId};
 use pluto_base::time::UnixMillis;
-use pluto_log::content::{BlobRef, Content, Digest};
+use pluto_log::content::{BlobRef, Content, Digest, JSON_MEDIA, JsonContent};
 use pluto_log::entry::{Body, Entry, KINDS, read_line};
+use pluto_log::header::{Header, Previous, RecentCommand, ResumePoint};
 use pluto_log::json::RawJson;
 use pluto_log::kinds::*;
 
@@ -23,8 +24,10 @@ fn command() -> CommandId {
     CommandId::from_parts(1_797_230_000_100, [0x3c; 10])
 }
 
-fn raw(text: &str) -> RawJson {
-    RawJson::from_json_text(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+fn json(text: &str) -> JsonContent {
+    JsonContent::Inline(
+        RawJson::from_json_text(text).unwrap_or_else(|error| panic!("{text}: {error}")),
+    )
 }
 
 fn blob() -> BlobRef {
@@ -178,7 +181,7 @@ fn examples() -> Vec<Entry> {
         ),
         (
             Body::ActionIntent(ActionIntent {
-                action: raw(r#"{"type":"run","argv":["ls"],"cwd":"."}"#),
+                action: json(r#"{"type":"run","argv":["ls"],"cwd":"."}"#),
                 class: "read".into(),
                 provenance: "model".into(),
             }),
@@ -188,7 +191,7 @@ fn examples() -> Vec<Entry> {
             Body::ActionOutcome(ActionOutcome {
                 status: "completed".into(),
                 content: Some(Content::Blob(blob())),
-                details: Some(raw(r#"{"exitCode":0}"#)),
+                details: Some(json(r#"{"exitCode":0}"#)),
                 truncated: false,
             }),
             &[("intent", 14)],
@@ -200,7 +203,11 @@ fn examples() -> Vec<Entry> {
                 input: Content::Inline("{\"file_path\":\"hello.txt\",\"content\":\"hi\"}".into()),
                 status: "completed".into(),
                 output: Some(Content::Inline("File created".into())),
-                details: None,
+                details: Some(JsonContent::Blob(BlobRef {
+                    blob: Digest::of(b"a long diff"),
+                    bytes: 40_000,
+                    media: JSON_MEDIA.into(),
+                })),
             }),
             &[("block", 13)],
         ),
@@ -225,7 +232,7 @@ fn examples() -> Vec<Entry> {
             Body::QuestionAsked(QuestionAsked {
                 questions: vec![Question {
                     id: "q1".into(),
-                    text: "Which colour?".into(),
+                    text: Content::Inline("Which colour?".into()),
                     options: vec!["red".into(), "blue".into()],
                 }],
             }),
@@ -233,7 +240,7 @@ fn examples() -> Vec<Entry> {
         ),
         (
             Body::QuestionAnswered(QuestionAnswered {
-                answers: BTreeMap::from([("q1".to_owned(), "blue".to_owned())]),
+                answers: BTreeMap::from([("q1".to_owned(), Content::Inline("blue".into()))]),
                 by: Answerer::Person,
             }),
             &[("question", 19)],
@@ -322,4 +329,46 @@ fn every_released_kind_is_written_as_its_golden_file_holds() {
         let (read, _) = read_line(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(read, entry, "{} reads back as written", entry.kind());
     }
+}
+
+/// A segment's header with every field set, held byte for byte in `tests/golden/header.jsonl`: the
+/// header's fields never change their form either.
+#[test]
+fn the_header_is_written_as_its_golden_file_holds() {
+    let mut header = Header::new(session(), 3, 120);
+    header.previous = Some(Previous {
+        segment: 2,
+        valid_bytes: 4_096,
+    });
+    header.resume = ResumePoint {
+        context_from: 1,
+        open: vec![88, 97],
+        commands: vec![RecentCommand {
+            id: command(),
+            digest: Digest::of(b"command"),
+            seq: 101,
+            at: AT.0,
+        }],
+        commands_cut: true,
+        engine_session: Some("thread-1".into()),
+    };
+    let line = header.encode().unwrap();
+    let path = golden("header");
+    let held = std::fs::read(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}; the header's line, to read and commit there:\n{}",
+            path.display(),
+            String::from_utf8_lossy(&line)
+        )
+    });
+    assert_eq!(
+        String::from_utf8_lossy(&line),
+        String::from_utf8_lossy(&held),
+        "the header's form changed: its fields never change"
+    );
+    assert_eq!(
+        Header::decode(&held).unwrap(),
+        header,
+        "it reads back as written"
+    );
 }

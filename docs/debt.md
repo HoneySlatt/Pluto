@@ -90,9 +90,15 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   the machine. And a follower's `Reader::read` rescans the whole segment that holds its starting
   seq, up to 8 MiB, at each call. Compaction (Stage 3) bounds the first; a reader that keeps its
   place between calls, the second.
+- Nothing masks secrets before they reach a session's log yet: `pluto-session`'s caller must mask
+  every content it appends (its crate documentation says so). The masker comes with Stage 3's
+  `pluto-agent`, in the writer's path
+  ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md),
+  [ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)); until then a secret that reaches a log
+  leaves it only by the owner's redaction.
 - The converters of M2.1 keep every vendor frame they do not map as `engine.raw`
-  ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)): 87 % of the converted Claude
-  Code turn's bytes and 95 % of the Grok turn's, which is 15.9 KB and 74.0 KB a turn
+  ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)): 88 % of the converted Claude
+  Code turn's bytes and 95 % of the Grok turn's, which is 16.9 KB and 74.0 KB a turn
   ([measured](measurements.md#the-session-logs-size-m21)). At the Grok turn's rate, 350 turns fill
   the day's storage budget of 25 MiB. Each engine's driver (Stage 3) states which of its known
   frames say nothing the log needs (model lists, settings, setup phases, command lists) and drops
@@ -228,3 +234,6 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   `a_segment_with_only_a_tool_takes_the_same_time_on_every_api`, is ignored on macOS alone, by the
   owner's decision of 2026-12-13. To fix before the bench runs on macOS (Stage 8), the test then
   run there again.
+  A second test, `many_pieces_take_the_paced_time_without_drift`, failed once on CI's macOS on
+  2026-12-14 (commit 43c7f31) and passed when the job ran again: the same drift, not ignored, which
+  the owner decides.

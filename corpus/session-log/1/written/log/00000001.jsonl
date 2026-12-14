@@ -1,0 +1,6 @@
+{"format":"session-log","version":1,"readable_by":1,"session":"01a27341-7780-7b6b-ab6b-6b6b6b6b6b6b","segment":1,"first_seq":1,"previous":null,"resume":{"context_from":1,"open":[],"commands":[],"engine_session":null},"crc":"0a1c58aa"}
+{"seq":1,"kind":"session.start","critical":true,"at":1797230000200,"body":{"session":"01a27341-7780-7b6b-ab6b-6b6b6b6b6b6b","origin":{"type":"native"},"parent":null,"engine":{"name":"claude","cli":null},"workspace":null,"model":null,"profile":null},"crc":"dde7fb6e"}
+{"seq":2,"kind":"engine.session","critical":true,"at":1797230000201,"body":{"id":"thread-1"},"crc":"8b81d5aa"}
+{"seq":3,"kind":"command","critical":true,"at":1797230000202,"body":{"id":"01a27341-784a-7d2d-ad2d-2d2d2d2d2d2d","digest":"sha256-b0dc0aa5d2be85b4fae9f3dd36f009f4d3b014179dcbe27a9f25a4f895bc2693"},"crc":"411e8704"}
+{"seq":4,"kind":"turn.start","critical":true,"at":1797230000203,"body":{"from":"person"},"crc":"679dbed2"}
+{"seq":5,"kind":"model.call","critical":true,"at":1797230000204,"body":{"provider":"ollama","model":"local-model","digests":null,"context":[1,4]},"crc":"83774fba"}

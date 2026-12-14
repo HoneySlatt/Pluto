@@ -9,15 +9,16 @@ mod scenarios;
 mod t3;
 
 use pluto_base::time::UnixMillis;
+use pluto_engine::map::Made;
 use pluto_engine::map::{Dropped, Fate, Frame, Mapper as _};
+use pluto_engine::reference::reference;
 use pluto_engine::{RECORDING_LINE_MALFORMED, RECORDING_REFUSED};
 use pluto_engine_claude::FRAME_MALFORMED;
 use pluto_engine_claude::convert::convert;
-use pluto_engine_claude::map::Mapper;
-use pluto_log::content::{BLOB_THRESHOLD, Content, Digest};
-use pluto_log::entry::Body;
+use pluto_engine_claude::map::{Mapper, OPEN_TOOLS};
+use pluto_log::content::{BLOB_THRESHOLD, Content, Digest, JsonContent};
+use pluto_log::entry::{Body, Entry};
 use pluto_log::kinds::{Answerer, Block, Side, TurnOutcome};
-use pluto_log::reference::reference;
 use pluto_log::view::Thread;
 use serde_json::Value;
 
@@ -792,4 +793,154 @@ fn a_failure_reported_as_success_has_the_code_error() {
         _ => None,
     });
     assert_eq!(end, Some(TurnOutcome::Failed));
+}
+
+// The closing review's findings, each with the frames that showed it.
+
+#[test]
+fn the_converted_logs_written_and_read_back_give_their_references() {
+    CLAUDE.assert_written_logs_give_their_references();
+}
+
+/// Claude Code reading a file `length` bytes long: its result's structured `tool_use_result`
+/// holds the file's text.
+fn read_file_frames(length: usize) -> Vec<Made> {
+    let content = "z".repeat(length);
+    let results = format!(
+        r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","content":"read"}}]}},"tool_use_result":{{"type":"text","file":{{"filePath":"/w/big.txt","content":"{content}"}}}}}}"#
+    );
+    let mut mapper = Mapper::new(Answerer::Recording);
+    let mut made = Vec::new();
+    for (index, (from, json)) in [
+        PROMPT,
+        (
+            Side::Engine,
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/w/big.txt"}}]}}"#,
+        ),
+        (Side::Engine, results.as_str()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mapped = mapper.frame(Frame {
+            from,
+            json,
+            at: UnixMillis(index as i64),
+        });
+        made.extend(mapped.entries);
+    }
+    made
+}
+
+#[test]
+fn a_long_structured_result_is_a_blob_and_its_entry_is_written() {
+    for length in [40_000, 1_100_000] {
+        let made = read_file_frames(length);
+        let reported = made
+            .iter()
+            .find(|made| matches!(made.body, Body::ActionReported(_)))
+            .expect("the call is reported");
+        let Body::ActionReported(action) = &reported.body else {
+            unreachable!()
+        };
+        let Some(JsonContent::Blob(details)) = &action.details else {
+            panic!("{length}: the details are a blob");
+        };
+        assert!(
+            reported
+                .blobs
+                .iter()
+                .any(|blob| blob.reference.blob == details.blob),
+            "{length}: its blob goes with it"
+        );
+        for (seq, made) in made.iter().enumerate() {
+            let entry = Entry::new(seq as u64 + 1, made.at, made.body.clone());
+            assert!(
+                entry.encode().is_ok(),
+                "{length}: {} is written",
+                entry.kind()
+            );
+        }
+    }
+}
+
+#[test]
+fn usage_text_and_a_blocks_own_fields_keep_the_frame_raw() {
+    let text_usage = r#"{"type":"assistant","message":{"id":"m1","model":"claude-x","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":2,"output_tokens":4,"service_tier":"priority","inference_geo":"eu-west","speed":"fast"}}}"#;
+    let counts_only = r#"{"type":"assistant","message":{"id":"m2","model":"claude-x","type":"message","role":"assistant","content":[{"type":"text","text":"bye"}],"usage":{"input_tokens":1,"cache_creation":{"ephemeral_1h_input_tokens":3},"output_tokens":1}}}"#;
+    let cited = r#"{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"Paris is the capital.","citations":[{"type":"web_search_result_location","url":"https://example.org/paris","title":"Paris","cited_text":"Paris is the capital of France"}]}]}}"#;
+    let mut mapper = Mapper::new(Answerer::Recording);
+    let bodies = frames(
+        &mut mapper,
+        &[
+            PROMPT,
+            (Side::Engine, text_usage),
+            (Side::Engine, counts_only),
+            (Side::Engine, cited),
+        ],
+    );
+    assert!(kept_raw(&bodies, text_usage), "the tier, region and speed");
+    assert!(!kept_raw(&bodies, counts_only), "counts are carried");
+    assert!(kept_raw(&bodies, cited), "the citations");
+}
+
+#[test]
+fn a_reported_tool_leaves_the_map_and_the_open_ones_are_bounded() {
+    let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t0","content":"ok"}]}}"#;
+    let mut mapper = Mapper::new(Answerer::Recording);
+    let bodies = frames(
+        &mut mapper,
+        &[
+            PROMPT,
+            (
+                Side::Engine,
+                r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"ls"}}]}}"#,
+            ),
+            (Side::Engine, result),
+            (Side::Engine, result),
+        ],
+    );
+    let reports = bodies
+        .iter()
+        .filter(|body| matches!(body, Body::ActionReported(_)))
+        .count();
+    assert_eq!(
+        reports, 1,
+        "a result for a call already reported is not reported again"
+    );
+    assert!(kept_raw(&bodies, result));
+
+    // One more open call than the bound: the oldest leaves the map, and its result is kept raw.
+    let uses: Vec<String> = (0..=OPEN_TOOLS)
+        .map(|n| format!(r#"{{"type":"tool_use","id":"t{n}","name":"Bash","input":{{}}}}"#))
+        .collect();
+    let assistant = format!(
+        r#"{{"type":"assistant","message":{{"id":"m2","content":[{}]}}}}"#,
+        uses.join(",")
+    );
+    let last = format!(
+        r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t{OPEN_TOOLS}","content":"ok"}}]}}}}"#
+    );
+    let mut mapper = Mapper::new(Answerer::Recording);
+    let bodies = frames(
+        &mut mapper,
+        &[
+            PROMPT,
+            (Side::Engine, &assistant),
+            (Side::Engine, result),
+            (Side::Engine, &last),
+        ],
+    );
+    let reported: Vec<&str> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            Body::ActionReported(action) => action.id.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported, [format!("t{OPEN_TOOLS}").as_str()]);
+    assert!(
+        kept_raw(&bodies, result),
+        "the evicted call's result is kept raw"
+    );
 }

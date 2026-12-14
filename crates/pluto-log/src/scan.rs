@@ -1,18 +1,16 @@
 //! Reading a segment's bytes: its header, its entries, the damage among them, and whether its end
 //! was torn (docs/adr/0076-the-session-logs-format.md).
 //!
-//! Pure: the bytes come from whoever read the file. A torn tail is the bad bytes after the last
-//! whole line, or, when the writer stopped uncleanly, the bad bytes from the first bad line inside
-//! the last batch it may have written, [`TORN_WINDOW`]. Anything else bad is damage: shown,
-//! reported, and refused by whatever enforces until the owner acknowledges it.
+//! Pure: the bytes come from whoever read the file. A torn tail is the bytes after the segment's
+//! last line feed, a last line its writer never finished: what a writer killed while it wrote
+//! leaves, once its opener has synced the file
+//! (docs/adr/0085-a-torn-tail-is-a-last-line-never-finished.md). A line that ends with its line
+//! feed but does not check is damage, wherever it is, the last one included: shown, reported, and
+//! refused by whatever enforces until the owner acknowledges it.
 
 use crate::entry::{Body, Entry, ReadFault, read_line};
 use crate::header::{Header, HeaderFault};
 use crate::line::MAX_LINE;
-
-/// The most a writer writes in one batch, which one unclean stop can tear: one `write` of at most
-/// this many bytes, or of a single entry, with one unsynced batch at a time.
-pub const TORN_WINDOW: usize = MAX_LINE;
 
 /// What is wrong at a place in a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,12 +80,8 @@ pub struct Scan {
 pub enum End {
     /// The next segment's header says where this torn one ended: bytes past it are torn.
     SealedAt(u64),
-    /// The segment's writer stopped cleanly, or the segment is sealed with a clean tail: only bad
-    /// bytes after the last whole line are torn.
+    /// Read to the file's end: bad bytes after the last whole line are torn.
     Whole,
-    /// The writer may have stopped uncleanly while writing: bad bytes inside the last
-    /// [`TORN_WINDOW`] bytes are torn too.
-    MaybeTorn,
 }
 
 /// A line read: where it starts, its length, and its entry with its checksum or its fault.
@@ -101,7 +95,7 @@ pub fn scan(bytes: &[u8], end: End) -> Scan {
                 .unwrap_or(usize::MAX)
                 .min(bytes.len())]
         }
-        End::Whole | End::MaybeTorn => bytes,
+        End::Whole => bytes,
     };
     let lines = split_lines(bytes);
     let header_line = lines.first().map(|&(start, end)| &bytes[start..end]);
@@ -122,24 +116,14 @@ pub fn scan(bytes: &[u8], end: End) -> Scan {
         })
         .collect();
 
-    // The torn region starts after the last whole entry, or earlier for an unclean stop.
+    // The torn region is the last line when its line feed never came; a line that ends with its
+    // line feed was finished, so a fault in it is damage, which the owner acknowledges.
     let whole_end = |index: usize| read[index].0 + read[index].1;
-    let last_good = read.iter().rposition(|(_, _, result)| result.is_ok());
-    let mut torn_from = match last_good {
-        Some(index) if index + 1 < read.len() => Some(index + 1),
-        Some(_) => None,
-        None if read.is_empty() => None,
-        None => Some(0),
+    let torn_from = match bytes.last() {
+        Some(&b'\n') | None => None,
+        Some(_) if read.is_empty() => None,
+        Some(_) => Some(read.len() - 1),
     };
-    if end == End::MaybeTorn {
-        let window_start = (bytes.len() as u64).saturating_sub(TORN_WINDOW as u64);
-        if let Some(first_bad) = read
-            .iter()
-            .position(|(offset, _, result)| result.is_err() && *offset >= window_start)
-        {
-            torn_from = Some(torn_from.map_or(first_bad, |index| index.min(first_bad)));
-        }
-    }
     let header_bytes = lines.first().map_or(0, |&(_, end)| end as u64);
     let tail = match (header.is_ok(), torn_from) {
         (false, _) if header_line.is_none_or(|line| line.last() != Some(&b'\n')) => {
@@ -286,7 +270,7 @@ mod tests {
     #[test]
     fn a_clean_segment_reads_whole() {
         let bytes = segment(3, true);
-        let scan = scan(&bytes, End::MaybeTorn);
+        let scan = scan(&bytes, End::Whole);
         assert!(scan.header.is_ok());
         assert_eq!(scan.entries().count(), 4);
         assert_eq!(scan.tail, Tail::Clean { closed: true });
@@ -335,16 +319,46 @@ mod tests {
         assert!(matches!(damage.as_slice(), [Damage::Line(_)]), "{damage:?}");
     }
 
+    // ADR-0085 replaced this test's former rule, bad bytes in the last MiB taken for a tear: bad
+    // bytes followed by a whole line are damage, however near the end.
     #[test]
-    fn after_an_unclean_stop_bad_bytes_in_the_last_batch_are_torn() {
+    fn bad_bytes_followed_by_a_whole_line_are_damage_however_near_the_end() {
         let mut bytes = segment(3, false);
         let second = segment(1, false).len() + 20;
         bytes[second] ^= 0x20;
-        let scan = scan(&bytes, End::MaybeTorn);
+        let scan = scan(&bytes, End::Whole);
+        assert_eq!(scan.tail, Tail::Clean { closed: false });
+        assert!(scan.damaged());
+        assert_eq!(scan.last_seq(), Some(3));
+    }
+
+    #[test]
+    fn a_bad_last_line_that_ends_with_its_line_feed_is_damage_not_a_tear() {
+        let mut bytes = segment(3, false);
+        let last = segment(2, false).len();
+        bytes[last + 20] ^= 0x20;
+        let scan = scan(&bytes, End::Whole);
+        assert_eq!(scan.tail, Tail::Clean { closed: false });
+        assert!(
+            scan.damaged(),
+            "it was finished, perhaps acknowledged: reported, never dropped"
+        );
+        assert_eq!(scan.last_seq(), Some(2));
+    }
+
+    #[test]
+    fn a_finished_bad_line_then_an_unfinished_one_is_damage_then_a_tear() {
+        let mut bytes = segment(3, false);
+        let second = segment(1, false).len();
+        bytes[second + 20] ^= 0x20;
+        let whole = bytes.len();
+        bytes.truncate(whole - 5);
+        let scan = scan(&bytes, End::Whole);
+        assert!(scan.damaged());
         assert_eq!(
             scan.tail,
             Tail::Torn {
-                valid_bytes: segment(1, false).len() as u64
+                valid_bytes: segment(2, false).len() as u64
             }
         );
         assert_eq!(scan.last_seq(), Some(1));
@@ -360,12 +374,9 @@ mod tests {
 
     #[test]
     fn an_empty_file_or_a_cut_header_is_torn_at_zero() {
-        assert_eq!(
-            scan(b"", End::MaybeTorn).tail,
-            Tail::Torn { valid_bytes: 0 }
-        );
+        assert_eq!(scan(b"", End::Whole).tail, Tail::Torn { valid_bytes: 0 });
         let bytes = segment(0, false);
-        let cut = scan(&bytes[..bytes.len() - 3], End::MaybeTorn);
+        let cut = scan(&bytes[..bytes.len() - 3], End::Whole);
         assert_eq!(cut.tail, Tail::Torn { valid_bytes: 0 });
         assert!(cut.header.is_err());
     }

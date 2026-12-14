@@ -4,8 +4,9 @@
 # provides the toolchain, cargo-deny and lychee. The repository holds two workspaces
 # (docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md), checked in turn:
 #
-# - the root workspace, the new foundation's (pluto-base, pluto-platform) and Stage 1's tools
-#   (pluto-fake-model, pluto-input, pluto-measure, pluto-recording), which never builds eframe:
+# - the root workspace, the new foundation's crates (dependency-direction.toml lists them by
+#   layer) and Stage 1's tools (pluto-fake-model, pluto-input, pluto-measure, pluto-recording),
+#   which never builds eframe:
 #   formatting; clippy with warnings as errors, the bench tools with their own settings, without
 #   the refused ways to write a file (scripts/bench-tools-clippy/); the tests, those that need a
 #   systemd user manager only where one answers (GitHub's runner does), said skipped otherwise;

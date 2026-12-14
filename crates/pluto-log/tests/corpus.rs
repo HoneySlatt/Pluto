@@ -32,7 +32,7 @@ fn every_version_written_has_its_logs_in_the_corpus() {
 
 #[test]
 fn a_log_closed_cleanly_reads_whole() {
-    let scan = scan(&segment("1/closed", 1), End::MaybeTorn);
+    let scan = scan(&segment("1/closed", 1), End::Whole);
     assert_eq!(scan.tail, Tail::Clean { closed: true });
     assert!(!scan.damaged());
     assert_eq!(scan.last_seq(), Some(8));
@@ -69,7 +69,7 @@ fn a_torn_segment_ends_where_the_next_header_says_and_the_session_goes_on() {
     let previous = next.previous.clone().unwrap();
     assert_eq!(previous.segment, 1);
 
-    let alone = scan(&first, End::MaybeTorn);
+    let alone = scan(&first, End::Whole);
     assert_eq!(
         alone.tail,
         Tail::Torn {
@@ -140,5 +140,43 @@ fn a_log_only_a_newer_version_can_read_is_refused() {
             version: 3,
             readable_by: 2
         })
+    );
+}
+
+/// A log holding every header field this version writes: its second segment's header carries the
+/// engine's own session id and a resume point marked as cut (`commands_cut`), each read back. Made
+/// by hand with valid checksums, not by the writer, which cuts only past a line's length.
+#[test]
+fn a_log_with_every_field_this_version_writes_reads_whole() {
+    let first = scan(&segment("1/written", 1), End::Whole);
+    let second = scan(&segment("1/written", 2), End::Whole);
+    assert_eq!(first.tail, Tail::Clean { closed: false });
+    assert_eq!(second.tail, Tail::Clean { closed: true });
+    assert!(!first.damaged() && !second.damaged());
+    let header = second.header.clone().unwrap();
+    assert_eq!(header.first_seq, 6);
+    assert_eq!(header.resume.engine_session.as_deref(), Some("thread-1"));
+    assert!(header.resume.commands_cut);
+    assert_eq!(header.resume.open, [5]);
+    assert_eq!(
+        header
+            .resume
+            .commands
+            .iter()
+            .map(|command| command.seq)
+            .collect::<Vec<_>>(),
+        [3]
+    );
+    let entries: Vec<&Entry> = first.entries().chain(second.entries()).collect();
+    let seqs: Vec<u64> = entries.iter().map(|entry| entry.seq).collect();
+    assert_eq!(seqs, (1..=8).collect::<Vec<_>>());
+    let thread = Thread::of(entries.iter().copied());
+    assert_eq!(
+        thread.sessions[0].engine_session.as_deref(),
+        Some("thread-1")
+    );
+    assert_eq!(
+        thread.sessions[0].turns[0].outcome,
+        Some(pluto_log::kinds::TurnOutcome::Completed)
     );
 }

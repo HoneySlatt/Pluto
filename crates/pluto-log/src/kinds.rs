@@ -1,10 +1,21 @@
 //! The kinds of entry version 1 defines, each with its body
 //! (docs/adr/0076-the-session-logs-format.md).
 //!
-//! A kind's name, its class and its body's fields never change once released: a new meaning is a
+//! A kind's name, its class, its body's fields and the values of its enums never change once
+//! released: a new meaning, or a new value of a closed set (a turn's outcome, an answerer), is a
 //! new kind (docs/adr/0065-the-session-logs-lasting-rules.md). Each body refuses unknown fields,
-//! since a writer that adds one breaks that rule. The golden files in `tests/golden/` hold one line
-//! of each kind and fail when a released kind's serialisation moves.
+//! since a writer that adds one breaks that rule, and an enum refuses an unknown value. The golden
+//! files in `tests/golden/` hold one line of each kind and fail when a released kind's
+//! serialisation moves; a test matches every enum exhaustively, so that a new value does not
+//! compile until it is seen there.
+//!
+//! What a line holds is bounded: text that may grow past [`crate::content::BLOB_THRESHOLD`] is
+//! [`Content`], and JSON is [`JsonContent`], each a blob when long. That is any text from outside
+//! Pluto that is not a name: a message, a block, a tool's input and output, a detail, an error's
+//! message, a question's text and its answers, a provider's signature; and every JSON value (a
+//! typed action, a tool's details). The plain strings are names, ids, codes, versions, paths,
+//! statuses, decisions, units and amounts, and a question's option labels, short by nature; a
+//! line's 1 MiB still bounds them.
 //!
 //! Two families of effects: those Pluto runs, behind an intent made durable before the effect
 //! (`model.call`, `action.intent`) and paired with their outcome by `refs.intent`; and those an
@@ -15,8 +26,7 @@ use std::collections::BTreeMap;
 use pluto_base::id::{CommandId, SessionId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::content::{BlobRef, Content, Digest};
-use crate::json::RawJson;
+use crate::content::{BlobRef, Content, Digest, JsonContent};
 
 /// Serialises a typed id as its canonical text, and parses it back strictly.
 macro_rules! id_serde {
@@ -356,8 +366,8 @@ pub enum Block {
     Reasoning {
         /// The reasoning.
         text: Content,
-        /// The provider's signature, which must be sent back with it.
-        signature: Option<String>,
+        /// The provider's signature, which must be sent back with it: opaque, of no stated length.
+        signature: Option<Content>,
     },
     /// Reasoning the provider hides, sent back as given.
     RedactedReasoning {
@@ -396,7 +406,7 @@ pub struct ModelBlock {
 pub struct ActionIntent {
     /// The typed action, an object with its `type`
     /// (docs/adr/0073-permissions-approvals-and-provenance.md).
-    pub action: RawJson,
+    pub action: JsonContent,
     /// Its class, as the permissions classified it.
     pub class: String,
     /// The provenance of what asked for it.
@@ -412,7 +422,7 @@ pub struct ActionOutcome {
     /// What it returned.
     pub content: Option<Content>,
     /// Details by type: a command's exit code, a change's diff and counts.
-    pub details: Option<RawJson>,
+    pub details: Option<JsonContent>,
     /// Whether the content was cut to its cap.
     pub truncated: bool,
 }
@@ -432,7 +442,7 @@ pub struct ActionReported {
     /// What it returned.
     pub output: Option<Content>,
     /// Details by type, as reported.
-    pub details: Option<RawJson>,
+    pub details: Option<JsonContent>,
 }
 
 /// `approval.request`: something waits for a decision. `refs.block` or `refs.action` names what.
@@ -482,8 +492,8 @@ pub struct Question {
     /// Its id.
     pub id: String,
     /// The question.
-    pub text: String,
-    /// The options offered.
+    pub text: Content,
+    /// The options offered, by their labels.
     pub options: Vec<String>,
 }
 
@@ -500,7 +510,7 @@ pub struct QuestionAsked {
 #[serde(deny_unknown_fields)]
 pub struct QuestionAnswered {
     /// Each question's answer, by its id.
-    pub answers: BTreeMap<String, String>,
+    pub answers: BTreeMap<String, Content>,
     /// Who answered.
     pub by: Answerer,
 }
@@ -586,3 +596,175 @@ pub struct Redaction {
 
 /// The marker that replaces a secret in a redacted entry's text.
 pub const REDACTED: &str = "[redacted]";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name each value is written as. The matches are exhaustive: a value added to one of
+    /// these enums does not compile until it is named here, which sends its author to the golden
+    /// files and to the module's rule that a released enum's values never change.
+    fn written(value: &impl Serialize) -> String {
+        let json = serde_json::to_value(value).unwrap();
+        match json {
+            serde_json::Value::String(name) => name,
+            serde_json::Value::Object(fields) => fields["type"].as_str().unwrap().to_owned(),
+            other => panic!("{other}"),
+        }
+    }
+
+    #[test]
+    fn every_enum_of_every_kind_has_the_values_version_1_released() {
+        let digest = Digest::of(b"x");
+        let blob = BlobRef {
+            blob: digest,
+            bytes: 1,
+            media: "x/y".into(),
+        };
+        let text = Content::Inline("t".into());
+        let origins = [
+            Origin::Native,
+            Origin::Converted {
+                recording: digest,
+                name: "n".into(),
+            },
+            Origin::Imported { from: "f".into() },
+        ];
+        for origin in &origins {
+            let name = match origin {
+                Origin::Native => "native",
+                Origin::Converted { .. } => "converted",
+                Origin::Imported { .. } => "imported",
+            };
+            assert_eq!(written(origin), name);
+        }
+        for reason in [
+            StopReason::Finished,
+            StopReason::Idle,
+            StopReason::Cancelled,
+            StopReason::Failed,
+        ] {
+            let name = match reason {
+                StopReason::Finished => "finished",
+                StopReason::Idle => "idle",
+                StopReason::Cancelled => "cancelled",
+                StopReason::Failed => "failed",
+            };
+            assert_eq!(written(&reason), name);
+        }
+        for exposure in [
+            Exposure::EngineReadsItself,
+            Exposure::UntrustedContent,
+            Exposure::Inherited,
+        ] {
+            let name = match exposure {
+                Exposure::EngineReadsItself => "engine_reads_itself",
+                Exposure::UntrustedContent => "untrusted_content",
+                Exposure::Inherited => "inherited",
+            };
+            assert_eq!(written(&exposure), name);
+        }
+        for from in [From::Person, From::Agent] {
+            let name = match from {
+                From::Person => "person",
+                From::Agent => "agent",
+            };
+            assert_eq!(written(&from), name);
+        }
+        for outcome in [
+            TurnOutcome::Completed,
+            TurnOutcome::Interrupted,
+            TurnOutcome::Cancelled,
+            TurnOutcome::Failed,
+        ] {
+            let name = match outcome {
+                TurnOutcome::Completed => "completed",
+                TurnOutcome::Interrupted => "interrupted",
+                TurnOutcome::Cancelled => "cancelled",
+                TurnOutcome::Failed => "failed",
+            };
+            assert_eq!(written(&outcome), name);
+        }
+        for part in [
+            UserPart::Text { text: text.clone() },
+            UserPart::Image {
+                image: blob.clone(),
+            },
+        ] {
+            let name = match part {
+                UserPart::Text { .. } => "text",
+                UserPart::Image { .. } => "image",
+            };
+            assert_eq!(written(&part), name);
+        }
+        for block in [
+            Block::Text { text: text.clone() },
+            Block::Reasoning {
+                text: text.clone(),
+                signature: None,
+            },
+            Block::RedactedReasoning { data: text.clone() },
+            Block::ToolUse {
+                id: None,
+                name: "n".into(),
+                input: text.clone(),
+            },
+        ] {
+            let name = match block {
+                Block::Text { .. } => "text",
+                Block::Reasoning { .. } => "reasoning",
+                Block::RedactedReasoning { .. } => "redacted_reasoning",
+                Block::ToolUse { .. } => "tool_use",
+            };
+            assert_eq!(written(&block), name);
+        }
+        for answerer in [
+            Answerer::Person,
+            Answerer::Agent { grant: "g".into() },
+            Answerer::Engine,
+            Answerer::Recording,
+        ] {
+            let name = match answerer {
+                Answerer::Person => "person",
+                Answerer::Agent { .. } => "agent",
+                Answerer::Engine => "engine",
+                Answerer::Recording => "recording",
+            };
+            assert_eq!(written(&answerer), name);
+        }
+        for side in [Side::Engine, Side::Pluto] {
+            let name = match side {
+                Side::Engine => "engine",
+                Side::Pluto => "pluto",
+            };
+            assert_eq!(written(&side), name);
+        }
+        for source in [
+            ErrorSource::Pluto,
+            ErrorSource::Engine,
+            ErrorSource::Provider,
+        ] {
+            let name = match source {
+                ErrorSource::Pluto => "pluto",
+                ErrorSource::Engine => "engine",
+                ErrorSource::Provider => "provider",
+            };
+            assert_eq!(written(&source), name);
+        }
+        // The two forms of content, matched so that a third does not pass unseen.
+        for content in [text, Content::Blob(blob.clone())] {
+            match content {
+                Content::Inline(_) | Content::Blob(_) => {}
+            }
+        }
+        let mut blobs = Vec::new();
+        for json in [
+            JsonContent::from_json_text("{}", &mut blobs).unwrap(),
+            JsonContent::Blob(blob),
+        ] {
+            match json {
+                JsonContent::Inline(_) | JsonContent::Blob(_) => {}
+            }
+        }
+    }
+}

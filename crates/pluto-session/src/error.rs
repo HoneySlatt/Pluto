@@ -61,6 +61,22 @@ pub const ENTRY_UNKNOWN: ErrorCode = ErrorCode::new(
     "entry {seq} of session {session} is of kind {kind}, which this Pluto does not know: update Pluto to resume the session",
 );
 
+/// The code of an entry of a kind this Pluto does not know, sent to its writer: it reads such
+/// kinds, keeps their bytes, and never writes one.
+pub const KIND_NOT_WRITTEN: ErrorCode = ErrorCode::new(
+    "session-kind-not-written",
+    ErrorClass::Defect,
+    "an entry of kind {kind} for session {session} was refused: this Pluto never writes a kind it does not know",
+);
+
+/// The code of a data root whose layout is older than this Pluto's: only the holder of the root's
+/// lock raises it, never a session's writer.
+pub const LAYOUT_OLD: ErrorCode = ErrorCode::new(
+    "session-layout-old",
+    ErrorClass::PersonMustAct,
+    "{path} holds layout {found}, older than this Pluto's {current}: the program that holds the data root's lock raises it before a session is made",
+);
+
 /// The code of an entry its caller built wrong.
 pub const ENTRY_INVALID: ErrorCode = ErrorCode::new(
     "session-entry-invalid",
@@ -136,6 +152,22 @@ pub enum SessionError {
     Write(WriteError),
     /// The data root's layout is missing, or one this Pluto cannot use.
     Layout(LayoutError),
+    /// The data root's layout is older than this Pluto's, which only the root's lock holder raises.
+    LayoutOld {
+        /// The data root.
+        path: PathBuf,
+        /// Its layout's version.
+        found: u32,
+        /// This Pluto's.
+        current: u32,
+    },
+    /// An entry of a kind this Pluto does not know, sent to its writer.
+    KindNotWritten {
+        /// The session.
+        session: SessionId,
+        /// The kind.
+        kind: String,
+    },
     /// A file or a folder could not be read or made.
     Io {
         /// The file or folder.
@@ -280,6 +312,8 @@ impl SessionError {
             Self::Append(error) => error.code(),
             Self::Write(error) => error.code(),
             Self::Layout(error) => error.code(),
+            Self::LayoutOld { .. } => LAYOUT_OLD,
+            Self::KindNotWritten { .. } => KIND_NOT_WRITTEN,
             Self::Io { .. } => IO_FAILED,
             Self::Missing { .. } => LOG_MISSING,
             Self::Exists { .. } => LOG_EXISTS,
@@ -320,6 +354,18 @@ impl fmt::Display for SessionError {
             Self::Io { path, error } => {
                 code.render(&[("path", &path.display()), ("reason", error)])
             }
+            Self::LayoutOld {
+                path,
+                found,
+                current,
+            } => code.render(&[
+                ("path", &path.display()),
+                ("found", found),
+                ("current", current),
+            ]),
+            Self::KindNotWritten { session, kind } => {
+                code.render(&[("session", session), ("kind", kind)])
+            }
             Self::Missing { path } | Self::Exists { path } | Self::HeaderMalformed { path } => {
                 code.render(&[("path", &path.display())])
             }
@@ -336,15 +382,19 @@ impl fmt::Display for SessionError {
                 code.render(&[("path", &path.display()), ("version", version)])
             }
             Self::Damaged { session, ranges } => {
-                let first = ranges
-                    .first()
-                    .copied()
-                    .unwrap_or(DamageRange { from: 0, to: 0 });
-                code.render(&[
-                    ("session", session),
-                    ("from", &first.from),
-                    ("to", &first.to),
-                ])
+                // The first ranges only, so that the message stays short; `ranges` holds them all.
+                const SHOWN: usize = 10;
+                let mut shown = ranges
+                    .iter()
+                    .take(SHOWN)
+                    .map(|range| format!("{} to {}", range.from, range.to))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if ranges.len() > SHOWN {
+                    shown.push_str(&format!(", and {} more", ranges.len() - SHOWN));
+                }
+                let ranges = shown;
+                code.render(&[("session", session), ("ranges", &ranges)])
             }
             Self::UnknownKind { session, seq, kind } => {
                 code.render(&[("session", session), ("seq", seq), ("kind", kind)])
@@ -414,6 +464,23 @@ impl From<WriteError> for SessionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_damage_message_names_its_first_ranges_and_counts_the_rest() {
+        let ranges: Vec<DamageRange> = (0..25)
+            .map(|n| DamageRange {
+                from: 10 * n + 1,
+                to: 10 * n + 2,
+            })
+            .collect();
+        let error = SessionError::Damaged {
+            session: pluto_base::id::SessionId::from_parts(1, [1; 10]),
+            ranges,
+        };
+        let text = error.to_string();
+        assert!(text.contains("91 to 92, and 15 more"), "{text}");
+        assert!(!text.contains("101 to 102"), "{text}");
+    }
 
     #[test]
     fn a_persons_mistake_and_pluto_s_defect_have_their_own_class() {

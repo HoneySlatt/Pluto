@@ -17,7 +17,7 @@ use pluto_platform::lock::Lock;
 use crate::error::SessionError;
 use crate::folder::{Folder, Segment};
 use crate::log::{Log, Position, SegmentStart, segment_header};
-use crate::read::{DamageRange, Entries, LastEnd, ReadItem};
+use crate::read::{DamageRange, Entries, ReadItem};
 use crate::resume::Tracker;
 use crate::writer::{Options, Recovered};
 
@@ -68,7 +68,8 @@ pub(crate) fn open(
     let Some(last_header) = last.header.clone() else {
         return Err(SessionError::HeaderMalformed { path: last_path });
     };
-    if last_header.version > VERSION {
+    let current = current_version(options);
+    if last_header.version > current {
         return Err(SessionError::ReadOnly {
             path: last_path,
             version: last_header.version,
@@ -84,13 +85,7 @@ pub(crate) fn open(
     if last_header.resume.commands_cut {
         tracker.restore_commands(commands_before(&folder, &segments)?);
     }
-    let mut reading = Entries::new(
-        &folder,
-        &segments,
-        tracker.context_from(),
-        None,
-        LastEnd::Stopped,
-    );
+    let mut reading = Entries::new(&folder, &segments, tracker.context_from(), None);
     let found = read_from_resume_point(
         &mut reading,
         &mut tracker,
@@ -153,7 +148,7 @@ pub(crate) fn open(
         })
         .collect();
     let continued = end.tail == Tail::Clean { closed: true }
-        && last_header.version == VERSION
+        && last_header.version == current
         && end.len < options.roll_bytes
         && !end.damaged;
     let (file, position) = if continued {
@@ -325,7 +320,7 @@ fn commands_before(
         Some(header) => (header.resume.commands.clone(), header.first_seq),
         None => (Vec::new(), 1),
     };
-    for item in Entries::new(folder, segments, from, Some(until), LastEnd::Stopped) {
+    for item in Entries::new(folder, segments, from, Some(until)) {
         if let ReadItem::Entry { entry, .. } = item?
             && let Body::Command(command) = &entry.body
         {
@@ -338,4 +333,20 @@ fn commands_before(
         }
     }
     Ok(commands)
+}
+
+/// The version of the kinds this Pluto writes: pluto-log's, or, with the `fault-hooks` feature,
+/// the one a test pretends, to resume a log as after an upgrade.
+fn current_version(options: &Options) -> u32 {
+    #[cfg(feature = "fault-hooks")]
+    if let Some(version) = options
+        .faults
+        .as_ref()
+        .and_then(crate::faults::Faults::version)
+    {
+        return version;
+    }
+    #[cfg(not(feature = "fault-hooks"))]
+    let _ = options;
+    VERSION
 }

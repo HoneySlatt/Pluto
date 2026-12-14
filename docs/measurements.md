@@ -468,26 +468,50 @@ the storage budget of 25 MiB a day ([ROADMAP](ROADMAP.md#quality-bar)), on 2026-
 turns are short ("Reply with exactly: pluto turn ok"); the synthetic ones were written by hand. Most
 of each log is the vendor's control frames kept raw ([`debt.md`](debt.md)).
 
-| Log | Entries | Bytes | Turns | Bytes a turn | Of it `engine.raw` |
-|---|---|---|---|---|---|
-| Claude Code, real turn | 19 | 15,898 | 1 | 15,898 | 13,986 (87 %) |
-| Claude Code, turn | 13 | 3,885 | 1 | 3,885 | 2,217 (57 %) |
-| Claude Code, approval | 19 | 5,909 | 1 | 5,909 | 2,681 (45 %) |
-| Claude Code, question | 20 | 7,404 | 1 | 7,404 | 3,475 (46 %) |
-| Claude Code, interrupt | 19 | 5,748 | 1 | 5,748 | 3,242 (56 %) |
-| Claude Code, resume | 24 | 7,306 | 2 | 3,653 | 4,427 (60 %) |
-| Grok, real turn | 51 | 74,001 | 1 | 74,001 | 70,569 (95 %) |
-| Grok, turn | 21 | 8,953 | 1 | 8,953 | 5,998 (66 %) |
-| Grok, approval | 28 | 12,030 | 1 | 12,030 | 7,547 (62 %) |
-| Grok, question | 28 | 12,012 | 1 | 12,012 | 7,316 (60 %) |
-| Grok, interrupt | 28 | 12,011 | 1 | 12,011 | 7,849 (65 %) |
-| Grok, resume | 40 | 17,432 | 2 | 8,716 | 12,009 (68 %) |
-| Grok, wake | 39 | 18,158 | 2 | 9,079 | 12,739 (70 %) |
+| Log | Entries | Bytes of lines | On disk | Turns | Bytes a turn | Of it `engine.raw` |
+|---|---|---|---|---|---|---|
+| Claude Code, real turn | 20 | 16,944 | 17,268 | 1 | 16,944 | 88 % |
+| Claude Code, turn | 14 | 4,504 | 4,828 | 1 | 4,504 | 62 % |
+| Claude Code, approval | 21 | 7,283 | 7,607 | 1 | 7,283 | 55 % |
+| Claude Code, question | 22 | 8,932 | 9,256 | 1 | 8,932 | 55 % |
+| Claude Code, interrupt | 20 | 6,478 | 6,802 | 1 | 6,478 | 61 % |
+| Claude Code, resume | 26 | 8,528 | 8,852 | 2 | 4,264 | 66 % |
+| Grok, real turn | 51 | 74,001 | 74,325 | 1 | 74,001 | 95 % |
+| Grok, turn | 21 | 8,953 | 9,276 | 1 | 8,953 | 66 % |
+| Grok, approval | 28 | 12,039 | 12,363 | 1 | 12,039 | 62 % |
+| Grok, question | 28 | 12,021 | 12,345 | 1 | 12,021 | 60 % |
+| Grok, interrupt | 28 | 12,020 | 12,344 | 1 | 12,020 | 65 % |
+| Grok, resume | 40 | 17,432 | 17,756 | 2 | 8,716 | 68 % |
+| Grok, wake | 39 | 18,167 | 18,491 | 2 | 9,083 | 70 % |
+
+"On disk" is the segment the converters' tests write through `pluto-session` and read back, its
+header and its `segment.closed` included; these logs hold no blob.
 
 How: the converters' tests print each log's entries and bytes
 (`cargo test -p pluto-engine-claude -p pluto-engine-acp -- --nocapture`). Without its raw frames, a
-turn's log is 1.9 KB (Claude Code) to 3.4 KB (Grok); the budget then holds several thousand turns a
+turn's log is 2.0 KB (Claude Code) to 3.4 KB (Grok); the budget then holds several thousand turns a
 day before tool outputs, which blobs store once.
+
+## The log's fuzzing (M2.1)
+
+The fuzzing targets of the session log and of the converters
+([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)), each for 120 seconds under
+2,048 MB (`scripts/fuzz.sh --time 120`, in `nix develop .#fuzz`), on the Steam Deck on 2026-12-14,
+the load at 10 to 14 from other sessions, which slows the runs but changes no verdict.
+
+| Target | Runs | Coverage | Found |
+|---|---|---|---|
+| `log_line` | 2,286,125 | 3,509 edges | nothing |
+| `log_segment` | 1,016,456 | 1,601 edges | nothing |
+| `convert_claude` | 8,767 | 6,715 edges | nothing |
+| `convert_acp` | 2,860 | 6,172 edges | nothing |
+
+- An earlier run of `log_line` found a defect: an unknown kind's body read with spaces was written
+  again compact, its checksum moved, and a line holding a raw line feed passed the check. Fixed; its
+  input is kept in `fuzz/regressions/log_line/`.
+- Each log target found a defect planted for the check, in a throwaway copy: an encoder writing a
+  branch one off (`log_line`), a torn tail's length one byte long (`log_segment`). The converters'
+  targets were not given one.
 
 ## A sandbox's start (M2.0d)
 

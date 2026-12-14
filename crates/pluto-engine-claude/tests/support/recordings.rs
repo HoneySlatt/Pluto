@@ -6,15 +6,17 @@
 //! `scenarios.rs`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pluto_base::time::UnixMillis;
 use pluto_engine::convert::{ConvertError, Converted};
 use pluto_engine::map::{Dropped, Fate, Frame, Mapper};
+use pluto_engine::reference::{Shape, content_text, reference};
 use pluto_log::content::Digest;
 use pluto_log::entry::{Body, Entry, read_line};
 use pluto_log::kinds::{Answerer, Origin, Side};
-use pluto_log::reference::{Shape, reference};
 use pluto_log::view::Thread;
+use pluto_session::{Options, Pending, ReadItem, Reader, Writer};
 use serde_json::Value;
 
 /// One engine, its recordings and how its tests convert them.
@@ -284,7 +286,13 @@ impl Engine {
                                 path.display()
                             );
                         }
-                        Some(answered.answers.clone().into_iter().collect())
+                        Some(
+                            answered
+                                .answers
+                                .iter()
+                                .map(|(id, answer)| (id.clone(), content_text(answer)))
+                                .collect(),
+                        )
                     }
                     _ => None,
                 })
@@ -310,6 +318,69 @@ impl Engine {
                 "{}: one answer per request",
                 path.display()
             );
+        }
+    }
+
+    /// Each converted log, written through `pluto_session::Writer` in a data root of its own (a
+    /// converted log may be created, never resumed) and read back with `pluto_session::Reader`,
+    /// gives its reference exactly. Prints each log's size on disk, its segments' headers and its
+    /// blobs included, beside its lines' total.
+    pub fn assert_written_logs_give_their_references(&self) {
+        for (scenario, path, reference_file) in self.recordings() {
+            let converted = self.converted(&path);
+            let lines: usize = converted
+                .entries
+                .iter()
+                .map(|entry| entry.encode().expect("it encodes").bytes.len())
+                .sum();
+            let root = data_root(&format!("{}-{scenario}", self.agent));
+            let mut entries = converted.entries.into_iter();
+            let first = entries.next().expect("session.start");
+            let Body::SessionStart(start) = first.body else {
+                panic!("the first entry is session.start");
+            };
+            let session = start.session;
+            let writer = Writer::create(&root, start, first.at, Options::default())
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            // The blobs go with the first entry after the start: the writer stores them first.
+            let mut blobs = Some(converted.blobs);
+            let mut last = first.at;
+            for entry in entries {
+                last = entry.at;
+                let mut pending =
+                    Pending::new(entry.body, entry.at).with_blobs(blobs.take().unwrap_or_default());
+                pending.refs = entry.refs;
+                pending.branch = entry.branch;
+                pending.cause = entry.cause;
+                let durable = writer.append(pending).wait().expect("written");
+                assert_eq!(durable.seq, entry.seq, "{}", path.display());
+            }
+            writer.close(last).expect("closed");
+
+            let mut reader = Reader::open(&root, session).expect("readable");
+            let back: Vec<Entry> = reader
+                .read(1, None)
+                .expect("readable")
+                .map(|item| match item.expect("read") {
+                    ReadItem::Entry { entry, .. } => *entry,
+                    ReadItem::Damaged(range) => panic!("{}: damaged {range:?}", path.display()),
+                })
+                .collect();
+            let expected: Value = serde_json::from_slice(&read(&reference_file))
+                .unwrap_or_else(|error| panic!("{}: {error}", reference_file.display()));
+            assert_eq!(
+                reference(&Thread::of(&back), self.shape),
+                expected,
+                "{} written and read back",
+                path.display()
+            );
+            let folder = pluto_session::session_folder(&root, session);
+            let on_disk = folder_bytes(&folder.join("log")) + folder_bytes(&folder.join("blobs"));
+            println!(
+                "{}: {lines} bytes of lines, {on_disk} bytes on disk (segments with their headers, and blobs)",
+                self.shown(&path)
+            );
+            let _ = std::fs::remove_dir_all(&root);
         }
     }
 
@@ -339,6 +410,37 @@ impl Engine {
             assert!(turns > 0);
         }
     }
+}
+
+/// A new data root, its layout written as the holder of its lock sets it up, under cargo's
+/// temporary folder for tests.
+fn data_root(name: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("engine-written-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a scratch folder");
+    let lock = pluto_platform::lock::Lock::acquire(
+        &root.join(pluto_platform::layout::LOCK_NAME),
+        Duration::from_secs(2),
+    )
+    .expect("the data root's lock");
+    pluto_platform::layout::open(&root).expect("the data root's layout");
+    drop(lock);
+    root
+}
+
+/// The bytes of the files in `folder`, none when it is missing.
+fn folder_bytes(folder: &Path) -> u64 {
+    std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.metadata().ok())
+                .filter(std::fs::Metadata::is_file)
+                .map(|metadata| metadata.len())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 /// The file at `path`.

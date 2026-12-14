@@ -3,7 +3,7 @@
 //! (docs/adr/0076-the-session-logs-format.md). Every path inside it is built here, from typed
 //! values only: never from an entry's text.
 
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
@@ -155,24 +155,6 @@ impl Folder {
             }
         }
         Ok(())
-    }
-
-    /// Whether a writer holds the session's lock now, probed with a shared lock that is let go at
-    /// once (docs/adr/0066-the-durable-write-and-the-one-writer-lock.md). A lock that cannot be
-    /// probed counts as free: a reader then reads the last segment as a stopped writer left it,
-    /// which never shows a tear as damage.
-    pub(crate) fn writer_holds_lock(&self) -> bool {
-        let Ok(file) = File::open(self.lock()) else {
-            return false;
-        };
-        match file.try_lock_shared() {
-            Ok(()) => {
-                let _ = file.unlock();
-                false
-            }
-            Err(TryLockError::WouldBlock) => true,
-            Err(TryLockError::Error(_)) => false,
-        }
     }
 }
 

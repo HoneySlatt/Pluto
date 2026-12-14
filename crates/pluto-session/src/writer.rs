@@ -5,7 +5,7 @@
 //! A [`Writer`] owns one thread, which owns the log: the lock, the segment being written, the next
 //! seq and the resume point. Callers send it entries through a bounded queue
 //! ([`crate::QUEUE_BOUND`]) and get a [`Ticket`] each. The thread takes what waits, up to a line's
-//! worth of bytes (1 MiB, [`pluto_log::scan::TORN_WINDOW`]) or a single entry, writes the blobs
+//! worth of bytes (1 MiB) or a single entry, writes the blobs
 //! those entries name, then the batch in one write, then syncs once, then answers every ticket of
 //! the batch; one unsynced batch at a time. A failed write or sync stops it: every ticket waiting
 //! or to come gets the failure, and nothing more is written until the log is opened again.
@@ -25,13 +25,12 @@ use pluto_log::content::{Digest, NewBlob};
 use pluto_log::entry::{Body, Entry};
 use pluto_log::header::{RecentCommand, ResumePoint};
 use pluto_log::kinds::SessionStart;
-use pluto_log::scan::TORN_WINDOW;
 use pluto_platform::append::AppendFile;
 use pluto_platform::lock::{self, Lock};
 
 use crate::error::SessionError;
 use crate::folder::Folder;
-use crate::log::{Admitted, Batch, Log, segment_header};
+use crate::log::{Admitted, BATCH_BYTES, Batch, Log, segment_header};
 use crate::queue::{Closed, Queue};
 use crate::read::DamageRange;
 use crate::redact::{self, Edit, Redacted, RedactionDone};
@@ -216,7 +215,7 @@ impl OutcomeSlot {
         if !self.reserved {
             return Ticket::failed(&self.shared, SessionError::Closed { session });
         }
-        if let Err(error) = check_blobs(session, &pending.blobs) {
+        if let Err(error) = check_pending(session, &pending) {
             return Ticket::failed(&self.shared, error);
         }
         self.reserved = false;
@@ -391,17 +390,25 @@ impl Writer {
     /// Makes the session's folder and its log: segment 1, its header then `session.start` as seq
     /// 1, written durably, under the session's lock, which the writer holds until it is closed or
     /// dropped. Refused when the data root has no layout this Pluto can use (`platform-layout-…`),
-    /// which also means a missing data root is never made here, and when the folder already holds
-    /// a log (`session-log-exists`).
+    /// which also means a missing data root is never made here, or one older than this Pluto's
+    /// (`session-layout-old`), and when the folder already holds a log (`session-log-exists`).
     pub fn create(
         data_root: &Path,
         start: SessionStart,
         at: UnixMillis,
         options: Options,
     ) -> Result<Self, SessionError> {
-        // The data root is made by the holder of its lock, which writes its layout: a session is
-        // never made in a root that has none, nor in one this Pluto cannot use.
-        pluto_platform::layout::read(data_root)?;
+        // The data root is made by the holder of its lock, which writes its layout and raises it:
+        // a session is never made in a root that has none, nor in one this Pluto cannot use, nor
+        // in one still at an older layout, which may not know the sessions' folder.
+        let layout = pluto_platform::layout::read(data_root)?;
+        if layout.version < pluto_platform::layout::CURRENT.version {
+            return Err(SessionError::LayoutOld {
+                path: data_root.to_owned(),
+                found: layout.version,
+                current: pluto_platform::layout::CURRENT.version,
+            });
+        }
         let session = start.session;
         let folder = Folder::new(data_root, session);
         let root = folder.root().to_owned();
@@ -510,7 +517,9 @@ impl Writer {
     }
 
     /// Sends an entry to the writer, waiting while the queue is full; the writer gives it its seq.
-    /// A blob that does not match its reference is refused at once (`session-entry-invalid`).
+    /// Refused at once: an entry of a kind this Pluto does not know (`session-kind-not-written`),
+    /// and a blob that does not match its reference (`session-entry-invalid`). The writer refuses
+    /// text or JSON held inline past 32 KiB (`session-entry-invalid`).
     pub fn append(&self, pending: Pending) -> Ticket {
         self.send(pending, None).0
     }
@@ -535,7 +544,7 @@ impl Writer {
     /// `intent` is given.
     fn send(&self, pending: Pending, intent: Option<Arc<IntentSeq>>) -> (Ticket, bool) {
         let session = self.shared.session;
-        if let Err(error) = check_blobs(session, &pending.blobs) {
+        if let Err(error) = check_pending(session, &pending) {
             return (Ticket::failed(&self.shared, error), false);
         }
         let reserve = intent.is_some();
@@ -616,6 +625,18 @@ impl Drop for Writer {
     fn drop(&mut self) {
         self.stop_thread();
     }
+}
+
+/// Refuses an entry its writer must never write: one of a kind this Pluto does not know, whose
+/// shape it cannot vouch for, and one whose blobs lie.
+fn check_pending(session: SessionId, pending: &Pending) -> Result<(), SessionError> {
+    if let Body::Unknown(unknown) = &pending.body {
+        return Err(SessionError::KindNotWritten {
+            session,
+            kind: unknown.kind.clone(),
+        });
+    }
+    check_blobs(session, &pending.blobs)
 }
 
 /// Refuses blobs whose bytes are not what their reference names: the writer would store them
@@ -751,7 +772,7 @@ fn gather(
                 return Err(error);
             }
         }
-        if batch.bytes() >= TORN_WINDOW {
+        if batch.bytes() >= BATCH_BYTES {
             return Ok(());
         }
         match shared.queue.try_pop() {

@@ -12,7 +12,7 @@ use pluto_base::time::UnixMillis;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::json::to_line_json;
+use crate::json::{RawJson, to_line_json};
 use crate::kinds::*;
 use crate::line::{self, CheckedLine, LineFault};
 
@@ -111,10 +111,24 @@ macro_rules! kinds {
                 }
             }
 
-            fn to_json(&self) -> serde_json::Result<Vec<u8>> {
+            /// The body's JSON. A known kind fails only when it holds text or JSON inline past the
+            /// blob threshold (`content`'s serialisation refuses it). An unknown kind's kept JSON
+            /// is written as it was read, byte for byte, so that its checksum does not move; only
+            /// JSON that a line could not hold (built, never read, with a raw line break) is made
+            /// compact and fit for a line first, as [`RawJson`] makes outside JSON.
+            fn to_json(&self) -> Result<Vec<u8>, EncodeFault> {
                 match self {
-                    $(Self::$variant(body) => to_line_json(body),)*
-                    Self::Unknown(unknown) => Ok(unknown.json.as_bytes().to_vec()),
+                    $(Self::$variant(body) => {
+                        to_line_json(body).map_err(|_| EncodeFault::InlineTooLong)
+                    })*
+                    Self::Unknown(unknown) if !crate::line::holds_a_break(unknown.json.as_bytes()) => {
+                        serde_json::from_str::<serde::de::IgnoredAny>(&unknown.json)
+                            .map(|_| unknown.json.as_bytes().to_vec())
+                            .map_err(|_| EncodeFault::NotAnObject)
+                    }
+                    Self::Unknown(unknown) => RawJson::from_json_text(&unknown.json)
+                        .map(|json| json.get().as_bytes().to_vec())
+                        .map_err(|_| EncodeFault::NotAnObject),
                 }
             }
 
@@ -220,7 +234,7 @@ struct EnvelopeIn<'a> {
     branch: Option<u64>,
     #[serde(default, borrow)]
     cause: Option<std::borrow::Cow<'a, str>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_refs")]
     refs: BTreeMap<String, u64>,
     #[serde(borrow)]
     body: &'a RawValue,
@@ -228,11 +242,46 @@ struct EnvelopeIn<'a> {
     crc: std::borrow::Cow<'a, str>,
 }
 
-/// Why an entry could not be written.
+/// `refs`, refusing a name given twice: the envelope's own fields are refused so, and a link given
+/// twice would leave which one stands to the reader.
+fn unique_refs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, u64>, D::Error> {
+    struct Refs;
+
+    impl<'de> serde::de::Visitor<'de> for Refs {
+        type Value = BTreeMap<String, u64>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("named links to entries, each name once")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut refs = BTreeMap::new();
+            while let Some((name, seq)) = map.next_entry::<String, u64>()? {
+                if refs.insert(name, seq).is_some() {
+                    return Err(serde::de::Error::custom("a link named twice"));
+                }
+            }
+            Ok(refs)
+        }
+    }
+
+    deserializer.deserialize_map(Refs)
+}
+
+/// Why an entry could not be written: each a defect of whoever made it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeFault {
     /// Its line would pass [`line::MAX_LINE`]: a long text should have been a blob.
     TooLong,
+    /// It holds text or JSON inline past [`crate::content::BLOB_THRESHOLD`]: it should have been
+    /// made by its helper, [`crate::content::Content::text`] or
+    /// [`crate::content::JsonContent::from_json_text`], which makes it a blob.
+    InlineTooLong,
     /// An unknown kind's kept JSON is not a JSON object.
     NotAnObject,
 }
@@ -272,7 +321,7 @@ impl Entry {
 
     /// Writes the entry as one line.
     pub fn encode(&self) -> Result<EncodedLine, EncodeFault> {
-        let body = self.body.to_json().map_err(|_| EncodeFault::NotAnObject)?;
+        let body = self.body.to_json()?;
         let body = String::from_utf8(body).map_err(|_| EncodeFault::NotAnObject)?;
         if !body.starts_with('{') {
             return Err(EncodeFault::NotAnObject);
@@ -464,6 +513,86 @@ mod tests {
         let line = entry.encode().unwrap();
         assert_eq!(line.bytes.iter().filter(|&&byte| byte == b'\n').count(), 1);
         assert_eq!(read_line(&line.bytes).unwrap().0, entry);
+    }
+
+    #[test]
+    fn a_body_holding_text_or_json_inline_past_the_threshold_is_refused() {
+        use crate::content::{BLOB_THRESHOLD, JsonContent};
+        let long = block(2, &"w".repeat(BLOB_THRESHOLD + 1));
+        assert_eq!(long.encode().unwrap_err(), EncodeFault::InlineTooLong);
+        assert!(block(2, &"w".repeat(BLOB_THRESHOLD)).encode().is_ok());
+
+        let details =
+            RawJson::from_json_text(&format!(r#"{{"diff":"{}"}}"#, "d".repeat(BLOB_THRESHOLD)))
+                .unwrap();
+        let reported = Entry::new(
+            3,
+            UnixMillis(0),
+            Body::ActionReported(ActionReported {
+                id: None,
+                name: "Edit".into(),
+                input: Content::Inline("{}".into()),
+                status: "completed".into(),
+                output: None,
+                details: Some(JsonContent::Inline(details)),
+            }),
+        );
+        assert_eq!(reported.encode().unwrap_err(), EncodeFault::InlineTooLong);
+    }
+
+    #[test]
+    fn an_unknown_bodys_json_read_from_a_line_is_written_again_byte_for_byte() {
+        let json =
+            r#"{"seq":3,"kind":"later.kind","critical":true,"at":1,"body":{ "a" : [1, 2.50] }}"#;
+        let (line, crc) = line::seal(json.as_bytes().to_vec()).unwrap();
+        let (entry, read_crc) = read_line(&line).unwrap();
+        assert_eq!(read_crc, crc);
+        let again = entry.encode().unwrap();
+        assert_eq!(
+            again.bytes, line,
+            "its spaces and numbers kept, so its checksum too"
+        );
+        assert_eq!(again.crc, crc);
+    }
+
+    #[test]
+    fn an_unknown_bodys_kept_json_is_written_compact_on_one_line() {
+        let unknown = |json: &str| {
+            Entry::new(
+                2,
+                UnixMillis(0),
+                Body::Unknown(UnknownBody {
+                    kind: "x.y".into(),
+                    critical: false,
+                    json: json.into(),
+                }),
+            )
+        };
+        let line = unknown("{\n \"a\": \"b\u{2028}c\"\n}").encode().unwrap();
+        assert_eq!(line.bytes.iter().filter(|&&byte| byte == b'\n').count(), 1);
+        let text = String::from_utf8(line.bytes.clone()).unwrap();
+        assert!(text.contains(r#""body":{"a":"b\u2028c"}"#), "{text}");
+        assert!(read_line(&line.bytes).is_ok());
+        for refused in ["{", "[1]", "not json"] {
+            assert_eq!(
+                unknown(refused).encode().unwrap_err(),
+                EncodeFault::NotAnObject,
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_named_twice_in_refs_is_damage() {
+        let json = r#"{"seq":5,"kind":"interrupted","critical":true,"at":1,"refs":{"intent":3,"intent":4},"body":{}}"#;
+        let (line, _) = line::seal(json.as_bytes().to_vec()).unwrap();
+        assert_eq!(
+            read_line(&line).unwrap_err(),
+            ReadFault::Body(BodyFault::Envelope)
+        );
+        let once = r#"{"seq":5,"kind":"interrupted","critical":true,"at":1,"refs":{"intent":3,"other":4},"body":{}}"#;
+        let (line, _) = line::seal(once.as_bytes().to_vec()).unwrap();
+        assert!(read_line(&line).is_ok());
     }
 
     #[test]

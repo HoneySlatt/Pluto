@@ -7,12 +7,11 @@
 //! How a segment's end is read:
 //! - a segment followed by one whose header names it in `previous` was torn: only its first
 //!   `previous.valid_bytes` bytes are read;
-//! - any other sealed segment is read whole;
-//! - the last segment, while a writer holds the lock, up to its last whole line: the writer may be
-//!   writing the next;
-//! - the last segment without a writer: whole if its last line is `segment.closed`, the writer
-//!   having stopped cleanly; otherwise as a stopped writer may have left it, bad bytes inside its
-//!   last batch being a tear rather than damage ([`pluto_log::scan::End::MaybeTorn`]).
+//! - any other segment is read to its end: the bytes after its last line feed are a torn tail (a
+//!   writer killed while it wrote, or still writing its next line), and a line that ends with its
+//!   line feed but does not check is damage, the last one included
+//!   (docs/adr/0085-a-torn-tail-is-a-last-line-never-finished.md). So a reader never needs to
+//!   know whether a writer holds the lock.
 //!
 //! Damage is yielded as a range of seqs, among the entries, and the reading goes on. A reader
 //! never yields an entry past the head its caller gives, the last seq the writer announced
@@ -24,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use pluto_base::id::SessionId;
 use pluto_log::content::{BlobRef, Digest};
-use pluto_log::entry::{Body, Entry, read_line};
+use pluto_log::entry::Entry;
 use pluto_log::scan::{self, End, Item, Tail};
 
 use crate::error::SessionError;
@@ -70,15 +69,6 @@ pub enum ReadItem {
     Damaged(DamageRange),
 }
 
-/// How the last segment's end is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LastEnd {
-    /// A writer holds the lock: up to the last whole line.
-    Live,
-    /// No writer holds it: as the last writer stopped, cleanly or not.
-    Stopped,
-}
-
 /// A session's log, read without its lock.
 #[derive(Debug)]
 pub struct Reader {
@@ -120,18 +110,7 @@ impl Reader {
     /// segments a writer has added since, and reads each segment only when it reaches it.
     pub fn read(&mut self, from: u64, until: Option<u64>) -> Result<Entries<'_>, SessionError> {
         self.refresh()?;
-        let last_end = if self.folder.writer_holds_lock() {
-            LastEnd::Live
-        } else {
-            LastEnd::Stopped
-        };
-        Ok(Entries::new(
-            &self.folder,
-            &self.segments,
-            from,
-            until,
-            last_end,
-        ))
+        Ok(Entries::new(&self.folder, &self.segments, from, until))
     }
 
     /// Opens segment `number` and holds its file, to read it as it is now even if it is replaced
@@ -144,12 +123,7 @@ impl Reader {
             .ok_or_else(|| SessionError::Missing {
                 path: self.folder.segment(number),
             })?;
-        let last_end = if self.folder.writer_holds_lock() {
-            LastEnd::Live
-        } else {
-            LastEnd::Stopped
-        };
-        SegmentFile::open(&self.folder, &self.segments, index, last_end)
+        SegmentFile::open(&self.folder, &self.segments, index)
     }
 
     /// The blob `blob` names, read from `blobs/` and verified: refused when its file's size or
@@ -214,8 +188,6 @@ pub struct SegmentFile {
     segment: Segment,
     first_seq: u64,
     sealed_at: Option<u64>,
-    is_last: bool,
-    last_end: LastEnd,
 }
 
 /// What reading a segment found at its end, which the writer's repair decides on.
@@ -230,12 +202,7 @@ pub(crate) struct SegmentEnd {
 }
 
 impl SegmentFile {
-    fn open(
-        folder: &Folder,
-        segments: &[Segment],
-        index: usize,
-        last_end: LastEnd,
-    ) -> Result<Self, SessionError> {
+    fn open(folder: &Folder, segments: &[Segment], index: usize) -> Result<Self, SessionError> {
         let segment = segments[index].clone();
         let path = folder.segment(segment.number);
         let Some(first_seq) = segment.header.as_ref().map(|header| header.first_seq) else {
@@ -253,8 +220,6 @@ impl SegmentFile {
             segment,
             first_seq,
             sealed_at,
-            is_last: index + 1 == segments.len(),
-            last_end,
         })
     }
 
@@ -274,12 +239,7 @@ impl SegmentFile {
             .take(MAX_SEGMENT_BYTES)
             .read_to_end(&mut bytes)
             .map_err(SessionError::io(&self.path))?;
-        let end = match (self.sealed_at, self.is_last, self.last_end) {
-            (Some(valid_bytes), _, _) => End::SealedAt(valid_bytes),
-            (None, false, _) | (None, true, LastEnd::Live) => End::Whole,
-            (None, true, LastEnd::Stopped) if ends_closed(&bytes) => End::Whole,
-            (None, true, LastEnd::Stopped) => End::MaybeTorn,
-        };
+        let end = self.sealed_at.map_or(End::Whole, End::SealedAt);
         let scanned = scan::scan(&bytes, end);
         let state = SegmentEnd {
             tail: scanned.tail,
@@ -288,28 +248,6 @@ impl SegmentFile {
         };
         Ok((items_of(scanned.items, self.first_seq), state))
     }
-}
-
-/// Whether the last line of `bytes` is a whole `segment.closed`: the writer stopped cleanly, so
-/// that no batch of its was left half written.
-fn ends_closed(bytes: &[u8]) -> bool {
-    let Some(body) = bytes.strip_suffix(b"\n") else {
-        return false;
-    };
-    let start = body
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |index| index + 1);
-    matches!(
-        read_line(&bytes[start..]),
-        Ok((
-            Entry {
-                body: Body::SegmentClosed(_),
-                ..
-            },
-            _
-        ))
-    )
 }
 
 /// A segment's scanned items as entries and ranges of damaged seqs, its first seq `first_seq`.
@@ -359,7 +297,6 @@ pub struct Entries<'a> {
     segments: &'a [Segment],
     from: u64,
     until: Option<u64>,
-    last_end: LastEnd,
     /// The next segment to read, by index.
     next: usize,
     /// The seq the next segment should start with, once one was read.
@@ -376,7 +313,6 @@ impl<'a> Entries<'a> {
         segments: &'a [Segment],
         from: u64,
         until: Option<u64>,
-        last_end: LastEnd,
     ) -> Self {
         // The last segment whose first seq is at most `from`: the one that holds it, if any does.
         let start = segments
@@ -393,7 +329,6 @@ impl<'a> Entries<'a> {
             segments,
             from,
             until,
-            last_end,
             next: start,
             // Read from the first segment, the log must start at 1.
             expected: (start == 0).then_some(1),
@@ -421,7 +356,7 @@ impl<'a> Entries<'a> {
                 .into_iter();
             return Ok(());
         }
-        let file = SegmentFile::open(self.folder, self.segments, index, self.last_end)?;
+        let file = SegmentFile::open(self.folder, self.segments, index)?;
         let first_seq = file.first_seq;
         let (mut items, end) = file.read_with_end()?;
         if index + 1 == self.segments.len() {
@@ -512,33 +447,8 @@ impl Iterator for Entries<'_> {
 mod tests {
     use super::*;
     use pluto_base::time::UnixMillis;
-    use pluto_log::header::Header;
-    use pluto_log::kinds::{SegmentClosed, TurnStart};
-
-    fn line(seq: u64, body: Body) -> Vec<u8> {
-        Entry::new(seq, UnixMillis(0), body).encode().unwrap().bytes
-    }
-
-    #[test]
-    fn only_a_whole_closing_line_at_the_end_is_a_clean_stop() {
-        let session = SessionId::from_parts(1, [1; 10]);
-        let mut bytes = Header::new(session, 1, 1).encode().unwrap();
-        let turn = || {
-            Body::TurnStart(TurnStart {
-                from: pluto_log::kinds::From::Person,
-            })
-        };
-        bytes.extend(line(1, turn()));
-        assert!(!ends_closed(&bytes));
-        bytes.extend(line(2, Body::SegmentClosed(SegmentClosed {})));
-        assert!(ends_closed(&bytes));
-        assert!(!ends_closed(&bytes[..bytes.len() - 1]), "cut");
-        let mut after = bytes.clone();
-        after.extend(line(3, turn()));
-        assert!(!ends_closed(&after), "continued after its close");
-        assert!(!ends_closed(b""));
-        assert!(!ends_closed(b"\n"));
-    }
+    use pluto_log::entry::Body;
+    use pluto_log::kinds::SegmentClosed;
 
     #[test]
     fn damaged_lines_become_the_range_of_seqs_between_their_neighbours() {

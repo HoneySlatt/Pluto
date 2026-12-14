@@ -11,9 +11,11 @@ code is never reused: one no longer declared moves to *Retired* and stays there.
 | `engine-acp-frame-malformed` | outside Pluto | `a frame from {side} is not JSON: {reason}` | `crates/pluto-engine-acp/src/lib.rs` |
 | `engine-acp-response-malformed` | outside Pluto | `the agent's response to a prompt cannot be read: {reason}` | `crates/pluto-engine-acp/src/lib.rs` |
 | `engine-claude-frame-malformed` | outside Pluto | `a frame from {side} is not JSON: {reason}` | `crates/pluto-engine-claude/src/lib.rs` |
+| `engine-entry-inline-too-long` | a defect of Pluto's | `the mapper made an entry of kind {kind} at line {line} of the recording holding long content inline, which only a blob may hold: its frame is kept raw` | `crates/pluto-engine/src/lib.rs` |
+| `engine-entry-unwritable` | outside Pluto | `an entry of kind {kind} made at line {line} of the recording cannot be written ({reason}): its frame is kept raw` | `crates/pluto-engine/src/lib.rs` |
 | `engine-recording-line-malformed` | outside Pluto | `line {line} of the recording is not a record: {reason}` | `crates/pluto-engine/src/lib.rs` |
 | `engine-recording-refused` | outside Pluto | `the file is not a recording of {speaker} that this Pluto reads: {reason}` | `crates/pluto-engine/src/lib.rs` |
-| `log-entry-damaged` | a person must act | `the log of session {session} is damaged from entry {from} to entry {to}: it is shown, but not resumed until the damage is acknowledged` | `crates/pluto-log/src/lib.rs` |
+| `log-entry-damaged` | a person must act | `the log of session {session} is damaged at entries {ranges}: it is shown, but not resumed until each range is acknowledged` | `crates/pluto-log/src/lib.rs` |
 | `log-entry-too-large` | a defect of Pluto's | `an entry of kind {kind} would take more than a line's 1 MiB: its long content should have been a blob` | `crates/pluto-log/src/lib.rs` |
 | `log-header-malformed` | outside Pluto | `{path} does not start with a session log's header` | `crates/pluto-log/src/lib.rs` |
 | `log-version-newer` | a person must act | `{path} was written by a newer Pluto (format version {version}, readable from version {readable_by}): update Pluto to read it` | `crates/pluto-log/src/lib.rs` |
@@ -34,6 +36,8 @@ code is never reused: one no longer declared moves to *Retired* and stays there.
 | `session-entry-unknown` | a person must act | `entry {seq} of session {session} is of kind {kind}, which this Pluto does not know: update Pluto to resume the session` | `crates/pluto-session/src/error.rs` |
 | `session-header-too-large` | a defect of Pluto's | `the header of segment {segment} of session {session} would take more than a line's 1 MiB: {open} entries are still open, more than a header holds` | `crates/pluto-session/src/error.rs` |
 | `session-io-failed` | outside Pluto | `{path} could not be read or created: {reason}` | `crates/pluto-session/src/error.rs` |
+| `session-kind-not-written` | a defect of Pluto's | `an entry of kind {kind} for session {session} was refused: this Pluto never writes a kind it does not know` | `crates/pluto-session/src/error.rs` |
+| `session-layout-old` | a person must act | `{path} holds layout {found}, older than this Pluto's {current}: the program that holds the data root's lock raises it before a session is made` | `crates/pluto-session/src/error.rs` |
 | `session-log-exists` | a defect of Pluto's | `{path} already holds a session log: a new session needs a new id` | `crates/pluto-session/src/error.rs` |
 | `session-log-missing` | a person must act | `{path} holds no session log` | `crates/pluto-session/src/error.rs` |
 | `session-log-read-only` | a person must act | `{path} was written by a newer Pluto (format version {version}): this one shows it but never continues it; update Pluto to resume the session` | `crates/pluto-session/src/error.rs` |

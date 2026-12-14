@@ -26,6 +26,9 @@ pub enum LineFault {
     TooLong,
     /// Its suffix is not the checksum's, or its checksum does not match its bytes.
     Checksum,
+    /// It holds, before its end, a line feed, a carriage return, or U+2028, U+2029 or U+0085 raw:
+    /// characters that end a line for some readers, which the writer always escapes.
+    Break,
 }
 
 /// A whole line: its bytes without the line feed, and its checksum.
@@ -63,6 +66,9 @@ pub fn check(line: &[u8]) -> Result<CheckedLine<'_>, LineFault> {
     if line.len() < SUFFIX + 1 {
         return Err(LineFault::Checksum);
     }
+    if holds_a_break(&line[..line.len() - 1]) {
+        return Err(LineFault::Break);
+    }
     let checked = line.len() - SUFFIX;
     let (body, suffix) = line.split_at(checked);
     let (head, rest) = suffix.split_at(SUFFIX_HEAD.len());
@@ -85,6 +91,19 @@ pub fn check(line: &[u8]) -> Result<CheckedLine<'_>, LineFault> {
     Ok(CheckedLine {
         json: &line[..line.len() - 1],
         crc,
+    })
+}
+
+/// Whether `bytes` hold a line feed, a carriage return, or U+2028, U+2029 or U+0085 in UTF-8.
+pub(crate) fn holds_a_break(bytes: &[u8]) -> bool {
+    bytes.iter().enumerate().any(|(index, &byte)| match byte {
+        b'\n' | b'\r' => true,
+        0xc2 => bytes.get(index + 1) == Some(&0x85),
+        0xe2 => {
+            bytes.get(index + 1) == Some(&0x80)
+                && matches!(bytes.get(index + 2), Some(&0xa8 | &0xa9))
+        }
+        _ => false,
     })
 }
 
@@ -135,6 +154,17 @@ mod tests {
         let mut spliced = line[..10].to_vec();
         spliced.extend_from_slice(&sealed(r#"{"seq":2,"body":{}}"#));
         assert_eq!(check(&spliced), Err(LineFault::Checksum));
+    }
+
+    #[test]
+    fn a_line_holding_a_break_before_its_end_is_refused() {
+        for inside in ["\n", "\r", "\u{2028}", "\u{2029}", "\u{85}"] {
+            let object = format!("{{\"a\":1,{inside}\"b\":2}}");
+            let (line, _) = seal(object.into_bytes()).unwrap();
+            assert_eq!(check(&line), Err(LineFault::Break), "{inside:?}");
+        }
+        let (escaped, _) = seal(br#"{"a":"\u2028\n"}"#.to_vec()).unwrap();
+        assert!(check(&escaped).is_ok(), "escaped, they are only text");
     }
 
     #[test]

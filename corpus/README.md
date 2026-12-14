@@ -13,4 +13,4 @@ of its folder, and `scripts/check.sh` runs them.
 | Folder | Format | Read by |
 |---|---|---|
 | `data-layout/<version>/layout` | The data root's layout ([ADR-0071](../docs/adr/0071-the-data-layouts-compatibility.md)) | `pluto-platform`'s `layout` module |
-| `session-log/<version>/<case>/log/` | A session's log ([ADR-0076](../docs/adr/0076-the-session-logs-format.md)): a log closed cleanly, a torn segment and the one after it; `session-log/future/`, logs from a later version, one readable and one refused | `pluto-log`'s `tests/corpus.rs` |
+| `session-log/<version>/<case>/log/` | A session's log ([ADR-0076](../docs/adr/0076-the-session-logs-format.md)): a log closed cleanly, a torn segment and the one after it, a log with every header field this version writes (`written`); `session-log/future/`, logs from a later version, one readable and one refused | `pluto-log`'s `tests/corpus.rs` |

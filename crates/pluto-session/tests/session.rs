@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use pluto_base::id::{CommandId, SessionId};
 use pluto_base::time::UnixMillis;
-use pluto_log::content::{BLOB_THRESHOLD, Content, Digest};
+use pluto_log::content::{BLOB_THRESHOLD, Content, Digest, JsonContent};
 use pluto_log::entry::{Body, Entry, UnknownBody};
 use pluto_log::header::{Header, Previous};
 use pluto_log::json::RawJson;
@@ -62,7 +62,13 @@ impl Scratch {
 /// A data root as the holder of its lock sets it up, its layout written: what a session needs.
 fn data_root(name: &str) -> Scratch {
     let root = Scratch::new(name);
+    let lock = pluto_platform::lock::Lock::acquire(
+        &root.join(pluto_platform::layout::LOCK_NAME),
+        Duration::from_secs(2),
+    )
+    .unwrap();
     pluto_platform::layout::open(&root).unwrap();
+    drop(lock);
     root
 }
 
@@ -145,7 +151,9 @@ fn model_call(millis: i64) -> Pending {
 fn action_intent(millis: i64) -> Pending {
     Pending::new(
         Body::ActionIntent(ActionIntent {
-            action: RawJson::from_json_text(r#"{"type":"command","argv":["ls"]}"#).unwrap(),
+            action: JsonContent::Inline(
+                RawJson::from_json_text(r#"{"type":"command","argv":["ls"]}"#).unwrap(),
+            ),
             class: "read".into(),
             provenance: "model".into(),
         }),
@@ -181,7 +189,7 @@ fn question(millis: i64) -> Pending {
         Body::QuestionAsked(QuestionAsked {
             questions: vec![Question {
                 id: "q1".into(),
-                text: "Which branch?".into(),
+                text: Content::Inline("Which branch?".into()),
                 options: vec!["main".into()],
             }],
         }),
@@ -471,7 +479,7 @@ fn a_line_damaged_in_the_middle_refuses_the_open_until_its_range_is_acknowledged
     };
     assert_eq!(ranges, &[DamageRange { from: 5, to: 5 }]);
     assert!(
-        error.to_string().contains("from entry 5 to entry 5"),
+        error.to_string().contains("damaged at entries 5 to 5:"),
         "{error}"
     );
 
@@ -1676,4 +1684,215 @@ fn a_session_is_made_only_in_a_data_root_with_a_layout_this_pluto_uses() {
     let error =
         Writer::create(&bare, start(session, Origin::Native), at(0), options()).unwrap_err();
     assert_eq!(error.code().name(), "platform-layout-newer");
+}
+
+// The closing review's findings (m21-close-a), one test each.
+
+/// The review's probe, inverted (S6, docs/adr/0085-a-torn-tail-is-a-last-line-never-finished.md):
+/// a byte gone bad in an acknowledged entry near the end of an unclosed segment is damage, never a
+/// tear: the open is refused, the entries after it stay readable, and acknowledging the range opens
+/// the log without giving any seq twice.
+#[test]
+fn damage_near_the_end_after_an_unclean_stop_is_reported_never_taken_for_a_tear() {
+    let root = data_root("damage-near-end");
+    let session = session(50);
+    let writer = create(&root, session);
+    let acknowledged: Vec<u64> = (1..=10)
+        .map(|n| writer.append(turn(n)).wait().unwrap().seq)
+        .collect();
+    assert_eq!(acknowledged, (2..=11).collect::<Vec<_>>());
+    drop(writer);
+    let path = segment_path(&root, session, 1);
+    let mut bytes = fs::read(&path).unwrap();
+    // Line 0 is the header; line 5 holds seq 5, synced long before the stop.
+    let fifth = line_starts(&bytes)[5];
+    bytes[fifth + 3] ^= 0x01;
+    write_durably(&path, &bytes).unwrap();
+
+    let error = Writer::open(&root, session, at(100), options()).unwrap_err();
+    assert_eq!(error.code().name(), "log-entry-damaged");
+    let SessionError::Damaged { ranges, .. } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(ranges, &[DamageRange { from: 5, to: 5 }]);
+    let items = read_all(&root, session);
+    assert_eq!(
+        seqs(&items),
+        [1, 2, 3, 4, 6, 7, 8, 9, 10, 11],
+        "read past the damage"
+    );
+
+    let acknowledging = options().with_acknowledged(vec![DamageRange { from: 5, to: 5 }]);
+    let (writer, recovered) = Writer::open(&root, session, at(101), acknowledging).unwrap();
+    assert_eq!(recovered.head, 12, "11 entries, then the acknowledgement");
+    assert_eq!(
+        writer.append(turn(102)).wait().unwrap().seq,
+        13,
+        "no seq given twice"
+    );
+    writer.close(at(103)).unwrap();
+    let read = seqs(&read_all(&root, session));
+    let mut unique = read.clone();
+    unique.dedup();
+    assert_eq!(read, unique);
+    assert!(read.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+/// The review's probe, inverted (S4): the writer never writes a kind this Pluto does not know,
+/// through any of its three ways in.
+#[test]
+fn the_writer_never_writes_a_kind_it_does_not_know() {
+    let root = data_root("unknown-kind");
+    let session = session(51);
+    let writer = create(&root, session);
+    let unknown = || {
+        Pending::new(
+            Body::Unknown(UnknownBody {
+                kind: "x.y".into(),
+                critical: false,
+                json: "{\n\"a\":1}".into(),
+            }),
+            at(1),
+        )
+    };
+    let refused = writer.append(unknown()).wait().unwrap_err();
+    assert_eq!(refused.code().name(), "session-kind-not-written");
+    let (intent, _) = writer.append_intent(unknown());
+    assert_eq!(
+        intent.wait().unwrap_err().code().name(),
+        "session-kind-not-written"
+    );
+    let (intent, slot) = writer.append_intent(action_intent(2));
+    assert_eq!(intent.wait().unwrap().seq, 2);
+    assert_eq!(
+        slot.fill(unknown()).wait().unwrap_err().code().name(),
+        "session-kind-not-written"
+    );
+    writer.close(at(3)).unwrap();
+    assert_eq!(seqs(&read_all(&root, session)), [1, 2, 3]);
+}
+
+// S5.
+#[test]
+fn a_log_holding_a_kind_this_pluto_does_not_know_is_not_resumed() {
+    let root = Scratch::new("unknown-resume");
+    let session = session(52);
+    let begin = Entry::new(1, at(0), Body::SessionStart(start(session, Origin::Native)));
+    let unknown = Entry::new(
+        2,
+        at(1),
+        Body::Unknown(UnknownBody {
+            kind: "future.notice".into(),
+            critical: false,
+            json: "{}".into(),
+        }),
+    );
+    write_segment(&root, session, 1, 1, &[begin, unknown]);
+    let error = Writer::open(&root, session, at(2), options()).unwrap_err();
+    assert_eq!(error.code().name(), "session-entry-unknown");
+    assert!(error.to_string().contains("future.notice"), "{error}");
+    assert_eq!(seqs(&read_all(&root, session)), [1, 2], "it is still shown");
+}
+
+// S5: docs/adr/0065-the-session-logs-lasting-rules.md, "a session resumed after an upgrade opens a
+// new segment".
+#[test]
+fn a_session_resumed_after_an_upgrade_opens_a_new_segment() {
+    let root = data_root("upgrade");
+    let session = session(53);
+    let writer = create(&root, session);
+    writer.append(turn(1)).wait().unwrap();
+    writer.close(at(2)).unwrap();
+    let (writer, _) = Writer::open(&root, session, at(3), options()).unwrap();
+    writer.close(at(4)).unwrap();
+    assert_eq!(
+        segment_numbers(&root, session),
+        [1],
+        "the same version continues it"
+    );
+
+    let faults = Faults::new();
+    faults.pretend_version(2);
+    let (writer, recovered) = Writer::open(&root, session, at(5), with_faults(&faults)).unwrap();
+    assert_eq!(
+        segment_numbers(&root, session),
+        [1, 2],
+        "a later version starts its own"
+    );
+    assert_eq!(
+        writer.append(turn(6)).wait().unwrap().seq,
+        recovered.head + 1
+    );
+    writer.close(at(7)).unwrap();
+    assert_gapless(&read_all(&root, session));
+}
+
+/// The review's probe, inverted (B1): text held inline past 32 KiB is refused, and the writer
+/// goes on.
+#[test]
+fn the_writer_refuses_text_held_inline_past_32_kib() {
+    let root = data_root("inline");
+    let session = session(54);
+    let writer = create(&root, session);
+    let refused = writer
+        .append(message(1, &"w".repeat(200_000)))
+        .wait()
+        .unwrap_err();
+    assert_eq!(refused.code().name(), "session-entry-invalid");
+    assert!(refused.to_string().contains("32 KiB"), "{refused}");
+    assert_eq!(writer.append(turn(2)).wait().unwrap().seq, 2);
+    writer.close(at(3)).unwrap();
+}
+
+// M8.
+#[test]
+fn a_session_is_not_made_in_a_root_still_at_an_older_layout() {
+    let root = Scratch::new("layout-1");
+    write_durably(&root.join("layout"), b"layout 1 compatible 1\n").unwrap();
+    let session = session(55);
+    let error =
+        Writer::create(&root, start(session, Origin::Native), at(0), options()).unwrap_err();
+    assert_eq!(error.code().name(), "session-layout-old");
+    assert!(!root.join("sessions").exists(), "nothing is made");
+    assert_eq!(
+        fs::read(root.join("layout")).unwrap(),
+        b"layout 1 compatible 1\n",
+        "a session's writer never writes the layout"
+    );
+}
+
+// M9.
+#[test]
+fn every_damaged_range_is_named() {
+    let root = data_root("ranges");
+    let session = session(56);
+    let writer = create(&root, session);
+    for n in 1..=9 {
+        writer.append(turn(n)).wait().unwrap();
+    }
+    writer.close(at(10)).unwrap();
+    let path = segment_path(&root, session, 1);
+    let mut bytes = fs::read(&path).unwrap();
+    let starts = line_starts(&bytes);
+    for line in [3, 7] {
+        bytes[starts[line] + 3] ^= 0x01;
+    }
+    write_durably(&path, &bytes).unwrap();
+    let error = Writer::open(&root, session, at(11), options()).unwrap_err();
+    let SessionError::Damaged { ranges, .. } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(
+        ranges,
+        &[
+            DamageRange { from: 3, to: 3 },
+            DamageRange { from: 7, to: 7 }
+        ]
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("damaged at entries 3 to 3, 7 to 7:"),
+        "{error}"
+    );
 }

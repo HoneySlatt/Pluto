@@ -1,5 +1,5 @@
 //! How T3 Code's Grok adapter showed Grok's tool calls and prompts, for Stage 1's references
-//! (`pluto_log::reference::Shape`).
+//! (`pluto_engine::reference::Shape`).
 //!
 //! What the references show, and so what this follows: a tool call is titled with the last title
 //! Grok gave it; a file change's input is its path and its output the new text, its details have
@@ -7,11 +7,13 @@
 //! its exit code when Grok gave one; `ask_user_question` is not a tool item, its question card
 //! takes its place. Any other tool keeps its input as sent, without details, as T3's dynamic tools.
 //! T3 wrapped the person's text in `<user_request>`: the prompt shown is what it wrapped. The
-//! synthetic references made these choices by hand, unverified against T3's own adapter
-//! (`.delegation/m21-synthetic-refs/report.md`, assumptions 3 to 5).
+//! synthetic references made these choices by hand, unverified against T3's own adapter; their
+//! assumptions are listed in `../synthetic/README.md`.
 
+use pluto_engine::reference::{Shape, ToolShape, content_text};
+use pluto_log::content::JsonContent;
+use pluto_log::json::RawJson;
 use pluto_log::kinds::UserPart;
-use pluto_log::reference::{Shape, ToolShape, content_text};
 use pluto_log::view::Tool;
 use serde_json::{Value, json};
 
@@ -48,7 +50,12 @@ impl Shape for T3 {
 
     fn tool(&self, tool: &Tool) -> Option<ToolShape> {
         let input = parsed(tool.input.inline());
-        let details = parsed(tool.details.as_ref().map(|details| details.get()));
+        let details = parsed(
+            tool.details
+                .as_ref()
+                .and_then(JsonContent::inline)
+                .map(RawJson::get),
+        );
         // The log names a tool by its ACP kind; T3 showed its last title, which the details keep.
         let title = details["title"].as_str().unwrap_or(&tool.name).to_owned();
         if title == "ask_user_question" {

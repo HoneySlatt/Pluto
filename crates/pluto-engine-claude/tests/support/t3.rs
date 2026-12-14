@@ -1,5 +1,5 @@
 //! How T3 Code's Claude adapter showed Claude Code's tools, for Stage 1's references
-//! (`pluto_log::reference::Shape`).
+//! (`pluto_engine::reference::Shape`).
 //!
 //! What the references show, and so what this follows: a file change is titled `File change`,
 //! its input is the file's path and its output the new text, its details have no diff or counts;
@@ -7,9 +7,9 @@
 //! code; `AskUserQuestion` is not a tool item, its question card takes its place. Any other tool
 //! keeps its name, its input as sent and its output, without details, as T3's dynamic tools.
 //! The synthetic references assume the titles from `scripts/seed-fixture.mjs`, unverified against
-//! T3's own adapter (`.delegation/m21-synthetic-refs/report.md`, assumptions 2 and 4).
+//! T3's own adapter; their assumptions are listed in `../synthetic/README.md`.
 
-use pluto_log::reference::{Shape, ToolShape, content_text};
+use pluto_engine::reference::{Shape, ToolShape, content_text};
 use pluto_log::view::Tool;
 use serde_json::{Value, json};
 

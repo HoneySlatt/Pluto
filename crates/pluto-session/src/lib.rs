@@ -8,17 +8,23 @@
 //! Unix), every file too (0600).
 //!
 //! - [`Writer`]: the one writer, under the session's lock. [`Writer::create`] makes a session, in
-//!   a data root whose layout this Pluto can use, [`Writer::open`] takes one up again after repairing what an unclean stop left. Entries go
-//!   through [`Writer::append`] and come back as [`Ticket`]s, answered once their batch is synced;
-//!   an intent's outcome has a place reserved ([`Writer::append_intent`], [`OutcomeSlot`]).
-//!   [`Writer::close`] ends the segment cleanly. [`Writer::redact`] is the one rewrite.
+//!   a data root at this Pluto's layout; [`Writer::open`] takes one up again after repairing what
+//!   an unclean stop left. Entries go through [`Writer::append`] and come back as [`Ticket`]s,
+//!   answered once their batch is synced; an intent's outcome has a place reserved
+//!   ([`Writer::append_intent`], [`OutcomeSlot`]). [`Writer::close`] ends the segment cleanly.
+//!   [`Writer::redact`] is the one rewrite.
 //! - [`Reader`]: reading without the lock, for followers and viewers, from a seq up to the head
 //!   the writer announced, damage shown as ranges of seqs; [`Reader::read_blob`] reads a blob and
-//!   verifies it. To tell whether a writer is writing the last segment, it probes the session's
-//!   lock with a shared lock, taken without waiting and let go at once: a writer taking the lock in
-//!   that instant tries again within its own wait.
+//!   verifies it. Every segment is read to its end, a writer at work or not: only a last line
+//!   without its line feed is a torn tail (docs/adr/0085-a-torn-tail-is-a-last-line-never-finished.md).
 //!
 //! Contracts:
+//! - Nothing masks secrets here yet: until the masker comes with Stage 3's `pluto-agent`, the
+//!   caller masks every content before it appends it (docs/adr/0065-the-session-logs-lasting-rules.md,
+//!   docs/adr/0072-privacy-secrets-and-the-sandbox.md). What reaches the log stays there, but for
+//!   the owner's redaction.
+//! - The writer writes only the kinds this Pluto knows, and never text or JSON held inline past
+//!   32 KiB: such an entry is refused as its caller's defect.
 //! - A [`Ticket`] answers [`Durable`] only once its entry and the blobs it names are synced. A
 //!   cancel never cuts an append: dropping a ticket, or not waiting on it, leaves the entry to be
 //!   written (docs/adr/0059-ownership-cancellation-and-limits.md).
@@ -29,7 +35,9 @@
 //!   that repair, if its bytes reached the disk: a failure means "not known durable". A panic on
 //!   the writer's thread stops it the same way, its cause `session-writer-panicked`.
 //! - No byte of a segment ever changes once written, but for a redaction; a torn segment is
-//!   sealed as it is and a new one starts.
+//!   sealed as it is and a new one starts. Bad bytes followed by a whole line are damage, which
+//!   refuses the resume until the owner acknowledges their range: no acknowledged entry ever
+//!   vanishes unreported, and no seq is given twice.
 //! - Only a native log is resumed; a log a newer Pluto wrote is shown, never continued.
 //!
 //! Bounds, and what happens at them:

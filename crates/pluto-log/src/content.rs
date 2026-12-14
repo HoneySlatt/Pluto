@@ -1,13 +1,20 @@
 //! Digests, and content held inline or as a blob (docs/adr/0076-the-session-logs-format.md).
 //!
-//! Text over [`BLOB_THRESHOLD`] bytes never sits in a line: it is stored once in the session's
-//! folder, under `blobs/` and its digest's name, and the entry names it. The digest is a typed
-//! value, so that no path is ever built from an entry's text.
+//! Text or JSON over [`BLOB_THRESHOLD`] bytes never sits in a line: it is stored once in the
+//! session's folder, under `blobs/` and its digest's name, and the entry names it. [`Content`]
+//! holds text, [`JsonContent`] JSON; each is made by its one helper, [`Content::text`] and
+//! [`JsonContent::from_json_text`], which choose, and serialising one inline past the threshold
+//! fails, so that [`crate::entry::Entry::encode`] refuses the entry. The digest is a typed value,
+//! so that no path is ever built from an entry's text.
 
 use std::fmt;
 
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
+
+use crate::json::RawJson;
 
 /// Text longer than this many bytes becomes a blob.
 pub const BLOB_THRESHOLD: usize = 32 * 1024;
@@ -100,8 +107,8 @@ pub struct BlobRef {
 }
 
 /// Text an entry holds: inline, or a blob when it is long. Written as a JSON string, or as a
-/// [`BlobRef`] object.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// [`BlobRef`] object. Serialising it inline past [`BLOB_THRESHOLD`] fails.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum Content {
     /// The text itself, at most [`BLOB_THRESHOLD`] bytes.
@@ -110,8 +117,106 @@ pub enum Content {
     Blob(BlobRef),
 }
 
+impl Serialize for Content {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Inline(text) if text.len() > BLOB_THRESHOLD => Err(inline_too_long()),
+            Self::Inline(text) => serializer.serialize_str(text),
+            Self::Blob(reference) => reference.serialize(serializer),
+        }
+    }
+}
+
+/// The error of content serialised inline past the threshold: a defect of whoever made it without
+/// its helper.
+fn inline_too_long<E: serde::ser::Error>() -> E {
+    E::custom("content over the blob threshold held inline")
+}
+
 /// The media type of text blobs.
 pub const TEXT_MEDIA: &str = "text/plain; charset=utf-8";
+
+/// The media type of JSON blobs.
+pub const JSON_MEDIA: &str = "application/json";
+
+/// JSON an entry holds, such as a typed action or a tool's details: inline, compact, when it is
+/// at most [`BLOB_THRESHOLD`] bytes, otherwise a blob of media type [`JSON_MEDIA`] holding the
+/// compact JSON. Written `{"json":<the value>}` inline, or as a [`BlobRef`] object: an object
+/// with the one field `json` is never a blob's reference, whatever the JSON holds. Serialising it
+/// inline past the threshold fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsonContent {
+    /// The JSON itself, compact.
+    Inline(RawJson),
+    /// A blob of the session's folder.
+    Blob(BlobRef),
+}
+
+impl JsonContent {
+    /// `text` checked as one JSON value and made compact ([`RawJson::from_json_text`]): inline
+    /// when short, otherwise a blob reference, the compact bytes pushed onto `blobs` for the writer
+    /// to store first. Refused when it is not JSON.
+    pub fn from_json_text(text: &str, blobs: &mut Vec<NewBlob>) -> serde_json::Result<Self> {
+        let raw = RawJson::from_json_text(text)?;
+        if raw.get().len() <= BLOB_THRESHOLD {
+            return Ok(Self::Inline(raw));
+        }
+        let bytes = raw.get().as_bytes().to_vec();
+        let reference = BlobRef {
+            blob: Digest::of(&bytes),
+            bytes: bytes.len() as u64,
+            media: JSON_MEDIA.to_owned(),
+        };
+        blobs.push(NewBlob {
+            reference: reference.clone(),
+            bytes,
+        });
+        Ok(Self::Blob(reference))
+    }
+
+    /// The inline JSON, or `None` for a blob, which its reader fetches.
+    pub fn inline(&self) -> Option<&RawJson> {
+        match self {
+            Self::Inline(raw) => Some(raw),
+            Self::Blob(_) => None,
+        }
+    }
+}
+
+impl Serialize for JsonContent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Inline(raw) if raw.get().len() > BLOB_THRESHOLD => Err(inline_too_long()),
+            Self::Inline(raw) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("json", raw)?;
+                map.end()
+            }
+            Self::Blob(reference) => reference.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for JsonContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Inline {
+            json: RawJson,
+        }
+        // Read whole first, then as each form: a tagged form would buffer the value, which a raw
+        // value cannot be read from.
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        if let Ok(inline) = serde_json::from_str::<Inline>(raw.get()) {
+            return Ok(Self::Inline(inline.json));
+        }
+        serde_json::from_str::<BlobRef>(raw.get())
+            .map(Self::Blob)
+            .map_err(|_| {
+                serde::de::Error::custom("JSON content is {\"json\":…} or a blob's reference")
+            })
+    }
+}
 
 /// Bytes to store as a blob before the entry that names them is written.
 #[derive(Clone, PartialEq, Eq)]
@@ -219,6 +324,71 @@ mod tests {
         let mut blobs = Vec::new();
         let content = Content::binary(vec![0x89, b'P', b'N', b'G'], "image/png", &mut blobs);
         assert!(matches!(content, Content::Blob(ref reference) if reference.media == "image/png"));
+    }
+
+    #[test]
+    fn short_json_stays_inline_compact_and_long_json_becomes_one_blob() {
+        let mut blobs = Vec::new();
+        let short = JsonContent::from_json_text("{ \"a\" : [1, 2] }", &mut blobs).unwrap();
+        assert_eq!(short.inline().map(RawJson::get), Some(r#"{"a":[1,2]}"#));
+        assert!(blobs.is_empty());
+        assert_eq!(
+            serde_json::to_string(&short).unwrap(),
+            r#"{"json":{"a":[1,2]}}"#
+        );
+
+        let long = format!("{{ \"diff\": \"{}\" }}", "d".repeat(BLOB_THRESHOLD));
+        let content = JsonContent::from_json_text(&long, &mut blobs).unwrap();
+        let JsonContent::Blob(reference) = &content else {
+            panic!("long JSON is a blob");
+        };
+        assert_eq!(reference.media, JSON_MEDIA);
+        assert_eq!(blobs.len(), 1);
+        assert_eq!(
+            blobs[0].bytes,
+            format!(r#"{{"diff":"{}"}}"#, "d".repeat(BLOB_THRESHOLD)).as_bytes(),
+            "the blob holds the compact JSON"
+        );
+        assert_eq!(reference.blob, Digest::of(&blobs[0].bytes));
+        assert!(JsonContent::from_json_text("{", &mut blobs).is_err());
+    }
+
+    #[test]
+    fn json_content_reads_back_in_either_form_and_never_takes_one_for_the_other() {
+        let mut blobs = Vec::new();
+        for text in [
+            r#"{"type":"command"}"#.to_owned(),
+            // JSON shaped like a blob's reference stays inline JSON.
+            format!(r#"{{"blob":"{}","bytes":1,"media":"x"}}"#, Digest::of(b"x")),
+            "[1,null]".to_owned(),
+            format!(r#""{}""#, "q".repeat(BLOB_THRESHOLD + 1)),
+        ] {
+            let content = JsonContent::from_json_text(&text, &mut blobs).unwrap();
+            let written = serde_json::to_string(&content).unwrap();
+            let back: JsonContent = serde_json::from_str(&written).unwrap();
+            assert_eq!(back, content, "{written}");
+        }
+        for refused in [
+            r#"{"json":1,"other":2}"#,
+            r#"{"blob":"x"}"#,
+            "1",
+            r#""text""#,
+        ] {
+            assert!(
+                serde_json::from_str::<JsonContent>(refused).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn content_held_inline_past_the_threshold_does_not_serialise() {
+        let text = Content::Inline("t".repeat(BLOB_THRESHOLD + 1));
+        assert!(serde_json::to_string(&text).is_err());
+        let at_the_threshold = Content::Inline("t".repeat(BLOB_THRESHOLD));
+        assert!(serde_json::to_string(&at_the_threshold).is_ok());
+        let raw = RawJson::from_json_text(&format!(r#""{}""#, "j".repeat(BLOB_THRESHOLD))).unwrap();
+        assert!(serde_json::to_string(&JsonContent::Inline(raw)).is_err());
     }
 
     #[test]

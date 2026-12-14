@@ -16,5 +16,13 @@ serde.workspace = true
 # enter the log as they came, never reordered by a map (docs/adr/0076-the-session-logs-format.md).
 serde_json = { workspace = true, features = ["raw_value"] }
 
+[dev-dependencies]
+# The converted logs written and read back through the session's own writer and reader, in a data
+# root whose layout pluto-platform writes; and the fuzzing checks replayed
+# (docs/adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md).
+pluto-engine = { path = "../pluto-engine", features = ["fuzzing"] }
+pluto-platform = { path = "../pluto-platform" }
+pluto-session = { path = "../pluto-session" }
+
 [lints]
 workspace = true

@@ -11,14 +11,14 @@ mod t3;
 
 use pluto_base::time::UnixMillis;
 use pluto_engine::map::{Dropped, Fate, Frame, Mapper as _};
+use pluto_engine::reference::reference;
 use pluto_engine::{RECORDING_LINE_MALFORMED, RECORDING_REFUSED};
 use pluto_engine_acp::convert::convert;
-use pluto_engine_acp::map::Mapper;
+use pluto_engine_acp::map::{Mapper, OPEN_TOOLS};
 use pluto_engine_acp::{FRAME_MALFORMED, RESPONSE_MALFORMED};
-use pluto_log::content::{BLOB_THRESHOLD, Content, Digest};
-use pluto_log::entry::Body;
-use pluto_log::kinds::{Answerer, Block, Side, TurnOutcome};
-use pluto_log::reference::reference;
+use pluto_log::content::{BLOB_THRESHOLD, Content, Digest, JsonContent};
+use pluto_log::entry::{Body, Entry};
+use pluto_log::kinds::{Answerer, Block, ModelBlock, Side, TurnOutcome};
 use pluto_log::view::Thread;
 use serde_json::Value;
 
@@ -730,8 +730,8 @@ fn a_tool_is_named_by_its_kind_and_its_title_kept_in_its_details() {
         })
         .expect("the call is reported");
     assert_eq!(reported.name, "execute");
-    let details: Value =
-        serde_json::from_str(reported.details.as_ref().expect("details").get()).unwrap();
+    let details = reported.details.as_ref().expect("details");
+    let details: Value = serde_json::from_str(details.inline().expect("inline").get()).unwrap();
     assert_eq!(details["title"], "Ran ls");
 }
 
@@ -766,4 +766,179 @@ fn errors_of(bodies: &[Body]) -> Vec<&str> {
             _ => None,
         })
         .collect()
+}
+
+// The closing review's findings, each with the frames that showed it.
+
+#[test]
+fn the_converted_logs_written_and_read_back_give_their_references() {
+    GROK.assert_written_logs_give_their_references();
+}
+
+/// An ACP edit reported completed at once, its diff's new text `length` bytes long.
+fn edit(length: usize) -> String {
+    let text = "y".repeat(length);
+    format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit big.txt","kind":"edit","status":"completed","rawInput":{{"path":"/w/big.txt"}},"content":[{{"type":"diff","path":"/w/big.txt","oldText":"x","newText":"{text}"}}]}}}}}}"#
+    )
+}
+
+#[test]
+fn a_long_edit_is_a_blob_and_its_entry_is_written() {
+    for length in [40_000, 1_100_000] {
+        let update = edit(length);
+        let mut mapper = Mapper::new(Answerer::Recording);
+        let mut made = Vec::new();
+        for (index, (from, json)) in [(Side::Pluto, PROMPT), (Side::Engine, update.as_str())]
+            .into_iter()
+            .enumerate()
+        {
+            let mapped = mapper.frame(Frame {
+                from,
+                json,
+                at: UnixMillis(index as i64),
+            });
+            made.extend(mapped.entries);
+        }
+        let reported = made
+            .iter()
+            .find(|made| matches!(made.body, Body::ActionReported(_)))
+            .expect("the call is reported");
+        let Body::ActionReported(action) = &reported.body else {
+            unreachable!()
+        };
+        let Some(JsonContent::Blob(details)) = &action.details else {
+            panic!("{length}: the details are a blob");
+        };
+        assert!(
+            reported
+                .blobs
+                .iter()
+                .any(|blob| blob.reference.blob == details.blob),
+            "{length}: its blob goes with it"
+        );
+        for (seq, made) in made.iter().enumerate() {
+            let entry = Entry::new(seq as u64 + 1, made.at, made.body.clone());
+            assert!(
+                entry.encode().is_ok(),
+                "{length}: {} is written",
+                entry.kind()
+            );
+        }
+    }
+}
+
+#[test]
+fn only_end_turn_completes_a_turn_another_stop_reason_fails_it_under_its_own_code() {
+    for (reason, outcome) in [
+        ("end_turn", TurnOutcome::Completed),
+        ("cancelled", TurnOutcome::Cancelled),
+        ("max_tokens", TurnOutcome::Failed),
+        ("max_turn_requests", TurnOutcome::Failed),
+        ("refusal", TurnOutcome::Failed),
+        ("brand_new_reason", TurnOutcome::Failed),
+    ] {
+        let response =
+            format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"stopReason":"{reason}"}}}}"#);
+        let mut mapper = Mapper::new(Answerer::Recording);
+        let bodies = frames(
+            &mut mapper,
+            &[
+                (Side::Pluto, PROMPT),
+                (Side::Engine, &chunk("agent_message_chunk", "half an ans")),
+                (Side::Engine, &response),
+            ],
+        );
+        let end = bodies.iter().find_map(|body| match body {
+            Body::TurnEnd(end) => Some(end.outcome),
+            _ => None,
+        });
+        assert_eq!(end, Some(outcome), "{reason}");
+        let failed = outcome == TurnOutcome::Failed;
+        assert_eq!(
+            errors_of(&bodies),
+            if failed { vec![reason] } else { vec![] },
+            "{reason}"
+        );
+        assert_eq!(
+            kept_raw(&bodies, &response),
+            failed,
+            "{reason}: the response kept raw"
+        );
+    }
+}
+
+#[test]
+fn a_tool_call_sent_again_after_its_report_is_kept_raw_not_a_second_call() {
+    let call = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"execute","status":"completed","rawInput":{"command":"ls"}}}}"#;
+    let mut mapper = Mapper::new(Answerer::Recording);
+    let bodies = frames(
+        &mut mapper,
+        &[
+            (Side::Pluto, PROMPT),
+            (Side::Engine, call),
+            (Side::Engine, call),
+        ],
+    );
+    let tool_uses = bodies
+        .iter()
+        .filter(|body| {
+            matches!(
+                body,
+                Body::ModelBlock(ModelBlock {
+                    block: Block::ToolUse { .. },
+                    ..
+                })
+            )
+        })
+        .count();
+    let reports = bodies
+        .iter()
+        .filter(|body| matches!(body, Body::ActionReported(_)))
+        .count();
+    assert_eq!((tool_uses, reports), (1, 1), "one call, logged once");
+    assert!(
+        bodies.iter().any(|body| matches!(body, Body::EngineRaw(_))),
+        "the second frame is kept raw"
+    );
+}
+
+#[test]
+fn a_reported_tool_leaves_the_map_and_the_open_ones_are_bounded() {
+    let call = |n: usize| {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call","toolCallId":"c{n}","kind":"execute"}}}}}}"#
+        )
+    };
+    let done = |n: usize| {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call_update","toolCallId":"c{n}","status":"completed"}}}}}}"#
+        )
+    };
+    let calls: Vec<String> = (0..=OPEN_TOOLS).map(call).collect();
+    let mut frames_in: Vec<(Side, &str)> = vec![(Side::Pluto, PROMPT)];
+    frames_in.extend(calls.iter().map(|json| (Side::Engine, json.as_str())));
+    let (first, last) = (done(0), done(OPEN_TOOLS));
+    frames_in.push((Side::Engine, &first));
+    frames_in.push((Side::Engine, &last));
+    frames_in.push((Side::Engine, &last));
+    let mut mapper = Mapper::new(Answerer::Recording);
+    let bodies = frames(&mut mapper, &frames_in);
+    let reported: Vec<&str> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            Body::ActionReported(action) => action.id.as_deref(),
+            _ => None,
+        })
+        .collect();
+    let last_id = format!("c{OPEN_TOOLS}");
+    assert_eq!(
+        reported,
+        [last_id.as_str()],
+        "the oldest open call left the map"
+    );
+    assert!(
+        kept_raw(&bodies, &first),
+        "the evicted call's update is kept raw"
+    );
 }

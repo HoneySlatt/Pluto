@@ -19,10 +19,13 @@
 //! carried by no entry, past the fields safe to drop. Here that keeps raw:
 //! - `system/init` (its tools, versions, settings) and `result` (the turn's cost and totals), whose
 //!   content no kind of version 1 holds;
-//! - an `assistant` frame with a block of a type no kind holds, or a field past its blocks, model,
-//!   usage and ids;
+//! - an `assistant` frame with a block of a type no kind holds, a field past its blocks, model,
+//!   usage and ids, a block's own field past those its block holds (a text's `citations`), or a
+//!   usage that holds more than counts: `usage` is carried only when every value in it is an
+//!   integer, or an object of integers, since only counts become quantities (a service tier, a
+//!   region or a speed is text);
 //! - a tool results frame whose structured result cannot go into one tool's details (several tool
-//!   results, or JSON that a line cannot hold), or that holds more than tool results;
+//!   results, or JSON that does not parse), or that holds more than tool results;
 //! - a `can_use_tool` request with more than its tool, input and suggestions, such as a question's
 //!   header, its options' descriptions or a multiple choice;
 //! - an answer with more than its decision: a decision's classification, rules added, a reason,
@@ -31,6 +34,11 @@
 //!
 //! The stream events' envelope (`ttft_ms`, a display setting, the message's empty fields) is
 //! streaming metadata, safe to drop. Each frame's [`Fate`] says what became of it.
+//!
+//! A tool's structured result (`tool_use_result`) goes whole into its `action.reported`'s details,
+//! as JSON, a blob past 32 KiB: a file Claude Code read is then held twice, as the result's text
+//! in the output and in the details, as the engine reported both. It is kept so, faithful to what
+//! the engine said. The tool uses waiting for their result are bounded by [`OPEN_TOOLS`].
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -39,9 +47,8 @@ use pluto_engine::map::{
     Dropped, Fate, Frame, Made, MapState, Mapped, Mark, WireQuestion, answers_by_id, carries_all,
     flatten_usage, quantities, questions_carried, questions_of,
 };
-use pluto_log::content::{Content, NewBlob};
+use pluto_log::content::{Content, JsonContent, NewBlob};
 use pluto_log::entry::Body;
-use pluto_log::json::RawJson;
 use pluto_log::kinds::{
     ActionReported, Answerer, ApprovalAnswer, ApprovalRequest, Block, ErrorEntry, ErrorSource,
     ModelBlock, ModelReported, QuestionAnswered, QuestionAsked, Side, TurnEnd, TurnOutcome,
@@ -53,6 +60,11 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::FRAME_MALFORMED;
+
+/// How many tool calls the mapper keeps open at most: those announced and not yet reported.
+/// A call leaves the map once reported; at the bound, the oldest open call leaves it, and what
+/// comes for it later is kept raw (docs/adr/0059-ownership-cancellation-and-limits.md).
+pub const OPEN_TOOLS: usize = 1024;
 
 /// The mapping of one session's traffic, frame by frame. It holds what a frame needs from the ones
 /// before: the open turn and message, the tool uses by their ids, the requests waiting for their
@@ -315,13 +327,19 @@ impl Mapper {
                     && response.response.is_none_or(|response| {
                         carries_all(response.get(), &["behavior", "updatedInput"])
                     });
-                let answers =
-                    answers_by_id(given.map(|given| given.answers).unwrap_or_default(), &ids);
+                let mut blobs = Vec::new();
+                let answers = answers_by_id(
+                    given.map(|given| given.answers).unwrap_or_default(),
+                    &ids,
+                    &mut blobs,
+                );
                 let body = Body::QuestionAnswered(QuestionAnswered {
                     answers,
                     by: self.answers_by.clone(),
                 });
-                let made = Made::new(frame.at, body).with_ref("question", Some(request.mark));
+                let made = Made::new(frame.at, body)
+                    .with_ref("question", Some(request.mark))
+                    .with_blobs(blobs);
                 self.state.make(out, made);
             }
         }
@@ -478,7 +496,8 @@ impl Mapper {
             && carries_all(
                 assistant.message.get(),
                 &["type", "role", "model", "content", "usage"],
-            );
+            )
+            && message.usage.as_ref().is_none_or(counts_only);
         self.state.ensure_turn(out, frame.at);
         let same = self
             .message
@@ -498,7 +517,10 @@ impl Mapper {
             // Each block takes its index, those that no kind holds too, which are kept raw.
             let index = self.next_block_index();
             match finished_block(raw) {
-                Some(finished) => self.write_block(frame.at, out, index, false, finished),
+                Some(finished) => {
+                    whole &= block_carried(raw);
+                    self.write_block(frame.at, out, index, false, finished);
+                }
                 None => whole = false,
             }
         }
@@ -538,6 +560,15 @@ impl Mapper {
             open.next_index = open.next_index.max(index.saturating_add(1));
         }
         if let Some(NewTool { id, name, input }) = finished.tool {
+            if self.tools.len() >= OPEN_TOOLS
+                && let Some(oldest) = self
+                    .tools
+                    .iter()
+                    .min_by_key(|(_, tool)| tool.block)
+                    .map(|(id, _)| id.clone())
+            {
+                self.tools.remove(&oldest);
+            }
             self.tools.insert(
                 id,
                 ToolUse {
@@ -614,21 +645,19 @@ impl Mapper {
         self.state.ensure_turn(out, frame.at);
         self.close_message(frame.at, out);
         // The structured result the frame carries belongs to its one tool result; with several,
-        // or JSON a line cannot hold, it goes to no tool's details and the frame is kept raw.
-        let details = match (found.len(), results.tool_use_result) {
+        // it goes to no tool's details and the frame is kept raw.
+        let details_json = match (found.len(), results.tool_use_result) {
             (_, None) => None,
-            (1, Some(raw)) => {
-                let details = RawJson::from_json_text(raw.get()).ok();
-                whole &= details.is_some();
-                details
-            }
+            (1, Some(raw)) => Some(raw),
             (_, Some(_)) => {
                 whole = false;
                 None
             }
         };
         for result in found {
-            let Some(tool) = self.tools.get(&result.tool_use_id) else {
+            // A reported call leaves the map: a second result for it is kept raw.
+            let Some(tool) = self.tools.remove(&result.tool_use_id) else {
+                whole = false;
                 continue;
             };
             let status = match (result.is_error, tool.declined) {
@@ -637,6 +666,10 @@ impl Mapper {
                 (false, _) => "completed",
             };
             let mut blobs = Vec::new();
+            // JSON that does not parse goes to no details, and the frame is kept raw.
+            let details = details_json
+                .and_then(|raw| JsonContent::from_json_text(raw.get(), &mut blobs).ok());
+            whole &= details_json.is_none() || details.is_some();
             let (output, output_whole) = match result.content {
                 Some(content) => {
                     let (text, all_text) = result_text(content);
@@ -647,11 +680,11 @@ impl Mapper {
             whole &= output_whole;
             let body = Body::ActionReported(ActionReported {
                 id: Some(result.tool_use_id.clone()),
-                name: tool.name.clone(),
-                input: Content::text(tool.input.clone(), &mut blobs),
+                name: tool.name,
+                input: Content::text(tool.input, &mut blobs),
                 status: status.to_owned(),
                 output,
-                details: details.clone(),
+                details,
             });
             let made = Made::new(frame.at, body)
                 .with_ref("block", Some(tool.block))
@@ -740,7 +773,7 @@ impl Mapper {
         let (body, asked_kind) = match questions {
             Some((raw, wire)) => {
                 whole &= carries_all(input, &["questions"]) && questions_carried(raw.get());
-                let (questions, ids) = questions_of(wire);
+                let (questions, ids) = questions_of(wire, &mut blobs);
                 (
                     Body::QuestionAsked(QuestionAsked { questions }),
                     Asked::Question { ids },
@@ -772,6 +805,35 @@ impl Mapper {
         self.requests.insert(request_id, pending);
         Some(Fate::Mapped)
     }
+}
+
+/// Whether a usage holds counts only: integers, or objects of them. Only counts become
+/// quantities; any other value is carried by no entry.
+fn counts_only(usage: &Value) -> bool {
+    match usage {
+        Value::Object(fields) => fields.values().all(|value| match value {
+            Value::Number(number) => number.is_u64(),
+            Value::Object(_) => counts_only(value),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether a block of a known type carries nothing past what its `model.block` holds.
+fn block_carried(raw: &RawValue) -> bool {
+    let fields: &[&str] = match serde_json::from_str::<Head>(raw.get())
+        .ok()
+        .and_then(|head| head.kind)
+        .as_deref()
+    {
+        Some("text") => &["type", "text"],
+        Some("thinking") => &["type", "thinking", "signature"],
+        Some("redacted_thinking") => &["type", "data"],
+        Some("tool_use") => &["type", "name", "input"],
+        _ => return false,
+    };
+    carries_all(raw.get(), fields)
 }
 
 /// What an approval's request asks for, by Claude Code's tool.
@@ -838,7 +900,9 @@ fn finished_block(raw: &RawValue) -> Option<Finished> {
             let thinking: ThinkingBlock = serde_json::from_str(raw.get()).ok()?;
             let block = Block::Reasoning {
                 text: Content::text(thinking.thinking, &mut blobs),
-                signature: thinking.signature,
+                signature: thinking
+                    .signature
+                    .map(|signature| Content::text(signature, &mut blobs)),
             };
             (block, None)
         }
@@ -923,6 +987,7 @@ fn block_of_piece(piece: Piece) -> Finished {
         }
         Piece::Thinking { text, signature } => {
             let text = Content::text(text, &mut blobs);
+            let signature = signature.map(|signature| Content::text(signature, &mut blobs));
             (Block::Reasoning { text, signature }, None)
         }
         Piece::Redacted(data) => {

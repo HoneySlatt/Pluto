@@ -353,8 +353,12 @@ pub struct WireOption {
 }
 
 /// The questions as the log holds them, and each one's id by its text, which both vendors key
-/// their answers by. A question without an id is named by its text.
-pub fn questions_of(wire: Vec<WireQuestion>) -> (Vec<Question>, BTreeMap<String, String>) {
+/// their answers by. A question without an id is named by its text. A text past the blob
+/// threshold is a blob, pushed onto `blobs`.
+pub fn questions_of(
+    wire: Vec<WireQuestion>,
+    blobs: &mut Vec<NewBlob>,
+) -> (Vec<Question>, BTreeMap<String, String>) {
     let mut ids = BTreeMap::new();
     let questions = wire
         .into_iter()
@@ -363,7 +367,7 @@ pub fn questions_of(wire: Vec<WireQuestion>) -> (Vec<Question>, BTreeMap<String,
             ids.insert(question.question.clone(), id.clone());
             Question {
                 id,
-                text: question.question,
+                text: Content::text(question.question, blobs),
                 options: question.options.into_iter().map(|o| o.label).collect(),
             }
         })
@@ -394,16 +398,18 @@ pub fn questions_carried(json: &str) -> bool {
 }
 
 /// The answers given, keyed by each question's text, as the log holds them: by the question's id,
-/// each as text. An answer to a question not asked keeps its text as its id.
+/// each as text, a blob pushed onto `blobs` past the threshold. An answer to a question not asked
+/// keeps its text as its id.
 pub fn answers_by_id(
     given: BTreeMap<String, Value>,
     ids: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+    blobs: &mut Vec<NewBlob>,
+) -> BTreeMap<String, Content> {
     given
         .into_iter()
         .map(|(text, value)| {
             let id = ids.get(&text).cloned().unwrap_or(text);
-            (id, answer_text(&value))
+            (id, Content::text(answer_text(&value), blobs))
         })
         .collect()
 }
@@ -571,7 +577,8 @@ mod tests {
             r#"[{"question":"Colour?","options":[{"label":"red"}]},{"id":"size","question":"Size?"}]"#,
         )
         .unwrap();
-        let (questions, ids) = questions_of(wire);
+        let mut blobs = Vec::new();
+        let (questions, ids) = questions_of(wire, &mut blobs);
         assert_eq!(
             questions[0].id, "Colour?",
             "named by its text without an id"
@@ -582,10 +589,11 @@ mod tests {
             ("Size?".to_owned(), json!("L")),
             ("Unasked?".to_owned(), json!("x")),
         ]);
-        let answers = answers_by_id(given, &ids);
-        assert_eq!(answers["Colour?"], "red, blue");
-        assert_eq!(answers["size"], "L");
-        assert_eq!(answers["Unasked?"], "x");
+        let answers = answers_by_id(given, &ids, &mut blobs);
+        assert_eq!(answers["Colour?"].inline(), Some("red, blue"));
+        assert_eq!(answers["size"].inline(), Some("L"));
+        assert_eq!(answers["Unasked?"].inline(), Some("x"));
+        assert!(blobs.is_empty());
     }
 
     #[test]

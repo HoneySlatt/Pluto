@@ -12,20 +12,21 @@
 //!   resume point.
 //! - [`scan`]: a segment's bytes read into its header, its entries, the damage among them and how
 //!   it ends.
-//! - [`content`]: digests, and text held inline or as a blob.
-//! - [`view`]: the thread as a person reads it, and the context a model receives.
-//! - [`reference`]: the thread projected into Stage 1's reference format, to check converted
-//!   recordings against the references their live runs wrote.
+//! - [`content`]: digests, and text and JSON held inline or as a blob; [`json`]: how JSON is
+//!   written in a line.
+//! - [`view`]: the thread as a person reads it, and the context a model receives; the projection
+//!   into Stage 1's reference format lives with the engines (`pluto_engine::reference`).
 #![deny(missing_docs, unsafe_code, clippy::expect_used)]
 
 pub mod content;
 pub mod crc;
 pub mod entry;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 pub mod header;
 pub mod json;
 pub mod kinds;
 pub mod line;
-pub mod reference;
 pub mod scan;
 pub mod view;
 
@@ -38,11 +39,12 @@ pub const VERSION_NEWER: ErrorCode = ErrorCode::new(
     "{path} was written by a newer Pluto (format version {version}, readable from version {readable_by}): update Pluto to read it",
 );
 
-/// Entries that are damaged, or missing from the sequence.
+/// Entries that are damaged, or missing from the sequence: `ranges` names each range of seqs, such
+/// as `5 to 5, 9 to 12`.
 pub const ENTRY_DAMAGED: ErrorCode = ErrorCode::new(
     "log-entry-damaged",
     ErrorClass::PersonMustAct,
-    "the log of session {session} is damaged from entry {from} to entry {to}: it is shown, but not resumed until the damage is acknowledged",
+    "the log of session {session} is damaged at entries {ranges}: it is shown, but not resumed until each range is acknowledged",
 );
 
 /// A segment whose first line is not a header.

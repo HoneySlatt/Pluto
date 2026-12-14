@@ -68,7 +68,14 @@ fn measure(root: &Path, count: &str, bytes: &str) -> Result<(), String> {
         return Err(format!("{} exists already", root.display()));
     }
     pluto_platform::create_folder_durably(root).map_err(|error| error.to_string())?;
+    // The layout is written by the holder of the data root's lock alone, as its contract asks.
+    let root_lock = pluto_platform::lock::Lock::acquire(
+        &root.join(pluto_platform::layout::LOCK_NAME),
+        pluto_platform::lock::DEFAULT_WAIT,
+    )
+    .map_err(|error| error.to_string())?;
     pluto_platform::layout::open(root).map_err(|error| error.to_string())?;
+    drop(root_lock);
     let session = SessionId::from_parts(1_797_230_000_000, [0x42; 10]);
     let start = SessionStart {
         session,
