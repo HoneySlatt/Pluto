@@ -28,7 +28,7 @@ What the field shows, read on 2026-12-13 (sources in the
   part of it with import-boundary tests.
 
 Pluto's own rules ask that the formats, the protocol and the loop's logic do no I/O, so that they
-replay, fuzz and port ([`PLAN.md`](../PLAN.md#m20b--the-parts-and-their-seams)), and that no
+replay, fuzz and port ([`history.md`](../history.md#m20b--the-parts-and-their-seams)), and that no
 third-party type enters a format or the protocol ([ROADMAP](../ROADMAP.md#quality-bar)).
 
 ## Decision

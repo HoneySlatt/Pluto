@@ -83,3 +83,46 @@ paths deleted; the recordings' masker and leak scan held by mutation tests, all 
 equivalent mutants killed. Its closing review found six more defects, fixed. Done 2026-12-13, on
 a Steam Deck: the client's run against the fork waits for the owner's desktop
 ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
+
+## Stage 2 — The bench and the session log (in progress)
+
+The milestones done so far; the stage itself is in [`PLAN.md`](PLAN.md).
+
+### M2.0a — The repository's base
+
+2026-12-13. The frozen code in `frozen/`, a workspace of its own
+([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)); the root's rules: no `unwrap`
+or `expect` outside tests, one toolchain file, jiff for time
+([ADR-0054](adr/0054-the-root-workspaces-rules.md)); outside contributions under the DCO
+([ADR-0055](adr/0055-outside-contributions-under-a-dco.md)); the checks and CI
+([ADR-0056](adr/0056-the-checks-and-ci.md)). The dependency direction checked, CI on pull requests,
+the portable crates on Windows and macOS. Not verified: the sign-off job on a real pull request;
+`scripts/fuzz.sh` from `frozen/`; the client against a server, which waits for the owner's desktop.
+
+### M2.0b — The parts and their seams
+
+2026-12-13, a design session without code. A crate per part in five checked layers
+([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)); tokio at the edges
+([ADR-0058](adr/0058-tokio-at-the-edges-a-pure-core.md)); ownership, cancellation and limits
+([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)); errors with stable string codes
+([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)); the interface's
+languages ([ADR-0061](adr/0061-the-interfaces-languages.md)); the engines' chain in one ADR, with
+the contracts ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)). The target in
+[`ARCHITECTURE.md`](ARCHITECTURE.md#the-new-foundations-target), the recipes in
+[`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool); a newcomer test
+passed in about 15 minutes.
+
+### M2.0c — The data and the protocol
+
+2026-12-14. The name and folders ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md),
+[ADR-0071](adr/0071-the-data-layouts-compatibility.md)), UUID v7
+([ADR-0064](adr/0064-identifiers-uuid-v7.md)), the log's lasting rules
+([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)), the durable write and the lock
+([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)), the protocol
+([ADR-0067](adr/0067-plutos-protocol.md), [ADR-0068](adr/0068-the-command-line-and-pluto-agent.md)),
+who may connect ([ADR-0069](adr/0069-authentication-and-authorization.md)), updates
+([ADR-0070](adr/0070-updates-and-migrations.md)). Built: `pluto-base`, `pluto-platform`, the
+direction check's purity rules, clippy's refused ways to write, the registry of error codes, the
+corpus, `fuzz/`. CI green on Linux, Windows and macOS; a durable write of 4 KiB in 1.56 ms at the
+median on the Steam Deck ([`measurements.md`](measurements.md#the-durable-write-m20c)). Not
+verified: power loss (reasoning only), a frozen lock holder, the HP's and the desktop's figures.

@@ -40,6 +40,11 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
 
 ## Paid by the new foundation (Stage 2 to Stage 5)
 
+- The egui client and the Android app keep ADR-0022's rule for an answer's images and icons (any
+  URL from the hosts of the turn's searches, fetches and MCP tools), where
+  [ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md) now loads by itself only an exact URL
+  from content the model did not shape. Frozen clients, so the uwui client (Stage 5) applies the
+  new rule from its first screen; until then a model can still carry data out in an image's path.
 - `pluto_core::durable::write`, which the clients use today, flushes a folder's entry by opening
   the folder, which works on Linux and Android alone; M2.0's durable write is designed for
   Windows and macOS too.
@@ -59,9 +64,8 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
 - The ADRs' chains of amendments: each topic is consolidated by the milestone that next decides it,
   as Stage 1's audit plans ([the plan](audits/2026-11-18-stage-1.md#the-adrs-chains)). The engines'
   chain is consolidated in [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md) (M2.0b), the
-  protocol's in [ADR-0067](adr/0067-plutos-protocol.md) (M2.0c); the others remain.
-- `AGENTS.md` counts about 1,600 words against about 1,500, `docs/ROADMAP.md` about 5,300; M2.0's
-  documents pass shortens them.
+  protocol's in [ADR-0067](adr/0067-plutos-protocol.md) (M2.0c), secrets and the sandbox in
+  [ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md) (M2.0d); the others remain.
 - `pluto-platform`'s limits, left to the milestones that need them (M2.0c's review):
   - a write killed midway leaves its temporary beside its target; the layout removes its own, and
     each later owner of a folder (M2.1's sessions' folders first) removes its own when it opens it;
@@ -159,9 +163,9 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
 - The replay into the fork runs only on the owner's machine, held in CI by a stamp
   ([ADR-0025](adr/0025-agents-sessions-recorded-and-replayed.md)). The scenarios' scripted order
   (approve, then interrupt once the tool runs) and Grok's wake are checked only on synthetic
-  recordings until the owner's real ones exist. The agents' CLIs are not pinned in the Nix shell,
-  against [ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md): recordings use the CLIs on the owner's PATH, and
-  their versions are read from the frames. The roadmap's grid of tests on recorded sessions also
+  recordings until the owner's real ones exist. The agents' CLIs are not yet pinned as
+  [ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md) decides (from Stage 4):
+  recordings use the CLIs on the owner's PATH, and their versions are read from the frames. The roadmap's grid of tests on recorded sessions also
   wants steering, the plan and usage, which no scenario records yet. A Grok recording's prompt is
   compared whole, the fork's instructions included. The scan misses an opaque token longer than
   200 characters under an ordinary key, and a `password=` split across streamed deltas.
