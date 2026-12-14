@@ -241,6 +241,19 @@ pub(crate) mod tests {
         static FAIL_AT: Cell<Option<(Step, io::ErrorKind)>> = const { Cell::new(None) };
     }
 
+    /// Held by every test of this crate while it starts a process, and by a test that needs no
+    /// other test's process to start meanwhile: a child that another test forks holds a copy of
+    /// every open file of this process until it execs, so it may hold for a moment a lock a test
+    /// has just dropped.
+    static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Takes [`SPAWNING`], whatever a test that panicked while holding it left.
+    pub(crate) fn spawning() -> std::sync::MutexGuard<'static, ()> {
+        SPAWNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The variable that makes a child process abort before a step.
     const ABORT_AT: &str = "PLUTO_PLATFORM_TEST_ABORT_AT";
     /// The variable that names the child's target.
@@ -406,6 +419,7 @@ pub(crate) mod tests {
             let folder = scratch("killed");
             let target = folder.join("file");
             write_durably(&target, b"old").unwrap();
+            let spawning = spawning();
             let status = Command::new(&test_binary)
                 .args([
                     "--exact",
@@ -419,6 +433,7 @@ pub(crate) mod tests {
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap();
+            drop(spawning);
             assert!(!status.success(), "the child must abort before {step:?}");
             // It died of its abort, not of something else that a passing check would hide.
             #[cfg(unix)]

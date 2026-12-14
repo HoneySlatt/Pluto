@@ -209,7 +209,7 @@ fn describe_this_process() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::durable::tests::scratch;
+    use crate::durable::tests::{scratch, spawning};
     use std::process::{Child, Command, Stdio};
 
     /// The variable that names the lock a child process takes and holds until it is killed.
@@ -217,6 +217,9 @@ mod tests {
 
     #[test]
     fn a_second_taker_is_refused_with_the_holder_named() {
+        // It takes the lock again at once after dropping it: no other test's process may start
+        // meanwhile and hold a copy of the lock's file (see `spawning`).
+        let _spawning = spawning();
         let folder = scratch("lock-second");
         let path = folder.join("lock");
         let first = Lock::acquire(&path, DEFAULT_WAIT).unwrap();
@@ -261,7 +264,8 @@ mod tests {
         std::thread::sleep(Duration::from_secs(60));
     }
 
-    /// A child process that holds the lock at `path`, once it has said it does.
+    /// A child process that holds the lock at `path`, once it has said it does. Its caller holds
+    /// [`spawning`] while it starts.
     fn child_holding(path: &Path) -> Child {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -289,7 +293,10 @@ mod tests {
     fn a_killed_holder_releases_the_lock() {
         let folder = scratch("lock-killed");
         let path = folder.join("lock");
-        let mut child = child_holding(&path);
+        let mut child = {
+            let _spawning = spawning();
+            child_holding(&path)
+        };
         let error = Lock::acquire(&path, Duration::from_millis(100)).unwrap_err();
         assert!(
             error.to_string().contains(&format!("pid {}", child.id())),
@@ -305,6 +312,9 @@ mod tests {
         let folder = scratch("lock-child");
         let path = folder.join("lock");
         let other = folder.join("other-lock");
+        // No other test's process starts until this one is done: one forked meanwhile would hold
+        // a copy of the lock's file until it execs, which is not what this test is about.
+        let _spawning = spawning();
         let lock = Lock::acquire(&path, DEFAULT_WAIT).unwrap();
         // Any child process will do; this one stays alive until it is killed.
         let mut child = child_holding(&other);
