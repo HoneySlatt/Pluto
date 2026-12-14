@@ -5,14 +5,15 @@
 # Pluto
 
 Pluto is becoming a harness of its own: one place to work with every model and every coding
-agent (Claude Code, Codex, Copilot, OpenCode, Kimi Code, Mistral Vibe, Z Code, the ACP agents, DeepSeek and local
-models through Ollama), for code, chat, design and orchestration, and later a personal assistant.
-It is native, frugal and private, in Rust, for Linux first.
+agent (Claude Code, Codex, Antigravity, OpenCode, Mistral Vibe, Grok Build, Kimi Code, Qwen Code,
+DeepSeek and local models through Ollama), for code, chat, design and orchestration, and later a
+personal assistant. It is native, frugal and private, in Rust, for Linux first.
 
-Its loop, tools, prompts and context are Pluto's own; where a vendor's engine is better, or the
-only path its terms allow, Pluto drives it under the same thread model. The owner decided it on
-2026-11-15 ([ADR-0030](docs/adr/0030-pluto-becomes-a-harness.md)); after Stage 1's audit, Stage 2
-builds the bench that judges the harness, and the session log every engine writes. What exists today:
+It drives the vendors' own agents first and holds them to its own bar (a sandbox, a trust gate,
+permissions, one session log, a bench that gates each vendor's version); its own small loop comes
+second, where it measures better ([ADR-0030](docs/adr/0030-pluto-becomes-a-harness.md),
+[ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md)). Stage 2 builds the bench and
+the session log every engine writes. What exists today:
 
 - a native desktop client on [egui](https://github.com/emilk/egui) (`frozen/src/`), frozen except
   fixes until the client on uwui, the owner's UI framework, replaces it;

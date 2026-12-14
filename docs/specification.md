@@ -22,7 +22,7 @@ How to read it:
 
 ## 1. What holds everywhere
 
-- **Every agent equal.** Every first-rank agent has steering, interrupt, resume, checkpoints,
+- **Every agent alike.** Every first-rank agent (Claude Code, Codex, Antigravity, Pluto's loop) has steering, interrupt, resume, checkpoints,
   approvals, the plan and its usage, native or supplied by Pluto. A grid of tests on recorded
   sessions says, per agent and ability, native, supplied or impossible (ADR-0017).
 - **Nothing at rest.** No part runs, polls or draws while there is nothing to do. State is read when
@@ -35,8 +35,9 @@ How to read it:
 - **Nothing is lost.** Drafts, pending review comments, threads, worktrees with uncommitted work and
   history survive a crash, a cut, an update or a migration. Every format is versioned and
   migrated; writes are atomic; a migration backs up first ([ADR-0008](adr/0008-storage-and-the-history-moved.md)).
-- **Private.** Pluto needs no account and no cloud. Only the agents' own traffic leaves, and Pluto
-  shows which (ADR-0017), with one exception: an image or link icon in an answer loads by itself only when its exact URL
+- **Private.** Pluto needs no account and no cloud. Only the agents' own traffic leaves, each to its
+  own vendor and cut to the least that keeps the agent whole, and Pluto shows which (ADR-0017,
+  [ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)), with one exception: an image or link icon in an answer loads by itself only when its exact URL
   appears in content the model did not shape (a cited source, a fetched page, an MCP result), without a query string when it comes from a tool's result, never from a special-purpose address,
   only from a host the thread's sandbox allows; any other loads on a click; never through a third party (2.5, [ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)). Pluto downloads nothing of
   its own accord: models, catalogs and agents' programs only on the owner's request. It never reads
@@ -55,8 +56,8 @@ How to read it:
 
 Since 2026-11-15 Pluto is a harness of its own
 ([ADR-0030](adr/0030-pluto-becomes-a-harness.md) to [ADR-0040](adr/0040-out-of-the-plan.md)). Its
-kernel adds to what follows: every session in its own `pluto-agent` process, its log the truth
-(ADR-0033); Pluto's loop (ADR-0062); the delegation object (ADR-0034); a command line from
+kernel adds to what follows: every session in its own `pluto-agent` process, its log the record
+(ADR-0033, ADR-0080); the vendors' agents first, Pluto's small loop second (ADR-0079); the delegation object (ADR-0034); a command line from
 Stage 3, and a light TUI for machines without a screen at Stage 7 (ADR-0042); the inspector of
 every turn (ADR-0036). The delegation keeps what the fork's gained on 2026-11-09: a delegated
 task is refused every tool that starts work or acts outside its own thread; each provider's usage
@@ -83,11 +84,12 @@ service: closing a window stops nothing, and an update or a restart never stops 
 
 ### 2.2 Agents
 
-- Engines ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)): Claude Code, Codex, OpenCode, Kimi Code,
-  Mistral Vibe, Z Code, Grok, Antigravity, Pi, Muse, DeepSeek Harness, GitHub Copilot through its
-  SDK, any agent of the ACP registry, and Pluto's own loop (Stage 3), which runs Ollama's models,
-  DeepSeek's and those reached by key or by a plan that allows it (16.19 to 16.21, 16.23 to 16.32).
-  Cursor is not driven.
+- Engines ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)): Claude Code, Codex and
+  Antigravity first (Stage 3); OpenCode (for DeepSeek, local models and Z.ai's GLM), Mistral Vibe,
+  Grok Build, Kimi Code, Qwen Code and DeepSeek Harness over ACP, and Pluto's own loop (Stage 4),
+  which runs Ollama's models, DeepSeek's and those reached by a route a provider allows (16.19 to
+  16.32, for the engines kept). GitHub Copilot, Cursor, Pi, Muse and goose are not driven; every
+  other agent shows what it lacks as absent.
 - Several instances of one agent, each with its name, colour, home and account; a thread may move
   to a compatible account or, with its context handed over, to another agent (16.3, 16.18, 16.33).
 - Each driver describes its own settings, and the client draws them (16.1, 16.5, 17.10).
@@ -501,7 +503,10 @@ Kept by the owner on 2026-11-17, one at a time, from a survey of what users add 
 ([ADR-0045](adr/0045-features-from-other-harnesses-add-ons.md)). Pluto builds each one itself; a
 source under MIT or Apache-2.0 may be adapted, its notice in `NOTICE.md`, any other is an idea
 only. *Bench* marks a feature that stays only while the bench shows its gain
-([ADR-0037](adr/0037-how-the-harness-is-judged.md)). Platforms: L Linux, W Windows, M macOS,
+([ADR-0082](adr/0082-what-the-bench-is-for.md)). Since
+[ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md), a feature of the loop's own comes at
+Stage 4 with the loop; one Pluto serves to every engine (through MCP, what it loads, or the mod)
+keeps its stage. Platforms: L Linux, W Windows, M macOS,
 A Android, I iOS ([ADR-0044](adr/0044-five-platforms-at-going-public.md)); "via the server" means
 the phone shows what a desktop or server does.
 

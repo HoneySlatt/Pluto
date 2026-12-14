@@ -322,6 +322,10 @@ Code (pages and MCP apps in the thread); Claude's artifacts (versions, publishin
 
 ### 16. Providers and models
 
+Since [ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md) of 2026-12-14, GitHub Copilot,
+Cursor, Pi, Muse and goose are no longer driven: their rows stand as the triage decided them, and
+the specification's engines are ADR-0079's.
+
 Rival: T3 Code (several accounts per provider, one prompt to several models); OpenCode and Zed
 next.
 

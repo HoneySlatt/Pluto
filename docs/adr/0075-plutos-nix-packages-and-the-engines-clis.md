@@ -1,7 +1,7 @@
 # 0075. Pluto's Nix packages and module, and its own pinned copy of each engine's CLI
 
 - Status: Accepted; supersedes in part [0062](0062-engines-plutos-loop-and-their-seams.md) (how the
-  agents' CLIs are pinned)
+  agents' CLIs are pinned); superseded in part by [0083](0083-the-order-of-the-stages-from-stage-2.md) (the stage it names for a piece of work)
 - Date: 2026-12-14
 
 ## Context

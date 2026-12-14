@@ -4,7 +4,7 @@
   [0001](0001-a-native-client-on-egui-until-uwui.md) and [0010](0010-todays-features-triaged.md)
   (the egui client ends with Stage 5, never moved to Pluto's protocol) and
   [0002](0002-the-android-app-until-uwui.md) (the Android app reaches Pluto's protocol through the
-  new foundation)
+  new foundation); superseded in part by [0083](0083-the-order-of-the-stages-from-stage-2.md) (the stage it names for a piece of work)
 - Date: 2026-11-15
 
 ## Context

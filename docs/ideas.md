@@ -17,7 +17,12 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
   graph and time searches. Its ideas fit; its server does not (Python and PostgreSQL, a model call
   at each memory kept, consolidation in the background). LongMemEval or LoCoMo in the bench would
   show whether a memory earns its place
-  ([ADR-0037](adr/0037-how-the-harness-is-judged.md)).
+  ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
+- A subset of Terminal-Bench as a public reference for Pluto's bench, run through Harbor: M2.4 until
+  2026-12-14, left Stage 2 because it costs quota and serves neither the gate nor the routing
+  ([ADR-0083](adr/0083-the-order-of-the-stages-from-stage-2.md)). M2.2's survey (branch
+  `m2.2-bench-tasks`) sized it: version 4.1's 63 tasks without a GPU, 3 runs. Worth taking again
+  when Pluto's loop grows and needs a public figure.
 - Two weeks of local, private counts of which features the owner uses. Kept on the machine, never
   sent; ask before building.
 - Features from other harnesses' add-ons that the owner left for later on 2026-11-17
@@ -60,8 +65,8 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
   [Code Mode](https://code.claude.com/docs/en/code-mode): the model writes a short script that
   makes several tool calls at once (in parallel, one result feeding the next) and returns only what
   it needs to read. Codex has a similar mode. It could save turns and context
-  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)), but Anthropic publishes no
-  figures: it earns its place only on the bench ([ADR-0037](adr/0037-how-the-harness-is-judged.md)).
+  ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)), but Anthropic publishes no
+  figures: it earns its place only on the bench ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
   Its limits:
   - Pluto has no Node, so an interpreter embedded in Rust: a new dependency, the owner's call and
     an ADR.
@@ -69,5 +74,5 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
     ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)), not only the script: a review of the
     script cannot see values computed while it runs.
   - It is switched per model profile, since small local models write such scripts badly.
-  - It does not reach the Claude Code engine ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)):
+  - It does not reach the Claude Code engine ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)):
     Claude Code's Code Mode refuses `-p` and mods that check tool calls.

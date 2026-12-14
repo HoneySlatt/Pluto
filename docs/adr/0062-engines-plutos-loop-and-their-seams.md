@@ -1,6 +1,6 @@
 # 0062. The engines, Pluto's loop, and the contracts to add an engine, a provider or a tool
 
-- Status: Accepted; supersedes [0006](0006-agents-drivers.md),
+- Status: Superseded by [0079](0079-pluto-drives-the-vendors-agents-first.md); supersedes [0006](0006-agents-drivers.md),
   [0031](0031-three-kinds-of-engine.md), [0032](0032-plutos-loop-and-its-provider-clients.md) and
   [0052](0052-gemini-through-the-official-antigravity-cli.md); supersedes in part
   [0003](0003-what-pluto-is-to-become.md) (Pluto's own agent loop, which

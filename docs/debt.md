@@ -145,7 +145,7 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   and its Antigravity probe reads that CLI's client secret and refresh token, mints tokens at
   Google and calls Google's internal API as the client (`antigravityUsageLimits.ts`). Both break
   the rule on other programs' credentials, and the providers' terms forbid such intermediation
-  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)): the risk is the owner's accounts. Kept by the
+  ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)): the risk is the owner's accounts. Kept by the
   owner's decision of 2026-11-18; the Rust server ports neither
   ([ADR-0022](adr/0022-the-triage-row-by-row.md)).
 - The fork listens on every address, and the ACP, Pi and Kimi children receive their tokens in
@@ -164,13 +164,13 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   325 wake-ups a second for 15; the fork's titles go through Codex, about 54 KB sent per title
   request.
 
-## Paid by Stage 4's engines
+## Paid by the engines (Stages 3 and 4)
 
 - The replay into the fork runs only on the owner's machine, held in CI by a stamp
   ([ADR-0025](adr/0025-agents-sessions-recorded-and-replayed.md)). The scenarios' scripted order
   (approve, then interrupt once the tool runs) and Grok's wake are checked only on synthetic
   recordings until the owner's real ones exist. The agents' CLIs are not yet pinned as
-  [ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md) decides (from Stage 4):
+  [ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md) decides (from Stage 3):
   recordings use the CLIs on the owner's PATH, and their versions are read from the frames. The roadmap's grid of tests on recorded sessions also
   wants steering, the plan and usage, which no scenario records yet. A Grok recording's prompt is
   compared whole, the fork's instructions included. The scan misses an opaque token longer than

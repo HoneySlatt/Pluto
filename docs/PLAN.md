@@ -13,8 +13,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **On 2026-11-15 Pluto became a harness** ([ADR-0030](adr/0030-pluto-becomes-a-harness.md) and
   after); Stage 1 is closed by its [audit](audits/2026-11-18-stage-1.md) and its fixes.
 - **Stage 2 runs.** [M2.0](#m20--the-new-foundations-architecture)'s four milestones are done
-  (M2.0a to M2.0c in [`history.md`](history.md#stage-2--the-bench-and-the-session-log-in-progress));
-  M2.1 is next; M2.2, which writes no code, may run beside it.
+  (in [`history.md`](history.md#stage-2--the-bench-and-the-session-log-in-progress));
+  M2.1 is being built; M2.2, which writes no code, may run beside it.
+- **On 2026-12-14 the owner chose to drive the vendors' agents first**, Pluto's own loop second
+  ([the session below](#the-engines-design-session-of-2026-12-14)): Stage 3 now moves the owner's
+  work onto Claude Code, Codex and Antigravity under Pluto; the loop comes at Stage 4.
 - The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, without the
   fork. What needs either waits ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
 - The egui client and the Android app are frozen except fixes, the fork changes only on the
@@ -36,55 +39,42 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | M2.0a | The frozen client apart, the dependencies' direction checked, the way in for contributors | Done |
 | M2.0b | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Done |
 | M2.0c | The data's folders, identifiers, the durable write, the protocol's versions | Done |
-| [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Done |
+| M2.0d | Permissions, the trust gate, what Pluto loads, its Nix packages | Done |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Decided; being built |
-| [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Planned |
+| [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Paused; resumes on ADR-0082 |
 | [M2.3](#m23--the-benchs-runner) | One command runs a task with an engine and a model, sandboxed, and grades it | Planned |
-| [M2.4](#m24--a-subset-of-terminal-bench) | A public reference through the same runner | Planned |
-| [M2.5](#m25--the-vendors-harnesses-measured) | The figures Pluto's loop must reach | Planned |
+| [M2.5](#m25--the-reference) | Claude Code's, Codex's and Antigravity's figures: the gate's baseline, the first routing table | Planned |
 
 ## Stage 2 — The bench and the session log
 
-Pluto measures any harness on the owner's own work and on a public benchmark before it builds its
-own loop ([ADR-0037](adr/0037-how-the-harness-is-judged.md)), and fixes the format every session
-writes from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)).
+Pluto measures any engine on the owner's own work, to gate the vendors' versions and choose the
+engines ([ADR-0082](adr/0082-what-the-bench-is-for.md)), and fixes the format every session writes
+from Stage 3 on ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)). M2.4, a subset of
+Terminal-Bench, left the stage for [`ideas.md`](ideas.md)
+([ADR-0083](adr/0083-the-order-of-the-stages-from-stage-2.md)).
+
+### The engines' design session of 2026-12-14
+
+- **Why.** M2.2 found that a Claude plan runs only inside Claude Code; Pluto is built to run on
+  plans, not on API keys bought for Claude or GPT, so its own loop could carry little of the work.
+- **Done**, without code: surveys of every engine the owner wants from the vendors' pages of the
+  day ([`vendors.md`](vendors.md)), a challenger, then the owner's eight decisions:
+  [ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md) (the vendors' agents first, a small
+  loop of Pluto's second, its growth rules, the switch, the Claude gateway as a measured experiment,
+  Claude Code as shipped, Codex's own sandbox nested, Antigravity through ACP, the fallback if `-p`
+  turns bare), [ADR-0080](adr/0080-a-vendors-session-resumes-from-its-own-file.md) (resume),
+  [ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md) (the engines' sandboxes
+  and telemetry), [ADR-0082](adr/0082-what-the-bench-is-for.md) (the bench),
+  [ADR-0083](adr/0083-the-order-of-the-stages-from-stage-2.md) (the stages). The trust map follows.
+- **Not verified**, for want of a real turn: the gateway, the interactive fallback, the nesting of
+  Claude Code's sandbox; each is a test of its stage.
+- **The owner's step**: a written question to Anthropic on the gateway, if the owner chooses.
 
 ### M2.0 — The new foundation's architecture
 
 The new foundation's parts, boundaries and ways to extend it, written and checked before its
-crates, in four milestones, each a design session ending in ADRs. M2.0a to M2.0c are in
+crates, in four milestones, each a design session ending in ADRs, all done: they are in
 [`history.md`](history.md#stage-2--the-bench-and-the-session-log-in-progress).
-
-#### M2.0d — Trust and what Pluto loads
-
-- **Goal.** Nothing a project, a tool or a model brings runs, or reaches a secret, without the
-  owner's go.
-- **Done** on 2026-12-14, a design session without code.
-  - Decided by the owner, after a survey of Codex, goose, Zed, OpenCode and Claude Code and a
-    challenger: the sandbox from an empty root, `.git` read-only and git as typed actions, never the
-    user's runtime folder, the buses, systemd or the Nix daemon, the network only through Pluto's
-    proxy, the engines apart from their tools
-    ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md), which supersedes ADR-0009's chain);
-    permissions as typed actions, the sandbox the boundary of a script, outward actions only to
-    targets the owner named, provenance set by code
-    ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)); a trust gate the engines
-    included, `AGENTS.md` only and a fixed order, hooks in Pluto's format that fail closed, the
-    declaration of a skill's or server's reach as its sandbox
-    ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md), which supersedes ADR-0046); a
-    home-manager module, and Pluto's own pinned copy of each engine's CLI
-    ([ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md)).
-  - Delivered: the [trust map](trust-map.md), through seven challenges of the design and the map;
-    `AGENTS.md`, the ROADMAP and this PLAN under their limits; the ideas moved to
-    [`ideas.md`](ideas.md).
-  - The challenges reproduced sixteen escapes on the Steam Deck, which shaped ADR-0072 to
-    ADR-0074. The owner chose after them: engines' project files masked always, images only from
-    an exact URL in content the model did not shape. A sandbox's start: about 5 to 6 ms
-    ([measured](measurements.md#a-sandboxs-start-m20d), disturbed).
-  - Not verified: no code exists, so nothing is measured but that start; each ADR names its
-    checks, and the trust map lists them by step. The seventh, read-only review's four paths
-    (sockets in bound folders, programs git's configuration names, a project's other secrets, broad
-    home grants) are closed in the text, not reviewed again: each round found finer cases, so the
-    owner closed the milestone there, and M2.3's sandbox tests check them.
 
 ### M2.1 — The session log's format
 
@@ -120,12 +110,17 @@ crates, in four milestones, each a design session ending in ADRs. M2.0a to M2.0c
 ### M2.2 — The bench's tasks and budget
 
 - **Goal.** The owner has chosen what the bench runs and what it may spend.
+- **Paused** on 2026-12-14 for the engines' design session; its survey and a draft ADR-0077 are on
+  the branch `m2.2-bench-tasks`. Next: rewrite the draft on
+  [ADR-0082](adr/0082-what-the-bench-is-for.md)'s roles (the gate's canaries, Claude's paid from a
+  plan's included API credits; the routing; the loop's reference), apply its open list, have it
+  reviewed again, merge.
 - **Delivers.**
   - A survey of the owner's saved briefs and their hidden checks: how many, from which projects,
     which kinds of work, which still replay at their base commit, how long their checks run.
-  - A proposal: the task set; the subset of Terminal-Bench and its size against the noise (how
-    many tasks resolve which difference); runs per task; the models; the monthly budget; which
-    account each frontier run uses, under each provider's terms.
+  - A proposal: the task set and its size against the noise (how many tasks resolve which
+    difference); runs per task; the models; the monthly budget; which account each frontier run
+    uses, under each provider's terms.
   - Which tasks grade from outside the agent's process, so that its code cannot fool a check
     ([trust map](trust-map.md)).
   - What of the briefs may sit in this public repository: a manifest of ids and hashes with the
@@ -148,17 +143,19 @@ crates, in four milestones, each a design session ending in ADRs. M2.0a to M2.0c
     unit, which dies with the runner ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)), each
     engine with its own home and the task's trust entry
     ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)). Results written durably.
-  - The engines run headless: Claude Code (`claude -p --output-format stream-json`), Codex
-    (`codex exec --json`) and OpenCode (`opencode run`), each also on local models through Ollama.
-    Pluto's own loop joins in Stage 3.
+  - The engines run headless, as shipped: Claude Code (`claude -p --output-format stream-json`),
+    Codex (`codex exec --json`) and OpenCode (`opencode run`), each also on local models through
+    Ollama; Antigravity (`agy -p`), on the fake model or Ollama if its custom endpoint reaches them,
+    otherwise on the owner's runs only, said so.
+    Pluto's own loop joins in Stage 4.
   - The hidden checks run after the agent stops, in a fresh sandbox, with the base commit's
     configuration and no network, out of the agent's reach ([trust map](trust-map.md)).
   - A versioned results file per run: the grade, tokens in, cached and out, the cost at list
     prices, the time, turns and tool calls, and a fingerprint of the environment (engine, model,
     versions, machine, load). Repeats summed with their confidence intervals.
   - Each run's transcript kept; Claude Code's converted into a log by M2.1's converter.
-- **Done when.** In CI, each engine runs a task end to end on the fake model; a passing and a
-  failing task are graded right; the same run twice gives the same grade; the fingerprint changes
+- **Done when.** In CI, each engine that takes a chosen endpoint runs a task end to end on the
+  fake model; a passing and a failing task are graded right; the same run twice gives the same grade; the fingerprint changes
   with the engine's version; a task whose process starts a grandchild that calls `setsid`, then is
   cancelled, leaves no process behind ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)).
   If the runner writes diagnostics, it does so through the size-capped writer
@@ -166,24 +163,14 @@ crates, in four milestones, each a design session ending in ADRs. M2.0a to M2.0c
 - **How to test.** `cargo test -p pluto-bench`, and the fake model's runs, in `scripts/check.sh`.
 - **Measured.** The runner's own cost per run, in time and memory, so that it biases no figure.
 
-### M2.4 — A subset of Terminal-Bench
+### M2.5 — The reference
 
-- **Goal.** A public reference, through the same runner and results.
-- **Delivers.** The subset chosen in M2.2, run through Terminal-Bench's own harness, Harbor, or by
-  the runner directly; its results in M2.3's format. Harbor and the containers its tasks need are
-  new dependencies, asked of the owner first.
-- **Done when.** One task of the subset runs in CI on the fake model, and a run on a local model
-  gives Harbor's own grade.
-- **How to test.** The runner's tests; one run by hand on a local model.
-- **Measured.** A run of the subset's time and resources on the desktop.
-
-### M2.5 — The vendors' harnesses measured
-
-- **Goal.** The figures Pluto's loop must reach, on frontier, cheap and local models.
+- **Goal.** Claude Code's, Codex's and Antigravity's figures on the owner's tasks: the gate's
+  baseline and the first routing table ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
 - **Delivers.**
-  - Campaigns of Claude Code, Codex and OpenCode on the bench and the subset, on M2.2's models.
-    Agents run the local models through Ollama, by hand. The frontier models are the owner's runs,
-    within the month's budget.
+  - Campaigns of Claude Code, Codex and Antigravity as shipped, and OpenCode on cheap and local
+    models, on M2.2's tasks and models. Agents run the local models through Ollama, by hand. The
+    frontier models are the owner's runs, within the month's budget.
   - For the owner's method, the efforts of its roles compared on their own briefs, for its table of
     models.
   - The figures, with their intervals, in [`measurements.md`](measurements.md), and the ROADMAP's

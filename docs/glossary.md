@@ -11,21 +11,40 @@ Terms this project uses in a sense of its own.
   ([ADR-0030](adr/0030-pluto-becomes-a-harness.md)).
 - **The two products**: the work (code, chat, design, orchestration) and, later, the personal
   assistant, a daemon of its own on the same kernel ([ADR-0030](adr/0030-pluto-becomes-a-harness.md)).
-- **Pluto's loop**, or Pluto's own agent: Pluto's harness, a crate with a small core, a profile per
-  model and four provider clients of its own
-  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
-- **An engine**: what runs a thread's turns: Pluto's loop, a vendor's engine (Claude Code through
-  the mod, Codex's app-server, Copilot's SDK), or an agent over ACP
-  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
-- **The mod**: Pluto's plugin for Claude Code, in TypeScript, which changes its prompt, answers its
-  tool calls and reads its usage and limits without modifying its binary
-  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+- **Pluto's loop**, or Pluto's own agent: Pluto's own small harness, a crate whose core starts
+  with bash and edit, its wires added as routes need them; second to the vendors' agents, and grown
+  only by its rules ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
+- **An engine**: what runs a thread's turns: a vendor's agent (Claude Code as shipped, Codex's
+  app-server, Antigravity over ACP), another agent over ACP, or Pluto's loop ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
+- **The mod**: Pluto's plugin for Claude Code, in TypeScript, running inside its unmodified binary;
+  its additions (prompt, tools, the gateway) come one at a time, each kept only while the bench
+  shows its gain ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
+- **The switch**: moving a thread between a vendor's agent and Pluto's loop, by a handoff from the
+  log, where the provider's terms allow a route for the loop ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
+- **The Claude gateway**: Pluto's loop calling Claude on a Claude plan through the mod's model
+  calls; an experiment at the owner's risk, measured against Claude Code ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
+- **The gate**: the bench's check of a new version of an engine, or of a change to Pluto's loop,
+  before it reaches the owner's work; its last step, **the canary**, runs a few of the owner's tasks
+  on a frontier model ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
+- **A kind of work**: one of the classes the bench sorts the owner's tasks into (a bug fix, a
+  feature, a refactor; the classes are set with the bench's tasks in M2.2), by which the routing
+  table and the loop's growth rules count
+  ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
+- **The routing table**: for each kind of work, the engine and model Pluto proposes by default,
+  from the bench's figures, validated by the owner ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
+- **A route**: a way a provider's terms allow to reach its models (its own agent, a sign-in it
+  offers, a key, a plan key) ([`vendors.md`](vendors.md)).
+- **A handoff**: a session opened on an engine from another session's log, its context built by
+  code from the log's view ([ADR-0080](adr/0080-a-vendors-session-resumes-from-its-own-file.md)).
+- **The reference** (M2.5): the first figures of Claude Code, Codex and Antigravity as shipped on
+  the owner's tasks, the gate's baseline; not to be confused with Pluto's loop as the bench's fixed
+  reference ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
 - **`pluto-agent`**: the process that runs one agent session, whatever its engine, and writes its
   log; its command line starts and follows sessions; also a library for the TUI and the phone
   ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)).
 - **The session log**: a session's append-only, versioned events on disk; the session's truth, of
-  which the context sent to a model is a view
-  ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)).
+  which the context Pluto's loop sends and a handoff to another engine are views; a vendor's engine
+  resumes from its own session file ([ADR-0080](adr/0080-a-vendors-session-resumes-from-its-own-file.md)).
 - **The delegation object**: one record of a delegated task: its brief, base commit, hidden checks,
   proofs, report and ledger line ([ADR-0034](adr/0034-the-methods-mechanisms-native.md)).
 - **A brief**: the written task a delegated agent receives: its goal, scope, what it must not do,
@@ -54,7 +73,7 @@ Terms this project uses in a sense of its own.
 - **The inspector**: the view of what a model receives at each turn, part by part, with its tokens
   and cost; changes append by default ([ADR-0036](adr/0036-the-inspector-appends-by-default.md)).
 - **The quirks table**: the data that says how each provider differs from the wire format Pluto's
-  client speaks to it ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+  client speaks to it ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
 - **The new foundation**: the crates built from Stage 2, beside the frozen egui client, its core and
   the fork ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)).
 - **The root workspace** and **the frozen workspace**: the repository's two Cargo workspaces, the
@@ -70,7 +89,7 @@ Terms this project uses in a sense of its own.
 - **The edges**: the layer that holds the platform's code and the one crate through which each
   third-party I/O crate enters ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
 - **Host services**: what an engine asks of Pluto: to run a tool, ask an approval, read files, open
-  a terminal, declare a child, report usage ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+  a terminal, declare a child, report usage ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
 - **A root**: one of Pluto's four folders (config, data, state, cache), each platform's own or all
   under `PLUTO_HOME`; **the data root** is the one that holds the truth
   ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)).
@@ -105,9 +124,9 @@ Terms this project uses in a sense of its own.
   such as a file's name or a vendor's own text ([ADR-0061](adr/0061-the-interfaces-languages.md)).
 - **Harness**: the loop, tools, prompts and context management around a model that make it a coding
   agent.
-- **Pluto's bench**: the owner's saved briefs replayed with their hidden checks, beside a subset of
-  Terminal-Bench, which measure a harness and each of its components
-  ([ADR-0037](adr/0037-how-the-harness-is-judged.md)); not to be confused with the rivals' bench.
+- **Pluto's bench**: the owner's saved briefs replayed with their hidden checks, which gate the
+  vendors' versions, choose the engines and measure Pluto's loop
+  ([ADR-0082](adr/0082-what-the-bench-is-for.md)); not to be confused with the rivals' bench.
 - **A rival**: a program of the market that Pluto is measured against, named only to be measured,
   with its version and date ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)).
 - **The fake model service**: a scripted service that streams the same workload to Pluto and its
@@ -198,10 +217,9 @@ Terms this project uses in a sense of its own.
   ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)).
 - **A zone**: a part of the window (the thread, the composer, the review, the terminal…) whose keys
   are bound together.
-- **First-rank agent**, or **first-rank engine**: every agent
-  [ADR-0003](adr/0003-what-pluto-is-to-become.md) names, and Pluto's loop; it has steering,
-  interrupt, resume, checkpoints, approvals, the plan and its usage, native or supplied by Pluto
-  ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+- **First-rank agent**, or **first-rank engine**: Claude Code, Codex, Antigravity and Pluto's loop;
+  it has steering, interrupt, resume, checkpoints, approvals, the plan and its usage, native or
+  supplied by Pluto ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
 - **Settle**: to put a finished thread aside, out of the live ones; *auto-settle* does it after its
   pull request merges or after some days. To *snooze* hides a thread until a time.
 - **A sweep**: pressing a thread's action and dragging along the list to apply it to every thread

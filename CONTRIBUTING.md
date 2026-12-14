@@ -78,12 +78,12 @@ format in [`src/script.rs`](crates/pluto-fake-model/src/script.rs).
 
 The three ways Pluto is most often extended, each in one place. The contracts they implement are in
 [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-seams); the rule behind them is
-[ADR-0062](docs/adr/0062-engines-plutos-loop-and-their-seams.md). The crates named here are created
-at the stages [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-layers) lists: the contracts, Pluto's
-loop, its providers and its tools at Stage 3; the vendors' engines' drivers at Stage 4, though
-`pluto-engine-claude` and `pluto-engine-acp` start earlier, at M2.1, holding only the mapping of
-their vendors' events into the session log. Today none of these crates exists: the recipes are the
-plan a change will follow. Where each table they name lives is written in its crate's README when
+[ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md). The crates named here are created
+at the stages [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-layers) lists: the contracts, the tools
+and the drivers of Claude Code, Codex and Antigravity at Stage 3; Pluto's loop, its providers and
+the other engines at Stage 4, though `pluto-engine-claude` and `pluto-engine-acp` start earlier, at
+M2.1, holding only the mapping of their vendors' events into the session log. Today only those two
+exist: the rest of the recipes is the plan a change will follow. Where each table they name lives is written in its crate's README when
 the crate is created.
 
 **An engine** (an agent Pluto drives, such as a vendor's CLI):
@@ -97,19 +97,22 @@ the crate is created.
    [`dependency-direction.toml`](dependency-direction.toml),
    implementing the engine contract of `pluto-engine`: commands in, log entries out, the host
    services it calls, its capabilities. A first-rank engine lacks no capability: what the vendor
-   does not give, Pluto supplies. The first rank is every agent
-   [ADR-0003](docs/adr/0003-what-pluto-is-to-become.md) names, and Pluto's loop.
+   does not give, Pluto supplies. The first rank is Claude Code, Codex, Antigravity and Pluto's
+   loop. The engine's vendor settings that send data are listed in its README and checked
+   ([ADR-0081](docs/adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)).
 4. Add one line to `pluto-agent`'s table of engines.
 5. Pin the CLI's version in [`flake.nix`](flake.nix), and record its scenarios
    ([`crates/pluto-recording`](crates/pluto-recording/README.md)): its tests replay them and never
-   run a real turn.
+   run a real turn. A new version reaches the owner only through the bench's gate
+   ([ADR-0082](docs/adr/0082-what-the-bench-is-for.md)).
 
-**A provider** (a model service):
+**A provider** (a model service, for Pluto's loop):
 
-1. If it speaks a wire API Pluto knows (Anthropic's Messages, OpenAI's Responses, Chat Completions,
-   Ollama's native API), it is data, in `pluto-model`: its entry in the registry (a snapshot of
-   models.dev, refreshed on the owner's go), a row of the quirks table for where it differs, a
-   profile per model.
+1. Check that its terms allow a loop other than the vendor's on the route the owner uses
+   ([`docs/vendors.md`](docs/vendors.md)). If it speaks a wire API Pluto knows (Anthropic's
+   Messages, OpenAI's Responses, Chat Completions), it is data, in `pluto-model`: its entry in the
+   registry (a snapshot of models.dev, refreshed on the owner's go), and a row of the quirks table or
+   a profile once a measure asks for one.
 2. A new wire API is a module of `pluto-providers`, one line in its table, and its tests against
    the fake model; the fake model learns the wire first, in a module of
    [`crates/pluto-fake-model/src/wire/`](crates/pluto-fake-model/src/wire/mod.rs). Recordings of a

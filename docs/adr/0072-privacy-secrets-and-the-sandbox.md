@@ -6,7 +6,7 @@
   the sandbox), [0018](0018-the-markets-features-and-the-triage.md) (computer use in an isolated
   session; triggers run locked), [0019](0019-a-code-editor-in-pluto.md) and
   [0040](0040-out-of-the-plan.md) (when the sandbox reaches Windows), and
-  [0022](0022-the-triage-row-by-row.md) (the safe images and icons of answers)
+  [0022](0022-the-triage-row-by-row.md) (the safe images and icons of answers); superseded in part by [0081](0081-the-engines-sandboxes-and-what-leaves-the-machine.md) (the engines' sandboxes; the bench's engines; what leaves the owner's machines)
 - Date: 2026-12-14
 
 ## Context

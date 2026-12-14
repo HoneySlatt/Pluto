@@ -126,3 +126,19 @@ direction check's purity rules, clippy's refused ways to write, the registry of 
 corpus, `fuzz/`. CI green on Linux, Windows and macOS; a durable write of 4 KiB in 1.56 ms at the
 median on the Steam Deck ([`measurements.md`](measurements.md#the-durable-write-m20c)). Not
 verified: power loss (reasoning only), a frozen lock holder, the HP's and the desktop's figures.
+
+### M2.0d — Trust and what Pluto loads
+
+2026-12-14, a design session without code, after a survey of Codex, goose, Zed, OpenCode and
+Claude Code and seven challenges: the sandbox from an empty root, git as typed actions, the network
+only through Pluto's proxy ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)); permissions as
+typed actions, outward actions only to named targets, provenance set by code
+([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)); the trust gate, the engines
+included, and hooks that fail closed ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md));
+a home-manager module and Pluto's own pinned copy of each engine's CLI
+([ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md)). Delivered the
+[trust map](trust-map.md). The challenges reproduced sixteen escapes on the Steam Deck; a sandbox
+starts in about 5 to 6 ms ([measured](measurements.md#a-sandboxs-start-m20d), disturbed). The
+seventh review's four paths (sockets in bound folders, programs git's configuration names, a
+project's other secrets, broad home grants) are closed in the text, not reviewed again; M2.3's
+sandbox tests check them.

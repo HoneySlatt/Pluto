@@ -300,10 +300,10 @@ with its first code.
 
 | Layer | Rule | Crates, with the step that creates each |
 |---|---|---|
-| Core | Pure: no I/O, no async runtime, no clock read, no randomness, no fresh id; time, randomness and ids are inputs | `pluto-base` (M2.0c: error codes, identifiers; the time type at M2.1, `Secret` at Stage 3); `pluto-log` (M2.1: the log's format, its only persisted types, the context and thread views); `pluto-protocol` (designed at M2.0c, created at Stage 3); `pluto-model` (Stage 3: profiles, quirks, requests and streams, the provider client's contract); `pluto-engine` (Stage 3: the contracts below); `pluto-loop` (Stage 3: the loop as a state machine); `pluto-client` (Stage 5: the client's model) |
+| Core | Pure: no I/O, no async runtime, no clock read, no randomness, no fresh id; time, randomness and ids are inputs | `pluto-base` (M2.0c: error codes, identifiers; the time type at M2.1, `Secret` at Stage 3); `pluto-log` (M2.1: the log's format, its only persisted types, the context and thread views); `pluto-protocol` (designed at M2.0c, created at Stage 3); `pluto-engine` (Stage 3: the contracts below); `pluto-model` (Stage 4: requests and streams, the provider client's contract); `pluto-loop` (Stage 4: the loop as a state machine); `pluto-client` (Stage 5: the client's model) |
 | Bench tools | Stage 1's, depending on nothing of Pluto's | `pluto-fake-model`, `pluto-input`, `pluto-measure`, `pluto-recording` (exist) |
 | Edges | The one platform boundary; one crate through which each third-party I/O crate enters | `pluto-platform` (M2.0c: folders, the durable write and the one-writer lock on every platform; processes, units, shells on Linux until Stage 8); `pluto-sandbox` (M2.3); `pluto-http`, `pluto-mcp`, `pluto-vault` (Stage 3); `pluto-store`, the relay's iroh wrapper (Stage 5) |
-| Services | A job done with the edges | `pluto-session` (M2.1: the log's one writer, its reader, the session's folder); `pluto-engine-claude`, `pluto-engine-acp` (M2.1: their mapping of vendors' events into the log; their drivers at Stage 4); `pluto-providers`, `pluto-tools`, `pluto-engine-loop` (Stage 3); `pluto-engine-codex` (Stage 4) |
+| Services | A job done with the edges | `pluto-session` (M2.1: the log's one writer, its reader, the session's folder); `pluto-engine-claude`, `pluto-engine-acp` (M2.1: their mapping of vendors' events into the log; their drivers at Stage 3); `pluto-engine-codex`, `pluto-tools` (Stage 3); `pluto-providers`, `pluto-engine-loop` (Stage 4) |
 | Programs | Binaries | `pluto-bench` (M2.3); `pluto-agent` (Stage 3: one session's process and the command line); at Stage 5 the server, the relay, the history's import, the uwui client, the Android bindings |
 
 tokio runs only above the core ([ADR-0058](adr/0058-tokio-at-the-edges-a-pure-core.md)): a
@@ -314,25 +314,27 @@ uwui's executors in the client; a multi-thread runtime in the server.
 
 Three contracts, written in plain types: the engine's and the tool's in `pluto-engine`, the
 provider client's in `pluto-model`
-([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)). Each carries the outcomes of the
+([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)). Each carries the outcomes of the
 hooks that ran, the capability its part declares, and its cost
 ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)). How to add each is in
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool).
 
 - **An engine** runs one session's turns inside its `pluto-agent` process.
-  - In: a message, a steer, an interrupt, an approval, a resume from the log.
+  - In: a message, a steer, an interrupt, an approval, a resume (a vendor's from its own session,
+    Pluto's loop's from the log, a handoff from the log's view:
+    [ADR-0080](adr/0080-a-vendors-session-resumes-from-its-own-file.md)).
   - Out: log entries. A vendor's unknown event is kept raw.
   - Host services it calls: run a tool through the permissions and the sandbox; ask for an
     approval; read and write files and open terminals (for ACP agents); declare a child session;
     report usage, costs and quotas.
-  - Its capabilities: steering, interrupt, resume, checkpoints, approvals, the plan, usage, quotas.
-    For a first-rank engine (every agent [ADR-0003](adr/0003-what-pluto-is-to-become.md) names,
-    and Pluto's loop) Pluto supplies what the vendor lacks; others show it as absent.
+  - Its capabilities: steering, interrupt, resume, checkpoints, approvals, the plan, usage, quotas,
+    the switch. For a first-rank engine (Claude Code, Codex, Antigravity and Pluto's loop) Pluto
+    supplies what the vendor lacks; others show it as absent.
   - Pluto's loop is one engine, `pluto-engine-loop`, behind the same contract.
-- **A provider client** speaks one wire API: Anthropic's Messages, OpenAI's Responses, Chat
-  Completions, Ollama's native API. A request becomes the wire's form; the wire's stream becomes
+- **A provider client**, for Pluto's loop, speaks one wire API, each added when a route needs it:
+  Anthropic's Messages, OpenAI's Responses, Chat Completions. A request becomes the wire's form; the wire's stream becomes
   events with usage and cost; errors become codes. A provider on a known wire is data: a registry
-  entry, a quirks row, a profile.
+  entry, and a quirks row or a profile once a measure asks for one.
 - **A tool** has a name, a description and an input schema. A call becomes a typed action, which the
   permissions classify ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)), then runs in
   a process of its own in the sandbox ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md));
@@ -395,7 +397,8 @@ No global mutable state; inside a process, each piece of mutable state has one o
   cut and reads the log again from its sequence number; a command to a full queue is refused with
   `protocol-overloaded`. The ACP crate's own channels are the stated exception, bounded at the pipe.
 - **Caches and outside input** are capped in bytes.
-- **A panic** stops `pluto-agent`, which resumes from its log.
+- **A panic** stops `pluto-agent`, which resumes: a vendor's engine from its own session, Pluto's
+  loop from the log ([ADR-0080](adr/0080-a-vendors-session-resumes-from-its-own-file.md)).
 - **At rest** nothing wakes: timers only while work runs; liveness from sockets and TCP keepalive.
 - **Errors** carry stable string codes, `<part>-<name>`, with their arguments and class
   ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)). Diagnostics stay on
@@ -405,7 +408,8 @@ No global mutable state; inside a process, each piece of mutable state has one o
 
 ### Invariants
 
-- The log is the session's truth; the context and the thread are views of it.
+- The log is the session's record; the thread, the context of Pluto's loop and a handoff to another
+  engine are views of it.
 - No third-party type in a persisted format or the protocol.
 - The core does no I/O; the platform's code lives in the edges.
 - Nothing runs, polls or redraws at rest.

@@ -4,7 +4,7 @@
   protocol carries the session log's events) and [0008](0008-storage-and-the-history-moved.md) (a
   session is stored as its log); amended by [0042](0042-a-cli-first-the-tui-with-the-assistant.md) (the command line supervises sessions before the server); superseded in part by
   [0043](0043-each-session-in-its-own-unit.md) (what supervises sessions) and [0047](0047-stage-numbers-in-adrs-before-the-reordering.md) (its stage numbers) and
-  [0067](0067-plutos-protocol.md) (what the protocol's agent part carries)
+  [0067](0067-plutos-protocol.md) (what the protocol's agent part carries); superseded in part by [0080](0080-a-vendors-session-resumes-from-its-own-file.md) (what the log is to a session, and how a session resumes)
 - Date: 2026-11-15
 
 ## Context

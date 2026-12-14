@@ -8,14 +8,14 @@ stages done in [`history.md`](history.md). A change here comes with its ADR.
 
 Pluto is a harness of its own: one place to work with every model and every coding agent, for code,
 chat, design and orchestration, and later a personal assistant
-([ADR-0030](adr/0030-pluto-becomes-a-harness.md)). Its loop, its tools, its prompts and its context
-are Pluto's, so the owner controls the brain, agents behave alike, and the vendors' churn stops
-mattering. Where a vendor's own engine is better or is the only path its terms allow, Pluto drives
-it under one thread model ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
+([ADR-0030](adr/0030-pluto-becomes-a-harness.md)). It drives the vendors' own agents first, as the
+vendors' plans allow, and holds them to its bar: sandbox, trust gate, permissions, log, and a bench
+that gates each vendor's version. Its own small loop comes second, and grows only where it measures
+better ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
 
 It aims to be the best of its market, criterion by criterion, measured (the quality bar below). It
 is native and frugal, smooth on a modest laptop, and private: nothing leaves the owner's machines
-but the models' own traffic, with the one exception the promises name.
+but what the promises name.
 
 It is made for its owner first, who runs 5 to 15 threads on a busy day, and designed so it can go
 public later. Its surfaces are a desktop client on uwui, the owner's UI framework, a phone that
@@ -42,8 +42,8 @@ harnesses evolved, held as principles by the owner's choice:
    release and deleted when it no longer pays.
 2. **What depends on a model lives in its profile** (prompt, tools, effort, edit format), with a
    switch to restore anything removed.
-3. **A session is an append-only, versioned log**; the context is a view of it
-   ([ADR-0033](adr/0033-one-pluto-agent-process-per-session.md)).
+3. **A session is an append-only, versioned log**; the loop's context and a handoff are views of it
+   ([ADR-0080](adr/0080-a-vendors-session-resumes-from-its-own-file.md)).
 4. **Every protocol is versioned**, its capabilities negotiated, its schemas generated from one
    source, its unstable parts behind an opt-in ([ADR-0067](adr/0067-plutos-protocol.md)).
 5. **A small kernel**; everything else in pieces that can be turned off or replaced.
@@ -51,12 +51,14 @@ harnesses evolved, held as principles by the owner's choice:
    ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)).
 7. **A change to a session's context appends a small delta by default**, so the prompt cache holds
    ([ADR-0036](adr/0036-the-inspector-appends-by-default.md)).
-8. **The bench gates every change** ([ADR-0037](adr/0037-how-the-harness-is-judged.md)).
+8. **The bench gates every change**, each vendor's new version first
+   ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
 9. **Verification is a role that can be switched**, its cost measured.
 10. **Providers sit behind a thin layer driven by data**: a model registry and a table of quirks
-    ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)).
-11. **The brain is kept apart from the hands and from credentials**: tools in a sandbox, secrets in
-    a vault ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)).
+    ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
+11. **The brain is kept apart from the hands and from credentials**, as far as an engine allows:
+    tools in a sandbox, secrets in a vault
+    ([ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)).
 12. **Agents write skills only as files the owner reviews**, reversible and measured, never through
     a learning loop.
 
@@ -72,10 +74,9 @@ only with the owner's go ([ADR-0026](adr/0026-the-rivals-measured-how.md)). The 
 at Stage 5 ([ADR-0039](adr/0039-the-order-of-the-stages.md)), then at each stage's end, each
 figure with its rival's version and date in [`measurements.md`](measurements.md).
 
-The harness's own rule ([ADR-0037](adr/0037-how-the-harness-is-judged.md)): on frontier models,
-the vendor's harness matched within the error margin, for fewer tokens; on local and cheap models,
-a measured lead; on Pluto's bench and a Terminal-Bench subset, each figure with its confidence
-interval, within a monthly budget the owner sets.
+The harness's own rule ([ADR-0082](adr/0082-what-the-bench-is-for.md)): the rows on tokens and on
+the harness's score below, and no vendor's version reaching the owner before the bench's gate; each
+figure with its confidence interval, within a monthly budget the owner sets.
 
 The margins, by family:
 
@@ -89,7 +90,7 @@ The rivals, named only to be measured:
 
 | Where | Rivals |
 |---|---|
-| The harness | Claude Code, Codex, OpenCode, Pi; Kimi Code CLI, Mistral Vibe, DeepSeek Harness; the public boards: Terminal-Bench, Artificial Analysis's coding agents ([ADR-0037](adr/0037-how-the-harness-is-judged.md)) |
+| The harness | Claude Code, Codex, Antigravity, OpenCode, Mistral Vibe, Grok Build, Kimi Code, Qwen Code, DeepSeek Harness, each as shipped; the public boards: Vals AI, Terminal-Bench, Artificial Analysis's coding agents ([ADR-0082](adr/0082-what-the-bench-is-for.md)) |
 | Agents' applications | Claude Code's and Codex's desktop applications; Zed, Warp; T3 Code and the fork, OpenCode Desktop, Emdash, Nimbalyst. On features only: Cursor, Copilot, Antigravity ([ADR-0022](adr/0022-the-triage-row-by-row.md)) |
 | The chat | ChatGPT's and Claude's desktop applications; T3 Chat, Open WebUI, LibreChat, Msty, TypingMind; LM Studio, Jan; Gemini and Le Chat on their features and voice ([ADR-0020](adr/0020-the-chat.md)) |
 | The phone | Claude's and ChatGPT's remote control, T3 Code's mobile application, Happy, Paseo; Conductor and Nimbalyst on paper ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)) |
@@ -122,8 +123,8 @@ each may be tightened by the rivals' figures. Most are not met yet, and each gap
 | Input to photon | at most one frame at p99 | not measured: needs the light sensor | the light sensor; the compositor's presentation times | from Stage 5, on uwui |
 | Long sessions | after 24 hours and after 7 days with 15 threads open, memory and wake-ups, client and server, within 10 % of a fresh start | not measured | a long session on the fake model, accelerated | at each stage's end |
 | Energy | at rest and over an hour of 15 threads streaming, at most half the best rival's | not measured | the HP's battery; the desktop's processor counters | at each stage's end |
-| Tokens | Pluto's loop: fewer tokens than the vendor's harness on the same task, at an equal score; a vendor's engine started by Pluto: at most 5 % more tokens than the same agent alone ([ADR-0037](adr/0037-how-the-harness-is-judged.md)) | not measured | the bench; the fake model counts what it receives | the vendors' from Stage 2, the loop's Stage 3, engines' Stage 4 |
-| The harness's score | on frontier models, the vendor's harness within the error margin; on local and cheap models, a measured lead | not measured | Pluto's bench and a subset of Terminal-Bench | from Stage 3 |
+| Tokens | a vendor's engine under Pluto: at most 5 % more than alone, aiming fewer; Pluto's loop: 25 % fewer per solved task to take a kind of work ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)) | not measured | the bench; the logs; the fake model | from Stage 2 |
+| The harness's score | under Pluto, an engine no worse than alone, beyond the bench's margin; the loop no worse than the agent it replaces | not measured | Pluto's bench | from Stage 3 |
 | The chat's own delay | at most 10 ms added by Pluto from sending to the first word shown, same machine | not measured | the fake model | from Stage 6 |
 | The HP | the client, a server and three agents without swap | not measured ([its commands](measurements.md#the-hp)) | `/proc/meminfo`, `vmstat` | by hand at each stage |
 | The binary's size | each binary, client and server, at most 30 MB stripped | the client, 59.0 MB stripped ([measured](measurements.md#the-cuts-of-m14)) | the stripped binary's size | by hand at each stage |
@@ -131,7 +132,7 @@ each may be tightened by the rivals' figures. Most are not met yet, and each gap
 | A thread opened | a thread visited before shows whole in the next frame; one never opened, within 50 ms from a server on the same machine, to confirm by measure | not measured | the frame bench | from Stage 5 |
 | The history's import | at most 60 s on the high tier, 5 min on the HP, resumable | not measured; 2.79 GiB to import ([measured](measurements.md#the-forks-database)) | timed on a copy of the owner's history | Stage 5 |
 | An idle agent's resume | its first event within 2 s of the message sent, high tier | not measured | by the owner, by hand | from Stage 3 |
-| The storage's growth | sessions' logs and the server's database together, at most 25 MiB a day of heavy use | the fork: about 240 MiB a day ([measured](measurements.md#the-forks-database)) | their size, day by day | from Stage 3 |
+| The storage's growth | sessions' logs, the vendors' session files and the server's database together, at most 25 MiB a day of heavy use | the fork: about 240 MiB a day ([measured](measurements.md#the-forks-database)) | their size, day by day | from Stage 3 |
 | Worktrees | a new worktree costs only the files git tracks; inactive worktrees never grow unseen | not measured | the worktrees' size | from Stage 3 |
 | Hours without a crash | at least 99.9 % of hours of use without a crash; no work lost after one, a draft in the composer included | not measured | hours and crashes, counted on the machine | Stage 3 for `pluto-agent`, Stage 5 for the rest |
 | The phone | cold start, frames, the battery over an hour of a thread streaming, data per hour, memory: the desktop's families and margins | not measured | Macrobenchmark and Perfetto on the Pixel | from Stage 5 |
@@ -151,20 +152,20 @@ Guarantees and scenarios, each with its check and from when
   whole or absent; a draft survives. A test that cuts the write, from M2.1.
 - **A session killed between an intent and its outcome**: the log shows the intent alone, nothing
   is done twice. From Stage 3.
-- **A delegation cancelled with children**: every child stops. From Stage 3; an engine's own
-  subagents from Stage 4.
+- **A delegation cancelled with children**: every child stops. From Stage 3, an engine's own
+  subagents included.
 - **A tool that needs approval**: the session waits, survives a restart, the approval counts once;
   only a person gives a person's approvals
   ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)). From Stage 3.
 - **A worktree with uncommitted work** is never deleted. From Stage 3.
-- **A new model released**: the bench runs it against each component of Pluto's loop, kept only
-  while it shows a gain ([ADR-0037](adr/0037-how-the-harness-is-judged.md)). From Stage 3.
+- **A new model or vendor's version**: the bench's gate runs it before the owner does; a component
+  is kept only while it shows a gain ([ADR-0082](adr/0082-what-the-bench-is-for.md)). From Stage 3.
 - **A vendor's CLI changes**: Pluto runs its own pinned copy, a version no test covered is refused,
   unknown events are kept raw, the other engines keep working
   ([ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md)); every first-rank engine has
   steering, interrupt, resume, checkpoints, approvals, the plan and its usage, native or supplied
-  by Pluto. From Stage 4.
-- **A provider with other capabilities**: a missing capability shows as absent. From Stage 4.
+  by Pluto; from Stage 4 a closed route moves its work to Pluto's loop. From Stage 3.
+- **A provider with other capabilities**: a missing capability shows as absent. From Stage 3.
 - **A structuring dependency replaced**: no third-party type in a format or a contract. A review
   at each stage's audit.
 - **A second platform**: the crates that need no platform pass on Windows and macOS in CI
@@ -190,15 +191,16 @@ Promises:
 - instant: no common action on the desktop shows a loading state;
 - nothing is ever lost;
 - no account and no cloud for Pluto itself, on the local network and offline; only the models' own
-  traffic leaves, and an answer's safe images and link icons
-  ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md));
+  traffic leaves, each engine's traffic to its own vendor cut to the least that keeps it whole, and
+  an answer's safe images and link icons
+  ([ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md));
 - Linux first-rank: Wayland, sharp fractional scales, the HP smooth, Linux checked first at each
   release.
 
 Also held, without a figure:
 - WCAG 2.2 AA: a screen reader, the whole application by the keyboard, contrasts checked, reduced
   motion and transparency;
-- no telemetry;
+- no telemetry of Pluto's;
 - bad input from agents, models or servers never crashes a client, the server or `pluto-agent`;
 - secrets never in a log, an export, a capture or a model's context.
 
@@ -216,16 +218,14 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 | Topic | Candidates | Decide at |
 |---|---|---|
 | The way back | checkpoints of agents' changes; a trash for the assistant; how long each is kept | Stage 3 |
-| The bench's tasks and budget | how many saved briefs, from where, what may be public; the Terminal-Bench subset; runs per task; the monthly budget | M2.2 |
-| Whether Sign in with ChatGPT covers Pluto's loop | a test on the owner's account; OpenAI's form | Stage 3 |
+| The bench's tasks and budget | how many saved briefs, from where, what may be public; runs per task; the monthly budget ([ADR-0082](adr/0082-what-the-bench-is-for.md)) | M2.2 |
 | The budgets of `pluto-agent` and its command line, a sandbox's start included | from their first figures | Stage 3 |
 | The TUI's budgets and rivals | Claude Code's, Codex's and OpenCode's TUIs | Stage 7 |
 | A keyring without a graphical session | systemd's credentials; a sealed file; another | Stage 3 |
-| DeepSeek Harness beside DeepSeek's models in Pluto's loop | an ACP engine, or none ([ADR-0021](adr/0021-deepseek-harness-in-todays-pluto.md)) | Stage 4 |
 | The protocol's network wire and transports | JSON over WebSocket; CBOR or postcard; QUIC through iroh away from home | Stage 5 |
 | A thread moved between machines | how, and whether | after Stage 5 |
 | Agents' sessions kept ready for the chat | how many, how long, against "nothing runs at rest" | Stage 6 |
-| Gemini through its CLI, or a sign-in Google opens to third parties | Google's answer; an API key until then ([ADR-0041](adr/0041-the-assistant-on-every-plan-opened-to-third-parties.md)) | when Google answers |
+| The Claude gateway | Anthropic's written answer; until then an experiment at the owner's risk ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)) | when Anthropic answers |
 | Tuta's calendar | TutaBridge serves only mail; another bridge, or none | Stage 7 |
 | Where the assistant runs once it leaves the desktop | a NAS, or a server | Stage 7 |
 | Signal and Matrix as the assistant's channels | an open path, not planned | after Stage 7 |
@@ -246,29 +246,33 @@ vendors, protocols, crates, hardware), each item sourced and triaged, those take
 
 ### Stage 2 — The bench and the session log
 
-**Goal.** Pluto can measure any harness on the owner's own work and on a public benchmark, and
-every session from Stage 3 on has a format to write.
+**Goal.** Pluto can measure any engine on the owner's own work, and every session from Stage 3 on
+has a format to write ([ADR-0083](adr/0083-the-order-of-the-stages-from-stage-2.md)).
 
 - The new foundation's architecture, its trust and what it loads, checked in CI.
 - The session log's format, versioned, in a crate of its own.
 - Pluto's bench: saved briefs replayed with their hidden checks, in a sandbox, graded outside the
-  agent's reach; a subset of Terminal-Bench through the same runner.
-- The vendors' harnesses measured on both: the reference Pluto's loop must reach.
+  agent's reach ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
+- The reference: Claude Code, Codex and Antigravity as shipped, on the owner's tasks; the gate's
+  baseline and the first routing table.
 
-**Exit.** The bench runs in CI on the fake model, and by hand on real models. The vendors' harnesses
-have figures with their confidence intervals. Recorded sessions convert into the log.
+**Exit.** The bench runs in CI on the fake model, and by hand on real models. Claude Code, Codex and
+Antigravity have figures with their confidence intervals. Recorded sessions convert into the log.
 
-### Stage 3 — `pluto-agent` and its command line
+### Stage 3 — `pluto-agent` and its command line, on the vendors' agents
 
-**Goal.** The owner's delegated tasks run on Pluto's own loop, started and followed from a command
-line ([ADR-0042](adr/0042-a-cli-first-the-tui-with-the-assistant.md)).
+**Goal.** The owner's delegated tasks run through `pluto-agent` on Claude Code, Codex and
+Antigravity, started and followed from a command line
+([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md),
+[ADR-0042](adr/0042-a-cli-first-the-tui-with-the-assistant.md)).
 
-- Pluto's loop and its provider clients: Anthropic's Messages, OpenAI's Responses, Chat
-  Completions, Ollama's native API; the model registry and the quirks table.
-- `pluto-agent`, one process per session, writing its log.
+- `pluto-agent`, one process per session, writing its log; Claude Code as shipped, then Codex,
+  then Antigravity; Claude Code's fallback and Stage 1's recordings of it.
 - The sandbox, the vault, the permissions and the trust gate
   ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md) to
-  [ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)).
+  [ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md),
+  [ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)).
+- The gate on the vendors' versions ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
 - The delegation object, its limits and end conditions; the owner's method read from its files.
 - The command line: run a brief, list and follow sessions, answer the approvals a brief grants,
   steer, interrupt, show the inspector's view; from a terminal, SSH, a script or an agent, each
@@ -276,22 +280,23 @@ line ([ADR-0042](adr/0042-a-cli-first-the-tui-with-the-assistant.md)).
   ([ADR-0068](adr/0068-the-command-line-and-pluto-agent.md)); the approvals kept for a person only
   through the person's channel ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)).
 
-**Exit.** The owner's delegated tasks run through `pluto-agent` every day. The loop beats the
-OpenCode companion on the bench on the owner's local models, and replaces it.
+**Exit.** The owner's delegated tasks run through `pluto-agent` every day, on Claude Code and
+Codex at least, each version through the gate.
 
-### Stage 4 — The engines
+### Stage 4 — Pluto's loop and the other engines
 
-**Goal.** Claude Code, Codex, Copilot, Antigravity and the ACP agents run under Pluto's thread
-model, with their quotas and exact costs.
+**Goal.** Pluto's loop runs where it measures best; every engine the owner wants runs under one
+thread model, with quotas and exact costs.
 
-- Claude Code through Pluto's mod; Codex through its app-server; Copilot through its SDK, once it is
-  known to be drivable from Rust; Antigravity through its ACP server; ACP for the others.
+- Pluto's loop, its first wires and the switch; the Claude gateway measured against Claude Code.
+- OpenCode, Mistral Vibe, Grok Build, Kimi Code, Qwen Code, DeepSeek Harness, through ACP.
+- The mod's additions to Claude Code, each kept on a measured gain.
 - Quotas, plan limits and exact costs; providers down, fallback and resume.
-- The recordings Stage 1 left, and their replay tests.
-- Cross-agent review, comparison of several models, delegation between providers.
+- The ACP agents' recordings Stage 1 left.
+- Cross-agent review, several models compared, delegation between providers.
 
-**Exit.** The owner's main work runs on Claude Code under Pluto, and every first-rank engine passes
-the grid of recorded sessions.
+**Exit.** Every first-rank engine passes the grid of recorded sessions; the loop and the gateway
+have their figures on the owner's tasks, and the owner has decided what each takes.
 
 ### Stage 5 — The server, and the fork stopped
 

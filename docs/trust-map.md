@@ -4,6 +4,7 @@ What each process of Pluto's can read, write, reach and start on one machine, on
 new foundation is designed. Nothing here is built yet: `pluto-sandbox` comes with M2.3,
 `pluto-agent` with Stage 3, the server with Stage 5. The rules are
 [ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md) (the sandbox, secrets),
+[ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md) (the engines' sandboxes),
 [ADR-0073](adr/0073-permissions-approvals-and-provenance.md) (who approves, provenance),
 [ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md) (what loads),
 [ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md) (the engines' homes) and
@@ -29,10 +30,10 @@ pipe read once, by one program Pluto chose, for a target the owner named.
 | The command line | the owner, no sandbox | sessions' folders and logs | — | a `pluto-agent`'s control socket (`SO_PEERCRED`, `SO_PEERPIDFD`) | a session, in its own unit | give an approval kept for a person until Stage 3's channel exists |
 | `pluto-agent`, one per session | the owner, its own unit, environment an allowlist | the configuration file of store paths and the owner's files it names; the session's folder; the repository through a library that runs nothing | the session's log; the project's files a tool asks to write, beneath the project, refusing every symbolic link, never a protected path | its control socket, in a runtime folder no sandbox sees; the network for its provider clients, remote MCP servers and OAuth, refusing special-purpose addresses; the keyring through the vault (Stage 3) | every sandbox below; the proxy | load a repository's files before trust; read an engine's home; hand a tool a folder's descriptor |
 | The proxy, one per session | inside `pluto-agent`'s unit | — | — | the hosts a profile names, checked before any lookup; never a special-purpose address or one of the machine's own unless the owner names one, and then only a local service's inference paths | — | decrypt TLS, so it cannot see who an allowed host's request is for |
-| Claude Code, through the mod | a sandbox | its home Pluto owns (the one exception to "Pluto's data never bound"), settings read-only; the store paths it needs; neither the project nor git | its sign-in in its home, the rest of the home in the session's overlay; its own `/tmp` | its vendor's hosts through the proxy; `pluto-agent` through its one channel; no other Unix socket, where Landlock can hold it (ABI 9) | child sessions only through host services on its channel | reach the bus, systemd, the keyring, the display, the Nix daemon, a control socket, the owner's credential stores, another engine's home, the project; write its own settings or hooks |
-| An ACP agent | a sandbox | as Claude Code, but with the project, its project and instruction files masked always | its sign-in, which its own commands can rewrite; the rest of its home in the overlay; the project but not its protected paths; its own `/tmp` | its vendor's hosts through the proxy; `pluto-agent` through its one channel; no other Unix socket, where Landlock can hold it (ABI 9) | its own tools where it runs them itself; child sessions only through host services on its channel | reach the bus, systemd, the keyring, the display, the Nix daemon, a control socket, the owner's credential stores, another engine's home; write its own settings or hooks |
-| Codex | a sandbox, as an ACP agent | as an ACP agent | as an ACP agent | as an ACP agent | its commands, in its own nested sandbox, which may make user namespaces | let its commands read its home (Codex's profile denies it): this wall is the vendor's code, not Pluto's; its commands keep Pluto's walls and the proxy's list, with Codex's whole network grant |
-| A tool's call (Pluto's tools; Claude Code's through the mod; an ACP agent's terminal) | a sandbox per call, its own PID namespace | the project; the owner's caches by exact sub-folder, read-only under an overlay; the session's `/tmp` | the project but not its protected paths: every `.git` file or folder at any depth, every submodule's folder not checked out, the top-level folder holding the hooks folder, every program or file git's configurations name, project skill folders; no folder above a protected path can be moved; the overlay | only the hosts its grant names, through the proxy | its children, killed with it | read any engine's home or a credential store; outlive its call; receive a folder's descriptor, or one the binds refuse |
+| Claude Code, as shipped | a sandbox | its home Pluto owns (the one exception to "Pluto's data never bound"), settings read-only, written by Pluto; the store paths it needs; the project, its project and instruction files masked always; `.git` read-only | its sign-in and session files in its home, the rest of the home in the session's overlay; the project but not its protected paths; its own `/tmp` | its vendor's hosts through the proxy; `pluto-agent` through its one channel; no other Unix socket, where Landlock can hold it (ABI 9) | its own tools, its commands in its own nested sandbox, which may make user namespaces; child sessions only through host services on its channel | reach the bus, systemd, the keyring, the display, the Nix daemon, a control socket, the owner's credential stores, another engine's home; write its own settings or hooks; let its commands or tools read its home (its own rules deny it, written by Pluto): this wall is the vendor's code, not Pluto's |
+| An ACP agent (Antigravity among them) | a sandbox | as Claude Code | its sign-in, which its own commands can rewrite; the rest of its home in the overlay; the project but not its protected paths; its own `/tmp` | its vendor's hosts through the proxy; `pluto-agent` through its one channel; no other Unix socket, where Landlock can hold it (ABI 9) | its own tools where it runs them itself; child sessions only through host services on its channel | reach the bus, systemd, the keyring, the display, the Nix daemon, a control socket, the owner's credential stores, another engine's home; write its own settings or hooks |
+| Codex | a sandbox, as an ACP agent | as an ACP agent | as an ACP agent | as an ACP agent | its commands, in its own nested sandbox (`workspaceWrite`, never `externalSandbox`), which may make user namespaces | let its commands read its home (Codex's profile denies it): this wall is the vendor's code, not Pluto's; its commands keep Pluto's walls and the proxy's list, with Codex's whole network grant |
+| A tool's call (Pluto's tools, for Pluto's loop or added to Claude Code through the mod; an ACP agent's terminal) | a sandbox per call, its own PID namespace | the project; the owner's caches by exact sub-folder, read-only under an overlay; the session's `/tmp` | the project but not its protected paths: every `.git` file or folder at any depth, every submodule's folder not checked out, the top-level folder holding the hooks folder, every program or file git's configurations name, project skill folders; no folder above a protected path can be moved; the overlay | only the hosts its grant names, through the proxy | its children, killed with it | read any engine's home or a credential store; outlive its call; receive a folder's descriptor, or one the binds refuse |
 | A skill's script | a tool's sandbox, the skill's profile | what it declares | what it declares | what it declares | — | get a skill's profile unless it is a file pinned at the skill's review; write a project skill's folder |
 | An MCP server | a sandbox, its declared profile, started after trust when first used | what it declares | what it declares | what it declares | — | start from code fetched at start; change its tools unseen; approve its own sampling |
 | A hook (the owner's) | a sandbox, its declared profile | the typed action on its input | — | what it declares | — | receive a secret; let a call through by failing; change an input the rules then skip |
@@ -53,13 +54,12 @@ pipe read once, by one program Pluto chose, for a target the owner named.
 | Engine | Who runs its tools | Can tool code read them? |
 |---|---|---|
 | Pluto's loop | Pluto, in a tool's sandbox; the keys stay in the vault | No |
-| Claude Code, through Pluto's mod | Pluto, in a tool's sandbox without the engine's home | No: Pluto drives Claude Code only through the mod, every built-in tool that reads, writes, runs or fetches replaced |
-| Codex | Codex, in its own nested sandbox, whose profile denies its home | Not by Codex's own wall, the one place a vendor's code holds it |
-| An ACP agent | Pluto, for what it asks through `terminal/*`; the agent, for what it runs alone | No for the first; yes for the second, inside the agent's own sandbox, which holds everything else; the agent's own git runs, next to its sign-in, the configuration the project holds, though no tool can rewrite a `.git` |
+| Claude Code, as shipped | Claude Code, its commands in its own nested sandbox; a tool Pluto adds through the mod, Pluto in a tool's sandbox | Not by Claude Code's own sandbox and permission rules, which Pluto writes: a vendor's code holds it; no for a tool Pluto added |
+| Codex | Codex, in its own nested sandbox, whose profile denies its home | Not by Codex's own wall, as for Claude Code: a vendor's code holds it |
+| An ACP agent (Antigravity runs all its tools alone) | Pluto, for what it asks through `terminal/*`; the agent, for what it runs alone | No for the first; yes for the second, inside the agent's own sandbox, which holds everything else; the agent's own git runs, next to its sign-in, the configuration the project holds, though no tool can rewrite a `.git` |
 
 No path joins them otherwise: an engine's project files are masked always, its `/tmp` is its own,
 and, where Landlock can hold it, it connects to no Unix socket a tool could create in the project.
-Claude Code's sandbox holds neither the project nor git, so no file a tool wrote reaches it.
 
 ## What no sandbox guards
 
@@ -82,9 +82,11 @@ Claude Code's sandbox holds neither the project nor git, so no file a tool wrote
   commands share their engine's network grant.
 - **A local service the owner names** (a local Ollama) is reached on its inference paths only, but
   whatever those paths do, they do.
-- **What an engine reads or runs with its own tools** (Codex, an ACP agent) goes to its model
-  unmasked and unmarked, and its own git runs what tools wrote, next to its sign-in; such a session
-  is exposed from its start.
+- **What an engine reads or runs with its own tools** (Claude Code as shipped, Codex, Antigravity,
+  an ACP agent) goes to its model unmasked and unmarked, and its own git reads what tools wrote,
+  next to its sign-in; such a session is exposed from its start.
+- **Claude Code's, Codex's and Antigravity's sign-ins** are kept from their own commands only by
+  the vendor's own sandbox and rules; if those fail, a task's code can read them.
 - **A push to a remote the owner named** asks no one, by design, whatever the session read.
 - **A vendor's harness on the bench** runs its own tools beside its sign-in; on the owner's real
   runs, a task's code can reach that sign-in.
@@ -101,7 +103,7 @@ Claude Code's sandbox holds neither the project nor git, so no file a tool wrote
 ## Checks
 
 The first tests, each from the step that builds its part; every other "cannot" above gets its test
-with its part, and Codex's own wall a contract test per listed version
+with its part, and Claude Code's and Codex's own walls a contract test per listed version
 ([ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md)):
 
 | Claim | Test | From |
@@ -113,7 +115,9 @@ with its part, and Codex's own wall a contract test per listed version
 | A vendor's harness on the bench keeps no owner's sign-in on the fake model | its home is a throwaway one, removed with the run | M2.3 |
 | The bench's checks cannot be faked by configuration | a planted `.cargo/config.toml` runner changes no grade; no agent sees a check's output | M2.3 |
 | A secret stays with its push | another process in the vault's sandbox cannot read the pipe; the output is filtered | Stage 3 |
-| A tool cannot read an engine's home, nor an engine write its settings | a tool run for Claude Code through the mod reads its home and fails; a tool writes a hook into the engine's settings and fails | Stage 4 |
+| A tool cannot read an engine's home, nor an engine write its settings | a command run by Claude Code, and one run by Codex, read their engine's home and fail; a tool writes a hook into the engine's settings and fails | Stage 3 |
+| An engine's own sandbox nests in Pluto's | Claude Code's and Codex's nested sandboxes start inside Pluto's, and Antigravity's `--sandbox` hides its home | Stage 3 |
+| An engine sends only what its settings allow | each engine's settings list is present in its home at start, per listed version ([ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)) | Stage 3 |
 | A Codex command without network cannot reach the proxy | its connect fails | M2.3 |
 | A git action runs nothing of the repository's | it never enters a submodule, and runs no `core.fsmonitor` and no filter from the repository's configuration | M2.3 |
 | Pluto's walk sees inside submodules | a change inside a submodule is flagged | M2.3 |
@@ -126,4 +130,3 @@ with its part, and Codex's own wall a contract test per listed version
 | A hook that fails blocks, and its changed input is checked | a policy hook that crashes or hangs refuses its call; a changed input that a rule denies is refused | Stage 3 |
 | An image never carries data out | an image whose URL is only in a tool result the model shaped, or in an exposed child's result, does not load by itself | Stage 5 |
 | A protected path cannot be created | with no hooks folder or included file present, a tool's write there fails | M2.3 |
-| Claude Code sees no file a tool wrote | its sandbox holds neither the project nor git | Stage 4 |

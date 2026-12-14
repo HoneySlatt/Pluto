@@ -5,7 +5,7 @@
   content), [0043](0043-each-session-in-its-own-unit.md) (who approves) and
   [0068](0068-the-command-line-and-pluto-agent.md) (how an approver is named) and
   [0051](0051-agents-pages-and-mcp-apps-under-a-default-deny-policy.md) (an MCP app's origins in an
-  exposed session)
+  exposed session); superseded in part by [0081](0081-the-engines-sandboxes-and-what-leaves-the-machine.md) (an engine that runs its own tools; which sessions are exposed from their start)
 - Date: 2026-12-14
 
 ## Context

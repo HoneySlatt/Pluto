@@ -5,9 +5,10 @@ Rules for AI agents working in this repository. Read this file fully at the star
 ## Project
 
 Pluto is a harness of its own: one place to work with every model and every coding agent (Claude
-Code, Codex, Copilot, OpenCode, Kimi Code, Mistral Vibe, Z Code, the ACP agents, DeepSeek, local models through
-Ollama), for code, chat, design and orchestration, and later a personal assistant. It is native,
-frugal and private. It is in Rust, for Linux first, under MIT (new code MIT OR Apache-2.0).
+Code, Codex, Antigravity, the ACP agents, DeepSeek, local models through Ollama), for code, chat,
+design and orchestration, and later a personal assistant. It drives the vendors' agents first, its
+own small loop second ([ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md)). It is
+native, frugal and private. It is in Rust, for Linux first, under MIT (new code MIT OR Apache-2.0).
 
 It became a harness on 2026-11-15 ([ADR-0030](docs/adr/0030-pluto-becomes-a-harness.md)). Its
 state today:
@@ -63,7 +64,7 @@ Never, on your own:
 - run a real provider turn: sending a message starts a session on the owner's accounts and spends
   their quota. Automated checks use fixtures, fakes and recorded sessions. One exception: Pluto's
   bench may run on local models through Ollama, by hand during a milestone, never in CI
-  ([ADR-0037](docs/adr/0037-how-the-harness-is-judged.md));
+  ([ADR-0082](docs/adr/0082-what-the-bench-is-for.md));
 - touch the owner's data (`~/.pluto`, `~/.t3`, the agents' own homes): use disposable fixtures,
   and copies for measurements;
 - modify `~/Projects/pluto-server`, SlimeEngine or uwui, unless the owner asks.
@@ -88,8 +89,9 @@ owner's go.
   ([ADR-0067](docs/adr/0067-plutos-protocol.md)). New code never speaks T3's protocol;
   only the egui client and the Android app do, until the end of Stage 5.
 - Each agent session runs in its own `pluto-agent` process, in its own unit, never a child of the
-  server, the command line or a lead agent; its append-only log is the session's truth
-  ([ADR-0033](docs/adr/0033-one-pluto-agent-process-per-session.md),
+  server, the command line or a lead agent; its append-only log is the session's truth, though a
+  vendor's engine resumes from its own file
+  ([ADR-0080](docs/adr/0080-a-vendors-session-resumes-from-its-own-file.md),
   [ADR-0043](docs/adr/0043-each-session-in-its-own-unit.md)).
 - Everything Pluto runs that it did not write runs in its sandbox; a call is a typed action, never
   a parsed string; only a person gives a person's approvals; a repository's files load only after
@@ -97,7 +99,7 @@ owner's go.
   [ADR-0074](docs/adr/0074-what-pluto-loads-and-the-trust-gate.md), the
   [trust map](docs/trust-map.md)).
 - Pluto's own code has no Node. The one exception is Claude Code's mod, in TypeScript
-  ([ADR-0062](docs/adr/0062-engines-plutos-loop-and-their-seams.md)).
+  ([ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md)).
 - The server and the protocol crate never depend on a UI crate. `pluto-core` never depends on egui.
 - The interface's thread never waits on the network or a disk.
 - Five layers, the core without I/O, tokio only above it; one owner per state, every queue bounded,
@@ -105,10 +107,10 @@ owner's go.
   ([ADR-0057](docs/adr/0057-the-new-foundations-crates-in-five-checked-layers.md) to
   [ADR-0060](docs/adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
 - Nothing runs, polls or redraws while there is nothing to do: no timer that wakes for nothing.
-- Engines, providers and tools follow
-  [ADR-0062](docs/adr/0062-engines-plutos-loop-and-their-seams.md), tested on recorded sessions or
-  fakes; a component of Pluto's loop stays only while the bench shows its gain
-  ([ADR-0037](docs/adr/0037-how-the-harness-is-judged.md)).
+- Engines, providers and tools follow ADR-0079, tested on recorded sessions or fakes; a component of
+  Pluto's loop, or an addition to an engine, stays only while the bench shows its gain, and no new
+  version reaches the owner before the bench's gate
+  ([ADR-0082](docs/adr/0082-what-the-bench-is-for.md)).
 
 ## Rules the code depends on
 
@@ -117,7 +119,7 @@ owner's go.
   ([ADR-0072](docs/adr/0072-privacy-secrets-and-the-sandbox.md)).
 - Nothing leaves the machine of Pluto's own accord: no telemetry, no update check without consent;
   one exception, an answer's safe images and link icons
-  ([ADR-0072](docs/adr/0072-privacy-secrets-and-the-sandbox.md)).
+  ([ADR-0081](docs/adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)).
 - Every format the server or client writes is versioned and migrated; writes are atomic; a
   migration backs up first ([ADR-0008](docs/adr/0008-storage-and-the-history-moved.md)).
 - Honour each provider's terms: drive their official CLIs, or a sign-in the provider offers to

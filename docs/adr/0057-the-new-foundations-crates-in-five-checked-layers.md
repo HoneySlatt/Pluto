@@ -1,6 +1,6 @@
 # 0057. The new foundation's crates, in five checked layers
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0083](0083-the-order-of-the-stages-from-stage-2.md) (the stage it names for a piece of work)
 - Date: 2026-12-13
 
 ## Context
