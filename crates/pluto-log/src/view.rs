@@ -29,7 +29,8 @@ pub struct Thread {
 pub struct ThreadSession {
     /// Whether it resumed the session rather than started it.
     pub resumed: bool,
-    /// The engine's own id for the session, the last one it gave.
+    /// The engine's own id for the session, the last one it gave, kept across a resume until it
+    /// changes.
     pub engine_session: Option<String>,
     /// Its turns.
     pub turns: Vec<Turn>,
@@ -180,10 +181,19 @@ impl Thread {
                 self.origin = Some(start.origin.clone());
                 self.session();
             }
-            Body::SessionResume(_) => self.sessions.push(ThreadSession {
-                resumed: true,
-                ..ThreadSession::default()
-            }),
+            // `engine.session` is written again only when the engine's id changes, so a resumed
+            // run keeps the last one until then.
+            Body::SessionResume(_) => {
+                let engine_session = self
+                    .sessions
+                    .last()
+                    .and_then(|last| last.engine_session.clone());
+                self.sessions.push(ThreadSession {
+                    resumed: true,
+                    engine_session,
+                    ..ThreadSession::default()
+                });
+            }
             Body::EngineSession(engine) => self.session().engine_session = Some(engine.id.clone()),
             Body::TurnStart(start) => self.session().turns.push(Turn {
                 seq: entry.seq,
@@ -545,4 +555,40 @@ pub fn context<'a>(entries: impl IntoIterator<Item = &'a Entry>, from: u64) -> V
     }
     close_open(&mut messages, &mut open);
     messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinds::{EngineSession, SessionResume, TurnStart};
+    use pluto_base::time::UnixMillis;
+
+    fn entry(seq: u64, body: Body) -> Entry {
+        Entry::new(seq, UnixMillis(0), body)
+    }
+
+    /// `engine.session` is written again only when the engine's id changes at a resume
+    /// (docs/adr/0076-the-session-logs-format.md): a resumed run that kept it still has it.
+    #[test]
+    fn a_resume_keeps_the_engine_session_until_it_changes() {
+        let kept = [
+            entry(1, Body::EngineSession(EngineSession { id: "a".into() })),
+            entry(2, Body::TurnStart(TurnStart { from: From::Person })),
+            entry(3, Body::SessionResume(SessionResume {})),
+            entry(4, Body::TurnStart(TurnStart { from: From::Person })),
+        ];
+        let thread = Thread::of(&kept);
+        assert_eq!(thread.sessions.len(), 2);
+        assert!(thread.sessions[1].resumed);
+        assert_eq!(thread.sessions[1].engine_session.as_deref(), Some("a"));
+
+        let changed = [
+            entry(1, Body::EngineSession(EngineSession { id: "a".into() })),
+            entry(2, Body::SessionResume(SessionResume {})),
+            entry(3, Body::EngineSession(EngineSession { id: "b".into() })),
+        ];
+        let thread = Thread::of(&changed);
+        assert_eq!(thread.sessions[0].engine_session.as_deref(), Some("a"));
+        assert_eq!(thread.sessions[1].engine_session.as_deref(), Some("b"));
+    }
 }

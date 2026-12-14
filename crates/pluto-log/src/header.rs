@@ -53,8 +53,19 @@ pub struct ResumePoint {
     pub context_from: u64,
     /// The seqs of the intents, calls, approval requests and questions still open.
     pub open: Vec<u64>,
-    /// The commands of the last 24 hours.
+    /// The commands of the last 24 hours, or, when [`Self::commands_cut`] is set, the most recent
+    /// of them that fit in the header's line.
     pub commands: Vec<RecentCommand>,
+    /// Whether older commands of the last 24 hours were left out of [`Self::commands`] for the
+    /// line's length: a resume then reads them back from the segments before. Written only when
+    /// set, so that a header that holds them all keeps its bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands_cut: bool,
+    /// The engine's own id for the session, the last `engine.session` gave: a vendor's engine
+    /// resumes from its own file, found by it
+    /// (docs/adr/0080-a-vendors-session-resumes-from-its-own-file.md). Absent for Pluto's loop.
+    #[serde(default)]
+    pub engine_session: Option<String>,
 }
 
 /// A segment's header.

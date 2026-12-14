@@ -7,7 +7,19 @@ license.workspace = true
 publish.workspace = true
 description = "A session's folder and its log on disk: the one writer under its lock, its batches and syncs, the repair of a torn tail, the blobs, a reader from a sequence number, the redaction."
 
+[features]
+# Hooks that make the writer's next write or sync fail, or hold the writer before a batch, for this
+# crate's own tests; never on in a program. The dev-dependency below turns it on for the tests,
+# which cannot see `cfg(test)` code.
+fault-hooks = []
+
 [dependencies]
+pluto-base = { path = "../pluto-base" }
+pluto-log = { path = "../pluto-log" }
+pluto-platform = { path = "../pluto-platform" }
+
+[dev-dependencies]
+pluto-session = { path = ".", features = ["fault-hooks"] }
 
 [lints]
 workspace = true

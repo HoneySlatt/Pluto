@@ -164,12 +164,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pluto-engine"
+version = "0.1.0"
+dependencies = [
+ "pluto-base",
+ "pluto-log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pluto-engine-acp"
 version = "0.1.0"
+dependencies = [
+ "pluto-base",
+ "pluto-engine",
+ "pluto-log",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "pluto-engine-claude"
 version = "0.1.0"
+dependencies = [
+ "pluto-base",
+ "pluto-engine",
+ "pluto-log",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "pluto-fake-model"
@@ -226,6 +250,12 @@ dependencies = [
 [[package]]
 name = "pluto-session"
 version = "0.1.0"
+dependencies = [
+ "pluto-base",
+ "pluto-log",
+ "pluto-platform",
+ "pluto-session",
+]
 
 [[package]]
 name = "proc-macro2"

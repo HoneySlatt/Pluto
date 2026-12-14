@@ -8,6 +8,13 @@ publish.workspace = true
 description = "Claude Code as an engine: today the mapping of its stream-json events into the session log, which converts Stage 1's recordings; its driver at Stage 3."
 
 [dependencies]
+pluto-base = { path = "../pluto-base" }
+pluto-engine = { path = "../pluto-engine" }
+pluto-log = { path = "../pluto-log" }
+serde.workspace = true
+# `raw_value` keeps a frame's parts as the bytes the engine sent: a tool's input and its details
+# enter the log as they came, never reordered by a map (docs/adr/0076-the-session-logs-format.md).
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [lints]
 workspace = true

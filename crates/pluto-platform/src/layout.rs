@@ -9,12 +9,17 @@
 //! input, read bounded, and fuzzed (`fuzz/`); each version Pluto ever wrote has its file in
 //! `corpus/data-layout/`, which the tests read.
 //!
-//! Whoever opens the layout holds the data root's lock first, [`LOCK_NAME`] in the root
-//! ([`crate::lock::Lock`]), so that two programs never write it at once, and stale temporaries a
-//! killed first start left can be removed safely.
+//! Whoever opens the layout with [`open`] holds the data root's lock first, [`LOCK_NAME`] in the
+//! root ([`crate::lock::Lock`]), so that two programs never write it at once, and stale temporaries
+//! a killed first start left can be removed safely; [`open`] raises an older layout to this one.
+//! A session's agent, which runs beside that holder, only reads it, with [`read`], and refuses a
+//! root it cannot use (docs/adr/0076-the-session-logs-format.md).
 //!
 //! The versions:
 //! - 1: the data root as M2.0c made it: this file, and the root's lock.
+//! - 2, compatible with 1: [`SESSIONS`] added, one folder per session, made by the session's
+//!   writer (docs/adr/0076-the-session-logs-format.md). An older Pluto leaves a folder it does not
+//!   know alone, so it still uses the root.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -28,7 +33,7 @@ use crate::durable::write_durably;
 /// The layout this Pluto writes: its version, and the oldest version that can still use a root it
 /// wrote. A change raises `compatible` only when an older Pluto would misread or damage the root.
 pub const CURRENT: Layout = Layout {
-    version: 1,
+    version: 2,
     compatible: 1,
 };
 
@@ -47,6 +52,10 @@ pub const FILE_NAME: &str = "layout";
 /// The name of the data root's lock, in the data root: one program at a time uses a data root
 /// (docs/adr/0063-plutos-name-and-its-data-folders.md).
 pub const LOCK_NAME: &str = "lock";
+
+/// The folder of the sessions, in the data root, since layout 2: `sessions/<session id>/`, not
+/// sharded (docs/adr/0076-the-session-logs-format.md).
+pub const SESSIONS: &str = "sessions";
 
 /// The most bytes the file may hold: its one line, with room to spare.
 const MAX_BYTES: u64 = 64;
@@ -183,39 +192,72 @@ pub fn encode(layout: Layout) -> Vec<u8> {
 /// The data root's layout version, after checking that this Pluto can use it, the root's lock held
 /// ([`LOCK_NAME`]). A new data root, holding nothing but its lock and the stale temporaries of a
 /// first start that was killed, which are removed, gets the current layout, written durably; the
-/// root must exist.
+/// root must exist. An older layout this Pluto can use is raised to [`CURRENT`], durably; a newer
+/// one it can use is left as it is.
 pub fn open(data_root: &Path) -> Result<Layout, LayoutError> {
     let path = data_root.join(FILE_NAME);
     let failed = |path: &Path, error| LayoutError::Failed {
         path: path.to_owned(),
         error,
     };
-    let mut bytes = Vec::new();
-    match File::open(&path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes)) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let entries = fs::read_dir(data_root).map_err(|error| failed(data_root, error))?;
-            let mut stale_temporaries = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(|error| failed(data_root, error))?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with(".layout.") && name.ends_with(".tmp") {
-                    stale_temporaries.push(entry.path());
-                } else if name != LOCK_NAME && name != format!("{LOCK_NAME}.holder") {
-                    return Err(LayoutError::Missing {
-                        path: data_root.to_owned(),
-                    });
-                }
+    let Some(bytes) = read_file(&path)? else {
+        let entries = fs::read_dir(data_root).map_err(|error| failed(data_root, error))?;
+        let mut stale_temporaries = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| failed(data_root, error))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".layout.") && name.ends_with(".tmp") {
+                stale_temporaries.push(entry.path());
+            } else if name != LOCK_NAME && name != format!("{LOCK_NAME}.holder") {
+                return Err(LayoutError::Missing {
+                    path: data_root.to_owned(),
+                });
             }
-            for temporary in stale_temporaries {
-                fs::remove_file(&temporary).map_err(|error| failed(&temporary, error))?;
-            }
-            write_durably(&path, &encode(CURRENT)).map_err(|error| failed(&path, error.error))?;
-            return Ok(CURRENT);
         }
-        Err(error) => return Err(failed(&path, error)),
+        for temporary in stale_temporaries {
+            fs::remove_file(&temporary).map_err(|error| failed(&temporary, error))?;
+        }
+        write_durably(&path, &encode(CURRENT)).map_err(|error| failed(&path, error.error))?;
+        return Ok(CURRENT);
+    };
+    let found = usable(path.clone(), bytes)?;
+    if found.version < CURRENT.version {
+        write_durably(&path, &encode(CURRENT)).map_err(|error| failed(&path, error.error))?;
+        return Ok(CURRENT);
     }
+    Ok(found)
+}
+
+/// The data root's layout version, read without the root's lock, after checking that this Pluto
+/// can use it: what a session's agent runs, beside the lock's holder, who alone writes the file. A
+/// root without the file is refused, as a file that cannot be read: only its holder makes it.
+pub fn read(data_root: &Path) -> Result<Layout, LayoutError> {
+    let path = data_root.join(FILE_NAME);
+    match read_file(&path)? {
+        Some(bytes) => usable(path, bytes),
+        None => Err(LayoutError::Failed {
+            path,
+            error: io::Error::from(io::ErrorKind::NotFound),
+        }),
+    }
+}
+
+/// The layout file's bytes, read bounded, or `None` when it does not exist.
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>, LayoutError> {
+    let mut bytes = Vec::new();
+    match File::open(path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes)) {
+        Ok(_) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(LayoutError::Failed {
+            path: path.to_owned(),
+            error,
+        }),
+    }
+}
+
+/// The layout `bytes` name, if this Pluto can use it.
+fn usable(path: PathBuf, mut bytes: Vec<u8>) -> Result<Layout, LayoutError> {
     match parse(&bytes) {
         Some(found) if found.compatible > CURRENT.version => {
             Err(LayoutError::Newer { path, found })
@@ -333,6 +375,58 @@ mod tests {
         assert!(
             error.to_string().len() < 300,
             "a malformed file is shown cut: {error}"
+        );
+    }
+
+    #[test]
+    fn a_layout_1_root_is_raised_to_2_by_the_locks_holder_and_read_without_the_lock() {
+        let root = scratch("layout-raise");
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/data-layout");
+        let layout_1 = fs::read(corpus.join("1").join(FILE_NAME)).unwrap();
+        write_durably(&root.join(FILE_NAME), &layout_1).unwrap();
+        assert_eq!(
+            read(&root).unwrap(),
+            layout(1, 1),
+            "an agent reads a root as it is"
+        );
+
+        let holder = crate::lock::Lock::acquire(&root.join(LOCK_NAME), Duration::ZERO).unwrap();
+        assert_eq!(open(&root).unwrap(), layout(2, 1));
+        assert_eq!(
+            fs::read(root.join(FILE_NAME)).unwrap(),
+            fs::read(corpus.join("2").join(FILE_NAME)).unwrap(),
+            "raised to layout 2, as the corpus holds it"
+        );
+        // The holder still holds the root's lock: an agent reads beside it, without the lock.
+        assert_eq!(read(&root).unwrap(), CURRENT);
+        drop(holder);
+        assert_eq!(open(&root).unwrap(), CURRENT, "raised once");
+    }
+
+    #[test]
+    fn read_refuses_a_root_this_pluto_cannot_use_and_never_writes() {
+        let root = scratch("layout-read");
+        let error = read(&root).unwrap_err();
+        assert_eq!(error.code().name(), "platform-layout-failed");
+        assert!(
+            !root.join(FILE_NAME).exists(),
+            "only the lock's holder writes the file"
+        );
+
+        let compatible = layout(CURRENT.version + 1, CURRENT.version);
+        write_durably(&root.join(FILE_NAME), &encode(compatible)).unwrap();
+        assert_eq!(read(&root).unwrap(), compatible);
+
+        let incompatible = layout(CURRENT.version + 1, CURRENT.version + 1);
+        write_durably(&root.join(FILE_NAME), &encode(incompatible)).unwrap();
+        let error = read(&root).unwrap_err();
+        assert_eq!(error.code().name(), "platform-layout-newer");
+        assert!(error.to_string().contains("update Pluto"), "{error}");
+
+        write_durably(&root.join(FILE_NAME), b"layout two\n").unwrap();
+        assert_eq!(
+            read(&root).unwrap_err().code().name(),
+            "platform-layout-malformed"
         );
     }
 

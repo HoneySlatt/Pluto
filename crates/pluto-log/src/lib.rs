@@ -14,6 +14,8 @@
 //!   it ends.
 //! - [`content`]: digests, and text held inline or as a blob.
 //! - [`view`]: the thread as a person reads it, and the context a model receives.
+//! - [`reference`]: the thread projected into Stage 1's reference format, to check converted
+//!   recordings against the references their live runs wrote.
 #![deny(missing_docs, unsafe_code, clippy::expect_used)]
 
 pub mod content;
@@ -23,6 +25,7 @@ pub mod header;
 pub mod json;
 pub mod kinds;
 pub mod line;
+pub mod reference;
 pub mod scan;
 pub mod view;
 

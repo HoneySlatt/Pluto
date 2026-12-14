@@ -15,8 +15,8 @@ name = "core"
 # scripts/dependency-direction.py's IMPURE_SOURCE lists.
 pure = true
 # Planned, in order: pluto-base; pluto-log, pluto-protocol, pluto-model; pluto-engine; pluto-loop;
-# pluto-client.
-crates = ["pluto-base", "pluto-log"]
+# pluto-client. pluto-engine exists since M2.1, before pluto-protocol and pluto-model.
+crates = ["pluto-base", "pluto-log", "pluto-engine"]
 
 [[layer]]
 name = "bench tools"

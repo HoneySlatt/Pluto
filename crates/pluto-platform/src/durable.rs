@@ -212,7 +212,7 @@ fn is_transient_on_windows(error: &io::Error) -> bool {
 
 /// Syncs the folder's entries, so that a rename in it survives a power loss. Unix only: Windows
 /// has no documented way to do it without administrator rights.
-fn sync_folder(folder: &Path) -> io::Result<()> {
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
     if cfg!(unix) {
         File::open(folder)?.sync_all()
     } else {
