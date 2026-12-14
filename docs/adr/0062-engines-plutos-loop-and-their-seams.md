@@ -5,7 +5,8 @@
   [0052](0052-gemini-through-the-official-antigravity-cli.md); supersedes in part
   [0003](0003-what-pluto-is-to-become.md) (Pluto's own agent loop, which
   [0011](0011-plutos-own-harness-minimal-and-measured.md) had amended) and
-  [0020](0020-the-chat.md) (Gemini's path, which 0052 had superseded)
+  [0020](0020-the-chat.md) (Gemini's path, which 0052 had superseded); superseded in part by [0075](0075-plutos-nix-packages-and-the-engines-clis.md) (how the agents' CLIs are
+  pinned)
 - Date: 2026-12-13
 
 ## Context

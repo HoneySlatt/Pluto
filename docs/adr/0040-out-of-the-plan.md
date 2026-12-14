@@ -6,7 +6,8 @@
   edited, real editing in the owner's editor, as first decided),
   [0009](0009-secrets-privacy-and-the-sandbox.md) (the sandbox on Windows decided when Pluto goes
   public again) and [0022](0022-the-triage-row-by-row.md) (the modal navigation no longer at a
-  Stage 7)
+  Stage 7); superseded in part by [0072](0072-privacy-secrets-and-the-sandbox.md) (when the sandbox reaches
+  Windows)
 - Date: 2026-11-15
 
 ## Context

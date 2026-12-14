@@ -423,6 +423,20 @@ the same disk as the home; the load over one minute stayed between 1.7 and 1.8, 
 running. The 1 MiB writes' median is far above their minimum: the kernel's write-back of the
 earlier writes competes with each sync. The HP's and the desktop's figures wait for those machines.
 
+## A sandbox's start (M2.0d)
+
+What one tool call would pay to start a bubblewrap sandbox, `true` run inside, mean of 200 runs
+([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)). No budget yet: Stage 3 sets it with
+`pluto-agent`'s.
+
+| Where | No sandbox | bubblewrap, PID, user, IPC and UTS namespaces | The same, plus a network namespace | Date |
+|---|---|---|---|---|
+| Steam Deck, bubblewrap 0.13.1 | 44 µs | 4.86 ms | 5.77 ms | 2026-12-14 |
+
+Disturbed: the load over one minute was 3.2 to 5.0, other sessions running, so these are upper
+figures. A throwaway script of M2.0d's challenge, not kept in the repository; M2.3 measures the
+real sandbox with its seccomp filter and Landlock. The HP's figure waits for that machine.
+
 ## The rivals' bench, M1.6b1 (provisional)
 
 Pluto, its two other agents, T3 Code and Zed measured again on 2026-11-11 by

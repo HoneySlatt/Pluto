@@ -31,10 +31,26 @@ Terms this project uses in a sense of its own.
 - **A brief**: the written task a delegated agent receives: its goal, scope, what it must not do,
   when it is done, and what it reports.
 - **A hidden check**: a test of a delegated task that its agent never sees, run after it stops.
-- **Provenance**: who a piece of content comes from: the owner, an agent, a tool, or an untrusted
-  source ([ADR-0034](adr/0034-the-methods-mechanisms-native.md)).
+- **Provenance**: who a piece of content comes from, set by code: the owner, Pluto, an agent, a
+  tool, or an untrusted source ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)).
+- **An exposed session**: one that has read untrusted content; no MCP app's origin loads by itself
+  in it, and its exposure passes to its children and the files it wrote
+  ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)).
+- **A typed action**: what a tool call becomes before it runs: a kind with typed fields, never a
+  command string; the permissions classify it
+  ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)).
+- **A named target**: a remote, a host or a recipient in the owner's lists; outward actions go only
+  there without a person's approval ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)).
+- **The trust gate**: what keeps a repository's files inactive, in Pluto and in the engines, until
+  a person trusts it ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)).
+- **A profile** (of the sandbox): what a sandbox binds, which hosts it reaches and which rights of
+  its own it has; a skill's, an MCP server's or a hook's is its declared reach
+  ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md),
+  [ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)).
+- **An engine's home**: the folder Pluto gives a vendor's CLI, where it keeps its own sign-in;
+  Pluto never reads it ([ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md)).
 - **The vault**: where Pluto keeps secrets and hidden checks, outside the sandbox, out of the
-  model's reach ([ADR-0035](adr/0035-the-sandbox-and-the-vault.md)).
+  model's reach ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)).
 - **The inspector**: the view of what a model receives at each turn, part by part, with its tokens
   and cost; changes append by default ([ADR-0036](adr/0036-the-inspector-appends-by-default.md)).
 - **The quirks table**: the data that says how each provider differs from the wire format Pluto's
@@ -130,7 +146,14 @@ Terms this project uses in a sense of its own.
 - **Declared action**: an action that an application on uwui declares once for agents, with its
   name, typed parameters, description, permission and family (SlimeEngine's ADR-0218).
 - **Kept for a person**: an action that no agent may run, whatever consent it holds, such as
-  approving an agent's request ([ADR-0016](adr/0016-uwuis-decisions-of-2026-11-07-taken-by-pluto.md)).
+  approving an agent's request or trusting a repository
+  ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)); it comes through **the person's
+  channel**, which agents cannot reach (designed at Stage 3).
+- **An outward action**: one that sends something out: a network request, a push, a message
+  ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)).
+- **A protected path**: a path a sandbox holds read-only inside a writable project: `.git`, the
+  hooks' folder, the files git's configuration includes
+  ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)).
 - **uwui's core look and official themes**: the sober look that uwui's core ships, light, dark and
   of high contrast; and the looks in crates of their own beside it, Glass, Material 3 Expressive
   and Pro, which an application adds if it wants them.

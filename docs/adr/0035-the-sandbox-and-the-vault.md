@@ -1,6 +1,6 @@
 # 0035. The sandbox after Codex's, with a vault
 
-- Status: Accepted; amends [0009](0009-secrets-privacy-and-the-sandbox.md) (how the sandbox is
+- Status: Superseded by [0072](0072-privacy-secrets-and-the-sandbox.md); it amended [0009](0009-secrets-privacy-and-the-sandbox.md) (how the sandbox is
   built; a vault for secrets and hidden checks; `claude` and `codex` wrapped too)
 - Date: 2026-11-15
 

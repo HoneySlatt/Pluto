@@ -1,6 +1,6 @@
 # 0034. The method's mechanisms native, the method itself in text
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0073](0073-permissions-approvals-and-provenance.md) (the provenance of content)
 - Date: 2026-11-15
 
 ## Context

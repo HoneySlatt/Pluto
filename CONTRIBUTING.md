@@ -119,8 +119,8 @@ the crate is created.
 **A tool** (something Pluto's loop can do):
 
 1. A module of `pluto-tools`: its name, description and input schema; the typed action a call
-   becomes, which the permissions classify (the kinds of action are in `pluto-engine`; how
-   permissions are set and checked is decided at M2.0d); its run, in a process of its own in the
+   becomes, which the permissions classify (the kinds of action are in `pluto-engine`; how permissions are set and checked is
+   [ADR-0073](docs/adr/0073-permissions-approvals-and-provenance.md)); its run, in a process of its own in the
    sandbox; its output capped.
 2. One line in its table, and a test that runs it on a throwaway folder.
 3. A tool from outside Pluto needs no code: it comes through MCP, as an untrusted tool.
@@ -149,6 +149,8 @@ The rules are in [`AGENTS.md`](AGENTS.md), and the checks enforce most of them. 
 - **Dependencies**: a new one needs a reason, an alternative weighed and a license that
   `deny.toml` accepts; ask in an issue first.
 - **Tests**: a bug is fixed with the test that failed first; edge cases are tested.
+- **Code and documents** read plainly to a newcomer: names that say what things are, one job per
+  function, plain words and short sentences; dead code and unused parameters are deleted.
 - **Documents**: a change that leaves a document wrong is not finished. A change users see adds a
   fragment to [`changelog.d/`](changelog.d/README.md); a decision a newcomer would question is an
   ADR.

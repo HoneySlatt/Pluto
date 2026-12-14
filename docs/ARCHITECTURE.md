@@ -283,11 +283,12 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 
 ## The new foundation's target
 
-What M2.0b and M2.0c decided, before most of it exists (today `pluto-base`, `pluto-platform` and
+What M2.0b to M2.0d decided, before most of it exists (today `pluto-base`, `pluto-platform` and
 the bench tools' crates do):
 the crates, their seams as contracts, who owns each state, what holds when something fails, and the
 data on disk. The decisions are [ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)
-to [ADR-0070](adr/0070-updates-and-migrations.md); the steps that build each part are in
+to [ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md); what each process can reach is the
+[trust map](trust-map.md); the steps that build each part are in
 [`PLAN.md`](PLAN.md) and the [ROADMAP](ROADMAP.md#4-stages). The name stays Pluto, and crates keep
 the `pluto-` prefix ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)).
 
@@ -315,7 +316,7 @@ Three contracts, written in plain types: the engine's and the tool's in `pluto-e
 provider client's in `pluto-model`
 ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)). Each carries the outcomes of the
 hooks that ran, the capability its part declares, and its cost
-([ADR-0046](adr/0046-what-pluto-loads-from-files.md)). How to add each is in
+([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)). How to add each is in
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool).
 
 - **An engine** runs one session's turns inside its `pluto-agent` process.
@@ -333,8 +334,9 @@ hooks that ran, the capability its part declares, and its cost
   events with usage and cost; errors become codes. A provider on a known wire is data: a registry
   entry, a quirks row, a profile.
 - **A tool** has a name, a description and an input schema. A call becomes a typed action, which the
-  permissions classify, then runs in a process of its own in the sandbox; its output is capped and
-  marked as a tool's. MCP tools come through `pluto-mcp`, untrusted.
+  permissions classify ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)), then runs in
+  a process of its own in the sandbox ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md));
+  its output is capped and marked as a tool's. MCP tools come through `pluto-mcp`, untrusted.
 
 Pluto's loop, `pluto-loop`, is a state machine. In: log entries, model events with their call's id,
 tool results, "entry N is durable", the time. Out: requests to send, tool calls to run, entries to
@@ -377,7 +379,8 @@ command line ─(protocol's agent part)─> pluto-agent, in its own unit
 | A session's live state (turn, pending calls, approvals) | the engine's task in that `pluto-agent` | that task; commands reach it as messages |
 | The list of live sessions | the sessions' folders: a session is live while its log's lock is held ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)) | nobody: the kernel releases a dead process's lock |
 | A delegation tree's processes | the tree's systemd slice | whoever supervises the tree stops it whole |
-| Secrets and hidden checks | the vault, outside the sandbox ([ADR-0035](adr/0035-the-sandbox-and-the-vault.md)) | the owner |
+| Secrets and hidden checks | the vault, outside the sandbox ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)) | the owner |
+| Trust records, the owner's lists of targets, settings | the owner's data, outside every sandbox ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md), [ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)) | a person, through typed commands; never a model |
 
 No global mutable state; inside a process, each piece of mutable state has one owning task
 ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)).

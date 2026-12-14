@@ -2,7 +2,7 @@
 
 - Status: Accepted; supersedes in part [0033](0033-one-pluto-agent-process-per-session.md) (what
   supervises sessions) and [0042](0042-a-cli-first-the-tui-with-the-assistant.md) (what supervises
-  sessions before the server; approvals answered by an agent)
+  sessions before the server; approvals answered by an agent); superseded in part by [0073](0073-permissions-approvals-and-provenance.md) (who approves)
 - Date: 2026-11-17
 
 ## Context

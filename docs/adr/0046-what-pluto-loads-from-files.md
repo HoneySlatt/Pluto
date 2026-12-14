@@ -1,6 +1,6 @@
 # 0046. What Pluto loads from files: pinned, gated, layered, inventoried
 
-- Status: Accepted
+- Status: Superseded by [0074](0074-what-pluto-loads-and-the-trust-gate.md)
 - Date: 2026-11-17
 
 ## Context

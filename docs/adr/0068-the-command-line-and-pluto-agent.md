@@ -1,6 +1,7 @@
 # 0068. The command line reaches `pluto-agent` by its socket, and follows it by its log
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0073](0073-permissions-approvals-and-provenance.md) (how
+  an approver is named)
 - Date: 2026-12-13
 
 ## Context
