@@ -216,7 +216,6 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 | Topic | Candidates | Decide at |
 |---|---|---|
 | The way back | checkpoints of agents' changes; a trash for the assistant; how long each is kept | Stage 3 |
-| The session log's format | JSON Lines; a binary encoding; how entries, provenance and torn writes are handled | Stage 2, M2.1 |
 | The bench's tasks and budget | how many saved briefs, from where, what may be public; the Terminal-Bench subset; runs per task; the monthly budget | M2.2 |
 | Whether Sign in with ChatGPT covers Pluto's loop | a test on the owner's account; OpenAI's form | Stage 3 |
 | The budgets of `pluto-agent` and its command line, a sandbox's start included | from their first figures | Stage 3 |

@@ -28,6 +28,12 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
   and dependency lines. At the replay: bring it to the rules, move `missing_docs`, `unsafe_code`
   and `clippy::expect_used` into the root's lint table, remove each crate's own line for them, and
   give `pluto-recording` the workspace's fields and versions.
+- The synthetic recordings' references, which the fork computed and never committed, are written
+  by hand for M2.1's converters, by an agent that never saw them, and marked provisional
+  ([PLAN](PLAN.md#m21--the-session-logs-format)). Once the desktop is back: generate them through
+  the fork and compare; any difference is a defect of the converter or of the hand reference.
+- `pluto-log` reads logs, which are outside input, with that `serde_json`: the stack overflow
+  reaches it too until the bump above.
 - The branch `stage2-design`, prior art for the protocol that M2.0c was to read, was local to the
   desktop: it is neither on the Steam Deck nor on `origin`. Once the desktop is back: read it
   against [ADR-0067](adr/0067-plutos-protocol.md), propose to the owner what it would change, then

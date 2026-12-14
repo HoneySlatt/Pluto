@@ -90,7 +90,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0065](0065-the-session-logs-lasting-rules.md) | The session log's lasting rules | Accepted |
 | [0066](0066-the-durable-write-and-the-one-writer-lock.md) | One durable write and one writer's lock, on every platform | Accepted |
 | [0067](0067-plutos-protocol.md) | Pluto's protocol: typed once, negotiated at connection, JSON-RPC | Accepted; supersedes 0005; supersedes in part 0033 |
-| [0068](0068-the-command-line-and-pluto-agent.md) | The command line reaches `pluto-agent` by its socket, and follows it by its log | Accepted; superseded in part by 0073 |
+| [0068](0068-the-command-line-and-pluto-agent.md) | The command line reaches `pluto-agent` by its socket, and follows it by its log | Accepted; superseded in part by 0073 and 0078 |
 | [0069](0069-authentication-and-authorization.md) | Who may connect: sockets on the machine, keys between devices, no secret in the environment | Accepted |
 | [0070](0070-updates-and-migrations.md) | No updater of Pluto's own; logs never migrated, the rest migrated with a way back | Accepted |
 | [0071](0071-the-data-layouts-compatibility.md) | The data root's layout names the oldest version it stays compatible with | Accepted; supersedes in part 0063 |
@@ -98,3 +98,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0073](0073-permissions-approvals-and-provenance.md) | Permissions as typed actions, who approves them, and the provenance of content | Accepted; supersedes in part 0016, 0034, 0043, 0051 and 0068 |
 | [0074](0074-what-pluto-loads-and-the-trust-gate.md) | What Pluto loads: a trust gate engines included, few sources in a fixed order, hooks that fail closed | Accepted; supersedes 0046 |
 | [0075](0075-plutos-nix-packages-and-the-engines-clis.md) | Pluto's Nix packages and module, and its own pinned copy of each engine's CLI | Accepted; supersedes in part 0062 |
+| [0076](0076-the-session-logs-format.md) | The session log's format: checksummed JSON Lines, one entry per finished block | Accepted |
+| [0078](0078-commands-recognised-for-24-hours.md) | A command's id is recognised for 24 hours | Accepted; supersedes in part 0068 |

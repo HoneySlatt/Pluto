@@ -37,7 +37,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | M2.0b | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Done |
 | M2.0c | The data's folders, identifiers, the durable write, the protocol's versions | Done |
 | [M2.0d](#m20d--trust-and-what-pluto-loads) | Permissions, the trust gate, what Pluto loads, its Nix packages | Done |
-| [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Planned |
+| [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Decided; being built |
 | [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Planned |
 | [M2.3](#m23--the-benchs-runner) | One command runs a task with an engine and a model, sandboxed, and grades it | Planned |
 | [M2.4](#m24--a-subset-of-terminal-bench) | A public reference through the same runner | Planned |
@@ -90,35 +90,32 @@ crates, in four milestones, each a design session ending in ADRs. M2.0a to M2.0c
 
 - **Goal.** One versioned format holds any session from any engine, and the context a model
   receives is a view of it.
-- **Decided first.** The encoding, the entries and how a torn write is repaired: options put to
-  the owner, then an ADR. The entries hold, from the first line, what
-  [ADR-0065](adr/0065-the-session-logs-lasting-rules.md) lists (intent and outcome paired, the
-  client's id, a gapless sequence, classes, the parent and its time limit, an engine's unknown
-  event kept raw), and what M2.0d added: the engine's CLI's store path, the sandbox's walls each
-  run had, each typed action with its class, provenance and
-  approval, a session's exposure ([ADR-0073](adr/0073-permissions-approvals-and-provenance.md)),
-  each loaded file's digest ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)).
+- **Decided** on 2026-12-14 by the owner, after a survey of Codex, OpenCode, goose, Zed and Claude
+  Code and a challenger: checksummed JSON Lines, one entry per finished block, the effects Pluto
+  runs apart from those an engine reports, a torn segment sealed and never changed, streamed
+  pieces out of the log, blobs by SHA-256 over 32 KiB, zstd's form fixed and its compressor left
+  to Stage 3, a resume point in each segment's header
+  ([ADR-0076](adr/0076-the-session-logs-format.md)); a command's id recognised for 24 hours
+  ([ADR-0078](adr/0078-commands-recognised-for-24-hours.md)).
 - **Delivers.**
-  - `crates/pluto-log`, pure: the entries (messages, tool calls and results, usage, context
-    edits, fetched pages, provenance), versioned from the first line; the repair of a torn last
-    entry; the context view and the thread view
+  - `crates/pluto-log`, pure: the line and its CRC, the envelope, the kinds, the header, the
+    validation, the context view and the thread view
     ([ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)).
-  - `crates/pluto-session`: the log's one writer under its lock, whose appends are atomic and never
-    cut by a cancel ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)); a torn last
-    entry repaired on opening; a reader from a sequence number.
-  - A converter from Stage 1's recordings (Claude Code's `stream-json`, Grok's ACP) into logs, the
-    first code of `pluto-engine-claude` and `pluto-engine-acp`.
-  - Decided with the format: whether a message's streamed pieces enter the log; either way, a
-    client that lags mid-stream catches up, and compressing a segment never breaks an open reader.
-- **Done when.** Each recording, real or synthetic, converts into a log whose view gives the
-  scenario's reference exactly. The tests cover an empty log, a huge one, malformed and torn
-  entries, a second writer refused, a newer version refused with a plain message, entries from a
-  future version kept and shown, and a session killed between an intent and its outcome.
+  - `crates/pluto-session`: the one writer under its lock, its batches and syncs, never cut by a
+    cancel ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)); the repair on opening; the
+    blobs; a reader from a seq; the redaction.
+  - A converter from Stage 1's recordings (Claude Code's `stream-json`, Grok's ACP) into logs of
+    origin "converted", the first code of `pluto-engine-claude` and `pluto-engine-acp`.
+- **Done when.** Each real recording converts into a log whose thread view gives its reference
+  exactly. Each synthetic recording passes its scenario's assertions, ported from
+  `scenarios.ts`, and matches a reference written before the converter by an agent that never saw
+  it, marked provisional: "exactly" stays unverified for them until the fork returns
+  ([`debt.md`](debt.md)). The tests cover what ADR-0076 lists.
 - **How to test.** `cargo test -p pluto-log -p pluto-session`, and the converters' tests, in
   `scripts/check.sh`.
-- **Measured.** An append's time, its `fsync` included, on the desktop and on the HP's disk; a
-  log's size per turn on the recordings, against the storage budget of 25 MiB a day
-  ([ROADMAP](ROADMAP.md#quality-bar)).
+- **Measured.** An append's time, its `fsync` included, on the Steam Deck; the desktop's and the
+  HP's wait for those machines. A log's size per turn on the converted recordings, against the
+  storage budget of 25 MiB a day ([ROADMAP](ROADMAP.md#quality-bar)).
 
 ### M2.2 — The bench's tasks and budget
 

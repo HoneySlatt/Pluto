@@ -423,6 +423,27 @@ the same disk as the home; the load over one minute stayed between 1.7 and 1.8, 
 running. The 1 MiB writes' median is far above their minimum: the kernel's write-back of the
 earlier writes competes with each sync. The HP's and the desktop's figures wait for those machines.
 
+## The session log's append (M2.1)
+
+Appending one line to a file opened for append, then syncing it, the cost every gated entry pays
+([ADR-0076](adr/0076-the-session-logs-format.md)). First a throwaway prototype, in Python, which
+decided the design; `pluto-session`'s own figures follow when it exists.
+
+| Where | What | Size | Median | p90 | p99 | Max | Date |
+|---|---|---|---|---|---|---|---|
+| Steam Deck, its NVMe, ext4 | write only | 1 KiB | 2 µs | 5 µs | 11 µs | 46 µs | 2026-12-14 |
+| Steam Deck, its NVMe, ext4 | write and `fdatasync` | 1 KiB | 0.72 ms | 0.83 ms | 0.96 ms | 2.49 ms | 2026-12-14 |
+| Steam Deck, its NVMe, ext4 | write and `fsync` | 1 KiB | 0.73 ms | 0.88 ms | 1.11 ms | 5.76 ms | 2026-12-14 |
+| Steam Deck, its NVMe, ext4 | write and `fdatasync` | 64 KiB | 0.82 ms | 0.92 ms | 1.21 ms | 2.27 ms | 2026-12-14 |
+
+How: 2,000 appends (500 at 64 KiB) to one file in a folder on the home's disk, timed each; the load
+over one minute stayed between 1.0 and 1.2, other sessions running. The desktop's and the HP's
+figures wait for those machines; a slow disk is expected to cost 10 to 20 ms per sync (estimated).
+
+zstd at level 3 on Stage 1's recordings, raw agents' traffic and not logs, as a first idea of the
+gain: the Claude Code turn 17,517 to 4,826 bytes, the Grok turn 67,340 to 8,492, all thirteen
+205,661 to 18,572 (gzip -6: 23,958).
+
 ## A sandbox's start (M2.0d)
 
 What one tool call would pay to start a bubblewrap sandbox, `true` run inside, mean of 200 runs

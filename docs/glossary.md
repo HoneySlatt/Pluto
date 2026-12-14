@@ -79,6 +79,17 @@ Terms this project uses in a sense of its own.
 - **A critical entry**: a log entry that whatever enforces must understand, or refuse; the writer
   marks each entry critical or informational
   ([ADR-0065](adr/0065-the-session-logs-lasting-rules.md)).
+- **A torn tail**: the end of a segment that a crash left incomplete; the segment is sealed as it
+  is and a new one starts ([ADR-0076](adr/0076-the-session-logs-format.md)).
+- **A reported effect**: a model call or a tool call that an engine ran by itself and reported,
+  as opposed to an effect Pluto ran behind a durable intent
+  ([ADR-0076](adr/0076-the-session-logs-format.md)).
+- **A log's origin**: native (written by its session), converted (from a recording) or imported;
+  only a native log is resumed ([ADR-0076](adr/0076-the-session-logs-format.md)).
+- **The resume point**: what a segment's header records so that a resume reads from the
+  compaction in effect, not the whole log ([ADR-0076](adr/0076-the-session-logs-format.md)).
+- **A blob**: content over 32 KiB stored once in the session's folder, named by its SHA-256
+  ([ADR-0076](adr/0076-the-session-logs-format.md)).
 - **The durable write**: `pluto-platform`'s one way to write a whole file: a temporary, synced,
   renamed over the target, its folder synced
   ([ADR-0066](adr/0066-the-durable-write-and-the-one-writer-lock.md)).
