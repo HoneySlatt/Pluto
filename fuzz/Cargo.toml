@@ -16,6 +16,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 pluto-base = { path = "../crates/pluto-base" }
+pluto-log = { path = "../crates/pluto-log" }
 pluto-platform = { path = "../crates/pluto-platform" }
 
 # Its own workspace: the root one holds crates/ alone, and this lock never meets the root's.
@@ -31,6 +32,20 @@ bench = false
 [[bin]]
 name = "layout"
 path = "fuzz_targets/layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "log_line"
+path = "fuzz_targets/log_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "log_segment"
+path = "fuzz_targets/log_segment.rs"
 test = false
 doc = false
 bench = false

@@ -193,7 +193,17 @@ impl Thread {
                 items: Vec::new(),
             }),
             Body::TurnEnd(end) => {
-                if let Some(turn) = self.turn() {
+                // It names its turn, which may lie in an earlier run, as when a resume closes a
+                // turn the crash left open.
+                let named = reference("turn").and_then(|seq| {
+                    self.sessions
+                        .iter_mut()
+                        .rev()
+                        .find_map(|session| session.turns.iter_mut().find(|turn| turn.seq == seq))
+                });
+                if let Some(turn) = named {
+                    turn.outcome = Some(end.outcome);
+                } else if let Some(turn) = self.turn() {
                     turn.outcome = Some(end.outcome);
                 }
             }

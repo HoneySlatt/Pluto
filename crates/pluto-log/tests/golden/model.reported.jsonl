@@ -1,0 +1,1 @@
+{"seq":12,"kind":"model.reported","critical":true,"at":1797230000123,"refs":{"from":13},"body":{"id":"msg_011CgvTukDK1LrN9uL6qXMxu","model":"claude-haiku-5-5","stop":"end_turn","usage":[{"name":"output_tokens","amount":9,"unit":"token"}],"derived":false,"cost":{"amount":"0.00317751","currency":"USD"}},"crc":"6154b27a"}

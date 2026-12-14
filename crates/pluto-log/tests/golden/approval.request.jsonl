@@ -1,0 +1,1 @@
+{"seq":17,"kind":"approval.request","critical":true,"at":1797230000123,"refs":{"block":13},"body":{"request":"command","action":"sha256-bd938c688f49b77c7fc537c6b9222e2c97ebddd63076b87f2feaec66fb9c05d0","detail":"ls"},"crc":"22ffed0d"}

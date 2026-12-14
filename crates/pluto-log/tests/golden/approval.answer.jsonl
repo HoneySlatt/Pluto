@@ -1,0 +1,1 @@
+{"seq":18,"kind":"approval.answer","critical":true,"at":1797230000123,"refs":{"request":17},"body":{"decision":"accept","by":{"type":"agent","grant":"brief:read-only"}},"crc":"19f26dae"}

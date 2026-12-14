@@ -1,0 +1,1 @@
+{"seq":8,"kind":"message.user","critical":true,"at":1797230000123,"cause":"01a27341-77e4-7c3c-bc3c-3c3c3c3c3c3c","body":{"parts":[{"type":"text","text":"Reply with exactly: pluto turn ok"},{"type":"image","image":{"blob":"sha256-84f03f41e256f64568cb473785f9129d097f2d4b64e06f07e4fa2103a65ec63b","bytes":40000,"media":"image/png"}}]},"crc":"634c826c"}

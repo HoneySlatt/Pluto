@@ -1,0 +1,1 @@
+{"seq":13,"kind":"model.block","critical":true,"at":1797230000123,"refs":{"call":10},"body":{"index":1,"block":{"type":"tool_use","id":"toolu_01","name":"Bash","input":"{\"command\":\"ls\"}"},"partial":false},"crc":"efcf235a"}

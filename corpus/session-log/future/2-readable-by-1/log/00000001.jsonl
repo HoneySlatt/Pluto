@@ -1,0 +1,6 @@
+{"format":"session-log","version":2,"readable_by":1,"session":"01a27341-7780-7a5a-9a5a-5a5a5a5a5a5a","segment":1,"first_seq":1,"previous":null,"resume":{"context_from":1,"open":[],"commands":[]},"crc":"54744f97"}
+{"seq":1,"kind":"session.start","critical":true,"at":1797230000124,"body":{"session":"01a27341-7780-7a5a-9a5a-5a5a5a5a5a5a","origin":{"type":"native"},"parent":null,"engine":{"name":"pluto-loop","cli":null},"workspace":null,"model":"local-model","profile":"default"},"crc":"95abfea2"}
+{"seq":2,"kind":"turn.start","critical":true,"at":1797230000125,"body":{"from":"person"},"crc":"3efa3ed6"}
+{"seq":3,"kind":"approval.vote","critical":true,"at":1797230000126,"body":{"voters":2},"crc":"d4342979"}
+{"seq":4,"kind":"ui.hint","critical":false,"at":1797230000127,"body":{"color":"blue"},"crc":"d9551b15"}
+{"seq":5,"kind":"turn.end","critical":true,"at":1797230000128,"refs":{"turn":2},"body":{"outcome":"completed"},"crc":"0b50b9f7"}

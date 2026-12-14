@@ -1,0 +1,1 @@
+{"seq":14,"kind":"action.intent","critical":true,"at":1797230000123,"refs":{"approval":18,"block":13,"walls":3},"body":{"action":{"type":"run","argv":["ls"],"cwd":"."},"class":"read","provenance":"model"},"crc":"aa3f2431"}

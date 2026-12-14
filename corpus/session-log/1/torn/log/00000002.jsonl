@@ -1,0 +1,4 @@
+{"format":"session-log","version":1,"readable_by":1,"session":"01a27341-7780-7a5a-9a5a-5a5a5a5a5a5a","segment":2,"first_seq":5,"previous":{"segment":1,"valid_bytes":903},"resume":{"context_from":1,"open":[4],"commands":[]},"crc":"b89a624d"}
+{"seq":5,"kind":"session.resume","critical":true,"at":1797230000128,"body":{},"crc":"b50ca7c0"}
+{"seq":6,"kind":"interrupted","critical":true,"at":1797230000129,"refs":{"intent":4},"body":{},"crc":"94764bef"}
+{"seq":7,"kind":"turn.end","critical":true,"at":1797230000130,"refs":{"turn":2},"body":{"outcome":"interrupted"},"crc":"922e00fa"}

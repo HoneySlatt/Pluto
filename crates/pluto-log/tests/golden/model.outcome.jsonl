@@ -1,0 +1,1 @@
+{"seq":11,"kind":"model.outcome","critical":true,"at":1797230000123,"refs":{"intent":10},"body":{"stop":"end_turn","usage":[{"name":"input_tokens","amount":2,"unit":"token"},{"name":"cache_creation.ephemeral_1h","amount":14585,"unit":"token"}],"route":"api-key","cost":{"nanos":3177510,"currency":"USD","price_table":"2026-12-01"}},"crc":"3ba57a90"}
