@@ -32,10 +32,10 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0007](0007-several-servers-and-a-relay.md) | Several servers in one view, and a relay of Pluto's own | Accepted; amended by 0018 |
 | [0008](0008-storage-and-the-history-moved.md) | The server's storage, and the history moved from the fork | Accepted; amended by 0033 |
 | [0009](0009-secrets-privacy-and-the-sandbox.md) | Secrets, privacy and the agents' sandbox | Superseded by 0072; amended by 0016, 0018, 0019, 0022, 0035 and 0040 |
-| [0010](0010-todays-features-triaged.md) | Today's features triaged, and the egui client frozen | Accepted; amended by 0021 and 0038 |
+| [0010](0010-todays-features-triaged.md) | Today's features triaged, and the egui client frozen | Accepted; superseded in part by 0084; amended by 0021 and 0038 |
 | [0011](0011-plutos-own-harness-minimal-and-measured.md) | Pluto's own harness, minimal and measured | Superseded by 0032; amends 0003 and 0006 |
 | [0012](0012-the-checks-and-ci.md) | The checks in one script, run by CI in the Nix shell | Superseded by 0056; superseded in part by 0049; amended by 0025 |
-| [0013](0013-plutos-logo.md) | Pluto's logo | Accepted |
+| [0013](0013-plutos-logo.md) | Pluto's logo | Accepted; superseded in part by 0084 |
 | [0014](0014-how-today-is-measured.md) | How today is measured | Accepted; amended by 0026 |
 | [0015](0015-the-budgets-set-from-todays-figures.md) | The budgets set from today's figures | Accepted; superseded in part by 0047; amended by 0017 and 0026 |
 | [0016](0016-uwuis-decisions-of-2026-11-07-taken-by-pluto.md) | uwui's decisions of 2026-11-07, taken by Pluto | Accepted; superseded in part by 0072 and 0073; amends 0001, 0003 and 0009; amended by 0017 |
@@ -105,3 +105,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0081](0081-the-engines-sandboxes-and-what-leaves-the-machine.md) | The engines' sandboxes, and what leaves the machine | Accepted; supersedes in part 0072 and 0073 |
 | [0082](0082-what-the-bench-is-for.md) | What the bench is for: the vendors' versions gated, the engines chosen, the loop measured | Accepted; supersedes 0037 |
 | [0083](0083-the-order-of-the-stages-from-stage-2.md) | The order of the stages from Stage 2: the vendors' agents before Pluto's loop | Accepted; supersedes in part 0038, 0039, 0057 and 0075 |
+| [0084](0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md) | Carbonfox and the amber logo in the frozen apps | Accepted; supersedes in part 0010 and 0013 |

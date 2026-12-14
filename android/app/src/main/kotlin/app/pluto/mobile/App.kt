@@ -67,12 +67,11 @@ import app.pluto.mobile.ui.Connect
 import app.pluto.mobile.ui.Drawer
 import app.pluto.mobile.ui.Enter
 import app.pluto.mobile.ui.Exit
-import app.pluto.mobile.ui.Glow
 import app.pluto.mobile.ui.Home
 import app.pluto.mobile.ui.Icon
+import app.pluto.mobile.ui.Logo
 import app.pluto.mobile.ui.P
 import app.pluto.mobile.ui.PageView
-import app.pluto.mobile.ui.Planet
 import app.pluto.mobile.ui.SheetView
 import app.pluto.mobile.ui.Spinner
 import app.pluto.mobile.ui.T
@@ -136,12 +135,11 @@ fun PlutoApp(model: Model) {
 @Composable
 private fun Splash() {
     Box(Modifier.fillMaxSize().background(P.canvas)) {
-        Glow()
         Column(
             Modifier.fillMaxSize().safeBars().padding(top = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Planet(Modifier.size(104.dp, 87.dp))
+            Logo(Modifier.size(104.dp, 87.dp))
         }
     }
 }

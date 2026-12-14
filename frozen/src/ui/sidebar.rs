@@ -317,8 +317,8 @@ impl App {
         if toggle.clicked() && self.settings_page.is_none() {
             self.toggle_sidebar();
         }
-        // Pluto's pixel logo, centered on the toggle's row, then the wordmark.
-        crate::ui::pixel_logo::paint(
+        // Pluto's logo, centered on the toggle's row, then the wordmark.
+        crate::ui::logo::paint(
             ui,
             Rect::from_center_size(Pos2::new(left + 26.0, 26.0), Vec2::new(24.0, 20.0)),
         );

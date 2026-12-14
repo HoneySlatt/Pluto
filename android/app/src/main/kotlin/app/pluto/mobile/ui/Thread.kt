@@ -106,7 +106,6 @@ fun ThreadView(id: String, page: Boolean) {
     // Reading the thread clears its unread state (once per change).
     LaunchedEffect(model.revision, id) { core.visit(id) }
     Box(Modifier.fillMaxSize().background(P.canvas)) {
-        Glow(dim = true)
         Column(Modifier.fillMaxSize().safeBars().imePadding()) {
             Header(id, view, page)
             Timeline(id, view, Modifier.weight(1f))

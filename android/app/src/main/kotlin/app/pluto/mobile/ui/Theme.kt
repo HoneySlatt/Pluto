@@ -18,24 +18,24 @@ import androidx.compose.ui.unit.sp
 import app.pluto.mobile.R
 
 object P {
-    val canvas = Color(0xFF0B0A0F)
-    val sidebar = Color(0xFF07060A)
-    val surface = Color(0xFF121018)
-    val overlay = Color(0xFF16141D)
-    val text = Color(0xFFF3F1F8)
-    val muted = Color(0xFF8F8A9C)
-    val muted2 = Color(0xFFA6A1B3)
-    val icon = Color(0xFF625D70)
-    val border = Color(0xFF1B1A20)
-    val input = Color(0xFF26252C)
-    val chip = Color(0xFF141319)
-    val message = Color(0xFF19171D)
-    val rowActive = Color(0xFF1F1D29)
-    val accent = Color(0xFFA78BFA)
-    val accentHover = Color(0xFFC4B5FD)
-    val accentFg = Color(0xFF1A1426)
-    // `--glow`: rgb(109 40 217).
-    val glow = Color(0xFF6D28D9)
+    // The owner's Carbonfox, from the desktop shell Amane: gray on
+    // near-black, a light gray accent (docs/adr/0084).
+    val canvas = Color(0xFF161616)
+    val sidebar = Color(0xFF121212)
+    val surface = Color(0xFF1C1C1C)
+    val overlay = Color(0xFF222222)
+    val text = Color(0xFFF2F4F8)
+    val muted = Color(0xFF9A9CA0)
+    val muted2 = Color(0xFFB2B4B8)
+    val icon = Color(0xFF6E7074)
+    val border = Color(0xFF2A2A2A)
+    val input = Color(0xFF3A3A3A)
+    val chip = Color(0xFF1C1C1C)
+    val message = Color(0xFF222222)
+    val rowActive = Color(0xFF2A2A2A)
+    val accent = Color(0xFFDFDFE0)
+    val accentHover = Color(0xFFFFFFFF)
+    val accentFg = Color(0xFF161616)
     val warning = Color(0xFFFFB900)
     val info = Color(0xFF51A2FF)
     val success = Color(0xFF00D492)
@@ -43,11 +43,7 @@ object P {
     val add = Color(0xFF00D492)
     val del = Color(0xFFFF6467)
     // A focused field's border.
-    val focus = Color(0xFF3A3645)
-    // The gradient of Send and the primary buttons.
-    val gradientTop = Color(0xFFC4B5FD)
-    val gradientBottom = Color(0xFF8B5CF6)
-    val star = Color(0xFFEDE9FE)
+    val focus = Color(0xFF525253)
 }
 
 // `prefers-reduced-motion`: Android's "Remove animations" (an animator

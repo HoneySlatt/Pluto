@@ -1,14 +1,13 @@
 package app.pluto.mobile.ui
 
 // The shared pieces of main.css: the round discs, the buttons, the toggle,
-// the glow, the pixel planet with its stars, the avatar and the project
+// the logo with its stars, the avatar and the project
 // badges. Touch answers like the WebView's `:active`: discs, chips and
 // buttons shrink a little, rows light up at once.
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -43,11 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -56,11 +53,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pluto.core.Badge
 import app.pluto.mobile.LocalModel
+import app.pluto.mobile.R
 
 // A click without ripple; `pressed` reports the finger on it.
 @Composable
@@ -167,7 +162,7 @@ fun Btn(
         .pressScale(interaction, .98f)
         .clip(shape)
     val filled = when (tone) {
-        Tone.Primary -> base.background(Brush.verticalGradient(listOf(P.gradientTop, P.gradientBottom)))
+        Tone.Primary -> base.background(P.accent)
         Tone.Danger -> base.background(P.error.copy(alpha = .14f)).border(1.dp, P.error.copy(alpha = .3f), shape)
         Tone.Ghost -> base.border(1.dp, P.border, shape)
         Tone.Plain -> base.background(P.overlay).border(1.dp, P.border, shape)
@@ -237,98 +232,22 @@ fun Toggle(checked: Boolean, label: String? = null, enabled: Boolean = true, onC
     }
 }
 
-// Pluto stock's glow, falling from the top center (backdrop.rs):
-// `radial-gradient(55% 100% at 50% 0%, …)` over the top 70%.
+// Pluto's logo, the amber planet (`assets/logo/pluto.png`, `logo.rs` on the
+// desktop), fitted in its box; `dim` fades and greys it.
 @Composable
-fun Glow(modifier: Modifier = Modifier, dim: Boolean = false) {
-    Canvas(modifier.fillMaxSize().alpha(if (dim) .35f else 1f)) {
-        val box = Size(size.width, size.height * .7f)
-        val rx = box.width * .55f
-        val ry = box.height
-        scale(1f, ry / rx, pivot = Offset(box.width / 2, 0f)) {
-            drawRect(
-                Brush.radialGradient(
-                    0f to P.glow.copy(alpha = .30f),
-                    .45f to P.glow.copy(alpha = .10f),
-                    1f to Color.Transparent,
-                    center = Offset(box.width / 2, 0f),
-                    radius = rx,
-                ),
-                topLeft = Offset(0f, 0f),
-                size = Size(box.width, rx),
+fun Logo(modifier: Modifier = Modifier, dim: Boolean = false) {
+    Image(
+        painterResource(R.drawable.pluto_logo),
+        null,
+        modifier,
+        contentScale = ContentScale.Fit,
+        alpha = if (dim) .45f else 1f,
+        colorFilter = if (dim) {
+            androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(.6f) },
             )
-        }
-    }
-}
-
-private val planetPaths by lazy {
-    val parse = { d: String -> PathParser().parsePathString(d).toPath() }
-    listOf(
-        // Outline ring, then body, top, shading, spots, highlights, rim.
-        parse("M88 256v-24h24v-24h48v-24h48v-24h80v24h48v24h48v24h24v48h-24v24h-48v24h-48v24h-80v-24h-48v-24h-48v-24H88v-48Z"),
-        parse("M192 120h128v24h24v24h24v24h24v24h24v80h-24v24h-24v24h-24v24h-24v24H192v-24h-24v-24h-24v-24h-24v-24h-24v-80h24v-24h24v-24h24v-24h24v-24Z"),
-        parse("M208 80h40v24h-40ZM192 104h80v24h-80Z"),
-        parse("M120 288h24v24h24v24h24v24h128v-24h24v-24h24v-24h24v-24H120Z"),
-        parse("M184 192h48v24h-48Zm128 88h48v24h-48Z"),
-        parse("M168 160h48v16h-48Zm-24 24h24v24h-24Zm72-88h16v16h-16Z"),
-        parse("M88 256v48h24v24h48v24h80v-24h48v-24h48v-24h24v-48"),
+        } else null,
     )
-}
-
-// The pixel planet (`pixel_logo.rs`, viewBox 72 72 384 320), with its
-// orbiting moon on the hero (`steps(4)` over 6s, back and forth).
-@Composable
-fun Planet(modifier: Modifier = Modifier, moon: Boolean = true, glow: Boolean = true, dim: Boolean = false) {
-    // `.dim-planet`: faded and partly grey, its glow with it (an alpha
-    // layer would clip the glow to the planet's box).
-    val fade = if (dim) .45f else 1f
-    val grey = if (dim) {
-        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
-            androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(.6f) },
-        )
-    } else null
-    val step = if (moon && !LocalReduceMotion.current) {
-        val t by rememberInfiniteTransition(label = "moon").animateFloat(
-            0f,
-            1f,
-            infiniteRepeatable(tween(6000, easing = androidx.compose.animation.core.LinearEasing), RepeatMode.Reverse),
-            label = "moon",
-        )
-        (kotlin.math.floor(t * 4f).coerceAtMost(4f)) / 4f
-    } else 0f
-    Canvas(
-        modifier.drawBehind {
-            if (glow) {
-                // `drop-shadow(0 8px 40px rgb(var(--glow) / .45))`.
-                drawCircle(
-                    Brush.radialGradient(
-                        listOf(P.glow.copy(alpha = .30f), Color.Transparent),
-                        center = Offset(size.width / 2, size.height / 2 + 8.dp.toPx()),
-                        radius = size.width * .75f,
-                    ),
-                    radius = size.width * .75f,
-                    center = Offset(size.width / 2, size.height / 2 + 8.dp.toPx()),
-                    alpha = fade,
-                    colorFilter = grey,
-                )
-            }
-        },
-    ) {
-        val s = size.width / 384f
-        scale(s, s, pivot = Offset.Zero) {
-            translate(-72f, -72f) {
-                val p = planetPaths
-                drawPath(p[0], P.accent, alpha = fade, style = Stroke(18f), colorFilter = grey)
-                drawPath(p[1], P.star, alpha = fade, colorFilter = grey)
-                drawPath(p[2], P.star, alpha = fade, colorFilter = grey)
-                drawPath(p[3], P.accent, alpha = fade, colorFilter = grey)
-                drawPath(p[4], P.accent, alpha = fade, colorFilter = grey)
-                drawPath(p[5], Color.White, alpha = fade, colorFilter = grey)
-                drawPath(p[6], Color(0xFF6D28D9), alpha = fade, style = Stroke(20f), colorFilter = grey)
-                drawRect(Color(0xFFF5F3FF), topLeft = Offset(392f, 144f + step * 24f), size = Size(28f, 28f), alpha = fade, colorFilter = grey)
-            }
-        }
-    }
 }
 
 // Pixel stars around the hero (`backdrop.rs`'s sky), from a fixed seed.
@@ -356,7 +275,7 @@ fun Stars(modifier: Modifier = Modifier) {
     Canvas(modifier.fillMaxSize()) {
         for ((x, y, px, opacity) in stars.map { listOf(it[0], it[1], it[2], it[3]) }) {
             drawRect(
-                P.star.copy(alpha = opacity),
+                P.text.copy(alpha = opacity),
                 topLeft = Offset(x * size.width, y * size.height),
                 size = Size(px.dp.toPx(), px.dp.toPx()),
             )
@@ -364,24 +283,18 @@ fun Stars(modifier: Modifier = Modifier) {
     }
 }
 
-// The planet in a round avatar (the drawer's and Settings' server card).
+// The logo in a round avatar (the drawer's and Settings' server card).
 @Composable
 fun Avatar(size: Dp = 52.dp) {
     Box(
         Modifier
             .size(size)
             .clip(CircleShape)
-            .background(
-                Brush.radialGradient(
-                    0f to P.glow.copy(alpha = .55f),
-                    .75f to P.surface,
-                    center = Offset.Unspecified,
-                ),
-            )
+            .background(P.surface)
             .border(1.dp, P.border, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Planet(Modifier.size(34.dp, 29.dp), moon = false, glow = false)
+        Logo(Modifier.size(34.dp, 29.dp))
     }
 }
 

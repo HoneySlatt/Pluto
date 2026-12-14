@@ -177,7 +177,6 @@ fun Connect() {
     val badServer = error?.second == true
     val badToken = error?.second == false
     Box(Modifier.fillMaxSize().background(P.canvas)) {
-        Glow()
         Column(
             Modifier
                 .fillMaxSize()
@@ -190,7 +189,7 @@ fun Connect() {
                 Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 40.dp, bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Planet(Modifier.size(104.dp, 87.dp), moon = false)
+                Logo(Modifier.size(104.dp, 87.dp))
                 Spacer(height = 20.dp)
                 T("Connect to your server", 26f, weight = FontWeight.SemiBold, line = 1.25f, track = -.02f, align = TextAlign.Center)
                 Spacer(height = 8.dp)
@@ -360,7 +359,7 @@ fun Unreachable() {
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 40.dp, bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Planet(Modifier.size(104.dp, 87.dp), moon = false, dim = true)
+            Logo(Modifier.size(104.dp, 87.dp), dim = true)
             Spacer(height = 20.dp)
             T("Can’t reach your server", 26f, weight = FontWeight.SemiBold, line = 1.25f, track = -.02f, align = TextAlign.Center)
             Spacer(height = 8.dp)

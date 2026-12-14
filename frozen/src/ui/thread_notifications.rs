@@ -16,8 +16,8 @@ use pluto_core::notifications::{Event, Scanner};
 use crate::app::App;
 use crate::ui::toasts;
 
-/// The icon the notifications show: Pluto's mark, written once to the cache.
-const ICON: &[u8] = include_bytes!("../../../assets/icon.svg");
+/// The icon the notifications show: Pluto's logo, written once to the cache.
+const ICON: &[u8] = include_bytes!("../../../assets/logo/pluto.png");
 
 pub(crate) struct ThreadNotifications {
     scanner: Scanner,
@@ -70,7 +70,9 @@ fn notification_body(title: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// Pluto's mark in the cache directory, written on first use.
+/// Pluto's logo in the cache directory, written on first use. Its name
+/// changed with the logo: the T3 mark's `notification-icon.svg` is left
+/// behind, unread.
 fn icon_path() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
@@ -78,7 +80,7 @@ fn icon_path() -> Option<std::path::PathBuf> {
             std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache"))
         })?
         .join("pluto");
-    let path = dir.join("notification-icon.svg");
+    let path = dir.join("notification-icon.png");
     if !path.exists() {
         std::fs::create_dir_all(&dir).ok()?;
         std::fs::write(&path, ICON).ok()?;

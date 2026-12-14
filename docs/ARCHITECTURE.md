@@ -155,7 +155,7 @@ The screens of `frozen/src/ui/`, by group:
 | Panels | `surfaces` (the right panel's launcher), `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
 | Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Chats | `chat_mode`, `chat_projects`, `chat_research`, `chat_image`, `chat_versions` |
-| Shared widgets | `widgets`, `typography`, `design*`, `lucide`, `emoji`, `icon_picker`, `accent_picker`, `backdrop`, `pixel_logo` |
+| Shared widgets | `widgets`, `typography`, `design*`, `lucide`, `emoji`, `icon_picker`, `accent_picker`, `backdrop`, `logo` |
 
 ## The shared core, `pluto-core`
 

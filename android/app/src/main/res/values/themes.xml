@@ -5,7 +5,7 @@
         <item name="android:windowBackground">@color/canvas</item>
     </style>
 
-    <!-- The launch: the planet on the canvas, then the app. -->
+    <!-- The launch: the logo on the canvas, then the app. -->
     <style name="Theme.Pluto.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/canvas</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>

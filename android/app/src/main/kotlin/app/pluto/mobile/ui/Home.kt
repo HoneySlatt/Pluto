@@ -1,7 +1,7 @@
 package app.pluto.mobile.ui
 
 // The home draft (`#home`): round buttons around the Chat | Code tabs, the
-// hero (planet, glow, stars, the draft's title), the chips row and the
+// hero (logo, stars, the draft's title), the chips row and the
 // composer. Chat's chips are Research and Image (one at a time) and
 // Continue; its right disc turns a temporary chat on. Code's are the
 // workspace, the branch and Continue; its right disc picks the project.
@@ -69,7 +69,6 @@ fun Home() {
     val home = remember(model.revision) { core.home() }
     val chat = home.chat
     Box(Modifier.fillMaxSize().background(P.canvas)) {
-        Glow()
         Column(Modifier.fillMaxSize().safeBars().imePadding()) {
             // Top bar
             Row(
@@ -99,7 +98,7 @@ fun Home() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    Planet(Modifier.size(132.dp, 110.dp))
+                    Logo(Modifier.size(132.dp, 110.dp))
                     val title = buildAnnotatedString {
                         val project = home.project
                         when {
@@ -343,13 +342,13 @@ private fun Tool(
     ) { content() }
 }
 
-// Send's gradient disc, Stop's light one.
+// Send's accent disc, Stop's light one.
 @Composable
 private fun SendButton(stop: Boolean, enabled: Boolean, label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val fill = when {
         stop -> Brush.linearGradient(listOf(P.text, P.text))
-        enabled -> Brush.verticalGradient(listOf(P.gradientTop, P.gradientBottom))
+        enabled -> Brush.linearGradient(listOf(P.accent, P.accent))
         else -> Brush.linearGradient(listOf(P.overlay, P.overlay))
     }
     val tint = when {

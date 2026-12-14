@@ -1,6 +1,6 @@
 # 0013. Pluto's logo
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0084](0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md) (when the logo becomes the applications' icon)
 - Date: 2026-11-07
 
 ## Context

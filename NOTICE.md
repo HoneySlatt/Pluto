@@ -7,7 +7,8 @@ alone, as their manifests declare: the egui client and `pluto-core` port the cli
 keeps. The notice leaves once no code taken from T3 remains, at Stage 5
 ([ROADMAP](docs/ROADMAP.md)).
 
-Pluto's logo (`assets/logo/pluto.svg`) is not under MIT: its author keeps its rights, and
+Pluto's logo (`assets/logo/pluto.svg`, the `pluto.png` rendered from it, and the Android app's
+icons made from it) is not under MIT: its author keeps its rights, and
 `assets/logo/README.md` says how it may be shown.
 
 Bundled assets and their licenses:

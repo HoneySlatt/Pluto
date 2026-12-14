@@ -84,9 +84,6 @@ impl App {
         let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom()), rect.max);
         let thread = self.current_thread();
         let draft_project = self.draft_project();
-        // Pluto stock's glow, dimmer under a thread.
-        let glow = if thread.is_some() { 0.4 } else { 1.0 };
-        crate::ui::backdrop::paint_glow(ui.painter(), rect, glow);
         self.header(
             ui,
             header,
@@ -486,14 +483,14 @@ impl App {
         }
     }
 
-    /// Pluto: the pixel logo 22px above the hero's headline at `top`.
+    /// Pluto: the logo 22px above the hero's headline at `top`.
     fn hero_logo(&self, ui: &Ui, left: f32, width: f32, top: f32) {
         let size = Vec2::new(72.0, 60.0);
         let rect = Rect::from_min_size(
             Pos2::new(left + (width - size.x) / 2.0, top - 22.0 - size.y),
             size,
         );
-        crate::ui::pixel_logo::paint(ui, rect);
+        crate::ui::logo::paint(ui, rect);
     }
 
     fn draft_hero(
@@ -1975,7 +1972,7 @@ impl App {
         if let Some(label) = header {
             ui.add_space(4.0);
             let (row, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
-            crate::ui::pixel_logo::paint(
+            crate::ui::logo::paint(
                 ui,
                 Rect::from_min_size(
                     Pos2::new(row.left() + 4.0, row.top() + 1.5),
@@ -3320,7 +3317,7 @@ impl App {
 /// A work icon: Pluto's mark for `t3-code`, else the lucide icon.
 pub(crate) fn paint_work_icon(ui: &Ui, icon: &str, rect: Rect, size: f32, color: egui::Color32) {
     if icon == "t3-code" {
-        crate::ui::pixel_logo::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)));
+        crate::ui::logo::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)));
     } else {
         theme::paint_icon(ui, icon, rect, size, color);
     }

@@ -6,7 +6,8 @@ use eframe::egui::{
 // palette, no contrast boost), converted from oklch/color-mix to sRGB and
 // checked against rendered reference screenshots. Geometry is in CSS pixels.
 //
-// Pluto: the client draws one palette, `PLUTO`, the violet look of its logo.
+// Pluto: the client draws one palette, `PLUTO`, the owner's Carbonfox
+// (docs/adr/0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md).
 pub const DIFF_ADDITION: Color32 = Color32::from_rgb(0, 212, 146); // --diff-addition-foreground
 pub const DIFF_DELETION: Color32 = Color32::from_rgb(255, 100, 103); // --diff-deletion-foreground
 const BLUE_400_DIFF: Color32 = Color32::from_rgb(81, 162, 255);
@@ -100,65 +101,44 @@ pub struct Palette {
     pub overlay: Color32,
 }
 
-/// Pluto's look, the only one the client draws: near-black tinted toward the
-/// logo, its violet as the accent; its warnings and errors keep the upstream
-/// dark theme's colors.
+/// Pluto's look, the only one the client draws: the Carbonfox of the owner's
+/// desktop shell, Amane (its `themes.conf`), gray on near-black with a
+/// light gray accent; the warnings, errors and diffs keep the upstream dark
+/// theme's colors, which carry meaning.
 pub const PLUTO: Palette = Palette {
-    background: Color32::from_rgb(0x0b, 0x0a, 0x0f),
-    sidebar: Color32::from_rgb(0x07, 0x06, 0x0a),
-    card: Color32::from_rgb(0x12, 0x10, 0x18),
-    popover: Color32::from_rgb(0x16, 0x14, 0x1d),
-    foreground: Color32::from_rgb(0xf3, 0xf1, 0xf8),
-    sidebar_foreground: Color32::from_rgb(0xf1, 0xef, 0xf7),
-    muted_foreground: Color32::from_rgb(0x8f, 0x8a, 0x9c),
-    secondary_label: Color32::from_rgb(0x8f, 0x8a, 0x9c),
-    sidebar_muted: Color32::from_rgb(0xa6, 0xa1, 0xb3),
-    sidebar_icon: Color32::from_rgb(0x62, 0x5d, 0x70),
-    sidebar_border: Color32::from_rgb(0x1c, 0x1a, 0x23),
-    primary: Color32::from_rgb(0xa7, 0x8b, 0xfa),
-    primary_hover: Color32::from_rgb(0xc4, 0xb5, 0xfd),
-    primary_foreground: Color32::from_rgb(0x1a, 0x14, 0x26),
+    background: Color32::from_rgb(0x16, 0x16, 0x16), // base
+    sidebar: Color32::from_rgb(0x12, 0x12, 0x12),    // mantle
+    card: Color32::from_rgb(0x1c, 0x1c, 0x1c),       // base and surface0, half and half
+    popover: Color32::from_rgb(0x22, 0x22, 0x22),    // surface0
+    foreground: Color32::from_rgb(0xf2, 0xf4, 0xf8), // text
+    sidebar_foreground: Color32::from_rgb(0xf2, 0xf4, 0xf8),
+    muted_foreground: Color32::from_rgb(0x9a, 0x9c, 0xa0), // overlay1
+    secondary_label: Color32::from_rgb(0x9a, 0x9c, 0xa0),
+    sidebar_muted: Color32::from_rgb(0xb2, 0xb4, 0xb8), // subtext0
+    sidebar_icon: Color32::from_rgb(0x6e, 0x70, 0x74),  // overlay0
+    sidebar_border: Color32::from_rgb(0x22, 0x22, 0x22),
+    primary: Color32::from_rgb(0xdf, 0xdf, 0xe0), // subtext1
+    primary_hover: Color32::from_rgb(0xff, 0xff, 0xff), // accent
+    primary_foreground: Color32::from_rgb(0x16, 0x16, 0x16),
     warning: Color32::from_rgb(254, 154, 0),
     warning_foreground: Color32::from_rgb(255, 185, 0),
     error: Color32::from_rgb(251, 65, 74),
     error_foreground: Color32::from_rgb(255, 100, 103),
-    border: Color32::from_rgb(0x1b, 0x1a, 0x20),
-    input: Color32::from_rgb(0x26, 0x25, 0x2c),
-    accent: Color32::from_rgb(0x16, 0x15, 0x1b),
-    muted: Color32::from_rgb(0x14, 0x13, 0x19),
-    message_surface: Color32::from_rgb(0x19, 0x17, 0x1d),
+    border: Color32::from_rgb(0x2a, 0x2a, 0x2a), // surface1
+    input: Color32::from_rgb(0x3a, 0x3a, 0x3a),
+    accent: Color32::from_rgb(0x22, 0x22, 0x22),
+    muted: Color32::from_rgb(0x1c, 0x1c, 0x1c),
+    message_surface: Color32::from_rgb(0x22, 0x22, 0x22),
     // `input` at 32%.
-    control_surface: Color32::from_rgba_premultiplied(0x0c, 0x0c, 0x0e, 0x52),
-    row_active: Color32::from_rgb(0x1f, 0x1d, 0x29),
-    code_foreground: Color32::from_rgb(0xf3, 0xf1, 0xf8),
-    overlay: Color32::from_rgb(0xf3, 0xf1, 0xf8),
+    control_surface: Color32::from_rgba_premultiplied(0x13, 0x13, 0x13, 0x52),
+    row_active: Color32::from_rgb(0x2a, 0x2a, 0x2a),
+    code_foreground: Color32::from_rgb(0xf2, 0xf4, 0xf8),
+    overlay: Color32::from_rgb(0xf2, 0xf4, 0xf8),
 };
 
 pub fn palette() -> Palette {
     PLUTO
 }
-
-/// The pixel logo's colors.
-#[derive(Clone, Copy, Debug)]
-pub struct LogoColors {
-    pub ring: Color32,
-    pub planet: Color32,
-    pub band: Color32,
-    pub front: Color32,
-    pub highlight: Color32,
-    pub moon: Color32,
-}
-
-/// The logo in its own violets.
-pub const LOGO_COLORS: LogoColors = LogoColors {
-    ring: VIOLET_400,
-    planet: Color32::from_rgb(0xed, 0xe9, 0xfe),
-    band: VIOLET_400,
-    front: Color32::from_rgb(0x6d, 0x28, 0xd9),
-    highlight: Color32::WHITE,
-    moon: Color32::from_rgb(0xf5, 0xf3, 0xff),
-};
-const VIOLET_400: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa);
 
 /// `a` mixed toward `b` by `t` (sRGB, opaque).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -976,13 +956,11 @@ mod palette_tests {
     use super::*;
 
     #[test]
-    fn pluto_is_a_violet_theme() {
+    fn pluto_is_the_owners_carbonfox() {
         let pluto = PLUTO;
-        assert_eq!(pluto.primary, Color32::from_rgb(0xa7, 0x8b, 0xfa));
-        assert_eq!(
-            pluto.primary_foreground,
-            Color32::from_rgb(0x1a, 0x14, 0x26)
-        );
+        assert_eq!(pluto.background, Color32::from_rgb(0x16, 0x16, 0x16));
+        assert_eq!(pluto.primary, Color32::from_rgb(0xdf, 0xdf, 0xe0));
+        assert_eq!(pluto.primary_foreground, pluto.background);
         assert_eq!(
             pluto.control_surface,
             alpha(pluto.input, 0.32),
