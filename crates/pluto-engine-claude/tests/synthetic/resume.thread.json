@@ -1,0 +1,48 @@
+{
+  "format": "pluto-thread-reference",
+  "version": 1,
+  "thread": {
+    "agent": "claude",
+    "scenario": "resume",
+    "sessions": [
+      {
+        "session": 1,
+        "resumed": false,
+        "nativeThread": "thread-1",
+        "turns": [
+          {
+            "turn": 1,
+            "from": "user",
+            "prompt": "Remember the word plum. Reply with exactly: noted",
+            "outcome": "completed",
+            "items": [
+              {
+                "kind": "assistant",
+                "text": "noted"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "session": 2,
+        "resumed": true,
+        "nativeThread": "thread-1",
+        "turns": [
+          {
+            "turn": 2,
+            "from": "user",
+            "prompt": "Which word did I ask you to remember? Reply with that word only.",
+            "outcome": "completed",
+            "items": [
+              {
+                "kind": "assistant",
+                "text": "plum"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

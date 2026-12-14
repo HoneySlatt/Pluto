@@ -1,0 +1,60 @@
+{
+  "format": "pluto-thread-reference",
+  "version": 1,
+  "thread": {
+    "agent": "grok",
+    "scenario": "wake",
+    "sessions": [
+      {
+        "session": 1,
+        "resumed": false,
+        "nativeThread": "thread-1",
+        "turns": [
+          {
+            "turn": 1,
+            "from": "user",
+            "prompt": "Start the shell command `sleep 3; echo tock` as a background task and do not wait for it. As soon as it has started, reply with exactly: ROOT_DONE. When it finishes, reply with exactly its output.",
+            "outcome": "completed",
+            "items": [
+              {
+                "kind": "tool",
+                "id": "tool-1",
+                "name": "[bg] sleep 3; echo tock (0a1b2c3d)",
+                "input": "sleep 3; echo tock",
+                "status": "completed",
+                "output": "Background task 019a6f1e-9d8c-7b6a-8f50-4e3d2c1b0a9f started",
+                "details": {
+                  "exitCode": null,
+                  "outputIndicatesFailure": null
+                }
+              },
+              {
+                "kind": "approval",
+                "request": "command",
+                "toolCall": "tool-1",
+                "status": "pending",
+                "answer": null
+              },
+              {
+                "kind": "assistant",
+                "text": "ROOT_DONE"
+              }
+            ]
+          },
+          {
+            "turn": 2,
+            "from": "agent",
+            "prompt": null,
+            "outcome": "completed",
+            "items": [
+              {
+                "kind": "assistant",
+                "text": "tock"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

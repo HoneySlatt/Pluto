@@ -1,0 +1,44 @@
+{
+  "format": "pluto-thread-reference",
+  "version": 1,
+  "thread": {
+    "agent": "grok",
+    "scenario": "question",
+    "sessions": [
+      {
+        "session": 1,
+        "resumed": false,
+        "nativeThread": "thread-1",
+        "turns": [
+          {
+            "turn": 1,
+            "from": "user",
+            "prompt": "Ask me which colour I prefer with your tool for asking the user a question, offering exactly two options, red and blue. Then reply with exactly the colour I chose.",
+            "outcome": "completed",
+            "items": [
+              {
+                "kind": "question",
+                "questions": [
+                  {
+                    "id": "question-1",
+                    "question": "Which colour do you prefer?",
+                    "options": [
+                      "red",
+                      "blue"
+                    ]
+                  }
+                ],
+                "status": "pending",
+                "answer": null
+              },
+              {
+                "kind": "assistant",
+                "text": "red"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

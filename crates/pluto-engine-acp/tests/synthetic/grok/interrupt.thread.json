@@ -1,0 +1,41 @@
+{
+  "format": "pluto-thread-reference",
+  "version": 1,
+  "thread": {
+    "agent": "grok",
+    "scenario": "interrupt",
+    "sessions": [
+      {
+        "session": 1,
+        "resumed": false,
+        "nativeThread": "thread-1",
+        "turns": [
+          {
+            "turn": 1,
+            "from": "user",
+            "prompt": "Run the shell command `sleep 30`, then reply with exactly: slept",
+            "outcome": "cancelled",
+            "items": [
+              {
+                "kind": "tool",
+                "id": "tool-1",
+                "name": "Execute `sleep 30`",
+                "input": "sleep 30",
+                "status": "stopped",
+                "output": null,
+                "details": null
+              },
+              {
+                "kind": "approval",
+                "request": "command",
+                "toolCall": "tool-1",
+                "status": "pending",
+                "answer": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
