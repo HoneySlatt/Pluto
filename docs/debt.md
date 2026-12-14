@@ -82,7 +82,31 @@ recordings' stamp is written again only by a replay through it (`scripts/check.s
     a file system may refuse `F_FULLFSYNC` and fail every durable write; detection comes with the
     server's lock of the data root (Stage 5).
 - The HP's figures wait for the owner's hand: its commands are in
-  [`measurements.md`](measurements.md#the-hp) (M1.2). M2.1 needs its `fsync` time first.
+  [`measurements.md`](measurements.md#the-hp) (M1.2). M2.1's append was measured on the Steam Deck
+  alone; its `fsync` time on the HP decides whether gated appends fit Stage 3's budgets there.
+- `pluto-session` reads more than a resume or a follower needs (M2.1's review). Until compaction
+  exists, the context runs from seq 1, so `Writer::open` reads every entry from `context_from`,
+  the whole log: 232 to 275 ms for 100,000 entries in release, measured while other builds loaded
+  the machine. And a follower's `Reader::read` rescans the whole segment that holds its starting
+  seq, up to 8 MiB, at each call. Compaction (Stage 3) bounds the first; a reader that keeps its
+  place between calls, the second.
+- The converters of M2.1 keep every vendor frame they do not map as `engine.raw`
+  ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)): 87 % of the converted Claude
+  Code turn's bytes and 95 % of the Grok turn's, which is 15.9 KB and 74.0 KB a turn
+  ([measured](measurements.md#the-session-logs-size-m21)). At the Grok turn's rate, 350 turns fill
+  the day's storage budget of 25 MiB. Each engine's driver (Stage 3) states which of its known
+  frames say nothing the log needs (model lists, settings, setup phases, command lists) and drops
+  them, its size per turn measured against the budget.
+- Version 1 of the log has no kind for what a vendor reports per turn (its cost, its totals), for a
+  plan's quota, nor for a handoff between engines
+  ([ADR-0080](adr/0080-a-vendors-session-resumes-from-its-own-file.md)): the converters keep those
+  frames raw. Stage 3 defines each as a new kind, with Claude Code's driver
+  ([ADR-0076](adr/0076-the-session-logs-format.md)).
+- A converter keeps a mapped frame raw too when one of its fields reaches no entry, unless the
+  field is safe to drop; what is safe is judged partly by the field's name (`…_id`, `…uuid`,
+  `…timestamp…`), a heuristic (`pluto_engine::map::carries_all`). Each driver checks it against
+  its CLI's real frames at Stage 3. An ACP tool call whose agent stops before its final status is
+  never written.
 
 ## Leaves with the egui client and the Android app (Stage 5)
 

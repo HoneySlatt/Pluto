@@ -440,9 +440,54 @@ How: 2,000 appends (500 at 64 KiB) to one file in a folder on the home's disk, t
 over one minute stayed between 1.0 and 1.2, other sessions running. The desktop's and the HP's
 figures wait for those machines; a slow disk is expected to cost 10 to 20 ms per sync (estimated).
 
+Then `pluto-session` itself, a release build, its writer appending to a new session's log in a
+folder of `target/` on the home's disk, on 2026-12-14
+(`cargo build --release -p pluto-session --example append`, then
+`target/release/examples/append measure <folder> <count> <bytes>`):
+
+| Where | What | Count, size | Min | Median | p99 | Max | Load (1 min) |
+|---|---|---|---|---|---|---|---|
+| Steam Deck | one gated append, waited until synced | 2,000 of 1 KiB | 0.58 ms | 0.75 ms | 0.95 ms | 2.27 ms | 2.7 before and after |
+| Steam Deck | the same, disturbed | 100,000 of 300 B | 0.53 ms | 0.74 ms | 13.7 ms | 267 ms | 2.7, then 5.4: disturbed |
+
+- Sent at once, the entries are grouped into batches: 7.4 µs an entry for 2,000 of 1 KiB, 6.9 µs
+  for 100,000 of 300 bytes (disturbed).
+- Reopening a log reads it from the resume point, the whole log until compaction exists: 17.5 ms
+  for 4,000 entries, 539 ms for 200,000 (disturbed); `pluto-session`'s own test measured 232 to
+  275 ms for 100,000, also disturbed. Reading the last 1 % from its seq: 14.3 ms of 4,000, 8.4 ms
+  of 200,000.
+
 zstd at level 3 on Stage 1's recordings, raw agents' traffic and not logs, as a first idea of the
 gain: the Claude Code turn 17,517 to 4,826 bytes, the Grok turn 67,340 to 8,492, all thirteen
 205,661 to 18,572 (gzip -6: 23,958).
+
+## The session log's size (M2.1)
+
+Stage 1's recordings converted into logs by M2.1's converters, every line counted in bytes, against
+the storage budget of 25 MiB a day ([ROADMAP](ROADMAP.md#quality-bar)), on 2026-12-14. The two real
+turns are short ("Reply with exactly: pluto turn ok"); the synthetic ones were written by hand. Most
+of each log is the vendor's control frames kept raw ([`debt.md`](debt.md)).
+
+| Log | Entries | Bytes | Turns | Bytes a turn | Of it `engine.raw` |
+|---|---|---|---|---|---|
+| Claude Code, real turn | 19 | 15,898 | 1 | 15,898 | 13,986 (87 %) |
+| Claude Code, turn | 13 | 3,885 | 1 | 3,885 | 2,217 (57 %) |
+| Claude Code, approval | 19 | 5,909 | 1 | 5,909 | 2,681 (45 %) |
+| Claude Code, question | 20 | 7,404 | 1 | 7,404 | 3,475 (46 %) |
+| Claude Code, interrupt | 19 | 5,748 | 1 | 5,748 | 3,242 (56 %) |
+| Claude Code, resume | 24 | 7,306 | 2 | 3,653 | 4,427 (60 %) |
+| Grok, real turn | 51 | 74,001 | 1 | 74,001 | 70,569 (95 %) |
+| Grok, turn | 21 | 8,953 | 1 | 8,953 | 5,998 (66 %) |
+| Grok, approval | 28 | 12,030 | 1 | 12,030 | 7,547 (62 %) |
+| Grok, question | 28 | 12,012 | 1 | 12,012 | 7,316 (60 %) |
+| Grok, interrupt | 28 | 12,011 | 1 | 12,011 | 7,849 (65 %) |
+| Grok, resume | 40 | 17,432 | 2 | 8,716 | 12,009 (68 %) |
+| Grok, wake | 39 | 18,158 | 2 | 9,079 | 12,739 (70 %) |
+
+How: the converters' tests print each log's entries and bytes
+(`cargo test -p pluto-engine-claude -p pluto-engine-acp -- --nocapture`). Without its raw frames, a
+turn's log is 1.9 KB (Claude Code) to 3.4 KB (Grok); the budget then holds several thousand turns a
+day before tool outputs, which blobs store once.
 
 ## A sandbox's start (M2.0d)
 

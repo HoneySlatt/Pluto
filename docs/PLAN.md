@@ -40,7 +40,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | M2.0b | The crates, their seams as contracts, a recipe to add a provider, a tool or an engine | Done |
 | M2.0c | The data's folders, identifiers, the durable write, the protocol's versions | Done |
 | M2.0d | Permissions, the trust gate, what Pluto loads, its Nix packages | Done |
-| [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Decided; being built |
+| [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Built; closing |
 | [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Paused; resumes on ADR-0082 |
 | [M2.3](#m23--the-benchs-runner) | One command runs a task with an engine and a model, sandboxed, and grades it | Planned |
 | [M2.5](#m25--the-reference) | Claude Code's, Codex's and Antigravity's figures: the gate's baseline, the first routing table | Planned |
@@ -95,7 +95,13 @@ crates, in four milestones, each a design session ending in ADRs, all done: they
     cancel ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)); the repair on opening; the
     blobs; a reader from a seq; the redaction.
   - A converter from Stage 1's recordings (Claude Code's `stream-json`, Grok's ACP) into logs of
-    origin "converted", the first code of `pluto-engine-claude` and `pluto-engine-acp`.
+    origin "converted", the first code of `pluto-engine-claude` and `pluto-engine-acp`; what both
+    share (the mapper's output, the recordings' reader) in `pluto-engine`, created early for it.
+- **Precision** of 2026-12-14, after ADR-0080: each segment's resume point also carries the
+  engine's own session id, from which a vendor's engine resumes; an absent field reads as none.
+- **Where it stands.** Built and checked by two fresh reviews, whose findings are fixed; the
+  figures, the documents, the closing review and the push remain. Version 1 has no kind yet for a
+  vendor's per-turn cost, a quota or a handoff: Stage 3 defines them ([`debt.md`](debt.md)).
 - **Done when.** Each real recording converts into a log whose thread view gives its reference
   exactly. Each synthetic recording passes its scenario's assertions, ported from
   `scenarios.ts`, and matches a reference written before the converter by an agent that never saw
