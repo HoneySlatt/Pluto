@@ -123,7 +123,7 @@ each may be tightened by the rivals' figures. Most are not met yet, and each gap
 | Input to photon | at most one frame at p99 | not measured: needs the light sensor | the light sensor; the compositor's presentation times | from Stage 5, on uwui |
 | Long sessions | after 24 hours and after 7 days with 15 threads open, memory and wake-ups, client and server, within 10 % of a fresh start | not measured | a long session on the fake model, accelerated | at each stage's end |
 | Energy | at rest and over an hour of 15 threads streaming, at most half the best rival's | not measured | the HP's battery; the desktop's processor counters | at each stage's end |
-| Tokens | a vendor's engine under Pluto: at most 5 % more than alone, aiming fewer; Pluto's loop: 25 % fewer per solved task to take a kind of work ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)) | not measured | the bench; the logs; the fake model | from Stage 2 |
+| Tokens | a vendor's engine under Pluto: at most 5 % more than alone, aiming fewer; Pluto's loop: 25 % fewer per solved task to take a kind of work ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)); the bench resolves about ±7.5 % ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)) | not measured | the bench; the logs; the fake model | from Stage 2 |
 | The harness's score | under Pluto, an engine no worse than alone, beyond the bench's margin; the loop no worse than the agent it replaces | not measured | Pluto's bench | from Stage 3 |
 | The chat's own delay | at most 10 ms added by Pluto from sending to the first word shown, same machine | not measured | the fake model | from Stage 6 |
 | The HP | the client, a server and three agents without swap | not measured ([its commands](measurements.md#the-hp)) | `/proc/meminfo`, `vmstat` | by hand at each stage |
@@ -218,7 +218,6 @@ Each is decided by an ADR when it becomes necessary, not earlier.
 | Topic | Candidates | Decide at |
 |---|---|---|
 | The way back | checkpoints of agents' changes; a trash for the assistant; how long each is kept | Stage 3 |
-| The bench's tasks and budget | how many saved briefs, from where, what may be public; runs per task; the monthly budget ([ADR-0082](adr/0082-what-the-bench-is-for.md)) | M2.2 |
 | The budgets of `pluto-agent` and its command line, a sandbox's start included | from their first figures | Stage 3 |
 | The TUI's budgets and rivals | Claude Code's, Codex's and OpenCode's TUIs | Stage 7 |
 | A keyring without a graphical session | systemd's credentials; a sealed file; another | Stage 3 |
@@ -251,8 +250,9 @@ has a format to write ([ADR-0083](adr/0083-the-order-of-the-stages-from-stage-2.
 
 - The new foundation's architecture, its trust and what it loads, checked in CI.
 - The session log's format, versioned, in a crate of its own.
-- Pluto's bench: saved briefs replayed with their hidden checks, in a sandbox, graded outside the
-  agent's reach ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
+- Pluto's bench: the owner's code, review and reading tasks, in a sandbox, graded by checks the
+  agent never saw, outside its reach ([ADR-0082](adr/0082-what-the-bench-is-for.md),
+  [ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)).
 - The reference: Claude Code, Codex and Antigravity as shipped, on the owner's tasks; the gate's
   baseline and the first routing table.
 

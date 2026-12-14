@@ -503,6 +503,59 @@ Disturbed: the load over one minute was 3.2 to 5.0, other sessions running, so t
 figures. A throwaway script of M2.0d's challenge, not kept in the repository; M2.3 measures the
 real sandbox with its seccomp filter and Landlock. The HP's figure waits for that machine.
 
+## The bench's resolution (M2.2)
+
+The smallest difference in score between two harnesses on the same tasks that a campaign detects,
+at 80 % power and a 5 % two-sided test, estimated before any task exists
+([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)). Estimated, not measured.
+
+| Tasks | 1 run | 3 runs | 5 runs |
+|---|---|---|---|
+| 20 | beyond 40 points | 25 | 20 |
+| 30 | 35 | 19 | 15 |
+| 50 | 28 | 14 | 11 |
+| 89 | 19 | 10 | 8 |
+
+How: a throwaway simulation, not kept, of 400 campaigns a cell. Each task's success rate is drawn
+from Beta(0.5, 0.5), as agents' tasks mostly pass or fail every time; the second harness adds the
+difference to each rate, clipped at 0 and 1; a paired test on the per-task difference. It leaves
+out any interaction between task and harness, so it is a best case. A fit to Terminal-Bench 4.1's
+board (task correlation 0.8) gives close figures: 15 points need 38 tasks at 3 runs, 10 points 86,
+5 points about 345. At 60 tasks, going from 3 to 5 runs moves the detectable difference from about
+12 to 11 points.
+
+The gate's power, from a second throwaway simulation of the same kind, made by M2.2's challenger:
+the share of campaigns in which a paired sign test at 5 % finds a fall in every task's success rate.
+
+| Fall | 20 tasks, 1 run | 20 tasks, 3 runs | 60 tasks, 1 run |
+|---|---|---|---|
+| none (false alarm) | 0.4 % | 1.1 % | 1.5 % |
+| 20 points | 12 % | 52 % | 59 % |
+| 40 points | 47 % | — | — |
+
+Ten tasks the pinned version always solved, run once against those figures, fail about 1.3 of them
+with no change at all, and a test on them caught a 40 % fall in success rate one time in three.
+A rule failing a version whose median tokens per task rise by over 20 % fails an unchanged version
+1 %, 9 % and 17 % of the time if tokens vary between runs by 20, 36 and 53 %; their real variation
+is not yet measured. Hence ADR-0077's gate fails on breakage and only warns on score.
+
+Two figures of ADR-0077, derived by hand from the same assumptions:
+- **A difference in tokens between two arms**, at 60 tasks and 3 runs, if a run's tokens vary by
+  36 % (a standard deviation of 0.35 in their logarithm): a task's mean over 3 runs varies by
+  0.35/√3 ≈ 0.20, the difference of two arms' means by 0.20 × √2 ≈ 0.29, the mean of 60 such
+  differences by 0.29/√60 ≈ 0.037, so its 95 % interval is about ±7.5 %.
+- **The routing rule's chance to pass an arm as good as the best**, at 60 tasks and 3 runs: a
+  detectable difference of about 12 points at 80 % power and a 5 % two-sided test means a standard
+  error of about 12/2.8 ≈ 4.3 points; a one-sided test at 5 % against a 10-point margin then passes
+  an equal arm when the observed gap stays under 10 − 1.645 × 4.3 ≈ 2.9 points, about 75 % of the
+  time, and less when the best is the top of several arms.
+
+What one run of one Terminal-Bench 4.1 task costs on average at list prices, each model in the
+harness its [board](https://hub.harborframework.com/datasets/terminal-bench/terminal-bench/latest)
+lists for it, read on 2026-12-14, as a scale for the owner's own tasks: Opus 5.5 $14.30, Sonnet
+5.5 $22.22, Haiku 5.5 $2.89, GPT-6.2 Sol $1.06, DeepSeek V4.1 Flash $0.56, GPT-6 Luna $0.22. A run of the owner's own tasks is not measured: a pilot of five
+tasks, before M2.5's first campaign, measures its cost and its share of each plan's weekly window.
+
 ## The rivals' bench, M1.6b1 (provisional)
 
 Pluto, its two other agents, T3 Code and Zed measured again on 2026-11-11 by

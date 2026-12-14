@@ -25,11 +25,22 @@ Terms this project uses in a sense of its own.
   calls; an experiment at the owner's risk, measured against Claude Code ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
 - **The gate**: the bench's check of a new version of an engine, or of a change to Pluto's loop,
   before it reaches the owner's work; its last step, **the canary**, runs a few of the owner's tasks
-  on a frontier model ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
-- **A kind of work**: one of the classes the bench sorts the owner's tasks into (a bug fix, a
-  feature, a refactor; the classes are set with the bench's tasks in M2.2), by which the routing
-  table and the loop's growth rules count
-  ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
+  on a frontier model, the pinned version beside the new one
+  ([ADR-0082](adr/0082-what-the-bench-is-for.md),
+  [ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)). **The gate set**: the 20 tasks
+  its second step runs.
+- **A kind of work**: one of the classes the bench, the routing table and the loop's growth rules
+  count by, from the role the owner's method gives a task: code, review, reading, and the lead's
+  own work ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)).
+- **A campaign**: a planned series of the bench's runs comparing **arms**, each an engine, a model,
+  an effort and Pluto's additions, on the **development set** (about 60 tasks per graded kind);
+  the **held-out set**, about 20 more, runs only for a stage's claims. **The bench's margin**: the
+  10 points by which an arm may score below another and still count as not worse; not to be
+  confused with the rivals' margin below
+  ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)).
+- **An oracle run**: a bench task run with its known solution, which must pass, and its unchanged
+  base, which must fail, with no model, to check the bench's own environment
+  ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)).
 - **The routing table**: for each kind of work, the engine and model Pluto proposes by default,
   from the bench's figures, validated by the owner ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
 - **A route**: a way a provider's terms allow to reach its models (its own agent, a sign-in it
@@ -124,9 +135,12 @@ Terms this project uses in a sense of its own.
   such as a file's name or a vendor's own text ([ADR-0061](adr/0061-the-interfaces-languages.md)).
 - **Harness**: the loop, tools, prompts and context management around a model that make it a coding
   agent.
-- **Pluto's bench**: the owner's saved briefs replayed with their hidden checks, which gate the
-  vendors' versions, choose the engines and measure Pluto's loop
+- **Pluto's bench**: the owner's tasks replayed and graded by checks the agent never saw, which gate
+  the vendors' versions, choose the engines and measure Pluto's loop
   ([ADR-0082](adr/0082-what-the-bench-is-for.md)); not to be confused with the rivals' bench.
+- **The owner's set**: the bench's private tasks, each from a delegated task's brief with the hidden
+  behaviour test or the exact answers its lead wrote; **the history set**: tasks drawn from commits
+  of the owner's public repositories ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)).
 - **A rival**: a program of the market that Pluto is measured against, named only to be measured,
   with its version and date ([ADR-0017](adr/0017-pluto-measured-against-the-market.md)).
 - **The fake model service**: a scripted service that streams the same workload to Pluto and its

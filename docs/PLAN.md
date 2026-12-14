@@ -14,7 +14,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   after); Stage 1 is closed by its [audit](audits/2026-11-18-stage-1.md) and its fixes.
 - **Stage 2 runs.** [M2.0](#m20--the-new-foundations-architecture)'s four milestones are done
   (in [`history.md`](history.md#stage-2--the-bench-and-the-session-log-in-progress));
-  M2.1 is being built; M2.2, which writes no code, may run beside it.
+  M2.1 is being built; M2.2 is done.
 - **On 2026-12-14 the owner chose to drive the vendors' agents first**, Pluto's own loop second
   ([the session below](#the-engines-design-session-of-2026-12-14)): Stage 3 now moves the owner's
   work onto Claude Code, Codex and Antigravity under Pluto; the loop comes at Stage 4.
@@ -41,7 +41,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | M2.0c | The data's folders, identifiers, the durable write, the protocol's versions | Done |
 | M2.0d | Permissions, the trust gate, what Pluto loads, its Nix packages | Done |
 | [M2.1](#m21--the-session-logs-format) | One versioned format holds any session; the context is a view of it | Built; closing |
-| [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Paused; resumes on ADR-0082 |
+| [M2.2](#m22--the-benchs-tasks-and-budget) | The owner has chosen what the bench runs and what it may spend | Done |
 | [M2.3](#m23--the-benchs-runner) | One command runs a task with an engine and a model, sandboxed, and grades it | Planned |
 | [M2.5](#m25--the-reference) | Claude Code's, Codex's and Antigravity's figures: the gate's baseline, the first routing table | Planned |
 
@@ -116,27 +116,12 @@ crates, in four milestones, each a design session ending in ADRs, all done: they
 ### M2.2 — The bench's tasks and budget
 
 - **Goal.** The owner has chosen what the bench runs and what it may spend.
-- **Paused** on 2026-12-14 for the engines' design session; its survey and a draft ADR-0077 are on
-  the branch `m2.2-bench-tasks`. Next: rewrite the draft on
-  [ADR-0082](adr/0082-what-the-bench-is-for.md)'s roles (the gate's canaries, Claude's paid from a
-  plan's included API credits; the routing; the loop's reference), apply its open list, have it
-  reviewed again, merge.
-- **Delivers.**
-  - A survey of the owner's saved briefs and their hidden checks: how many, from which projects,
-    which kinds of work, which still replay at their base commit, how long their checks run.
-  - A proposal: the task set and its size against the noise (how many tasks resolve which
-    difference); runs per task; the models; the monthly budget; which account each frontier run
-    uses, under each provider's terms.
-  - Which tasks grade from outside the agent's process, so that its code cannot fool a check
-    ([trust map](trust-map.md)).
-  - What of the briefs may sit in this public repository: a manifest of ids and hashes with the
-    briefs kept on the machine, tasks from public repositories only, or another way.
-  - The decisions put to the owner one at a time, then an ADR.
-- **Done when.** The ADR is accepted.
-- **How to test.** By reading, and by a check of each chosen task: its hidden checks fail at its
-  base commit and pass on the commit that closed it.
-- **Measured.** Each candidate set's resolution, estimated from its size; a run's cost per model.
-- **By hand.** The owner's choices.
+- **Done** on 2026-12-14, without code: a survey, a challenger, the owner's decisions, in
+  [ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md).
+- **Measured.** A campaign's resolution and the gate's power, estimated
+  ([`measurements.md`](measurements.md#the-benchs-resolution-m22)); a run's cost waits for M2.5's
+  pilot.
+- **The owner's steps**: the bench's keys and monthly caps; the delegate skill's change, prepared.
 
 ### M2.3 — The bench's runner
 
@@ -145,25 +130,40 @@ crates, in four milestones, each a design session ending in ADRs, all done: they
   - `pluto-bench`: the task's workspace at its base commit, in `pluto-sandbox`'s first form, as
     [ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md) draws it, its checks those of the
     [trust map](trust-map.md) marked M2.3; no network but the model's: the fake model inside, a
-    local Ollama's port named, or for frontier models (M2.5) a list of hosts. Each run in its own
+    local Ollama's port named, or for real models (M2.5) a list of hosts. Each run in its own
     unit, which dies with the runner ([ADR-0043](adr/0043-each-session-in-its-own-unit.md)), each
     engine with its own home and the task's trust entry
     ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)). Results written durably.
   - The engines run headless, as shipped: Claude Code (`claude -p --output-format stream-json`),
-    Codex (`codex exec --json`) and OpenCode (`opencode run`), each also on local models through
-    Ollama; Antigravity (`agy -p`), on the fake model or Ollama if its custom endpoint reaches them,
-    otherwise on the owner's runs only, said so.
-    Pluto's own loop joins in Stage 4.
+    Codex (`codex exec --json`) and OpenCode (`opencode run`), each also on DeepSeek V4.1 Flash and
+    on local models through its endpoint setting; Antigravity (`agy -p`), whose endpoint takes only
+    a Gemini-compatible API, on the fake model if it gains that wire, otherwise on the owner's runs
+    only, said so. Pluto's own loop joins in Stage 4.
+  - The tasks of [ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md): the owner's set
+    and the history set built, each task checked; the review tasks seeded from code tasks; the
+    reading tasks' answers compared exactly; the oracle runs; the guards (no history after the
+    base, web tools off, the decoys).
+  - The gate set chosen; the selection rule and the whole set's SHA-256 committed before the first
+    campaign.
+  - The bench's keys written into the run's own home layer and gone with it, never in an
+    environment variable; how each engine takes the DeepSeek key and Claude's plan token without
+    one, found and tested; the plans' windows read before each run, the shares enforced.
+  - cargo-nextest and cargo-mutants, asked of the owner.
   - The hidden checks run after the agent stops, in a fresh sandbox, with the base commit's
     configuration and no network, out of the agent's reach ([trust map](trust-map.md)).
-  - A versioned results file per run: the grade, tokens in, cached and out, the cost at list
-    prices, the time, turns and tool calls, and a fingerprint of the environment (engine, model,
-    versions, machine, load). Repeats summed with their confidence intervals.
+  - A versioned results file per run: the grade, the task's label (graded outside or inside the
+    process), tokens in, cached and out, the cost at list prices, each plan window's share, the
+    time, turns and tool calls, any mark (a decoy read, a guarded file changed, a budget stop), and
+    a fingerprint of the environment (engine, model, versions, machine, load). Repeats summed with
+    their confidence intervals.
   - Each run's transcript kept; Claude Code's converted into a log by M2.1's converter.
 - **Done when.** In CI, each engine that takes a chosen endpoint runs a task end to end on the
   fake model; a passing and a failing task are graded right; the same run twice gives the same grade; the fingerprint changes
   with the engine's version; a task whose process starts a grandchild that calls `setsid`, then is
   cancelled, leaves no process behind ([ADR-0059](adr/0059-ownership-cancellation-and-limits.md)).
+  A review task and a reading task are graded right, a passing and a failing one each; the oracle
+  runs set aside a task whose solution fails; a run is refused when a fake window is past its
+  limit; a killed run leaves no key behind.
   If the runner writes diagnostics, it does so through the size-capped writer
   ([ADR-0060](adr/0060-errors-with-stable-string-codes-and-diagnostics.md)), with its test.
 - **How to test.** `cargo test -p pluto-bench`, and the fake model's runs, in `scripts/check.sh`.
@@ -174,18 +174,22 @@ crates, in four milestones, each a design session ending in ADRs, all done: they
 - **Goal.** Claude Code's, Codex's and Antigravity's figures on the owner's tasks: the gate's
   baseline and the first routing table ([ADR-0082](adr/0082-what-the-bench-is-for.md)).
 - **Delivers.**
-  - Campaigns of Claude Code, Codex and Antigravity as shipped, and OpenCode on cheap and local
-    models, on M2.2's tasks and models. Agents run the local models through Ollama, by hand. The
-    frontier models are the owner's runs, within the month's budget.
-  - For the owner's method, the efforts of its roles compared on their own briefs, for its table of
-    models.
+  - A pilot of five tasks per engine, which measures a run's cost and its share of each plan's
+    window before any campaign.
+  - Campaigns of Claude Code, Codex and Antigravity as shipped, and OpenCode on DeepSeek and local
+    models, on the development set's graded kinds, with ADR-0077's models, runs and shares. Agents
+    run the local models through Ollama, by hand. Every run on the owner's accounts is the owner's
+    to start.
+  - The first routing table, a row per graded kind, put to the owner; the checker's effect and the
+    code roles' efforts compared, for the method's table of models.
+  - The canary sets chosen for each engine from these figures.
   - The figures, with their intervals, in [`measurements.md`](measurements.md), and the ROADMAP's
     harness rows given their reference.
-- **Done when.** Each engine and model of M2.2's list has its figures, or a written reason.
+- **Done when.** Each engine and model of ADR-0077's list has its figures, or a written reason.
 - **How to test.** The results files and their summary.
 - **Measured.** Score, tokens, cache hits, cost and time per task; the machine's load checked
   before and during each timed run, a disturbed run marked so.
-- **By hand.** The frontier runs, the owner's.
+- **By hand.** Every run on the owner's accounts, DeepSeek's included, started by the owner.
 
 ## Ideas
 

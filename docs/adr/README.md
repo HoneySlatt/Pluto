@@ -56,7 +56,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0031](0031-three-kinds-of-engine.md) | Three kinds of engine under one thread model | Superseded by 0062; superseded in part by 0052; amends 0006 |
 | [0032](0032-plutos-loop-and-its-provider-clients.md) | Pluto's loop and its own provider clients | Superseded by 0062; supersedes 0011 |
 | [0033](0033-one-pluto-agent-process-per-session.md) | One `pluto-agent` process per session, its log on disk | Accepted; superseded in part by 0043, 0047, 0067 and 0080; amends 0005 and 0008; amended by 0042 |
-| [0034](0034-the-methods-mechanisms-native.md) | The method's mechanisms native, the method itself in text | Accepted; superseded in part by 0073 |
+| [0034](0034-the-methods-mechanisms-native.md) | The method's mechanisms native, the method itself in text | Accepted; superseded in part by 0073 and 0077 |
 | [0035](0035-the-sandbox-and-the-vault.md) | The sandbox after Codex's, with a vault | Superseded by 0072; amends 0009 |
 | [0036](0036-the-inspector-appends-by-default.md) | The inspector appends by default | Accepted |
 | [0037](0037-how-the-harness-is-judged.md) | How the harness is judged | Superseded by 0082; amends 0017 |
@@ -94,15 +94,16 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0069](0069-authentication-and-authorization.md) | Who may connect: sockets on the machine, keys between devices, no secret in the environment | Accepted |
 | [0070](0070-updates-and-migrations.md) | No updater of Pluto's own; logs never migrated, the rest migrated with a way back | Accepted |
 | [0071](0071-the-data-layouts-compatibility.md) | The data root's layout names the oldest version it stays compatible with | Accepted; supersedes in part 0063 |
-| [0072](0072-privacy-secrets-and-the-sandbox.md) | Privacy, secrets and the sandbox: an empty root, nothing of the session reachable | Accepted; supersedes 0009 and 0035; supersedes in part 0016, 0018, 0019, 0022 and 0040; superseded in part by 0081 |
+| [0072](0072-privacy-secrets-and-the-sandbox.md) | Privacy, secrets and the sandbox: an empty root, nothing of the session reachable | Accepted; supersedes 0009 and 0035; supersedes in part 0016, 0018, 0019, 0022 and 0040; superseded in part by 0077 and 0081 |
 | [0073](0073-permissions-approvals-and-provenance.md) | Permissions as typed actions, who approves them, and the provenance of content | Accepted; supersedes in part 0016, 0034, 0043, 0051 and 0068; superseded in part by 0081 |
 | [0074](0074-what-pluto-loads-and-the-trust-gate.md) | What Pluto loads: a trust gate engines included, few sources in a fixed order, hooks that fail closed | Accepted; supersedes 0046 |
 | [0075](0075-plutos-nix-packages-and-the-engines-clis.md) | Pluto's Nix packages and module, and its own pinned copy of each engine's CLI | Accepted; supersedes in part 0062; superseded in part by 0083 |
 | [0076](0076-the-session-logs-format.md) | The session log's format: checksummed JSON Lines, one entry per finished block | Accepted |
+| [0077](0077-the-benchs-tasks-runs-models-and-budget.md) | The bench's tasks, kinds of work, runs, models and budget | Accepted; supersedes in part 0034, 0072 and 0082 |
 | [0078](0078-commands-recognised-for-24-hours.md) | A command's id is recognised for 24 hours | Accepted; supersedes in part 0068 |
 | [0079](0079-pluto-drives-the-vendors-agents-first.md) | Pluto drives the vendors' agents first; its own loop comes second, measured | Accepted; supersedes 0062; supersedes in part 0003 and 0030 |
 | [0080](0080-a-vendors-session-resumes-from-its-own-file.md) | A vendor's session resumes from its own file; the log stays the record | Accepted; supersedes in part 0033 |
 | [0081](0081-the-engines-sandboxes-and-what-leaves-the-machine.md) | The engines' sandboxes, and what leaves the machine | Accepted; supersedes in part 0072 and 0073 |
-| [0082](0082-what-the-bench-is-for.md) | What the bench is for: the vendors' versions gated, the engines chosen, the loop measured | Accepted; supersedes 0037 |
+| [0082](0082-what-the-bench-is-for.md) | What the bench is for: the vendors' versions gated, the engines chosen, the loop measured | Accepted; supersedes 0037; superseded in part by 0077 |
 | [0083](0083-the-order-of-the-stages-from-stage-2.md) | The order of the stages from Stage 2: the vendors' agents before Pluto's loop | Accepted; supersedes in part 0038, 0039, 0057 and 0075 |
 | [0084](0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md) | Carbonfox and the amber logo in the frozen apps | Accepted; supersedes in part 0010 and 0013 |

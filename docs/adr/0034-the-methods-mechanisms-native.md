@@ -1,6 +1,8 @@
 # 0034. The method's mechanisms native, the method itself in text
 
 - Status: Accepted; superseded in part by [0073](0073-permissions-approvals-and-provenance.md) (the provenance of content)
+  and [0077](0077-the-benchs-tasks-runs-models-and-budget.md) (how the method's roles are measured on
+  the bench)
 - Date: 2026-11-15
 
 ## Context

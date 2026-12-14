@@ -45,6 +45,17 @@ feature flags, and so removes flag-gated features
 provider runs the user's Claude Code: "Claude Code calls the model, and OpenCode does everything
 else" ([OpenCode](https://opencode.ai/docs/claude-agent.md)).
 
+A plan's monthly API credits: "Unused credits expire at the end of each billing cycle"; "If the
+organization has no other credits, API requests stop until your next monthly credits arrive. Usage
+is never charged to your Claude plan"
+([API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans)).
+Claude Code's `apiKeyHelper` is a command whose output is sent as the API key, rerun after five
+minutes by default or on a 401 or 403; in the order of precedence it comes before the plan's
+sign-in from `/login` ([settings](https://code.claude.com/docs/en/settings-reference),
+[authentication](https://code.claude.com/docs/en/authentication)). The fetch of feature flags is
+skipped for telemetry-off variables, third-party providers and gateway sessions; no page says an API
+key changes it ([environment variables](https://code.claude.com/docs/en/env-vars)).
+
 ## OpenAI
 
 | Path | Verdict | Conditions | Source |
@@ -55,11 +66,19 @@ else" ([OpenCode](https://opencode.ai/docs/claude-agent.md)).
 | 4 | Allowed | Ordinary API terms; "Customer may not resell or lease access to its Account". | [services agreement](https://openai.com/policies/services-agreement/) |
 | 5 | Forbidden | "Automatically or programmatically extracting data or Output"; circumventing rate limits; sharing account credentials. | [terms of use](https://openai.com/policies/terms-of-use/) |
 
+Codex's custom model providers: "responses is the only supported value" of `wire_api`
+([configuration](https://developers.openai.com/codex/config-reference)); DeepSeek documents Codex on
+its own Responses API ([DeepSeek](https://api-docs.deepseek.com/quick_start/agent_integrations/codex/)).
+`codex exec --json` reports tokens, not the plan's windows; the app-server's
+`account/rateLimits/read` gives them ([non-interactive](https://developers.openai.com/codex/noninteractive),
+[app-server](https://developers.openai.com/codex/app-server)).
+
 ## Google
 
 | Path | Verdict | Conditions | Source |
 |---|---|---|---|
 | 1, Antigravity | Allowed | "running the unmodified Antigravity harness through its supported interfaces", such as an ACP wrapper, headless `agy -p`, or a tool or subagent of another harness, "is permitted". `agy acp` speaks ACP v1 (permissions, steering by a prompt sent mid-turn, fork, resume, modes); Antigravity runs its own tools; its hooks fail open; `agy usage --json` gives the five-hour and weekly windows. Google's staff may review interactions unless the user turns it off. | [terms](https://antigravity.google/terms), [FAQ](https://antigravity.google/docs/faq/), [ACP](https://antigravity.google/docs/ide/extensions/acp.md), [usage](https://antigravity.google/docs/cli/commands/usage.md) |
+| 1, Antigravity's models | Allowed | On Google AI Pro and Ultra, Gemini 4 Neon, Carbon and Hydrogen, and Claude Sonnet 5.5 and Opus 5.5; on the free and Plus plans, Gemini 4 Hydrogen only. `agy -p` takes `--model` and `--effort`. A custom endpoint must be "Gemini-compatible" (`GOOGLE_GEMINI_BASE_URL`), with a Gemini API key; a local OpenAI-compatible server is documented for the SDK only. | [models](https://antigravity.google/docs/models/), [plans](https://antigravity.google/docs/plans/), [headless](https://antigravity.google/docs/cli/headless/), [install](https://antigravity.google/docs/install/), [local models](https://antigravity.google/docs/sdk/local-models/) |
 | 1, Gemini CLI | Not stated | Driving the unmodified CLI from another program is not addressed on the page read. Gemini CLI was replaced by Antigravity CLI for unpaid and Google One users on 2026-06-18. | [Gemini CLI terms](https://geminicli.com/docs/resources/tos-privacy/) |
 | 2 | Conditional | A pilot until 2027-01-09: a personal Google AI Ultra plan in "officially listed eligible apps" only (Amp, fx, Hermes Agent, omp, OpenClaw, OpenCode, Pi), a personal `@gmail.com` account only; reconnected every 7 days; requests follow the unpaid Gemini API terms, and "may be logged and used to improve and develop Google products". No way for a new app to join is described. | [Google AI plan in other apps](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) |
 | 3 | Forbidden | Antigravity's credentials "within third-party software" outside its runtime; the harness "as a raw model proxy for an external agent loop"; Gemini CLI's sign-in from third-party software "is a violation". | [Antigravity terms](https://antigravity.google/terms), [Gemini CLI terms](https://geminicli.com/docs/resources/tos-privacy/) |
@@ -116,7 +135,7 @@ Grok Build itself and the usage policy could not be read by a machine (a challen
 |---|---|---|---|
 | 1 | Allowed | DeepSeek Harness is open source (MIT), "in developer preview", every release a pre-release, with breaking changes announced; it runs on a DeepSeek API key. `dsh --profile acp` serves "automation clients over ACP stdio"; a headless profile and a JSON-RPC SDK exist. | [README](https://github.com/deepseek-ai/deepseek-harness/blob/master/README.md), [API docs](https://api-docs.deepseek.com/), [quickstart](https://deepseek-harness.github.io/deepseek-harness/en/guide/quickstart), [the CLI](https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/master/apps/cli/README.md) |
 | 2, 3 | Not applicable | No third-party sign-in and no subscription plan described. | [API docs](https://api-docs.deepseek.com/) |
-| 4 | Allowed | DeepSeek names agent tools as clients of its API, with an Anthropic-compatible address; the key is not to be shared. | [API docs](https://api-docs.deepseek.com/), [Claude Code guide](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code/), [platform terms](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) |
+| 4 | Allowed | DeepSeek names agent tools as clients of its API, with an Anthropic-compatible address (`https://api.deepseek.com/anthropic`); the key is not to be shared. Prepaid; V4.1 Flash costs, per million tokens at peak, $0.006 for cached input, $0.30 for other input and $1.20 for output, half that off-peak ([pricing](https://api-docs.deepseek.com/quick_start/pricing/)). | [API docs](https://api-docs.deepseek.com/), [Claude Code guide](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code/), [platform terms](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) |
 | 5 | Forbidden | Copying the chat service's content by robots or mirrors. | [terms of use](https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html) |
 
 ## OpenCode

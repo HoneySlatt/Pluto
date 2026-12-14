@@ -7,7 +7,8 @@ new foundation is designed. Nothing here is built yet: `pluto-sandbox` comes wit
 [ADR-0081](adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md) (the engines' sandboxes),
 [ADR-0073](adr/0073-permissions-approvals-and-provenance.md) (who approves, provenance),
 [ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md) (what loads),
-[ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md) (the engines' homes) and
+[ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md) (the engines' homes),
+[ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md) (the bench's keys) and
 [ADR-0069](adr/0069-authentication-and-authorization.md) (sockets). Each "cannot" becomes a test
 when its part is built.
 
@@ -20,7 +21,9 @@ browser, the bench's checks) runs in a sandbox that starts from an empty root an
 namespace, so the session bus, systemd, the keyring, the display, the Nix daemon, the owner's
 credential stores, Pluto's config and data and its control sockets do not exist inside it. No
 descriptor enters but pipes and the session's channel. A secret reaches a sandbox only through a
-pipe read once, by one program Pluto chose, for a target the owner named.
+pipe read once, by one program Pluto chose, for a target the owner named; the one exception is a
+key or sign-in made for the bench, which lives in a bench run's own home layer, beside the engine's
+sign-in.
 
 ## The processes
 
@@ -40,8 +43,8 @@ pipe read once, by one program Pluto chose, for a target the owner named.
 | A git action (commit, branch) | a sandbox of its own, git alone | the project and `.git`; the owner's global git configuration and hooks folder, named explicitly | the refs, the index, the objects and the logs, nothing else of `.git` | nothing | the owner's own hooks only | run the repository's hooks, its `core.hooksPath`, a `core.fsmonitor`, a filter from the repository's configuration, or a submodule |
 | The vault (Stage 3) | `pluto-agent`'s side, never a sandbox | the keyring; the delegation's hidden checks | the keyring, on the owner's entry | nothing | the vault's profile, below | hand a secret to anything but a pipe read once by one program Pluto chose |
 | A push, in the vault's profile | a sandbox of its own running git alone, no hook, no project code | the secret, through a pipe read once | the remote's refs | the named remote only | — | share its sandbox with code that could read the pipe; show the secret in its output |
-| A vendor's harness on the bench (M2.3, M2.5) | a sandbox, as its engine above | the task's repository, its instruction files not masked, trusted by the task's entry | the project | its vendor's hosts, or the fake model | its own tools, in its own sandbox | keep its tools from its sign-in: on the fake model the home is a throwaway; on the owner's real runs, the task's code can reach the sign-in, by design and stated |
-| The bench's checks (M2.3) | a fresh sandbox after the agent stops | the task's checks, with the configuration of its base commit; the agent's files | its results, never shown to an agent | nothing | the checks | be faked by configuration the agent planted (`.cargo/config.toml`); a check that runs the agent's code in its own process can be fooled by it, so tasks grade from outside the process where they can (M2.2) |
+| A vendor's harness on the bench (M2.3, M2.5) | a sandbox, as its engine above | the task's repository, its instruction files not masked, trusted by the task's entry | the project | its vendor's hosts, DeepSeek's, a local Ollama's port, or the fake model | its own tools, in its own sandbox | keep its tools from its sign-in: on the fake model the home is a throwaway; on the owner's real runs, the task's code can reach the sign-in, by design and stated; a key or sign-in made for the bench sits in the run's own home layer beside the engine's sign-in, bounded by its account and revocable ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)) |
+| The bench's checks (M2.3) | a fresh sandbox after the agent stops | the task's checks, with the configuration of its base commit; the agent's files | its results, never shown to an agent | nothing | the checks | be faked by configuration the agent planted (`.cargo/config.toml`); a check that runs the agent's code in its own process can be fooled by it: each task is labelled graded outside or inside the process, the hidden tests run each in its own process launched from outside, with a sentinel test and a count ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)) |
 | The project's browser (Stage 5) | a sandbox of its own, driven through CDP over a pipe | its profile, its logins encrypted with a key passed in through a pipe | its profile | the hosts of its grant | — | open a debugging port another process could reach; be driven by an exposed session while its profile holds logins |
 | Computer use (Stage 5) | an isolated session, each application sandboxed | what each application's profile binds | the same | the same | the applications opened for it | reach the owner's desktop without the owner's leave for one task |
 | A uwui application's agent endpoint (Stage 6) | the application itself, outside the sandbox | what the application can | the same | the same | the same | be reached without the right of the sandbox and uwui's consent; what it allows once reached is the application's own reach |
@@ -89,7 +92,7 @@ and, where Landlock can hold it, it connects to no Unix socket a tool could crea
   the vendor's own sandbox and rules; if those fail, a task's code can read them.
 - **A push to a remote the owner named** asks no one, by design, whatever the session read.
 - **A vendor's harness on the bench** runs its own tools beside its sign-in; on the owner's real
-  runs, a task's code can reach that sign-in.
+  runs, a task's code can reach that sign-in, or the key made for the bench.
 - **A project's other secrets**: `.env`, `.envrc`, a project's `.npmrc`, `.netrc`,
   `.git-credentials` and key files are hidden from tools; a secret kept in any other file of the
   project is readable by them.
@@ -114,6 +117,8 @@ with its part, and Claude Code's and Codex's own walls a contract test per liste
 | The proxy refuses special-purpose addresses | `0.0.0.0`, `127.9.9.9`, `2130706433`, `::ffff:127.0.0.1`, the machine's own addresses and a name resolving to loopback are refused | M2.3 |
 | A vendor's harness on the bench keeps no owner's sign-in on the fake model | its home is a throwaway one, removed with the run | M2.3 |
 | The bench's checks cannot be faked by configuration | a planted `.cargo/config.toml` runner changes no grade; no agent sees a check's output | M2.3 |
+| A bench task cannot find its answer | the workspace holds no commit after the base; each engine's web tools are off; a run that reads the decoy solution file or the decoy git object is marked ([ADR-0077](adr/0077-the-benchs-tasks-runs-models-and-budget.md)) | M2.3 |
+| A bench key is in no environment and no file of the task | the key reaches the engine only through its home, read by its key helper or provider setting, and is gone after the run; the task's environment and files hold none | M2.3 |
 | A secret stays with its push | another process in the vault's sandbox cannot read the pipe; the output is filtered | Stage 3 |
 | A tool cannot read an engine's home, nor an engine write its settings | a command run by Claude Code, and one run by Codex, read their engine's home and fail; a tool writes a hook into the engine's settings and fails | Stage 3 |
 | An engine's own sandbox nests in Pluto's | Claude Code's and Codex's nested sandboxes start inside Pluto's, and Antigravity's `--sandbox` hides its home | Stage 3 |
