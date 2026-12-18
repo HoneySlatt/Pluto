@@ -27,8 +27,10 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   Stage 3.
 - **The owner's steps**, which no agent can take: switch to the NixOS change that turns the fork's
   telemetry off (prepared on 2026-11-18); turn on GitHub's private vulnerability reporting; copy the
-  fork's branch `pluto` off the machine and back up `~/.pluto` before Stage 5's import; the HP's
-  figures, before M2.1 ([`measurements.md`](measurements.md#the-hp)); allow only squash merges
+  fork's branch `pluto` off the machine and back up `~/.pluto` before Stage 5's import; a real
+  DeepSeek Harness turn through the fork
+  ([ADR-0086](adr/0086-probe-deepseek-harness-compatibility.md)); the HP's figures, before M2.1
+  ([`measurements.md`](measurements.md#the-hp)); allow only squash merges
   ([ADR-0055](adr/0055-outside-contributions-under-a-dco.md)).
 - Codex's sandbox code is copied only into a crate under Apache-2.0 alone, or the sandbox is
   written after reading it ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)).

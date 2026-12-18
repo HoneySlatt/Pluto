@@ -43,7 +43,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0018](0018-the-markets-features-and-the-triage.md) | The market's features, and the triage by family | Accepted; superseded in part by 0047 and 0072; amends 0002, 0003, 0007 and 0009; amended by 0022 |
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; superseded in part by 0072; amends 0003 and 0009; amended by 0040 |
 | [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052 and 0062; amends 0003; amended by 0040 |
-| [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; amends 0006 and 0010 |
+| [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; superseded in part by 0086; amends 0006 and 0010 |
 | [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
 | [0024](0024-cuts-kept-in-the-egui-client-until-uwui.md) | Cuts kept in the egui client until uwui | Accepted; amends 0022 |
@@ -108,3 +108,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0083](0083-the-order-of-the-stages-from-stage-2.md) | The order of the stages from Stage 2: the vendors' agents before Pluto's loop | Accepted; supersedes in part 0038, 0039, 0057 and 0075 |
 | [0084](0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md) | Carbonfox and the amber logo in the frozen apps | Accepted; supersedes in part 0010 and 0013 |
 | [0085](0085-a-torn-tail-is-a-last-line-never-finished.md) | A torn tail is a last line never finished; any other bad line is damage | Accepted; supersedes in part 0076 |
+| [0086](0086-probe-deepseek-harness-compatibility.md) | Probe DeepSeek Harness compatibility rather than pin its version | Accepted; supersedes in part 0021 |
