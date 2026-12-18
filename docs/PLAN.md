@@ -18,8 +18,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **On 2026-12-14 the owner chose to drive the vendors' agents first**, Pluto's own loop second
   ([the session below](#the-engines-design-session-of-2026-12-14)): Stage 3 now moves the owner's
   work onto Claude Code, Codex and Antigravity under Pluto; the loop comes at Stage 4.
-- The owner's desktop is out of order since 2026-12-12: work goes on on a Steam Deck, without the
-  fork. What needs either waits ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
+- The owner's desktop, out of order from 2026-12-12, is back on 2026-12-18 as a new machine with
+  the same disks, so the fork too. What waited for it is next
+  ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
 - The egui client and the Android app are frozen except fixes, the fork changes only on the
   owner's word, until Stage 5 ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)).
 - What Pluto asks of uwui is in [`uwui-needs.md`](uwui-needs.md); the owner expects uwui before

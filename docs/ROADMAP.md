@@ -102,8 +102,9 @@ every agents' application but Zed and Warp built on Electron, and no vendor publ
 
 Hardware:
 
-- **High tier**: the owner's desktop, of the class of an RX 6900 XT, 8 cores, 32 GB, 3840 × 2160 at
-  240 Hz, so 4.17 ms a frame.
+- **High tier**: the owner's desktop since 2026-12-18, a Ryzen 7 7800X3D (8 cores), an RX 9070 XT
+  (16 GB), 32 GB, 3840 × 2160 at 240 Hz, so 4.17 ms a frame. Figures taken before that date were
+  on a Ryzen 7 5800X and an RX 6900 XT: they do not compare with later ones.
 - **Lowest tier**: the owner's HP Laptop 17-ca2xxx, an Athlon Silver 3050U with 2 cores and 4 GB of
   RAM, 3.25 GiB of it left to programs, which uwui measures first too. It runs the client and a
   server with two or three agents. Its display and storage are not yet measured.
