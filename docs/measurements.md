@@ -260,6 +260,31 @@ the history (3,670 are older). Those days wrote about 95 MiB of payloads and met
 MiB on the busiest. The whole file laid over them, indexes and projections included, is about 240
 MiB a day. The threads hold 17,053 messages; the longest thread 3,785.
 
+## The server on T3 v0.1.17
+
+The server's next version, `pluto-0.1.17` at `efe4a1f126`, on 2026-12-24 ([A1](PLAN.md#a1--the-server-on-v0117)),
+on a migrated copy of the owner's database, cut off from the network and with no agent reachable.
+
+| What | Before | After |
+|---|---|---|
+| The database | 18.97 GB, read from the live file's size the same day, not from the copy | 19.30 GB: about 2 % more |
+| The package in the Nix store | 379 MB | 604 MB; 997 MB before other platforms' libraries and the web client's maps were left out |
+
+- **The migration**: 102 steps, from 62 to 164, in 1,096 s, the copy on the network disk and the
+  machine loaded by builds. It is an upper bound for the switch, not its duration.
+- **The start**: ready in 12.9 s the first time after the migration, 1.3 to 1.4 s the next times.
+- **Memory**: 353 MB resident for its first 25 seconds, 278 MB after 45 s, and 2 MB for T3's resource
+  monitor. That is under the old server's figures [above](#the-fork), and far over the budget of
+  80 MB, which this architecture does not reach: Node and T3's code are most of it.
+- **What it adds to the package**: T3's local speech, `onnxruntime-node` and `transcribe-cpp`,
+  111 MB on Linux.
+- **The client's decoding**: the 15 projects and 2,294 threads of the shell, then 57 threads of ten
+  provider instances opened: no failure, and none of their 1,901 items unknown.
+
+How: the server and a program that opens threads with `pluto-core` run in one `bwrap --unshare-all`
+sandbox whose home is the copy; the time is from the start of the process to the first answer of
+`/.well-known/t3/environment`; the memory is `VmRSS`.
+
 ## The cuts of M1.4
 
 The client before and after [M1.4](history.md#m14--the-cuts) removed what the triage cut, on the
