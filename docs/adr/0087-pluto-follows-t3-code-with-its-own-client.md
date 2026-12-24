@@ -6,7 +6,8 @@
   [0082](0082-what-the-bench-is-for.md) and
   [0083](0083-the-order-of-the-stages-from-stage-2.md); supersedes in part
   [0003](0003-what-pluto-is-to-become.md) (a server and a protocol of Pluto's own) and
-  [0010](0010-todays-features-triaged.md) (the egui client frozen)
+  [0010](0010-todays-features-triaged.md) (the egui client frozen);
+  amended by [0090](0090-the-android-app-stays-plutos-own.md) (the Android app stays Pluto's own)
 - Date: 2026-12-24
 
 ## Context

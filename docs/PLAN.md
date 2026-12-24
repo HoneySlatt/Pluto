@@ -18,8 +18,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   `~/Projects/pluto-server-next`, branch `pluto-0.1.17`. The owner's live server stays on the old
   fork until A3.
 - The egui client is worked on again: repairs first (A2), T3's missing features next (Stage B).
-- The Android app is the owner's daily client on the phone, used a great deal. It takes fixes only
-  until the owner chooses its fate, but the switch (A3) waits until it works with the new server.
+- The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
+  and catches up with T3's after Stage B
+  ([ADR-0090](adr/0090-the-android-app-stays-plutos-own.md)). Until then it takes fixes only, and
+  the switch (A3) waits until it works with the new server
+  ([what to fix](parity/phone-apps.md#what-plutos-app-gets-wrong)).
 - **The owner's steps**, which no agent can take: switch the NixOS configuration at A3; copy the
   server's branches off the machine; a real DeepSeek Harness turn
   ([ADR-0086](adr/0086-probe-deepseek-harness-compatibility.md)); turn on GitHub's private
@@ -63,7 +66,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   - an agent's requests always have an answer: links (1.2), secrets of several values (1.3),
     optional questions (1.12); an approval shows its reason and the hooks a push runs (1.13);
   - Grok Build under its new identity (1.5); side chats and workflow steps out of the thread list
-    (1.7); the remaining rows of the group.
+    (1.7); the remaining rows of the group;
+  - what the Android app [gets wrong](parity/phone-apps.md#what-plutos-app-gets-wrong).
 - **Done when.** Each fault has a test that failed before its repair, or a written reason; the
   client was run against the new server on the fixture and seen to behave.
 - **How to test.** `scripts/fixture-server.sh` with the new server; `scripts/check.sh`.

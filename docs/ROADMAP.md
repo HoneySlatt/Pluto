@@ -98,7 +98,7 @@ Open, each decided by an ADR when it becomes necessary:
 
 | Topic | Candidates | Decide at |
 |---|---|---|
-| The Android app | keep Pluto's own; T3's mobile application with Pluto's server | the end of stage A |
+| When the Android app catches up ([ADR-0090](adr/0090-the-android-app-stays-plutos-own.md)) | before the client on uwui; after it | the end of stage B |
 | Kimi Code, Mistral Vibe and Z Code | keep each, or drop those the owner does not use | the next update of the server |
 | An addition outside the fork | proposed to T3; written as an ACP agent | when each is next touched |
 | The new foundation's crates | left in the tree; removed, the tag keeping them | the end of stage A |
@@ -168,7 +168,6 @@ Decisions left to the owner, taken when a stage needs them:
 
 - Which of the providers T3 lacks are used (Kimi Code, Mistral Vibe, Z Code): a driver nobody uses
   leaves the server, as every one costs work at each update.
-- The Android app: kept on the core, rebuilt on uwui, or replaced by T3's own mobile app.
 - Going public: the terms of each provider
   ([ADR-0003](adr/0003-what-pluto-is-to-become.md#consequences)).
 

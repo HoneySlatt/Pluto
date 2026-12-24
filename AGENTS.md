@@ -16,7 +16,8 @@ in Rust, for Linux first, under MIT.
   TypeScript, at `~/Projects/pluto-server` (its `PLUTO.md`). Its next version is prepared in a
   worktree beside it.
 - **Android app**: Kotlin and Compose over the core through UniFFI (`android/`,
-  `frozen/crates/pluto-ffi`), frozen except fixes until the owner chooses its fate.
+  `frozen/crates/pluto-ffi`), fixes only until the desktop client has caught up with T3
+  ([ADR-0090](docs/adr/0090-the-android-app-stays-plutos-own.md)).
 - **The archived harness**: the crates of `crates/` from 2026-11-15 to 2026-12-24, kept whole under
   the tag `archive/new-foundation-2026-12-24`. Only its tools serve now: `pluto-recording`,
   `pluto-fake-model`, `pluto-measure`, `pluto-input`. Nothing is added to the others.
