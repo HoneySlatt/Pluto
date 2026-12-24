@@ -140,6 +140,7 @@ pub(crate) fn default_server_setting(key: &str) -> Value {
             "customInstructions": "",
             "followChangeRequestTemplates": true,
         }),
+        "workflowSkippedRunsKept" => json!(500),
         "keepAwakeWhileAgentsWork" | "promptSuggestionsEnabled" => json!(true),
         "sidebarAutoSettleKeepPullRequests"
         | "autoResumeLimitedThreads"
@@ -939,6 +940,7 @@ impl App {
             },
         ];
         behavior.extend(self.server_rows(Place::Behavior));
+        behavior.extend(self.workflow_rows());
 
         let mut projects = vec![
             Row {
@@ -1112,7 +1114,7 @@ impl App {
 
     pub(crate) fn apply_general(&mut self, id: &str, action: RowAction) {
         use RowAction::*;
-        if self.apply_server_row(id, &action) {
+        if self.apply_server_row(id, &action) || self.apply_workflow_row(id, &action) {
             return;
         }
         let client =

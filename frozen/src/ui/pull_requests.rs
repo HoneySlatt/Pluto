@@ -16,7 +16,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
 use crate::ui::widgets;
@@ -320,8 +320,7 @@ fn outline_width(ui: &Ui, icon: Option<f32>, label: &str, large: bool) -> f32 {
 
 impl App {
     pub(crate) fn open_pull_requests(&mut self) {
-        self.pull_requests_open = true;
-        self.usage_open = false;
+        self.page = Some(Page::PullRequests);
         self.open_menu = None;
     }
 

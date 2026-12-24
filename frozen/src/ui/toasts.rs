@@ -55,6 +55,8 @@ pub(crate) enum Action {
     OpenProject(String),
     /// A linked prompt replaces the composer's draft.
     ReplaceDraft(String),
+    /// Copies a text of the user's that has no other place left.
+    Copy(String),
     /// Closes the toast and nothing else.
     Dismiss,
 }

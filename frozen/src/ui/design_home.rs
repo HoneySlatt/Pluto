@@ -22,7 +22,7 @@ use std::sync::mpsc::Receiver;
 use eframe::egui::{self, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::model::ModelSelection;
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
@@ -71,7 +71,6 @@ const EXAMPLES: [(&str, &str, usize); 4] = [
 
 #[derive(Default)]
 pub(crate) struct DesignHome {
-    pub(crate) open: bool,
     brief: String,
     kind: usize,
     folder: String,
@@ -173,10 +172,8 @@ impl App {
     }
 
     pub(crate) fn open_design_home(&mut self) {
-        self.design_home.open = true;
+        self.page = Some(Page::Design);
         self.design_home.error = None;
-        self.usage_open = false;
-        self.pull_requests_open = false;
     }
 
     /// The New design screen in the main area.

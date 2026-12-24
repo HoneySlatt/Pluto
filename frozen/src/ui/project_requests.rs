@@ -8,7 +8,7 @@ use pluto_core::clone_address::{CloneAddress, without_logins};
 use pluto_core::projects::{self, Place, Standing};
 use serde_json::{Value, json};
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::ui::palette::Browse;
 use crate::ui::project_missing::FolderCheck;
 use crate::ui::project_move::MoveDialog;
@@ -27,8 +27,8 @@ pub(crate) struct Here {
     thread: Option<String>,
     draft: Option<String>,
     settings: Option<usize>,
-    /// The usage, the pull requests and the new design, which stand in place of the chat.
-    pages: [bool; 3],
+    /// What stands in place of the chat.
+    page: Option<Page>,
 }
 
 pub(crate) enum Asked {
@@ -62,11 +62,7 @@ impl App {
             thread: self.selected.clone(),
             draft: self.draft_project_id.clone(),
             settings: self.settings_page,
-            pages: [
-                self.usage_open,
-                self.pull_requests_open,
-                self.design_home.open,
-            ],
+            page: self.page,
         }
     }
 

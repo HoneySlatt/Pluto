@@ -327,7 +327,8 @@ impl Desk {
         self.app().client_settings_path = None;
         let mut next = Self::new();
         next.select("b");
-        next.app().drafts = crate::ui::drafts::load(Some(&settings));
+        let saved = crate::ui::drafts::saved(Some(&settings));
+        next.app().drafts = crate::ui::drafts::Drafts::read(&saved);
         std::fs::remove_dir_all(folder).expect("the folder goes");
         next
     }

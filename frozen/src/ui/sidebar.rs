@@ -501,8 +501,7 @@ impl App {
             (
                 app.selected.clone(),
                 app.draft_project().map(|p| p.id),
-                app.usage_open,
-                app.pull_requests_open,
+                app.page,
                 app.settings_page.is_some(),
             )
         };
@@ -713,21 +712,22 @@ impl App {
     /// Footer shortcuts; the usage page swaps them for Back.
     fn sidebar_footer(&mut self, ui: &mut Ui, rect: Rect) {
         let left = rect.left();
-        if self.usage_open || self.pull_requests_open || self.design_home.open {
+        if self.page.is_some() {
             if self.sidebar_back(ui, rect, "page-back") {
-                self.usage_open = false;
-                self.pull_requests_open = false;
-                self.design_home.open = false;
+                self.page = None;
             }
             return;
         }
-        let footer = [
+        let mut footer = vec![
             ("settings", "Settings"),
             ("git-pull-request-arrow", "Pull requests"),
             ("chart-no-axes-column", "Usage"),
             // Pluto: a design session (`crate::ui::design_home`).
             ("palette", "New design"),
         ];
+        if self.has_workflows() {
+            footer.push(("workflow", "Workflows"));
+        }
         for (i, (icon, label)) in footer.iter().enumerate() {
             let button = Rect::from_min_size(
                 Pos2::new(left + 10.0 + 36.0 * i as f32, rect.bottom() - 34.0),
@@ -752,6 +752,8 @@ impl App {
                     self.open_pull_requests();
                 } else if *icon == "palette" {
                     self.open_design_home();
+                } else if *icon == "workflow" {
+                    self.open_workflows();
                 } else {
                     self.notify(
                         crate::ui::toasts::Kind::Info,

@@ -5,7 +5,8 @@
 //! by server. A message on its way keeps its draft until the server took
 //! it: refused, or lost with the connection, it comes back to its composer.
 //! The same file keeps the answers to the agents' questions
-//! (`ui/question_answers.rs`).
+//! (`ui/question_answers.rs`), and the reasons and the files written on the
+//! workflows' page (`ui/workflows.rs`).
 //!
 //! New-thread drafts are sessions (`DraftSessionState`): starting a new
 //! thread leaves a draft with content behind under its own key, with its
@@ -245,29 +246,36 @@ pub(crate) fn read_draft(entry: &Value) -> ComposerDraft {
     }
 }
 
-/// The drafts saved by the last run.
-pub(crate) fn load(settings: Option<&std::path::Path>) -> Drafts {
-    let value: Value = drafts_path(settings)
+/// The file as the last run wrote it, null without one.
+pub(crate) fn saved(settings: Option<&std::path::Path>) -> Value {
+    drafts_path(settings)
         .and_then(|path| crate::persist::read_json(&path))
-        .unwrap_or_default();
-    let stored = value["drafts"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(key, entry)| (key.clone(), read_draft(entry)))
-        .filter(|(_, draft)| !draft.is_empty())
-        .collect();
-    let sessions = value["sessions"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(key, entry)| (key.clone(), DraftSession::read(entry)))
-        .collect();
-    Drafts {
-        stored,
-        sessions,
-        questions: crate::ui::question_answers::Questions::read(&value["answers"]),
-        ..Default::default()
+        .unwrap_or_default()
+}
+
+impl Drafts {
+    /// The composers' drafts and the answers of the file. What was written for the workflows is
+    /// read by `ui/workflows.rs`.
+    pub(crate) fn read(saved: &Value) -> Self {
+        let stored = saved["drafts"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, entry)| (key.clone(), read_draft(entry)))
+            .filter(|(_, draft)| !draft.is_empty())
+            .collect();
+        let sessions = saved["sessions"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, entry)| (key.clone(), DraftSession::read(entry)))
+            .collect();
+        Self {
+            stored,
+            sessions,
+            questions: crate::ui::question_answers::Questions::read(&saved["answers"]),
+            ..Default::default()
+        }
     }
 }
 
@@ -777,6 +785,7 @@ impl App {
         self.composer_key(false).hash(&mut hasher);
         self.drafts.revision.hash(&mut hasher);
         self.drafts.questions.revision.hash(&mut hasher);
+        self.workflows.revision.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -861,7 +870,7 @@ impl App {
         }
         let answers = self.drafts.questions.saved();
         let text = json!({"version": 1, "drafts": entries, "sessions": sessions,
-            "answers": answers})
+            "answers": answers, "workflows": self.workflows.saved()})
         .to_string();
         Some((path, text))
     }

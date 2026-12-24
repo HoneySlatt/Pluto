@@ -165,10 +165,7 @@ impl App {
     /// Called as each frame starts. A page took the thread's place, or the palette or a dialog was
     /// drawn over it: the thread has the keyboard back when it is gone.
     pub(crate) fn follow_keyboard(&mut self, ctx: &Context) {
-        let away = self.settings_page.is_some()
-            || self.usage_open
-            || self.pull_requests_open
-            || self.design_home.open;
+        let away = self.settings_page.is_some() || self.page.is_some();
         // Until a dialog's layer is gone too, egui gives the keyboard to nothing under it.
         let dialog = ctx.memory(|m| m.top_modal_layer().is_some());
         let covered = away || self.palette.open || dialog;

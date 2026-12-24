@@ -44,6 +44,7 @@ pub mod tool_presentation;
 pub mod undrawn;
 pub mod usage_access;
 pub mod version;
+pub mod workflows;
 pub mod worktree_setup;
 
 /// Asks the client's interface to redraw, now or after a delay; the

@@ -156,4 +156,5 @@ pub mod usage_prices;
 pub mod usage_summary;
 pub mod video;
 pub mod widgets;
+pub mod workflows;
 pub mod worktree_setup;

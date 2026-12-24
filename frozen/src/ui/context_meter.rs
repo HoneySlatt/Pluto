@@ -909,7 +909,7 @@ mod tests {
         let sentence = "Allow usage access to show this agent's limits.";
         let hovered = meter.hover(Meter::RECT.center());
         assert!(hovered.iter().any(|(text, _)| text == sentence));
-        assert!(!meter.harness.state().usage_open);
+        assert_eq!(meter.harness.state().page, None);
 
         let opened = meter.click(Meter::RECT.center());
         assert!(opened.iter().any(|(text, _)| text == sentence));
@@ -919,7 +919,8 @@ mod tests {
             .expect("the panel has the button to the question");
         meter.click(set_up.center());
         let app = meter.harness.state();
-        assert!(app.usage_open && app.usage.metric == 2);
+        assert_eq!(app.page, Some(crate::app::Page::Usage));
+        assert_eq!(app.usage.metric, 2);
         assert!(app.open_menu.is_none());
         let asked = crate::ui::usage_access::unanswered(
             None,

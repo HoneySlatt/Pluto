@@ -371,13 +371,27 @@ impl Thread {
     /// id. Subagents and side chats show under the thread they belong to.
     ///
     /// Not upstream: a workflow's step is listed while it waits on the user.
-    /// Upstream shows it in its workflow's run, which Pluto does not show
-    /// yet: its question would be seen nowhere. This stands until it does.
+    /// Upstream shows it in its workflow's run alone. The desktop's page of
+    /// workflows shows it too, but only once opened: until something says
+    /// from elsewhere that a step waits, the lists and the notifications do.
     pub fn is_listed(&self) -> bool {
+        !self.is_aside() || self.is_waiting_step()
+    }
+
+    /// Whether this is a workflow's step whose agent waits on the user.
+    pub fn is_waiting_step(&self) -> bool {
         let waits = self.has_pending_approvals
             || self.has_pending_user_input
             || self.pending_subagent_request.is_some();
-        !self.is_aside() || (waits && !self.is_subagent() && !self.is_side_chat())
+        let step = self.lineage.workflow_step == Some(true);
+        waits && step && !self.is_subagent() && !self.is_side_chat()
+    }
+
+    /// Of a thread that waits on the user, whether it is for words of theirs rather than for an
+    /// approval: its own question, or a subagent's.
+    pub fn waits_for_input(&self) -> bool {
+        self.has_pending_user_input
+            || self.pending_subagent_request.as_deref() == Some("user_input")
     }
 
     /// `isProviderNativeSubagentThread`: the provider owns its conversation.

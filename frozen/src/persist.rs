@@ -280,7 +280,7 @@ mod tests {
         let settings = folder.join("settings.json");
         std::fs::write(folder.join("drafts.json"), "{\"drafts\": {\"a\": cut here").unwrap();
         std::fs::write(folder.join("stash.json"), "not json").unwrap();
-        let _ = crate::ui::drafts::load(Some(&settings));
+        let _ = crate::ui::drafts::saved(Some(&settings));
         let _ = crate::ui::stash::load(Some(&settings));
         assert_eq!(
             set_aside(&folder, "drafts.json"),

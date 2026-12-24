@@ -486,8 +486,9 @@ pub struct App {
     pub(crate) settings_page: Option<usize>,
     /// The settings model row whose picker is open, and its button.
     pub(crate) settings_picker: Option<(String, eframe::egui::Rect)>,
-    /// The Usage page replaces the workspace (`/usage`).
-    pub(crate) usage_open: bool,
+    /// The page that replaces the workspace, if any.
+    pub(crate) page: Option<Page>,
+    pub(crate) workflows: crate::ui::workflows::Workflows,
     /// `server.discoverSourceControl` for the Source Control settings.
     pub(crate) discovery: crate::ui::source_control::Discovery,
     /// The instance open in the Providers settings editor.
@@ -495,8 +496,6 @@ pub struct App {
     /// A `server.refreshProviders` from the Providers page is in flight.
     pub(crate) providers_refreshing: bool,
     pub(crate) usage: crate::ui::usage::UsageState,
-    /// The Pull requests page replaces the workspace (`/pull-requests`).
-    pub(crate) pull_requests_open: bool,
     pub(crate) prs: crate::ui::pull_requests::PullRequestsState,
     /// The Files surface's reads and view state.
     pub(crate) files: crate::ui::files::FilesState,
@@ -733,6 +732,15 @@ pub(crate) enum Screen {
     Main,
 }
 
+/// What may stand in the workspace in place of the open thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Page {
+    Usage,
+    PullRequests,
+    Design,
+    Workflows,
+}
+
 #[derive(Default)]
 pub(crate) struct ConnectForm {
     pub server: String,
@@ -763,6 +771,7 @@ impl App {
         theme::install(&cc.egui_ctx);
         cc.egui_ctx
             .add_plugin(crate::ui::widgets::CopyCleanup::default());
+        let drafts = crate::ui::drafts::saved(options.client_settings_path.as_deref());
         let mut app = Self {
             panes: Default::default(),
             subagents: Default::default(),
@@ -831,7 +840,7 @@ impl App {
             prompt_recall: None,
             incoming_images: Default::default(),
             turn_sends: Default::default(),
-            drafts: crate::ui::drafts::load(options.client_settings_path.as_deref()),
+            drafts: crate::ui::drafts::Drafts::read(&drafts),
             file_writer: crate::persist::Writer::new({
                 let ctx = cc.egui_ctx.clone();
                 move || ctx.request_repaint()
@@ -1032,12 +1041,12 @@ impl App {
             responding: Default::default(),
             settings_page: None,
             settings_picker: None,
-            usage_open: false,
+            page: None,
+            workflows: crate::ui::workflows::Workflows::read(&drafts),
             discovery: Default::default(),
             providers_selected: None,
             providers_refreshing: false,
             usage: Default::default(),
-            pull_requests_open: false,
             prs: Default::default(),
             files: {
                 let saved = read_ui_state(options.client_settings_path.as_deref());
@@ -1267,6 +1276,7 @@ impl App {
             self.diagnostics.connection_lost();
             self.text_generators_lost();
             self.server_settings_lost();
+            self.workflows_lost();
             self.links_connection_lost();
             self.moves_connection_lost();
             self.connection = None;
@@ -1427,6 +1437,7 @@ impl App {
             return false;
         }
         self.access.set_session(result);
+        self.workflows.set_session(result);
         let Ok(session) = result else {
             return true;
         };
@@ -1645,9 +1656,7 @@ impl App {
             return;
         }
         self.activate_main();
-        self.usage_open = false;
-        self.pull_requests_open = false;
-        self.design_home.open = false;
+        self.page = None;
         if self.selected == id {
             self.thread_opened();
             return;
@@ -2164,6 +2173,7 @@ impl App {
         self.handoffs.forget_server();
         self.diagnostics.forget_server();
         self.text_generators.forget_server();
+        self.workflows.forget_server();
         self.unsaved_settings = Default::default();
         self.settings_edits.clear();
         self.provider_saves = Default::default();
@@ -2221,6 +2231,7 @@ impl App {
             Some(crate::ui::toasts::Action::ReplaceDraft(prompt)) => {
                 self.replace_draft(prompt);
             }
+            Some(crate::ui::toasts::Action::Copy(text)) => ui.ctx().copy_text(text),
             Some(crate::ui::toasts::Action::OpenProject(project)) => {
                 self.settings_page = None;
                 self.start_draft(Some(project));
@@ -2319,6 +2330,7 @@ impl eframe::App for App {
         }
         self.watch_access();
         self.watch_diagnostics();
+        self.watch_workflows();
         self.watch_links();
         self.watch_move();
         // The dialogs about other machines take their keys before the rest of the window.
@@ -2367,7 +2379,7 @@ impl eframe::App for App {
                     rect
                 };
                 // The right panel keeps 360px for the chat column (`PreviewPanelShell`).
-                if !self.design_home.open {
+                if self.page != Some(Page::Design) {
                     self.apply_studio();
                 }
                 let panel_open = self.panel_on_screen();
@@ -2413,12 +2425,13 @@ impl eframe::App for App {
                     let in_sight = Rect::from_min_max(whole.min, Pos2::new(edge, whole.bottom()));
                     ui.set_clip_rect(in_sight);
                 }
-                if self.usage_open {
-                    self.usage_page(ui, main);
-                } else if self.pull_requests_open {
-                    self.pull_requests_page(ui, main);
-                } else if self.design_home.open {
-                    self.design_home_page(ui, main);
+                if let Some(page) = self.page {
+                    match page {
+                        Page::Usage => self.usage_page(ui, main),
+                        Page::PullRequests => self.pull_requests_page(ui, main),
+                        Page::Design => self.design_home_page(ui, main),
+                        Page::Workflows => self.workflows_page(ui, main),
+                    }
                 } else if maximized {
                 } else if let Some(height) = self
                     .drawer_height(main.height())
@@ -2748,6 +2761,7 @@ impl App {
             || self.move_result(&key, &result)
             || self.diagnostics_result(&key, &result)
             || self.text_generators_result(&key, &result)
+            || self.workflows_result(&key, &result)
             || self.server_settings_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)

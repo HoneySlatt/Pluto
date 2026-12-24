@@ -429,6 +429,19 @@ impl App {
                     "Open pull requests",
                     Action::Call(App::open_pull_requests),
                 ));
+                if self.has_workflows() {
+                    let open = Action::Call(App::open_workflows);
+                    let mut workflows = Item::new("workflow", "Open workflows", open);
+                    let terms = [
+                        "open workflows",
+                        "runs",
+                        "automation",
+                        "definitions",
+                        "schedule",
+                    ];
+                    workflows.terms = terms.map(str::to_owned).to_vec();
+                    actions.push(workflows);
+                }
                 // Pluto: a design session (`crate::ui::design_home`).
                 actions.push(Item::new(
                     "palette",

@@ -118,10 +118,10 @@ fn a_thread_is_followed_only_while_its_tab_is_shown() {
     assert_eq!(desk.subscriptions(), ["follow s"]);
 
     // A page that takes the place of the thread hides its panel too.
-    desk.app().usage_open = true;
+    desk.app().page = Some(crate::app::Page::Usage);
     desk.steps(3);
     assert_eq!(desk.subscriptions(), ["unfollow s"]);
-    desk.app().usage_open = false;
+    desk.app().page = None;
     desk.steps(3);
     assert_eq!(desk.subscriptions(), ["follow s"]);
 

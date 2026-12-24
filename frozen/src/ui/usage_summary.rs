@@ -1573,7 +1573,7 @@ mod tests {
         let plain = json!({"enableProviderUpdateChecks": false});
         let mut client = Client::new(filtered, json!([]), "codex");
         let app = client.harness.state_mut();
-        app.usage_open = true;
+        app.page = Some(crate::app::Page::Usage);
         app.usage.metric = 0;
         client.harness.run_steps(3);
         let sent = requests(&mut client);

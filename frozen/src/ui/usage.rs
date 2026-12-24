@@ -12,7 +12,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::Value;
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
@@ -398,8 +398,7 @@ fn bar_color(driver: &str) -> Color32 {
 
 impl App {
     pub(crate) fn open_usage(&mut self) {
-        self.usage_open = true;
-        self.pull_requests_open = false;
+        self.page = Some(Page::Usage);
         self.usage.now = chrono::Utc::now();
         self.open_menu = None;
         if self.usage.metric == 2 {

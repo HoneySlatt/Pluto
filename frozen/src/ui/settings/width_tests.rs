@@ -165,6 +165,8 @@ fn settings() -> Value {
         "codexMcpToolApprovals": [],
         "projectSettingsOverrides": {"p": project_settings()},
         "threadGroupsEnabled": true,
+        "workflowsEnabled": true,
+        "workflowSkippedRunsKept": 5_000,
         "hiddenThreadTags": ["later"],
         "snoozePresets": snooze_presets(),
     })

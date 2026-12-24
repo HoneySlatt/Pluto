@@ -35,6 +35,22 @@ pub(crate) struct Edit {
     failed: bool,
 }
 
+/// How [`App::code_area`] draws a file.
+pub(crate) struct CodeArea<'a> {
+    pub(crate) id: egui::Id,
+    /// Its extension says how to highlight it.
+    pub(crate) path: &'a str,
+    /// Where the line numbers end and the code begins, from the left.
+    pub(crate) number_right: f32,
+    pub(crate) code_left: f32,
+    /// The width lines wrap at, infinite for none.
+    pub(crate) wrap: f32,
+    pub(crate) background: Color32,
+    /// Where to put the caret, with the keyboard.
+    pub(crate) caret: Option<usize>,
+    pub(crate) editable: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Edits {
     files: HashMap<String, Edit>,
@@ -89,8 +105,54 @@ impl App {
         {
             edit.text = contents.to_owned();
         }
+        let area = CodeArea {
+            id: ui.id().with(("file-editor", &key)),
+            path,
+            number_right,
+            code_left,
+            wrap,
+            background,
+            caret: edit.caret.take(),
+            editable: true,
+        };
+        let (changed, has_focus) = self.code_area(ui, rect, area, &mut edit.text);
+        if has_focus {
+            edit.focused_once = true;
+        }
+        if changed {
+            edit.revision += 1;
+            edit.last_change = Instant::now();
+            edit.failed = false;
+        }
+        let unsaved = edit.revision != edit.confirmed;
+        let done = !unsaved && edit.saving.is_none() && edit.focused_once && !has_focus;
+        if !done {
+            self.edits.files.insert(key, edit);
+        }
+    }
+
+    /// Code to edit in `rect`, highlighted and with line numbers, which saves
+    /// nothing itself. Returns whether it changed and whether it has the
+    /// keyboard.
+    pub(crate) fn code_area(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        area: CodeArea,
+        text: &mut String,
+    ) -> (bool, bool) {
+        let CodeArea {
+            id,
+            path,
+            number_right,
+            code_left,
+            wrap,
+            background,
+            caret,
+            editable,
+        } = area;
         let extension = path.rsplit('.').next().unwrap_or_default().to_owned();
-        let spans = self.highlighter.spans_or_plain(&edit.text, &extension);
+        let spans = self.highlighter.spans_or_plain(text, &extension);
         let line_height = crate::ui::files::code_line_height();
         let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
             let text = text.as_str();
@@ -127,9 +189,16 @@ impl App {
         } else {
             egui::ScrollArea::both()
         };
-        let id = ui.id().with(("file-editor", &key));
         let mut changed = false;
         let mut has_focus = false;
+        // Text that cannot be changed can still be selected and copied.
+        let kept = if editable {
+            String::new()
+        } else {
+            text.clone()
+        };
+        let mut kept = kept.as_str();
+        let text: &mut dyn egui::TextBuffer = if editable { text } else { &mut kept };
         scroll
             .id_salt(("file-source", path))
             .auto_shrink([false, false])
@@ -142,7 +211,7 @@ impl App {
                         Pos2::new(origin.x + code_left, top),
                         Vec2::new(if wrap.is_finite() { wrap } else { 1e6 }, f32::INFINITY),
                     )));
-                if let Some(caret) = edit.caret.take() {
+                if let Some(caret) = caret {
                     let mut state =
                         egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
                     state
@@ -153,7 +222,7 @@ impl App {
                     state.store(ui.ctx(), id);
                     ui.memory_mut(|m| m.request_focus(id));
                 }
-                let output = egui::TextEdit::multiline(&mut edit.text)
+                let output = egui::TextEdit::multiline(text)
                     .id(id)
                     .code_editor()
                     .frame(egui::Frame::NONE)
@@ -191,7 +260,12 @@ impl App {
                     }
                     new_line = row.ends_with_newline;
                 }
-                let size = output.response.rect.size();
+                // Lines that do not wrap leave the field without an end: the
+                // text's own is where scrolling stops.
+                let mut size = output.response.rect.size();
+                if !wrap.is_finite() {
+                    size.x = output.galley.size().x;
+                }
                 ui.allocate_rect(
                     Rect::from_min_size(
                         origin,
@@ -200,19 +274,7 @@ impl App {
                     Sense::hover(),
                 );
             });
-        if has_focus {
-            edit.focused_once = true;
-        }
-        if changed {
-            edit.revision += 1;
-            edit.last_change = Instant::now();
-            edit.failed = false;
-        }
-        let unsaved = edit.revision != edit.confirmed;
-        let done = !unsaved && edit.saving.is_none() && edit.focused_once && !has_focus;
-        if !done {
-            self.edits.files.insert(key, edit);
-        }
+        (changed, has_focus)
     }
 
     /// `FileSaveCoordinator`, for every edited file (shown or not): one

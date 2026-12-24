@@ -972,7 +972,8 @@ fn a_restart_keeps_the_answer_and_the_prompt_apart() {
 
     let mut next = Scene::new(json!([asked(question)]), pending("user_input"));
     next.show("other", json!([]), json!([]));
-    next.app().drafts = crate::ui::drafts::load(Some(&settings));
+    let saved = crate::ui::drafts::saved(Some(&settings));
+    next.app().drafts = crate::ui::drafts::Drafts::read(&saved);
     next.back();
     assert_eq!(next.field(), "half a na");
     assert_eq!(next.app().composer, PROMPT);

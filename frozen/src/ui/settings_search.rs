@@ -172,7 +172,9 @@ impl App {
         found.retain(|found| match found.target.as_str() {
             TEXT_GENERATORS => self.has_text_generators(),
             LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
-            id if SERVER.iter().any(|item| item.id == id) => self.shows_server_row(id),
+            id if SERVER.iter().any(|item| item.id == id) => {
+                self.shows_server_row(id) || self.shows_workflow_row(id)
+            }
             id => self.has_organize_row(id),
         });
         found
@@ -517,6 +519,18 @@ const SERVER: &[Item] = &[
         "Thread title instructions",
         GENERAL_PAGE,
         "generated thread titles prompt custom style naming rename regenerate",
+    ),
+    setting(
+        "workflows",
+        "Workflows",
+        GENERAL_PAGE,
+        "beta workflow durable runs automation steps schedule webhook folder agents quota",
+    ),
+    setting(
+        "workflow-skipped-runs",
+        "Skipped runs kept",
+        GENERAL_PAGE,
+        "workflow history retention delete old skipped runs webhook",
     ),
     setting(
         "remove-agent-credits-on-merge",

@@ -1,0 +1,1 @@
+- The file editor no longer scrolls far past the end of long lines.

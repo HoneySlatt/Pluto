@@ -10,13 +10,14 @@
 //! reference, steering and editing queued messages, the model picker and
 //! the composer's mode, effort, workspace, branch and previous worktree.
 //! A project action's shortcut (`script.<id>.run`) runs it.
+//! A page that stands in place of the thread hides it from its keys (`App::is_out_of_sight`).
 //! Not ported yet, they fall through: reopening a closed view, undo,
 //! previews' keys, a right-panel terminal's split, new and close, themes,
 //! stash and the alternate sends.
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde_json::{Value, json};
 
-use crate::app::{App, PanelTab};
+use crate::app::{App, Page, PanelTab};
 use crate::ui::palette::View;
 
 /// The shortcut `key` a press produces (`resolveEventKeys`).
@@ -169,7 +170,7 @@ impl App {
             ("isDesktop", true),
             ("editableFocus", editable),
             ("modelPickerOpen", model_picker),
-            ("usagePageOpen", self.usage_open),
+            ("usagePageOpen", self.page == Some(Page::Usage)),
             (
                 "composerFocus",
                 self.cite
@@ -195,6 +196,7 @@ impl App {
                 continue;
             };
             let handled = match command.as_str() {
+                hidden if self.is_out_of_sight(hidden) => false,
                 // The panel's thread is the active one: its search opens, and what is the main
                 // composer's is left alone. The rest is the window's.
                 "chat.find" if self.panel_thread_active() && !self.diff_has_focus(ui.ctx()) => self
@@ -214,6 +216,30 @@ impl App {
                 ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
             }
         }
+    }
+
+    /// Whether `command` acts on the open thread, its composer, its menus or its panels while a
+    /// page stands in their place: the user would not see what it does, and the page may have its
+    /// own use of the key. The commands named here act on the window, on the list of threads or on
+    /// the page itself; one that is not is taken to act on the thread.
+    pub(crate) fn is_out_of_sight(&self, command: &str) -> bool {
+        let anywhere = matches!(
+            command,
+            "commandPalette.toggle"
+                | "filePicker.toggle"
+                | "projectSearch.toggle"
+                | "chat.new"
+                | "chat.newLocal"
+                | "chat.newWithoutProject"
+                | "sidebar.toggle"
+                | "thread.undo"
+                | "thread.previous"
+                | "thread.next"
+                | "navigation.back"
+                | "navigation.forward"
+        ) || command.starts_with("thread.jump.")
+            || command.starts_with("usage.");
+        self.page.is_some() && !anywhere
     }
 
     /// Runs a keybinding command; returns whether it was handled.
@@ -455,7 +481,7 @@ impl App {
                     self.dispatch_titled(pin, "Failed to pin thread");
                 }
             }
-            "usage.cost" | "usage.tokens" | "usage.limits" if self.usage_open => {
+            "usage.cost" | "usage.tokens" | "usage.limits" if self.page == Some(Page::Usage) => {
                 let metric = ["usage.cost", "usage.tokens", "usage.limits"]
                     .iter()
                     .position(|c| *c == command)
@@ -466,7 +492,7 @@ impl App {
                     self.refresh_limits(true);
                 }
             }
-            period if period.starts_with("usage.period.") && self.usage_open => {
+            period if period.starts_with("usage.period.") && self.page == Some(Page::Usage) => {
                 let Some(index) = ["day", "week", "month", "quarter"]
                     .iter()
                     .position(|p| period.ends_with(p))
@@ -497,6 +523,108 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::settings_parts::testing::Client;
+
+    /// The client on a thread with a draft, `page` in its place, once Ctrl, Shift too when asked,
+    /// and `key` were pressed, bound to `command` as the server binds it.
+    fn pressed(page: Option<Page>, command: &str, key: Key, shift: bool) -> Client {
+        let mut client = Client::new("", egui::Vec2::new(1440.0, 900.0), None);
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2, "projects": [
+            {"id": "p", "title": "App", "workspaceRoot": "/srv/app",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z"}],
+            "threads": [{"id": "a", "projectId": "p", "title": "Fix the build",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z",
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6"}}]}});
+        let app = client.app();
+        app.state.shell(&shell).expect("the shell loads");
+        let token = event_key(key).expect("a key with a name");
+        app.state.config["keybindings"] = json!([{"command": command,
+            "shortcut": {"key": token, "modKey": true, "shiftKey": shift}}]);
+        app.select_thread(Some("a".into()));
+        client.steps(3);
+        client.app().composer = "For later".into();
+        client.app().page = page;
+        client.steps(3);
+        client.app().open_menu = None;
+        client.sent();
+        let modifiers = Modifiers {
+            ctrl: true,
+            command: true,
+            shift,
+            ..Modifiers::NONE
+        };
+        for pressed in [true, false] {
+            client.harness.event(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+        }
+        client.steps(3);
+        client
+    }
+
+    #[test]
+    fn no_key_reaches_the_thread_that_a_page_hides() {
+        let pages = [
+            Page::Usage,
+            Page::PullRequests,
+            Page::Design,
+            Page::Workflows,
+        ];
+        for page in std::iter::once(None).chain(pages.map(Some)) {
+            let hidden = page.is_some();
+            let mut client = pressed(page, "composer.stash", Key::S, false);
+            let stashed = client.app().composer.is_empty();
+            assert_eq!(stashed, !hidden, "the stash, {page:?}");
+            for (command, key) in [
+                ("modelPicker.toggle", Key::M),
+                ("composer.branch", Key::G),
+                ("composer.effort", Key::E),
+                ("composer.mode", Key::A),
+                ("threadPanel.toggle", Key::B),
+            ] {
+                let mut client = pressed(page, command, key, true);
+                let menu = client.app().open_menu.clone();
+                assert!(!hidden || menu.is_none(), "{command}, {page:?}: {menu:?}");
+                assert!(hidden || command != "modelPicker.toggle" || menu.is_some());
+            }
+            let mut client = pressed(page, "terminal.toggle", Key::J, false);
+            assert_eq!(
+                client.app().drawer_open(),
+                !hidden,
+                "the terminal, {page:?}"
+            );
+            for command in [
+                "thread.settle",
+                "thread.pin",
+                "thread.steerQueuedMessage",
+                "thread.editQueuedMessage",
+                "script.build.run",
+                "a.command.to.come",
+            ] {
+                let out_of_sight = client.app().is_out_of_sight(command);
+                assert_eq!(out_of_sight, hidden, "{command}, {page:?}");
+            }
+
+            // What does not act on the thread goes on.
+            let mut client = pressed(page, "commandPalette.toggle", Key::K, false);
+            assert!(client.app().palette.open, "the palette, {page:?}");
+            let mut client = pressed(page, "chat.new", Key::N, false);
+            assert_eq!(client.app().selected, None, "a new thread, {page:?}");
+            assert_eq!(client.app().page, None, "a new thread, {page:?}");
+            for command in [
+                "sidebar.toggle",
+                "thread.next",
+                "thread.jump.3",
+                "usage.cost",
+            ] {
+                assert!(!client.app().is_out_of_sight(command), "{command}");
+            }
+        }
+    }
 
     #[test]
     fn the_last_matching_binding_wins_under_its_condition() {

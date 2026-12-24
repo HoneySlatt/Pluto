@@ -1,0 +1,3 @@
+- A Workflows page, from the palette and the sidebar: what waits for your answer, every run step by step, resume and cancel.
+- Read, edit, create and delete the server's workflow files. Unsaved changes are kept.
+- A switch for workflows in Settings → General, off by default. A workflow starts agents on its own and spends your quota.

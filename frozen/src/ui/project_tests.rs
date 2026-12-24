@@ -1575,20 +1575,14 @@ fn the_root_of_the_server_can_be_added() {
 #[test]
 fn a_late_answer_leaves_the_page_that_is_open() {
     type Go = fn(&mut App);
-    let pages: [(&str, Go); 4] = [
+    let pages: [(&str, Go); 5] = [
         ("settings", App::open_settings),
         ("usage", App::open_usage),
         ("pull requests", App::open_pull_requests),
         ("design", App::open_design_home),
+        ("workflows", App::open_workflows),
     ];
-    let on = |app: &App| {
-        (
-            app.settings_page,
-            app.usage_open,
-            app.pull_requests_open,
-            app.design_home.open,
-        )
-    };
+    let on = |app: &App| (app.settings_page, app.page);
     for (name, go) in pages {
         let mut client = Client::at(View::NewProject);
         client.fill("app");
@@ -1598,7 +1592,7 @@ fn a_late_answer_leaves_the_page_that_is_open() {
         go(client.app());
         client.harness.run_steps(3);
         let before = on(client.app());
-        assert_ne!(before, (None, false, false, false), "{name}");
+        assert_ne!(before, (None, None), "{name}");
         client.answer(&key, Ok(json!({"projectId": "docs"})));
         assert_eq!(client.toasts(), ["Created app"]);
         assert_eq!(on(client.app()), before, "{name}");

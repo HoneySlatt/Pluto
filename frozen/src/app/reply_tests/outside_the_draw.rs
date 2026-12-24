@@ -282,10 +282,10 @@ fn a_thread_read_beside_is_visited() {
     list(&mut desk, merge(merge(child("s", "a"), at(4)), run));
     assert_eq!(visits(&mut desk), []);
     // Under a page nobody reads it.
-    desk.app().usage_open = true;
+    desk.app().page = Some(crate::app::Page::Usage);
     list(&mut desk, merge(child("s", "a"), at(5)));
     assert_eq!(visits(&mut desk), []);
-    desk.app().usage_open = false;
+    desk.app().page = None;
     desk.steps(2);
     assert_eq!(visits(&mut desk), [seen("s", 5)]);
 

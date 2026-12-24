@@ -171,6 +171,14 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   thread that left stays readable: `App::start_turn` and `App::send` let nothing more be sent from
   it, whatever button or key asks.
 
+- **One page at a time in the workspace.** `App::page` says which page stands in place of the open
+  thread: usage, pull requests, a new design or the workflows. While one does, `is_out_of_sight`
+  (`ui/shortcuts.rs`) stops every shortcut that acts on the thread it hides.
+- **Workflows run on the server**, from files in its folder. The client follows the runs only while
+  their page shows. An answer names the run, the question and when it was asked: a question asked
+  again is another one. After a lost connection nothing is answered, saved or deleted before the page
+  has been read again.
+
 The screens of `frozen/src/ui/`, by group:
 
 | Group | Files |
@@ -182,6 +190,7 @@ The screens of `frozen/src/ui/`, by group:
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests`, `linked_pull_requests`, `worktree_setup`, `publish` |
 | Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
 | Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
+| Workflows | `workflows` (and `workflows/`): the runs, the questions that wait, the files and their editor |
 | Chats | `chat_mode`, `chat_projects`, `chat_research`, `chat_image`, `chat_versions` |
 | Shared widgets | `widgets`, `typography`, `design*`, `lucide`, `emoji`, `icon_picker`, `accent_picker`, `backdrop`, `logo` |
 
@@ -197,6 +206,7 @@ The screens of `frozen/src/ui/`, by group:
 | `diff.rs` | A unified diff parser, with word-level emphasis |
 | `context.rs`, `requests.rs`, `commands.rs`, `chat_requests.rs` | The composer's context records, pending approvals and questions, the commands sent |
 | `spaces.rs` | The split between code projects and the chat space |
+| `workflows.rs` (and `workflows/`) | The workflow files, their runs, step by step, and the questions they ask |
 | `peer_links.rs`, `thread_handoff.rs` | The machines linked to the server, what agents here may do there, and the states of a thread that goes to one of them |
 | `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
 | `notifications.rs` | Which events of a thread deserve a notification |

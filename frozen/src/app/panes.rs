@@ -164,11 +164,7 @@ impl App {
 
     /// Whether the right panel is on screen, beside its thread.
     pub(crate) fn panel_on_screen(&self) -> bool {
-        !self.usage_open
-            && !self.pull_requests_open
-            && !self.design_home.open
-            && self.panel_open()
-            && self.current_thread().is_some()
+        self.page.is_none() && self.panel_open() && self.current_thread().is_some()
     }
 
     /// The thread of the tab that the right panel shows, none when it shows something else.
@@ -623,12 +619,12 @@ impl App {
             search: _,
             settings_page: _,
             settings_picker: _,
-            usage_open: _,
+            page: _,
+            workflows: _,
             discovery: _,
             providers_selected: _,
             providers_refreshing: _,
             usage: _,
-            pull_requests_open: _,
             prs: _,
             files: _,
             content_search: _,
