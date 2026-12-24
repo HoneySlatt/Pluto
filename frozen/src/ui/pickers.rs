@@ -54,7 +54,11 @@ pub fn provider_icon(driver: &str) -> Option<(&'static str, Color32)> {
         "zcode" => Some(("provider-zcode", theme::foreground())),
         // Ollama's monochrome llama too.
         "ollama" => Some(("provider-ollama", theme::foreground())),
-        _ => None,
+        "pi" => Some(("provider-pi", Color32::WHITE)),
+        "" => None,
+        // A driver whose logo Pluto does not bundle (fx, Kiro, Muse Code, the ACP registry), or
+        // one of a later server: a neutral mark.
+        _ => Some(("bot", theme::muted_foreground())),
     }
 }
 
@@ -1384,6 +1388,18 @@ mod tests {
             &json!({"instanceId": "codex", "driver": "codex"})
         ));
         assert!(!is_cut_driver(&json!({})));
+    }
+
+    #[test]
+    fn a_driver_without_a_bundled_logo_has_the_neutral_mark() {
+        let mark = |driver: &str| provider_icon(driver).map(|(icon, _)| icon);
+        for driver in ["fx", "kiro", "muse", "acpRegistry", "someNewAgent"] {
+            assert_eq!(mark(driver), Some("bot"), "{driver}");
+        }
+        assert_eq!(mark("pi"), Some("provider-pi"));
+        assert_eq!(mark("codex"), Some("openai"));
+        // No driver at all: nothing to draw.
+        assert_eq!(mark(""), None);
     }
 
     #[test]

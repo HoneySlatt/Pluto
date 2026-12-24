@@ -11,6 +11,9 @@ use crate::ui::markdown::Markdown;
 use crate::ui::thread_find::{self, FindPaint};
 use crate::ui::{attachments, project_icon, timeline_view, widgets};
 
+pub(crate) mod mcp_sign_in;
+mod notices;
+
 const MESSAGE_LINE: f32 = 22.75;
 /// The load-earlier button: 12px type with `py-1.5`.
 const HISTORY_BUTTON: f32 = 28.0;
@@ -1226,7 +1229,14 @@ impl App {
     fn row(&mut self, ui: &mut Ui, row: &Row, width: f32, header: Option<&str>) {
         match row {
             Row::User(message) => {
-                self.user_row(ui, message, width);
+                if message.notes.new_session {
+                    notices::new_session_row(ui, width);
+                }
+                if message.notes.workflow_script {
+                    self.workflow_row(ui, message, width);
+                } else {
+                    self.user_row(ui, message, width);
+                }
                 ui.add_space(16.0);
             }
             Row::Assistant {
@@ -1741,59 +1751,18 @@ impl App {
                 ui.ctx().request_repaint();
             }
             if collapsed {
-                // `mask-image: linear-gradient(black calc(100% - 1.75rem), transparent)`.
-                let fade = Rect::from_min_max(
-                    Pos2::new(bubble.left(), body.bottom() - 28.0),
-                    Pos2::new(bubble.right(), body.bottom()),
-                );
-                let surface = theme::message_surface();
-                let mut mesh = egui::Mesh::default();
-                for (y, alpha) in [(fade.top(), 0.0), (fade.bottom(), 1.0)] {
-                    mesh.colored_vertex(Pos2::new(fade.left(), y), theme::alpha(surface, alpha));
-                    mesh.colored_vertex(Pos2::new(fade.right(), y), theme::alpha(surface, alpha));
-                }
-                mesh.add_triangle(0, 1, 2);
-                mesh.add_triangle(1, 2, 3);
-                ui.painter().add(egui::Shape::mesh(mesh));
+                let text = Rect::from_x_y_ranges(bubble.x_range(), body.y_range());
+                fold_fade(ui, text, theme::message_surface());
             }
             if can_collapse {
-                // `Button size="xs" variant="ghost-muted"`, `-ml-1`.
                 let label = if collapsed {
                     "Show full message"
                 } else {
                     "Show less"
                 };
-                let label_font = font(12.0, Weight::Medium);
-                let button_width = widgets::text_width(ui, label, label_font.clone()).ceil() + 16.0;
-                let button = Rect::from_min_size(
-                    Pos2::new(text_pos.x - 4.0, body.bottom() + 6.0),
-                    Vec2::new(button_width, 24.0),
-                );
-                let response = ui.interact(
-                    button,
-                    ui.id().with(("user-collapse", &message.id)),
-                    Sense::click(),
-                );
-                if response.hovered() {
-                    ui.painter()
-                        .rect_filled(button, CornerRadius::same(8), theme::accent());
-                }
-                widgets::text_in(
-                    ui,
-                    Rect::from_min_max(Pos2::new(button.left() + 8.0, button.top()), button.max),
-                    label,
-                    label_font,
-                    if response.hovered() {
-                        theme::foreground()
-                    } else {
-                        theme::muted_foreground()
-                    },
-                );
-                if response.clicked() {
-                    if !self.expanded_user_messages.remove(&message.id) {
-                        self.expanded_user_messages.insert(message.id.clone());
-                    }
-                    self.keep_scroll = true;
+                let at = Pos2::new(text_pos.x - 4.0, body.bottom() + 6.0);
+                if fold_toggle(ui, at, &message.id, label) {
+                    self.toggle_user_message(&message.id);
                 }
             }
             if let Some(citation) = opened_citation {
@@ -1835,8 +1804,12 @@ impl App {
             );
         }
         let meta_top = bubble.bottom() + pill_height + 4.0;
+        let meta = Rect::from_min_size(
+            Pos2::new(row_rect.left(), meta_top),
+            Vec2::new(width - 4.0, 24.0),
+        );
+        let mut meta_right = self.model_switch_note(ui, message, meta);
         // Pluto: a chat message's versions, and its Edit button.
-        let mut meta_right = row_rect.right() - 4.0;
         if let Some((versions, at, original)) = self.message_versions(&message.id) {
             meta_right = self.version_switcher(
                 ui,
@@ -2310,6 +2283,14 @@ impl App {
         if self.notification_card(ui, entry, width) {
             return;
         }
+        if timeline::notices::failure(entry).is_some() {
+            self.failed_error_row(ui, entry, width);
+            return;
+        }
+        if entry.item_type.as_deref() == Some("system_notice") {
+            self.system_notice_row(ui, entry, width);
+            return;
+        }
         // `formatWorkspaceRelativePath`: a read inside the workspace names
         // its path from there.
         let relative;
@@ -2362,7 +2343,11 @@ impl App {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(6), theme::overlay(0.008));
         }
-        let (icon, icon_color) = if destructive {
+        // A spent usage limit the agent still retries.
+        let warning = entry.source_kind == "runtime.warning";
+        let (icon, icon_color) = if warning {
+            ("circle-alert", theme::warning())
+        } else if destructive {
             ("circle-alert", DESTRUCTIVE)
         } else if failed {
             // `text-tool-error-icon/40`: a failed tool keeps its icon, tinted.
@@ -2391,7 +2376,9 @@ impl App {
         if !image_icon {
             paint_work_icon(ui, icon, icon_rect, 16.0, icon_color);
         }
-        let (label_font, label_color) = if destructive {
+        let (label_font, label_color) = if warning {
+            (font(14.0, Weight::Medium), theme::warning_foreground())
+        } else if destructive {
             (font(14.0, Weight::Medium), DESTRUCTIVE)
         } else if tool_like {
             (font(14.0, Weight::Regular), theme::secondary_label())
@@ -2591,40 +2578,6 @@ impl App {
                 galley,
                 theme::secondary_label(),
             );
-        }
-        // `workspacePreparationRetryRunIds`: a failed preparation retries.
-        if let Some(run_id) = entry
-            .item
-            .as_deref()
-            .and_then(|item| self.retryable_preparation(item))
-        {
-            let label = "Retry";
-            let button_width = widgets::outline_button_width(ui, true, label);
-            let (row, _) = ui.allocate_exact_size(Vec2::new(width, 24.0 + 4.0), Sense::hover());
-            let button = Rect::from_min_size(
-                Pos2::new(row.left() + 2.0 + 28.0, row.top()),
-                Vec2::new(button_width, 24.0),
-            );
-            if widgets::outline_button(
-                ui,
-                button,
-                ("retry-preparation", &run_id),
-                Some(("rotate-ccw", theme::foreground())),
-                label,
-                CornerRadius::same(6),
-            )
-            .clicked()
-            {
-                let mut command = crate::model::command(
-                    "prepared-run.retry",
-                    &entry
-                        .item
-                        .as_ref()
-                        .map_or_else(String::new, |i| i.thread_id.clone()),
-                );
-                command["runId"] = serde_json::json!(run_id);
-                self.dispatch(command);
-            }
         }
         if expanded && let Some(item) = &call {
             self.inspector_body(ui, item, rect.left() + 2.0 + 28.0, width - 30.0);
@@ -2856,6 +2809,14 @@ impl App {
     fn toggle_work_group(&mut self, group_id: &str) {
         if !self.expansion.groups.remove(group_id) {
             self.expansion.groups.insert(group_id.to_owned());
+        }
+        self.keep_scroll = true;
+    }
+
+    /// Opens or folds a long user message, keeping it in place.
+    fn toggle_user_message(&mut self, id: &str) {
+        if !self.expanded_user_messages.remove(id) {
+            self.expanded_user_messages.insert(id.to_owned());
         }
         self.keep_scroll = true;
     }
@@ -3312,6 +3273,40 @@ impl App {
         (thread.archived_at.is_none() && thread.deleted_at.is_none() && !title.is_empty())
             .then(|| (prefix, title.to_owned(), target))
     }
+}
+
+/// The end of a folded text in `rect`, fading into the `surface` it is on
+/// (`mask-image: linear-gradient(black calc(100% - 1.75rem), transparent)`).
+fn fold_fade(ui: &Ui, rect: Rect, surface: egui::Color32) {
+    let top = rect.bottom() - 28.0;
+    let mut mesh = egui::Mesh::default();
+    for (y, alpha) in [(top, 0.0), (rect.bottom(), 1.0)] {
+        mesh.colored_vertex(Pos2::new(rect.left(), y), theme::alpha(surface, alpha));
+        mesh.colored_vertex(Pos2::new(rect.right(), y), theme::alpha(surface, alpha));
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// The button under a folded text (`Button size="xs" variant="ghost-muted"`), 24px tall from
+/// `at`. Returns whether it was clicked.
+fn fold_toggle(ui: &Ui, at: Pos2, message_id: &str, label: &str) -> bool {
+    let label_font = font(12.0, Weight::Medium);
+    let width = widgets::text_width(ui, label, label_font.clone()).ceil() + 16.0;
+    let button = Rect::from_min_size(at, Vec2::new(width, 24.0));
+    let id = ui.id().with(("user-collapse", message_id));
+    let response = ui.interact(button, id, Sense::click());
+    let color = if response.hovered() {
+        ui.painter()
+            .rect_filled(button, CornerRadius::same(8), theme::accent());
+        theme::foreground()
+    } else {
+        theme::muted_foreground()
+    };
+    let text = Rect::from_min_max(button.min + Vec2::new(8.0, 0.0), button.max);
+    widgets::text_in(ui, text, label, label_font, color);
+    response.clicked()
 }
 
 /// A work icon: Pluto's mark for `t3-code`, else the lucide icon.

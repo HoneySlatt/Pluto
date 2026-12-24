@@ -33,7 +33,7 @@ const TICK_COUNT: f64 = 4.0;
 
 /// `PROVIDER_PRESENTATION`, in its reading order: kind, label, color
 /// (`PLACEHOLDER` for Codex's `--contrast-foreground`).
-const PROVIDERS: [(&str, &str, Color32); 11] = [
+const PROVIDERS: [(&str, &str, Color32); 12] = [
     ("codex", "Codex", Color32::PLACEHOLDER),
     ("claude", "Claude Code", Color32::from_rgb(0xd9, 0x77, 0x57)),
     // `color-mix(in oklab, var(--contrast-foreground) 72%, var(--background))`.
@@ -46,6 +46,7 @@ const PROVIDERS: [(&str, &str, Color32); 11] = [
         Color32::from_rgb(0x8c, 0x7b, 0xd1),
     ),
     ("pi", "Pi", Color32::from_rgb(0x4d, 0x9f, 0x8a)),
+    ("muse", "Muse Code", Color32::from_rgb(0x08, 0x66, 0xff)),
     // Pluto's drivers, in their marks' colors (the fork's `usageProviders.ts`).
     ("kimi", "Kimi Code", Color32::from_rgb(0x17, 0x83, 0xff)),
     ("vibe", "Mistral Vibe", Color32::from_rgb(0xfa, 0x50, 0x0f)),
@@ -73,30 +74,26 @@ fn presentation(provider: &str) -> (&'static str, Color32) {
         .unwrap_or(("Unknown", theme::muted_foreground()))
 }
 
+/// The mark of the driver whose usage this is (`driverKind` in `PROVIDER_PRESENTATION`).
+fn mark(provider: &str) -> Option<(&'static str, Color32)> {
+    let driver = match provider {
+        "claude" => "claudeAgent",
+        "kimi" => "kimiCode",
+        "vibe" => "mistralVibe",
+        "deepseek" => "deepseekHarness",
+        "codex" | "opencode" | "antigravity" | "pi" | "muse" | "zcode" => provider,
+        _ => return None,
+    };
+    crate::ui::pickers::provider_icon(driver)
+}
+
 /// The provider's mark (`ProviderMark`), centered in a `size` square.
-/// `current` is the text color the `fill-current` marks inherit.
+/// `current` is the text color Codex's `fill-current` mark inherits.
 fn paint_mark(ui: &Ui, provider: &str, min: Pos2, size: f32, current: Color32) {
-    let rect = Rect::from_min_size(min, Vec2::splat(size));
-    match provider {
-        "codex" => theme::paint_icon(ui, "openai", rect, size, current),
-        "claude" => theme::paint_icon(ui, "claude", rect, size, presentation("claude").1),
-        // A 32x40 glyph fitted into the square.
-        "opencode" => theme::tinted_icon("opencode", size, Color32::WHITE).paint_at(
-            ui,
-            Rect::from_center_size(rect.center(), Vec2::new(size * 0.8, size)),
-        ),
-        "kimi" | "vibe" | "zcode" | "deepseek" => {
-            let driver = match provider {
-                "kimi" => "kimiCode",
-                "vibe" => "mistralVibe",
-                "deepseek" => "deepseekHarness",
-                _ => "zcode",
-            };
-            if let Some((icon, tint)) = crate::ui::pickers::provider_icon(driver) {
-                theme::paint_icon(ui, icon, rect, size, tint);
-            }
-        }
-        _ => {}
+    if let Some((icon, tint)) = mark(provider) {
+        let tint = if provider == "codex" { current } else { tint };
+        let rect = Rect::from_min_size(min, Vec2::splat(size));
+        theme::paint_icon(ui, icon, rect, size, tint);
     }
 }
 
@@ -1560,6 +1557,37 @@ mod tests {
             presentation("deepseek"),
             ("DeepSeek Harness", Color32::from_rgb(0x4d, 0x6b, 0xfe))
         );
+    }
+
+    #[test]
+    fn muse_usage_is_named_in_its_mark_color() {
+        assert_eq!(
+            presentation("muse"),
+            ("Muse Code", Color32::from_rgb(0x08, 0x66, 0xff))
+        );
+    }
+
+    #[test]
+    fn every_usage_kind_of_the_server_has_a_label_and_a_mark() {
+        for kind in [
+            "claude",
+            "codex",
+            "opencode",
+            "antigravity",
+            "pi",
+            "muse",
+            "kimi",
+            "vibe",
+            "zcode",
+            "deepseek",
+        ] {
+            assert_ne!(presentation(kind).0, "Unknown", "{kind}");
+            assert!(mark(kind).is_some(), "{kind}");
+        }
+        for kind in ["", "somethingNew"] {
+            assert_eq!(presentation(kind).0, "Unknown", "{kind}");
+            assert_eq!(mark(kind), None, "{kind}");
+        }
     }
 
     #[test]

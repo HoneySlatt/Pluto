@@ -346,8 +346,8 @@ impl InstanceRow {
             .map(str::to_owned)
             .unwrap_or_else(|| {
                 driver_meta(&self.driver)
-                    .map(|d| d.1.to_owned())
-                    .unwrap_or_else(|| self.driver.clone())
+                    .map_or_else(|| crate::ui::usage::driver_label(&self.driver), |d| d.1)
+                    .to_owned()
             })
     }
 }
@@ -2327,6 +2327,23 @@ mod tests {
             !row(json!({"driver": "codex", "enabled": true, "config": {"enabled": false}}))
                 .enabled()
         );
+    }
+
+    #[test]
+    fn an_instance_without_a_name_reads_as_its_driver_s_label() {
+        let name = |instance: Value| {
+            InstanceRow {
+                id: "x".into(),
+                driver: instance["driver"].as_str().unwrap_or_default().into(),
+                instance,
+            }
+            .display_name()
+        };
+        assert_eq!(name(json!({"driver": "muse"})), "Muse Code");
+        assert_eq!(name(json!({"driver": "acpRegistry"})), "ACP Registry");
+        assert_eq!(name(json!({"driver": "kiro", "displayName": " "})), "Kiro");
+        assert_eq!(name(json!({"driver": "pi", "displayName": "Mine"})), "Mine");
+        assert_eq!(name(json!({"driver": "someNewAgent"})), "someNewAgent");
     }
 
     #[test]

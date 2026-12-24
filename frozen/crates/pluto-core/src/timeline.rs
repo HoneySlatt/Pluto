@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 
 use crate::model::{CheckpointFile, Detail, RunAttempt, RunSummary, Thread, TurnItem};
 
+pub mod notices;
+
 /// `ChatMessage`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
@@ -45,6 +47,7 @@ pub struct Message {
     pub sender_thread_id: Option<String>,
     /// The turn item's status (`failed`, `interrupted`, `completed`…).
     pub status: String,
+    pub notes: notices::MessageNotes,
 }
 
 /// `resolveUserMessagePresentation`: the sender of a user message, and its
@@ -597,21 +600,7 @@ fn work_entry(item: &Arc<TurnItem>, created_at: &str) -> WorkEntry {
     match item.kind.as_str() {
         "thread_created" => entry.label = "Created thread".into(),
         "compaction" => {
-            entry.label = if item.status == "running" {
-                "Compacting context".into()
-            } else {
-                match (
-                    item.get("beforeTokenCount").as_u64(),
-                    item.get("afterTokenCount").as_u64(),
-                ) {
-                    (Some(before), Some(after)) => format!(
-                        "Context compacted {} → {} tokens",
-                        format_tokens(before),
-                        format_tokens(after)
-                    ),
-                    _ => "Context compacted".into(),
-                }
-            };
+            entry.label = notices::compaction_label(item, None);
             entry.source_kind = "context-compaction".into();
             entry.detail = text(item.get("summary"));
         }
@@ -673,7 +662,9 @@ fn work_entry(item: &Arc<TurnItem>, created_at: &str) -> WorkEntry {
         }
         "system_notice" => {
             entry.label = item.str("message").unwrap_or_default().to_owned();
-            entry.source_kind = "runtime.warning".into();
+            if notices::is_warning(item) {
+                entry.source_kind = "runtime.warning".into();
+            }
         }
         "error" => {
             let (label, detail) = provider_error(item);
@@ -1316,6 +1307,7 @@ fn entries(detail: &Detail) -> Vec<Entry> {
                     scheduled_task_id,
                     sender_thread_id: item.str("senderThreadId").map(str::to_owned),
                     status: item.status.clone(),
+                    notes: notices::MessageNotes::of(item),
                 }));
             }
             "proposed_plan" => {
@@ -1910,6 +1902,13 @@ pub fn work_icon(entry: &WorkEntry) -> &'static str {
             _ => "zap",
         };
     }
+    if let Some(item) = item.filter(|i| i.kind == "system_notice") {
+        return if notices::is_warning(item) {
+            "circle-alert"
+        } else {
+            "zap"
+        };
+    }
     if matches!(
         entry.item_type.as_deref(),
         Some("user_input_request" | "approval_request")
@@ -2284,6 +2283,9 @@ fn terminal_assistant_ids(entries: &[Entry]) -> HashSet<String> {
             unkeyed += 1;
             continue;
         }
+        if message.notes.mid_turn {
+            continue;
+        }
         let key = match &message.run_id {
             Some(run) => format!("turn:{run}"),
             None => format!("unkeyed:{unkeyed}"),
@@ -2445,21 +2447,27 @@ fn turn_folds(
             .terminal
             .and_then(|t| group.entries.iter().position(|e| e.id() == t.id))
             .unwrap_or(group.entries.len());
+        let is_compaction = |entry: &Entry| matches!(entry, Entry::Work(w) if w.source_kind == "context-compaction");
+        // Folded dividers lose their place in the turn, so only the latest stays visible.
+        let last_compaction = group.entries.iter().rposition(|e| is_compaction(e));
         let mut hidden = HashSet::new();
         for (index, entry) in group.entries.iter().enumerate() {
-            if Some(entry.id()) == group.terminal.map(|t| t.id.as_str()) {
+            if Some(entry.id()) == group.terminal.map(|t| t.id.as_str())
+                || Some(index) == last_compaction
+            {
                 continue;
             }
-            let compaction =
-                matches!(entry, Entry::Work(w) if w.source_kind == "context-compaction");
+            let compaction = is_compaction(entry);
             let foldable_trailing = matches!(entry, Entry::Work(w)
                 if w.source_kind != "event" && w.status.as_deref() != Some("inProgress")
                     && !indicates_failure(w));
             if !compaction && index > terminal_index && !foldable_trailing {
                 continue;
             }
-            // Linked resources and still-working children outlive the fold.
+            // Linked resources, still-working children and what the agent sent during its turn
+            // (`selectRetainedTurnFoldAssistantIds`) outlive the fold.
             if matches!(entry, Entry::Work(w) if persistent_card(w))
+                || matches!(entry, Entry::Message(m) if m.notes.mid_turn)
                 || live_subagents.contains(entry.id())
                 || complete_replies.contains(entry.id())
             {
@@ -2470,11 +2478,11 @@ fn turn_folds(
             }
             hidden.insert(entry.id().to_owned());
         }
-        // A lone compaction row stays visible on its own.
-        let hides_work = group.entries.iter().any(|e| {
-            hidden.contains(e.id())
-                && !matches!(e, Entry::Work(w) if w.source_kind == "context-compaction")
-        });
+        // Compaction rows alone make no fold.
+        let hides_work = group
+            .entries
+            .iter()
+            .any(|e| hidden.contains(e.id()) && !is_compaction(e));
         if !hides_work {
             continue;
         }
@@ -2627,6 +2635,7 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
     let started_at = thread.working_started_at();
     let breaks_group = |entry: &WorkEntry| {
         entry.tone == "error"
+            || notices::failure(entry).is_some()
             || entry.question.is_some()
             || entry.source_kind == "event"
             || entry.source_kind == "runtime.error"
@@ -2647,6 +2656,7 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
                 break;
             };
             if w.tone == "error"
+                || notices::failure(w).is_some()
                 || w.source_kind == "runtime.error"
                 || w.source_kind == "event"
                 || w.source_kind == "context-compaction"
@@ -2709,6 +2719,7 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
             && w.run_id.is_some()
             && w.run_id == unsettled
     };
+    let idle = notices::IdleCompactions::of(&entries);
     let mut compacting = false;
     let mut has_activity = false;
 
@@ -2774,7 +2785,7 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
                 compacting |= active;
                 out.push(Row::Compaction {
                     id: first.id.clone(),
-                    label: first.label.clone(),
+                    label: idle.label(first),
                     active,
                 });
             }
@@ -2861,6 +2872,17 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
                 }
                 index = cursor;
                 continue;
+            }
+            Entry::Message(message) if idle.replaces(message) => {
+                let pending = is_working && message.run_id == unsettled;
+                if let Some(label) = idle.awaited(message, pending) {
+                    compacting |= pending;
+                    out.push(Row::Compaction {
+                        id: format!("compaction:{}", message.id),
+                        label: label.to_owned(),
+                        active: pending,
+                    });
+                }
             }
             Entry::Message(message) if message.role == "user" => {
                 out.push(Row::User(message.clone()))

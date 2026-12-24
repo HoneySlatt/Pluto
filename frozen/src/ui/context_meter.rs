@@ -6,7 +6,10 @@
 //! layout: a hover card with the context and the most used quota window, and
 //! on click a panel with the context bar, the auto-compact budget, "Compact
 //! session" (`/compact`, like upstream's `onCompact`) and the plan usage
-//! limits the thread's provider reports (`usageLimits` windows).
+//! limits the thread's provider reports (`usageLimits` windows). Limits the
+//! server may not read before the owner answers have T3's `UsageAccessRow` in
+//! their place: it opens the question on the Usage page, and goes with the
+//! answer, whatever it is.
 //!
 //! Not ported: the slot reserved while the thread's detail loads, the cost
 //! and total processed rows, and upstream's disabled-compaction reasons.
@@ -24,6 +27,9 @@ const PANEL_WIDTH: f32 = 360.0;
 const PANEL_MAX_WIDTH: f32 = 520.0;
 const LINK: &str = "See all \u{2192}";
 const COMPACT: &str = "Compact session";
+/// `limitsNotice` for limits that need an answer, and `UsageAccessRow`'s button.
+const LIMITS_WAIT: &str = "Allow usage access to show this agent's limits.";
+const SET_UP: &str = "Set up";
 const PAD: f32 = 16.0;
 
 /// `ContextWindowSnapshot`, the fields this meter shows.
@@ -158,6 +164,44 @@ pub(crate) struct Window {
     pub label: String,
     pub used: f64,
     pub resets_at: Option<String>,
+}
+
+/// What the meter knows of the agent's plan limits.
+enum Limits {
+    /// The usable windows; none when the agent reports none.
+    Windows(Vec<Window>),
+    /// The server reads them only once the owner answered for this agent.
+    Unanswered,
+}
+
+impl Limits {
+    fn of(provider: Option<&Value>, settings: &Value) -> Self {
+        let Some(provider) = provider else {
+            return Self::Windows(Vec::new());
+        };
+        let agent = std::slice::from_ref(provider);
+        if crate::ui::usage_access::unanswered(None, agent, settings).is_empty() {
+            Self::Windows(windows(provider))
+        } else {
+            Self::Unanswered
+        }
+    }
+
+    fn windows(&self) -> &[Window] {
+        match self {
+            Self::Windows(windows) => windows,
+            Self::Unanswered => &[],
+        }
+    }
+
+    fn wait(&self) -> bool {
+        matches!(self, Self::Unanswered)
+    }
+
+    /// Whether the meter has nothing to say of them.
+    fn is_empty(&self) -> bool {
+        self.windows().is_empty() && !self.wait()
+    }
 }
 
 /// The provider's usable windows, session first (`kindRank`).
@@ -371,8 +415,8 @@ impl App {
         }
         let context = if draft { None } else { self.meter_snapshot() };
         let provider = self.composer_provider(draft).cloned();
-        let windows = provider.as_ref().map(windows).unwrap_or_default();
-        if context.is_none() && windows.is_empty() {
+        let limits = Limits::of(provider.as_ref(), &self.state.config["settings"]);
+        if context.is_none() && limits.is_empty() {
             return false;
         }
         let percent = context.as_ref().and_then(Snapshot::percent).unwrap_or(0.0);
@@ -396,9 +440,9 @@ impl App {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            self.context_panel(ui, rect, draft, context.as_ref(), &windows, plan);
+            self.context_panel(ui, rect, draft, context.as_ref(), &limits, plan);
         } else if response.hovered() {
-            hover_card(ui, rect, context.as_ref(), &windows);
+            hover_card(ui, rect, context.as_ref(), &limits);
         }
         true
     }
@@ -409,9 +453,10 @@ impl App {
         anchor: Rect,
         draft: bool,
         context: Option<&Snapshot>,
-        windows: &[Window],
+        limits: &Limits,
         plan: Option<String>,
     ) {
+        let windows = limits.windows();
         let can_compact = !draft
             && !self.running()
             && self.connected()
@@ -451,6 +496,10 @@ impl App {
         for (window, reset) in windows.iter().zip(&resets) {
             rows.push((measure(&window.label), measure(reset)));
         }
+        if limits.wait() {
+            let button = widgets::outline_button_width(ui, false, SET_UP);
+            rows.push((measure(LIMITS_WAIT), button));
+        }
         let needed = rows
             .iter()
             .map(|(left, right)| left + 12.0 + right)
@@ -468,11 +517,14 @@ impl App {
                 height += 10.0 + 24.0;
             }
         }
-        if context.is_some() && !windows.is_empty() {
+        if context.is_some() && !limits.is_empty() {
             height += 16.0 + 1.0 + 16.0;
         }
         if !windows.is_empty() {
             height += 20.0 + windows.len() as f32 * (12.0 + 18.0 + 6.0 + 4.0);
+        }
+        if limits.wait() {
+            height += 24.0;
         }
         height += PAD;
         let left = (anchor.right() - panel_width).max(screen.left() + 4.0);
@@ -481,7 +533,7 @@ impl App {
             Vec2::new(panel_width, height),
         );
         let mut compact = false;
-        let mut see_all = false;
+        let mut open_limits = false;
         let mut open = self.open_menu.take();
         widgets::popup(ui, &mut open, MENU, popup, anchor, |ui, rect| {
             let muted = theme::muted_foreground();
@@ -539,7 +591,7 @@ impl App {
                     y += 24.0;
                 }
             }
-            if context.is_some() && !windows.is_empty() {
+            if context.is_some() && !limits.is_empty() {
                 y += 16.0;
                 ui.painter().hline(
                     rect.left()..=rect.right(),
@@ -547,6 +599,20 @@ impl App {
                     Stroke::new(1.0, theme::border()),
                 );
                 y += 1.0 + 16.0;
+            }
+            if limits.wait() {
+                let line = Rect::from_min_max(Pos2::new(x, y), Pos2::new(right, y + 24.0));
+                let w = widgets::outline_button_width(ui, false, SET_UP);
+                widgets::text_in(ui, before(line, w), LIMITS_WAIT, body.clone(), muted);
+                open_limits = widgets::outline_button(
+                    ui,
+                    Rect::from_min_max(Pos2::new(right - w, y), line.max),
+                    "context-usage-access",
+                    None,
+                    SET_UP,
+                    CornerRadius::same(6),
+                )
+                .clicked();
             }
             if !windows.is_empty() {
                 let line = Rect::from_min_max(Pos2::new(x, y), Pos2::new(right, y + 20.0));
@@ -564,7 +630,7 @@ impl App {
                 if response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                see_all = response.clicked();
+                open_limits = response.clicked();
                 y += 20.0;
                 for (window, reset) in windows.iter().zip(&resets) {
                     y += 12.0;
@@ -585,7 +651,8 @@ impl App {
             self.open_menu = None;
             self.compact_context();
         }
-        if see_all {
+        // The page asks the question first when these limits wait for an answer.
+        if open_limits {
             self.open_menu = None;
             self.usage.metric = 2;
             self.open_usage();
@@ -612,7 +679,7 @@ impl App {
 }
 
 /// Claude Code's hover card: the context, then the most used quota window.
-fn hover_card(ui: &Ui, anchor: Rect, context: Option<&Snapshot>, windows: &[Window]) {
+fn hover_card(ui: &Ui, anchor: Rect, context: Option<&Snapshot>, limits: &Limits) {
     let mut lines: Vec<(String, Color32)> = Vec::new();
     if let Some(context) = context {
         lines.push((
@@ -620,7 +687,14 @@ fn hover_card(ui: &Ui, anchor: Rect, context: Option<&Snapshot>, windows: &[Wind
             theme::foreground(),
         ));
     }
-    if let Some(window) = windows.iter().max_by(|a, b| a.used.total_cmp(&b.used)) {
+    if limits.wait() {
+        lines.push((LIMITS_WAIT.to_owned(), theme::muted_foreground()));
+    }
+    let most_used = limits
+        .windows()
+        .iter()
+        .max_by(|a, b| a.used.total_cmp(&b.used));
+    if let Some(window) = most_used {
         let now = chrono::Utc::now();
         lines.push((format!("{}:", window.label), theme::muted_foreground()));
         let detail = match &window.resets_at {
@@ -751,6 +825,135 @@ mod tests {
         assert_eq!(snapshot.used, 40_000.0);
         assert_eq!(snapshot.max, None);
         assert!(super::snapshot(&Detail::default()).is_none());
+    }
+
+    /// The meter, painted alone at the bottom of a window, with the pointer's moves and clicks.
+    struct Meter {
+        harness: egui_kittest::Harness<'static, App>,
+    }
+
+    impl Meter {
+        const RECT: Rect = Rect::from_min_max(Pos2::new(600.0, 700.0), Pos2::new(628.0, 728.0));
+
+        fn new(provider: &Value, settings: &Value) -> Self {
+            let mut harness = crate::app::offline_harness();
+            harness.state_mut().state.config =
+                json!({"providers": [provider], "settings": settings});
+            Self { harness }
+        }
+
+        /// One frame: whether the meter was painted, and the texts with their places.
+        fn frame(&mut self, events: Vec<egui::Event>) -> (bool, Vec<(String, Rect)>) {
+            let ctx = self.harness.ctx.clone();
+            let app = self.harness.state_mut();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut painted = false;
+            let output = ctx.run_ui(input, |ui| {
+                painted = app.context_meter(ui, Self::RECT, true);
+            });
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.galley.rect.translate(text.pos.to_vec2()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            (painted, texts)
+        }
+
+        fn hover(&mut self, pos: Pos2) -> Vec<(String, Rect)> {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(Vec::new()).1
+        }
+
+        fn click(&mut self, pos: Pos2) -> Vec<(String, Rect)> {
+            self.hover(pos);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.frame(Vec::new()).1
+        }
+    }
+
+    fn agent(limits: Value) -> Value {
+        json!({"instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": true,
+            "status": "ready", "models": [{"slug": "opus"}], "usageLimits": limits})
+    }
+
+    #[test]
+    fn the_meter_says_the_limits_wait_for_an_answer_and_opens_the_question() {
+        let waiting = agent(json!({"windows": [], "needsUsageAccess": true}));
+        let mut meter = Meter::new(&waiting, &json!({}));
+        assert!(meter.frame(Vec::new()).0, "the meter is not shown");
+        let sentence = "Allow usage access to show this agent's limits.";
+        let hovered = meter.hover(Meter::RECT.center());
+        assert!(hovered.iter().any(|(text, _)| text == sentence));
+        assert!(!meter.harness.state().usage_open);
+
+        let opened = meter.click(Meter::RECT.center());
+        assert!(opened.iter().any(|(text, _)| text == sentence));
+        let (_, set_up) = opened
+            .iter()
+            .find(|(text, _)| text == "Set up")
+            .expect("the panel has the button to the question");
+        meter.click(set_up.center());
+        let app = meter.harness.state();
+        assert!(app.usage_open && app.usage.metric == 2);
+        assert!(app.open_menu.is_none());
+        let asked = crate::ui::usage_access::unanswered(
+            None,
+            app.providers(),
+            &app.state.config["settings"],
+        );
+        assert_eq!(asked.len(), 1, "the page opened has no question");
+    }
+
+    #[test]
+    fn the_meter_says_nothing_of_limits_that_do_not_wait() {
+        let limits = json!({"windows": [], "needsUsageAccess": true});
+        let answer = |answer: Value| {
+            json!({"providerInstances": {"claudeAgent": {"driver": "claudeAgent",
+                "usageAccess": answer}}})
+        };
+        let mut off = agent(limits.clone());
+        off["enabled"] = json!(false);
+        for (what, provider, settings) in [
+            ("refused", agent(limits.clone()), answer(json!("denied"))),
+            ("allowed", agent(limits.clone()), answer(json!("allowed"))),
+            ("settings not loaded", agent(limits), Value::Null),
+            ("disabled", off, json!({})),
+            ("not asked", agent(json!({"windows": []})), json!({})),
+            ("no limits", agent(Value::Null), json!({})),
+            (
+                "malformed",
+                agent(json!({"windows": "none", "needsUsageAccess": "yes"})),
+                json!({}),
+            ),
+        ] {
+            let mut meter = Meter::new(&provider, &settings);
+            assert!(!meter.frame(Vec::new()).0, "{what}");
+        }
+        // The limits themselves, once they are read.
+        let read = agent(json!({"windows": [
+            {"kind": "session", "label": "Session", "usedPercent": 3}]}));
+        let mut meter = Meter::new(&read, &answer(json!("allowed")));
+        let opened = meter.click(Meter::RECT.center());
+        assert!(opened.iter().any(|(text, _)| text == "Session limit"));
+        assert!(!opened.iter().any(|(text, _)| text == "Set up"));
     }
 
     #[test]

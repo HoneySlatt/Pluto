@@ -234,6 +234,8 @@ pub struct App {
     pub(crate) background_launches: std::collections::HashSet<String>,
     /// Secret request cards' fields (`ui/secret_request.rs`).
     pub(crate) secrets: crate::ui::secret_request::Secrets,
+    /// The sign-in to an MCP server under way (`ui/chat/mcp_sign_in.rs`).
+    pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
     /// Prompts put aside (`ui/stash.rs`).
     pub(crate) stash: crate::ui::stash::Stash,
     /// Holds a request back while the user types (`ui/typing_guard.rs`).
@@ -802,6 +804,7 @@ impl App {
             stash: crate::ui::stash::load(options.client_settings_path.as_deref()),
             send_intent: None,
             secrets: Default::default(),
+            mcp_sign_ins: Default::default(),
             background_launches: Default::default(),
             restoring_branch: None,
             notice_busy: Default::default(),
@@ -1147,6 +1150,7 @@ impl App {
                     "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",
                 );
             }
+            self.mcp_sign_ins.connection_lost();
             self.connection = None;
             self.synced = false;
             if self.screen == Screen::Main && !self.connect.busy {
@@ -1888,7 +1892,7 @@ impl App {
 
     /// Another server: nothing of the last one's shell stays, and the
     /// streams the sidebar and the preview keep open are asked for again.
-    fn forget_server(&mut self) {
+    pub(crate) fn forget_server(&mut self) {
         self.shell_server = None;
         self.state = State::default();
         self.selected = None;
@@ -1899,6 +1903,7 @@ impl App {
         self.terminal_metadata.clear();
         self.terminal_metadata_open = false;
         self.discovery_stream = false;
+        self.mcp_sign_ins.forget_server();
     }
 
     fn sync_vcs_watch(&mut self) {
@@ -2432,6 +2437,7 @@ impl App {
             || self.file_upload_result(&key, &result)
             || self.notice_result(&key, &result)
             || self.secret_result(&key, &result)
+            || self.mcp_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
             || self.clone_result(&key, &result)
             || self.worktree_setup_result(&key, &result)

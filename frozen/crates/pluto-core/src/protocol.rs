@@ -867,8 +867,12 @@ fn remote_error(exit: &Value) -> String {
     {
         return secret_request_error(reason).to_owned();
     }
+    // Most errors make their message on the client too, from their other fields. Those with a
+    // `detail` build it around that text, which the contract means to be shown.
     errors()
-        .find_map(|error| error["message"].as_str())
+        .flat_map(|error| [&error["message"], &error["detail"]])
+        .filter_map(Value::as_str)
+        .find(|words| !words.trim().is_empty())
         .unwrap_or("The server rejected the request")
         .to_owned()
 }
@@ -890,6 +894,56 @@ fn secret_request_error(reason: &str) -> &'static str {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// Errors as the server encodes them: their `message` is a getter, so it is often not sent.
+    #[test]
+    fn a_refusal_says_the_reason_the_server_gave() {
+        let refused = |errors: &[Value]| {
+            let cause: Vec<Value> = errors
+                .iter()
+                .map(|error| json!({"_tag": "Fail", "error": error}))
+                .collect();
+            remote_error(&json!({"_tag": "Failure", "cause": cause}))
+        };
+        for error in [
+            json!({"_tag": "ProviderMcpSignInError", "server": "files", "detail": "why"}),
+            json!({"_tag": "ProviderSetupError", "instanceId": "codex", "operation": "login",
+                "detail": "why"}),
+            // An error whose message is sent keeps it, detail or not.
+            json!({"_tag": "OrchestrationV2DispatchCommandError", "message": "why",
+                "detail": "a stack"}),
+            json!({"_tag": "SomeLaterError", "message": " ", "detail": "why"}),
+        ] {
+            assert_eq!(refused(std::slice::from_ref(&error)), "why", "{error}");
+        }
+        assert_eq!(
+            refused(&[
+                json!({"_tag": "EnvironmentScopeRequiredError"}),
+                json!({"_tag": "ProviderSetupError", "detail": "why"}),
+            ]),
+            "why"
+        );
+        for error in [
+            Value::Null,
+            json!({}),
+            json!("why"),
+            json!({"detail": ""}),
+            json!({"detail": 4}),
+            json!({"detail": {"code": "secret"}}),
+        ] {
+            assert_eq!(
+                refused(std::slice::from_ref(&error)),
+                "The server rejected the request",
+                "{error}"
+            );
+        }
+        assert_eq!(refused(&[]), "The server rejected the request");
+        // A secret request is worded by its reason.
+        assert_eq!(
+            refused(&[json!({"_tag": "SecretRequestError", "reason": "not_found"})]),
+            "This secret request no longer exists."
+        );
+    }
 
     #[test]
     fn plain_http_stays_on_private_networks() {
