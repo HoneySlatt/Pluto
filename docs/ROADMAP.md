@@ -122,13 +122,24 @@ next update is a small job.
 
 ### Stage B — The client caught up with T3
 
-**Goal.** Nothing the owner does every day needs T3's own client.
+**Goal.** The client does everything T3's own client does, but for what the owner cut.
 
-- The features of T3 the owner uses, taken from the
-  [inventory](parity/t3-v0.1.17.md), in this order: side chats, and threads and subagents in the
-  right panel, which share their base, two threads live at once; the pull request in the right
-  panel ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md)); a command's live output;
-  groups and tags; the settings of MCP servers; then the rest.
+- Every row of groups 2, 3 and 4 of the [inventory](parity/t3-v0.1.17.md), in lots. Lots that touch
+  different parts of the client are built side by side:
+  1. side chats, and threads and subagents in the right panel, which share their base, two threads
+     live at once (2.1, 2.2);
+  2. the day's work in a thread: a command's live output, how much tool activity shows, local
+     servers, `/clear` and the other commands, the suggested prompt, files in answers, the fallback
+     model, the switch between recent threads (2.3, 2.7, 2.8, 2.12-2.15, 2.18-2.21);
+  3. the pull request in the right panel
+     ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md));
+  4. threads and projects: groups and tags, the working section, moving a thread, a new or cloned
+     project, pinned and archived projects, snooze times (2.5, 2.6, 2.16, 2.17, 3.7-3.9);
+  5. diffs and repositories: one commit's diff, find, several repositories (2.9, 2.10, 3.3);
+  6. the settings: MCP servers, text generators, secret sources, pairing, diagnostics, and the
+     server's new settings (2.11, 3.13-3.16, 4.10);
+  7. workflows, issues and webhook tasks (3.1, 3.2, 3.6);
+  8. voice, mathematics, several environments, guest links, and the minor rows (the rest).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
 **Exit.** The owner has not opened T3's client for two weeks.
