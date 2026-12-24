@@ -18,7 +18,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   `~/Projects/pluto-server-next`, branch `pluto-0.1.17`. The owner's live server stays on the old
   fork until A3.
 - The egui client is worked on again: repairs first (A2), T3's missing features next (Stage B).
-- The Android app stays frozen until the owner chooses its fate.
+- The Android app is the owner's daily client on the phone, used a great deal. It takes fixes only
+  until the owner chooses its fate, but the switch (A3) waits until it works with the new server.
 - **The owner's steps**, which no agent can take: switch the NixOS configuration at A3; copy the
   server's branches off the machine; a real DeepSeek Harness turn
   ([ADR-0086](adr/0086-probe-deepseek-harness-compatibility.md)); turn on GitHub's private
@@ -72,7 +73,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Goal.** The owner's daily server is the new one.
 - **Delivers.** A backup of `~/.pluto`; the branch the NixOS configuration follows moved; the way
   back written: the old package with the backup, since the old server refuses a migrated database.
-- **Done when.** The owner has worked a day on it.
+- **Before it.** The Android app, built from the same commit, was run against the new server on the
+  fixture: connection, threads, a request answered, a diff.
+- **Done when.** The owner has worked a day on it, on the desktop and on the phone.
 - **By hand.** The switch is the owner's.
 
 ### A4 — The next update
