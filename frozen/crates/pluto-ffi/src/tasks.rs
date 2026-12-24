@@ -37,7 +37,9 @@ pub fn schedule_label(schedule: &Value) -> String {
                 format!("Every {} sec", (ms / 1000.0).round())
             }
         }
-        _ => {
+        // The card's next run says when.
+        Some("once") => "Once".into(),
+        Some("fixed_time") => {
             let weekdays: Vec<u64> = schedule["weekdays"]
                 .as_array()
                 .into_iter()
@@ -61,6 +63,7 @@ pub fn schedule_label(schedule: &Value) -> String {
                 schedule["timeOfDay"].as_str().unwrap_or_default()
             )
         }
+        _ => "Unknown schedule".into(),
     }
 }
 
@@ -97,6 +100,9 @@ pub enum TaskMode {
     Fixed,
     Interval,
     Webhook,
+    /// A kind this editor does not set (a one-time task, or one it does not
+    /// know): saved as it was.
+    Kept,
 }
 
 /// The editor's draft (`Draft` in scheduled_tasks.rs).
@@ -119,7 +125,8 @@ struct TaskDraft {
     runtime: String,
     interaction: String,
     max_age: String,
-    signature: Value,
+    /// The schedule as the server stored it; null for a new task.
+    stored: Value,
     error: Option<String>,
 }
 
@@ -142,7 +149,7 @@ impl TaskDraft {
             runtime: "full-access".into(),
             interaction: "default".into(),
             max_age: String::new(),
-            signature: Value::Null,
+            stored: Value::Null,
             error: None,
         }
     }
@@ -166,7 +173,8 @@ impl TaskDraft {
             mode: match schedule["type"].as_str() {
                 Some("interval") => TaskMode::Interval,
                 Some("webhook") => TaskMode::Webhook,
-                _ => TaskMode::Fixed,
+                Some("fixed_time") => TaskMode::Fixed,
+                _ => TaskMode::Kept,
             },
             interval: schedule["everyMs"]
                 .as_f64()
@@ -195,7 +203,7 @@ impl TaskDraft {
                 .as_u64()
                 .map(|m| m.to_string())
                 .unwrap_or_default(),
-            signature: schedule["signature"].clone(),
+            stored: schedule.clone(),
             error: None,
         }
     }
@@ -215,23 +223,24 @@ impl TaskDraft {
                         }
                     },
                 };
-                let mut signature = self.signature.clone();
-                if let Some(map) = signature.as_object_mut() {
-                    map.remove("secret");
+                let mut schedule = self.kept("webhook");
+                if let Some(signature) = schedule["signature"].as_object_mut() {
+                    // The stored secret stays on the server.
+                    signature.remove("secret");
                 }
-                Ok(json!({
-                    "type": "webhook",
-                    "signature": if signature.is_object() { signature } else { Value::Null },
-                    "maxDeliveryAgeMinutes": max_age,
-                }))
+                schedule["maxDeliveryAgeMinutes"] = max_age;
+                Ok(schedule)
             }
+            TaskMode::Kept => Ok(self.stored.clone()),
             TaskMode::Interval => {
                 let minutes: f64 = self.interval.trim().parse().unwrap_or(0.0);
                 let every = (minutes * 60_000.0).round();
                 if every.is_nan() || every < 60_000.0 {
                     return Err("Enter an interval of at least one minute.".into());
                 }
-                Ok(json!({"type": "interval", "everyMs": every as u64}))
+                let mut schedule = self.kept("interval");
+                schedule["everyMs"] = json!(every as u64);
+                Ok(schedule)
             }
             TaskMode::Fixed => {
                 let time = if self.time.trim().is_empty() {
@@ -249,12 +258,25 @@ impl TaskDraft {
                 if self.weekdays.is_empty() {
                     return Err("Pick at least one day.".into());
                 }
-                let mut schedule = json!({"type": "fixed_time", "timeOfDay": time});
-                if self.weekdays.len() != 7 {
+                let mut schedule = self.kept("fixed_time");
+                schedule["timeOfDay"] = json!(time);
+                if self.weekdays.len() == 7 {
+                    schedule.as_object_mut().map(|s| s.remove("weekdays"));
+                } else {
                     schedule["weekdays"] = json!(self.weekdays.iter().collect::<Vec<_>>());
                 }
                 Ok(schedule)
             }
+        }
+    }
+
+    /// The stored schedule when it is of `kind`, so that fields the editor
+    /// does not show survive an edit; an empty one otherwise.
+    fn kept(&self, kind: &str) -> Value {
+        if self.stored["type"] == kind {
+            self.stored.clone()
+        } else {
+            json!({"type": kind})
         }
     }
 
@@ -702,6 +724,32 @@ mod tests {
         assert_eq!(
             draft.schedule().unwrap_err(),
             "Enter an interval of at least one minute."
+        );
+    }
+
+    #[test]
+    fn an_edit_keeps_the_kind_of_schedule_and_what_it_does_not_show() {
+        for schedule in [
+            json!({"type": "once", "runAt": "2027-01-31T09:00:00.000Z"}),
+            json!({"type": "on_full_moon", "phase": 4}),
+            json!({"type": "webhook", "signature": null, "maxDeliveryAgeMinutes": 5,
+                "dedupe": {"replayKey": "{{body.id}}"}}),
+            json!({"type": "interval", "everyMs": 900_000, "later": true}),
+            json!({"type": "fixed_time", "timeOfDay": "09:00", "weekdays": [1], "later": true}),
+        ] {
+            let draft = TaskDraft::from_task(&json!({"id": "t", "schedule": schedule}));
+            assert_eq!(draft.schedule().unwrap(), schedule);
+        }
+        // A stored secret never goes back.
+        let signed = json!({"type": "webhook", "signature": {"header": "x", "secret": "s"}});
+        let saved = TaskDraft::from_task(&json!({"schedule": signed}))
+            .schedule()
+            .unwrap();
+        assert_eq!(saved["signature"], json!({"header": "x"}));
+        assert_eq!(schedule_label(&json!({"type": "once"})), "Once");
+        assert_eq!(
+            schedule_label(&json!({"type": "on_full_moon"})),
+            "Unknown schedule"
         );
     }
 

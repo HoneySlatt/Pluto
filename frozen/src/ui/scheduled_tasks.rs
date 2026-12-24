@@ -8,11 +8,12 @@
 //! "New task" and Edit open the editor (`ScheduledTaskEditorDialog`): name,
 //! project, workspace (a new worktree off a base branch, the project
 //! checkout, or a given checkout), prompt, model, the schedule (at a time on
-//! chosen days, every interval, or on webhook with an age limit) and
-//! whether it runs, saved with `scheduledTasks.upsert`.
+//! chosen days, once at a date, every interval, or on webhook with an age
+//! limit) and whether it runs, saved with `scheduledTasks.upsert`. What a
+//! stored schedule holds that the editor does not show is sent back as it was.
 //!
-//! Not ported: a webhook task's deliveries, endpoint and signature fields
-//! (an edit keeps its signature), the base branch picker (the branch is
+//! Not ported: a webhook task's deliveries, endpoint, signature, filter and
+//! dedupe fields (an edit keeps them), the base branch picker (the branch is
 //! typed), and the environment selector (this client has one).
 
 use std::collections::BTreeSet;
@@ -46,8 +47,11 @@ pub(crate) struct ScheduledTasks {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Mode {
     Fixed,
+    Once,
     Interval,
     Webhook,
+    /// A kind this client does not know: shown, and saved as it was.
+    Unknown,
 }
 
 /// `DraftState`.
@@ -71,8 +75,10 @@ pub(crate) struct Draft {
     runtime_mode: String,
     interaction_mode: String,
     max_age: String,
-    /// A webhook task's signature, kept as stored (its secret stays on the server).
-    signature: Value,
+    /// Local date and time of a one-time task, as `YYYY-MM-DD HH:MM`.
+    run_at: String,
+    /// The schedule as the server stored it; null for a new task.
+    stored: Value,
     error: Option<String>,
     saving: bool,
 }
@@ -106,7 +112,8 @@ impl Draft {
             runtime_mode: "full-access".into(),
             interaction_mode: "default".into(),
             max_age: String::new(),
-            signature: Value::Null,
+            run_at: String::new(),
+            stored: Value::Null,
             error: None,
             saving: false,
         }
@@ -131,7 +138,9 @@ impl Draft {
             mode: match schedule["type"].as_str() {
                 Some("interval") => Mode::Interval,
                 Some("webhook") => Mode::Webhook,
-                _ => Mode::Fixed,
+                Some("once") => Mode::Once,
+                Some("fixed_time") => Mode::Fixed,
+                _ => Mode::Unknown,
             },
             interval_minutes: schedule["everyMs"]
                 .as_f64()
@@ -170,7 +179,8 @@ impl Draft {
                 .as_u64()
                 .map(|m| m.to_string())
                 .unwrap_or_default(),
-            signature: schedule["signature"].clone(),
+            run_at: local_run_at(schedule),
+            stored: schedule.clone(),
             error: None,
             saving: false,
         }
@@ -191,26 +201,39 @@ impl Draft {
                         }
                     },
                 };
-                let signature = if self.signature.is_object() {
-                    let mut kept = self.signature.clone();
-                    if let Some(map) = kept.as_object_mut() {
-                        map.remove("secret");
-                    }
-                    kept
-                } else {
-                    Value::Null
-                };
-                Ok(
-                    json!({"type": "webhook", "signature": signature, "maxDeliveryAgeMinutes": max_age}),
-                )
+                let mut schedule = self.kept("webhook");
+                if let Some(signature) = schedule["signature"].as_object_mut() {
+                    // The stored secret stays on the server.
+                    signature.remove("secret");
+                }
+                schedule["maxDeliveryAgeMinutes"] = max_age;
+                Ok(schedule)
             }
+            Mode::Once => {
+                if self.stored["type"] == "once" && self.run_at.trim() == local_run_at(&self.stored)
+                {
+                    return Ok(self.stored.clone());
+                }
+                let at = chrono::NaiveDateTime::parse_from_str(self.run_at.trim(), RUN_AT_FORMAT)
+                    .map_err(|_| "Enter the date and time as YYYY-MM-DD HH:MM.".to_owned())?
+                    .and_local_timezone(chrono::Local)
+                    .earliest()
+                    .ok_or("This time does not exist that day: the clocks change.")?
+                    .to_utc();
+                let mut schedule = self.kept("once");
+                schedule["runAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                Ok(schedule)
+            }
+            Mode::Unknown => Ok(self.stored.clone()),
             Mode::Interval => {
                 let minutes: f64 = self.interval_minutes.trim().parse().unwrap_or(0.0);
                 let every = (minutes * 60_000.0).round();
                 if every.is_nan() || every < 60_000.0 {
                     return Err("Enter an interval of at least one minute.".into());
                 }
-                Ok(json!({"type": "interval", "everyMs": every as u64}))
+                let mut schedule = self.kept("interval");
+                schedule["everyMs"] = json!(every as u64);
+                Ok(schedule)
             }
             Mode::Fixed => {
                 let time = if self.time_of_day.trim().is_empty() {
@@ -226,14 +249,43 @@ impl Draft {
                     return Err("Enter the time as HH:MM.".into());
                 }
                 let every_day = self.weekdays.is_empty() || self.weekdays.len() == 7;
-                let mut schedule = json!({"type": "fixed_time", "timeOfDay": time});
-                if !every_day {
+                let mut schedule = self.kept("fixed_time");
+                schedule["timeOfDay"] = json!(time);
+                if every_day {
+                    schedule.as_object_mut().map(|s| s.remove("weekdays"));
+                } else {
                     schedule["weekdays"] = json!(self.weekdays.iter().collect::<Vec<_>>());
                 }
                 Ok(schedule)
             }
         }
     }
+
+    /// The stored schedule when it is of `kind`, so that fields the editor does not show survive an
+    /// edit; an empty one otherwise.
+    fn kept(&self, kind: &str) -> Value {
+        if self.stored["type"] == kind {
+            self.stored.clone()
+        } else {
+            json!({"type": kind})
+        }
+    }
+}
+
+/// How the editor writes a one-time task's date and time.
+const RUN_AT_FORMAT: &str = "%Y-%m-%d %H:%M";
+
+/// A one-time schedule's date and time on this machine's clock; empty for any other schedule.
+fn local_run_at(schedule: &Value) -> String {
+    schedule["runAt"]
+        .as_str()
+        .and_then(crate::timeline::parse_time)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format(RUN_AT_FORMAT)
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 /// `scheduleLabel`.
@@ -249,7 +301,8 @@ pub(crate) fn schedule_label(schedule: &Value) -> String {
                 format!("Every {} sec", (ms / 1000.0).round())
             }
         }
-        _ => {
+        Some("once") => format!("Once, {}", local_run_at(schedule)),
+        Some("fixed_time") => {
             let weekdays: Vec<u64> = schedule["weekdays"]
                 .as_array()
                 .into_iter()
@@ -273,6 +326,7 @@ pub(crate) fn schedule_label(schedule: &Value) -> String {
                 schedule["timeOfDay"].as_str().unwrap_or_default()
             )
         }
+        _ => "Unknown schedule".into(),
     }
 }
 
@@ -580,6 +634,7 @@ impl App {
         let Some(mut draft) = self.scheduled.editor.take() else {
             return;
         };
+        let offers_once = self.capability("oneTimeSchedules");
         let muted = theme::muted_foreground();
         let label = |ui: &Ui, pos: Pos2, text: &str| {
             widgets::text(
@@ -832,7 +887,12 @@ impl App {
                         y += 32.0 + 20.0;
                         // Schedule.
                         label(ui, Pos2::new(left, y + 8.0), "Schedule");
-                        let tabs = [(Mode::Fixed, "At a time"), (Mode::Interval, "Every interval"), (Mode::Webhook, "On webhook")];
+                        let mut tabs = vec![(Mode::Fixed, "At a time")];
+                        // Older servers refuse one-time schedules.
+                        if offers_once || draft.mode == Mode::Once {
+                            tabs.push((Mode::Once, "Once"));
+                        }
+                        tabs.extend([(Mode::Interval, "Every interval"), (Mode::Webhook, "On webhook")]);
                         let mut x = right;
                         for (mode, text) in tabs.iter().rev() {
                             let w = widgets::text_width(ui, text, font(13.0, Weight::Medium)) + 20.0;
@@ -842,6 +902,10 @@ impl App {
                                 draft.mode = *mode;
                                 if *mode == Mode::Webhook && draft.prompt.trim().is_empty() {
                                     draft.prompt = DEFAULT_WEBHOOK_PROMPT.into();
+                                }
+                                if *mode == Mode::Once && draft.run_at.is_empty() {
+                                    let next = chrono::Local::now() + chrono::Duration::hours(1);
+                                    draft.run_at = next.format("%Y-%m-%d %H:00").to_string();
                                 }
                             }
                         }
@@ -864,6 +928,16 @@ impl App {
                                         draft.weekdays.insert(day);
                                     }
                                 }
+                                y += 32.0;
+                            }
+                            Mode::Once => {
+                                let w = widgets::text_in(ui, Rect::from_min_size(Pos2::new(left, y), Vec2::new(80.0, 32.0)), "Run at", font(14.0, Weight::Medium), theme::foreground());
+                                let field = Rect::from_min_size(Pos2::new(left + w + 8.0, y), Vec2::new(176.0, 32.0));
+                                action_editor::input(ui, field, "scheduled-task-run-at", &mut draft.run_at, "2027-01-31 09:00", false);
+                                y += 32.0;
+                            }
+                            Mode::Unknown => {
+                                widgets::text_in(ui, Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0)), "Pluto does not know this schedule. Saving keeps it as it is.", font(12.0, Weight::Regular), muted);
                                 y += 32.0;
                             }
                             Mode::Interval => {
@@ -1130,5 +1204,45 @@ mod tests {
         assert_eq!(draft.interval_minutes, "60");
         assert_eq!(draft.workspace, "root");
         assert_eq!(draft.runtime_mode, "approval-required");
+    }
+    fn task(schedule: Value) -> Value {
+        json!({"id": "t", "title": "T", "prompt": "Go", "enabled": true, "projectId": "p",
+            "schedule": schedule, "workspaceStrategy": {"type": "root"}})
+    }
+
+    #[test]
+    fn an_edit_keeps_the_kind_of_schedule_and_what_it_does_not_show() {
+        for schedule in [
+            json!({"type": "once", "runAt": "2027-01-31T09:00:30+02:00"}),
+            json!({"type": "webhook", "signature": null, "maxDeliveryAgeMinutes": 5,
+                "dedupe": {"replayKey": "{{body.id}}"}, "filters": [{"path": "body.a"}]}),
+            json!({"type": "on_full_moon", "phase": 4}),
+            json!({"type": "interval", "everyMs": 900_000, "later": true}),
+        ] {
+            let draft = Draft::from_task(&task(schedule.clone()));
+            assert_eq!(draft.schedule().unwrap(), schedule);
+        }
+        // A stored secret never goes back.
+        let signed = json!({"type": "webhook", "signature": {"header": "x", "secret": "s"}});
+        let saved = Draft::from_task(&task(signed)).schedule().unwrap();
+        assert_eq!(saved["signature"], json!({"header": "x"}));
+    }
+
+    #[test]
+    fn a_one_time_task_takes_a_local_date() {
+        let mut draft = Draft::new("p".into(), None);
+        draft.mode = Mode::Once;
+        assert!(draft.schedule().is_err());
+        draft.run_at = "2027-02-30 09:00".into();
+        assert!(draft.schedule().is_err());
+        draft.run_at = "2027-01-31 09:00".into();
+        let schedule = draft.schedule().unwrap();
+        assert_eq!(schedule["type"], "once");
+        assert_eq!(local_run_at(&schedule), "2027-01-31 09:00");
+        assert_eq!(schedule_label(&schedule), "Once, 2027-01-31 09:00");
+        assert_eq!(
+            schedule_label(&json!({"type": "on_full_moon"})),
+            "Unknown schedule"
+        );
     }
 }

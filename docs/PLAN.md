@@ -29,7 +29,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | Milestone | Goal | Status |
 |---|---|---|
 | [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress |
-| [A2](#a2--the-client-repaired) | The client understands what the new server sends | Planned |
+| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: 1.4 done, and 1.6's wrong turn |
 | [A3](#a3--the-switch) | The owner's daily server is the new one | Planned |
 | [A4](#a4--the-next-update) | An update is a written procedure, used once more | Planned |
 

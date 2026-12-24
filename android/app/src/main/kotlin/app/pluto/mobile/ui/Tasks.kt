@@ -367,6 +367,7 @@ fun TaskEditPage(id: String?) {
                     TaskMode.FIXED -> "fixed"
                     TaskMode.INTERVAL -> "interval"
                     TaskMode.WEBHOOK -> "webhook"
+                    TaskMode.KEPT -> ""
                 },
                 Modifier.padding(bottom = 12.dp),
             ) {
@@ -434,6 +435,7 @@ fun TaskEditPage(id: String?) {
                         PageNote("The webhook URL appears in Pluto on the computer once the task is saved.")
                     }
                 }
+                TaskMode.KEPT -> PageNote("The task keeps its own schedule unless you pick another here.")
             }
             val shape = RoundedCornerShape(24.dp)
             Row(
