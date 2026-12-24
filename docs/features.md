@@ -93,7 +93,7 @@ Not one of the 31 families: the panel that holds the surfaces (`ui/surfaces.rs`,
 | 0.5 | The panel's state kept per thread | `app.rs` `panels_to_json` | Its width is not saved | C | Keep, its width saved |
 | 0.6 | Resize and maximize | `ui/diff_panel.rs` `resize_handle` | Below 720 px it covers the chat | C | Keep; a sheet in a narrow window |
 | 0.7 | Proactive panels: the diff or the pull request opens after a turn | `ui/proactive_panels.rs` | — | C | Keep, as a setting: the review opens after a turn; a pull request shows in its thread's strip (11.8) |
-| 0.8 | Pull request surface | `surfaces.rs:100` | Always unavailable | — | Cut: the pull request's strip in its thread (11) |
+| 0.8 | Pull request surface | `surfaces.rs:100` | Always unavailable | C | Bring back, after side chats and subagents (ADR-0089) |
 | 0.9 | Device surface | `surfaces.rs:69` | Opens a notice only | — | Cut: the emulator is an app of computer use's session (9) |
 | 0.10 | Agents surface | `ui/agents_panel.rs` *(removed)* | A T3 v0.0.45 leftover | — | Cut: the dashboard and the lineage card (27) |
 | 0.11 | Design surface | `ui/design.rs` | — | O | Rethink: the artifacts panel (15, 25) |

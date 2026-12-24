@@ -44,7 +44,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; superseded in part by 0072; amends 0003 and 0009; amended by 0040 |
 | [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052 and 0062; amends 0003; amended by 0040 |
 | [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; superseded in part by 0086; amends 0006 and 0010 |
-| [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072 and 0088; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
+| [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072, 0088 and 0089; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
 | [0024](0024-cuts-kept-in-the-egui-client-until-uwui.md) | Cuts kept in the egui client until uwui | Accepted; amends 0022 |
 | [0025](0025-agents-sessions-recorded-and-replayed.md) | Agents' sessions recorded and replayed | Accepted; superseded in part by 0047 and 0088; amends 0012 |
@@ -111,3 +111,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0086](0086-probe-deepseek-harness-compatibility.md) | Probe DeepSeek Harness compatibility rather than pin its version | Accepted; supersedes in part 0021 |
 | [0087](0087-pluto-follows-t3-code-with-its-own-client.md) | Pluto follows T3 Code's server, with a client of its own | Accepted; supersedes 0030, 0038, 0079, 0082 and 0083; supersedes in part 0003 and 0010 |
 | [0088](0088-grok-through-t3s-grok-build.md) | Grok runs through T3's Grok Build | Accepted; supersedes in part 0003, 0022 and 0025 |
+| [0089](0089-the-pull-request-in-the-right-panel.md) | The pull request comes back to the right panel | Accepted; supersedes in part 0022 |

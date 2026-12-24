@@ -125,8 +125,10 @@ next update is a small job.
 **Goal.** Nothing the owner does every day needs T3's own client.
 
 - The features of T3 the owner uses, taken from the
-  [inventory](parity/t3-v0.1.17.md), most used first: force stop, a command's live output, side
-  chats, threads and subagents in the right panel, groups and tags, MCP servers and their sign-in.
+  [inventory](parity/t3-v0.1.17.md), in this order: side chats, and threads and subagents in the
+  right panel, which share their base, two threads live at once; the pull request in the right
+  panel ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md)); a command's live output;
+  groups and tags; the settings of MCP servers; then the rest.
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
 **Exit.** The owner has not opened T3's client for two weeks.
