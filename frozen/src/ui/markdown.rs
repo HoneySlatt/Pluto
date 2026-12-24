@@ -18,10 +18,15 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 
 use crate::highlight::Highlighter;
 use crate::theme::{self, Weight, font};
+use crate::ui::attachments::MediaState;
 use crate::ui::citations::{self, Citation};
 use crate::ui::md_copy;
 use crate::ui::md_links::{self, FileRef};
-use crate::ui::widgets;
+use crate::ui::settings_parts::{follow_keyboard, show_focus};
+use crate::ui::{in_view, widgets};
+
+mod strangers;
+pub(crate) use strangers::Strangers;
 
 const BODY: f32 = 14.0;
 const BODY_LINE: f32 = 22.75; // 14px × 1.625
@@ -38,6 +43,8 @@ pub(crate) struct Style {
     pub(crate) hidden: bool,
     /// A footnote mark: smaller, semibold and raised (`sup`).
     pub(crate) superscript: bool,
+    /// The names of characters that would not show, in a stranger's text.
+    pub(crate) named: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -54,12 +61,17 @@ pub(crate) enum Inline {
         label: String,
         id: String,
     },
+    /// An image among a stranger's words, set apart from them before it is drawn.
+    Image(Picture),
     Break,
 }
 
 /// Inline code that names a file becomes its chip
 /// (`resolveInlineCodeFileLinkMeta`).
 fn code_inline(code: &str) -> Inline {
+    if strangers::reading() {
+        return Inline::Code(code.to_owned());
+    }
     md_links::inline_code_candidate(code)
         .and_then(|candidate| md_links::parse_file_link(&candidate))
         .map_or_else(|| Inline::Code(code.to_owned()), Inline::File)
@@ -68,6 +80,9 @@ fn code_inline(code: &str) -> Inline {
 /// A link drawn as a chip: an assistant citation, a context reference
 /// (labelled by the link's text from `events`) or a file reference.
 fn link_chip(href: &str, events: &[Event]) -> Option<Inline> {
+    if strangers::reading() {
+        return None;
+    }
     // A link to another thread (`t3-thread://v1/<id>`): its chip opens it.
     // Pluto draws it as a thread chip, where upstream draws a link with
     // the project's favicon.
@@ -155,7 +170,9 @@ fn collect_files(blocks: &[Block], out: &mut Vec<String>) {
         match block {
             Block::Paragraph(i) | Block::Heading(_, i) => inlines(i, out),
             Block::List { items, .. } => items.iter().for_each(|item| collect_files(item, out)),
-            Block::Quote(blocks) | Block::Alert(_, blocks) => collect_files(blocks, out),
+            Block::Quote(blocks) | Block::Alert(_, blocks) | Block::Group { blocks, .. } => {
+                collect_files(blocks, out)
+            }
             Block::Footnotes(list) => collect_files(std::slice::from_ref(list.as_ref()), out),
             Block::Details {
                 summary, blocks, ..
@@ -167,7 +184,7 @@ fn collect_files(blocks: &[Block], out: &mut Vec<String>) {
                 head.iter().for_each(|cell| inlines(cell, out));
                 rows.iter().flatten().for_each(|cell| inlines(cell, out));
             }
-            Block::Code { .. } | Block::Rule | Block::Image { .. } | Block::Anchor(_) => {}
+            Block::Code { .. } | Block::Rule | Block::Image(_) | Block::Anchor(_) => {}
         }
     }
 }
@@ -188,6 +205,8 @@ enum Block {
         code: String,
         /// The info string after the language (`title="…"`, a file name).
         meta: String,
+        /// Its place in a longer block, cut in a stranger's text.
+        part: Option<CodePart>,
     },
     Table {
         alignments: Vec<Alignment>,
@@ -210,12 +229,32 @@ enum Block {
     /// A fragment target (`user-content-<id>`) at the next block's top: a
     /// heading's slug, a footnote definition's `fn-<label>`.
     Anchor(String),
-    /// An image alone in its paragraph (`markStandaloneImages`); images
-    /// within a line of text keep their alt text.
-    Image {
-        src: String,
-        alt: String,
+    /// An image alone in its paragraph (`markStandaloneImages`). Within a line of text, an answer's
+    /// keeps its alt text, and a stranger's stands on a line of its own.
+    Image(Picture),
+    /// Neighbours held together in a stranger's text, so that those out of view cost nothing
+    /// (`strangers`): with this space between them, or their own margins.
+    Group {
+        blocks: Vec<Block>,
+        gap: Option<f32>,
     },
+}
+
+/// An image as its text names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Picture {
+    src: String,
+    alt: String,
+    /// Where the link that holds it leads, in a stranger's text.
+    link: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CodePart {
+    first: bool,
+    last: bool,
+    /// The whole block's text, for its copy.
+    whole: Arc<str>,
 }
 
 /// How deep tags and `<details>` nest before deeper levels join their parent. The parser and the
@@ -239,8 +278,8 @@ fn parse_with(text: &str, line_breaks: bool) -> Vec<Block> {
         })
         .collect();
     let events = flatten_deep_nesting(events);
-    // User messages show HTML as typed; answers parse the sanitized tags.
-    RAW_HTML.set(!line_breaks);
+    // User messages show HTML as typed; answers and strangers' text parse the sanitized tags.
+    RAW_HTML.set(!line_breaks || strangers::reading());
     FOOTNOTES.with_borrow_mut(Footnotes::clear);
     TASK_COUNT.set(0);
     let mut index = 0;
@@ -304,11 +343,12 @@ fn heading_anchors(
     next: &mut HashMap<String, usize>,
     taken: &mut std::collections::HashSet<String>,
 ) {
-    let mut index = 0;
-    while index < blocks.len() {
+    // Built anew: an insertion moves all that follows, and a text may hold 100,000 headings.
+    let mut out = Vec::with_capacity(blocks.len());
+    for mut block in std::mem::take(blocks) {
         // The first reference to a footnote is its back-reference's target.
-        if let Block::Paragraph(inlines) | Block::Heading(_, inlines) = &blocks[index] {
-            let refs: Vec<String> = inlines
+        if let Block::Paragraph(inlines) | Block::Heading(_, inlines) = &block {
+            let refs = inlines
                 .iter()
                 .filter_map(|i| match i {
                     Inline::Text(_, style) => {
@@ -317,14 +357,10 @@ fn heading_anchors(
                     _ => None,
                 })
                 .map(|label| format!("fnref-{label}"))
-                .filter(|id| taken.insert(id.clone()))
-                .collect();
-            for id in refs {
-                blocks.insert(index, Block::Anchor(id));
-                index += 1;
-            }
+                .filter(|id| taken.insert(id.clone()));
+            out.extend(refs.map(Block::Anchor));
         }
-        match &mut blocks[index] {
+        match &mut block {
             Block::Heading(_, inlines) => {
                 let slug = heading_slug(&plain(inlines));
                 if !slug.is_empty() {
@@ -336,8 +372,7 @@ fn heading_anchors(
                     }
                     next.insert(slug, count);
                     taken.insert(id.clone());
-                    blocks.insert(index, Block::Anchor(id));
-                    index += 1;
+                    out.push(Block::Anchor(id));
                 }
             }
             Block::List { items, .. } => {
@@ -358,8 +393,9 @@ fn heading_anchors(
             }
             _ => {}
         }
-        index += 1;
+        out.push(block);
     }
+    *blocks = out;
 }
 
 /// The anchors drawn this frame and the last, by message: where a
@@ -390,20 +426,22 @@ fn register_anchor(ctx: &egui::Context, root: egui::Id, id: &str, rect: Rect) {
     });
 }
 
-/// `findMarkdownFragmentTarget`: `href`'s target, in `root`'s message
-/// first, then any drawn; `user-content-` prefixes are ignored.
-fn fragment_target(ctx: &egui::Context, root: egui::Id, href: &str) -> Option<Rect> {
+/// The anchor a `#…` link names; `user-content-` prefixes are ignored.
+fn fragment(href: &str) -> Option<String> {
     let fragment = href.strip_prefix('#')?;
     let decoded = pluto_core::media::percent_decode(fragment);
-    let mut wanted = decoded.as_str();
-    while let Some(rest) = wanted.strip_prefix("user-content-") {
-        wanted = rest;
-    }
+    Some(decoded.trim_start_matches("user-content-").to_owned())
+}
+
+/// `findMarkdownFragmentTarget`: `href`'s target, in `root`'s message
+/// first, then any drawn.
+fn fragment_target(ctx: &egui::Context, root: egui::Id, href: &str) -> Option<Rect> {
+    let wanted = fragment(href)?;
     let anchors = ctx.data(|d| d.get_temp::<Anchors>(egui::Id::new(ANCHORS)))?;
     let all = || anchors.current.iter().chain(anchors.previous.iter());
     all()
-        .find(|(r, id, _)| *r == root && id == wanted)
-        .or_else(|| all().find(|(_, id, _)| id == wanted))
+        .find(|(r, id, _)| *r == root && *id == wanted)
+        .or_else(|| all().find(|(_, id, _)| *id == wanted))
         .map(|(_, _, rect)| *rect)
 }
 
@@ -419,10 +457,10 @@ thread_local! {
 /// Footnote numbers by label (first reference first), and the definitions.
 #[derive(Default)]
 struct Footnotes {
-    numbers: Vec<String>,
+    numbers: HashMap<String, usize>,
     definitions: Vec<(String, Vec<Block>)>,
     /// The labels some text refers to: only their definitions show.
-    referenced: Vec<String>,
+    referenced: HashSet<String>,
 }
 
 impl Footnotes {
@@ -431,13 +469,12 @@ impl Footnotes {
     }
 
     fn number(&mut self, label: &str) -> usize {
-        match self.numbers.iter().position(|l| l == label) {
-            Some(index) => index + 1,
-            None => {
-                self.numbers.push(label.to_owned());
-                self.numbers.len()
-            }
+        if let Some(number) = self.numbers.get(label) {
+            return *number;
         }
+        let number = self.numbers.len() + 1;
+        self.numbers.insert(label.to_owned(), number);
+        number
     }
 
     fn take(&mut self) -> Vec<(usize, (String, Vec<Block>))> {
@@ -454,7 +491,7 @@ impl Footnotes {
 /// A footnote reference: its number raised, link-colored (`sup > a`).
 fn footnote_reference(label: &str) -> Inline {
     let number = FOOTNOTES.with_borrow_mut(|f| f.number(label));
-    FOOTNOTES.with_borrow_mut(|f| f.referenced.push(label.to_owned()));
+    FOOTNOTES.with_borrow_mut(|f| f.referenced.insert(label.to_owned()));
     Inline::Text(
         number.to_string(),
         Style {
@@ -502,6 +539,16 @@ fn inline_html(html: &str, style: &mut Style, out: &mut Vec<Inline>, code: &mut 
                 "a" => {
                     if let Some(href) = token.attribute("href").filter(|h| safe_href(h)) {
                         style.link = Some(href.to_owned());
+                    }
+                }
+                "img" if strangers::reading() => {
+                    let alt = token.attribute("alt").unwrap_or_default();
+                    if let Some(src) = token.attribute("src").filter(|src| !src.is_empty()) {
+                        out.push(Inline::Image(Picture {
+                            src: src.to_owned(),
+                            alt: alt.to_owned(),
+                            link: style.link.clone(),
+                        }));
                     }
                 }
                 "img" => {
@@ -577,13 +624,14 @@ fn html_blocks(html: &str, blocks: &mut Vec<Block>) {
                 flush(&mut inlines, heading, blocks);
                 heading = None;
             }
-            Token::Open { name, .. } if name == "img" => {
+            Token::Open { name, .. } if name == "img" && !strangers::reading() => {
                 if let Some(src) = token.attribute("src").filter(|s| !s.is_empty()) {
                     flush(&mut inlines, heading, blocks);
-                    blocks.push(Block::Image {
+                    blocks.push(Block::Image(Picture {
                         src: src.to_owned(),
                         alt: token.attribute("alt").unwrap_or_default().to_owned(),
-                    });
+                        link: None,
+                    }));
                 }
             }
             Token::Open { name, attributes } => {
@@ -726,38 +774,49 @@ fn autolink_urls(list: &mut Vec<Inline>) {
             out.push(inline);
             continue;
         }
+        // Nothing is read twice: a text may be a megabyte of what only starts like an address.
         let mut cursor = 0;
         let mut search = 0;
-        while let Some(found) = ["https://", "http://", "www."]
-            .iter()
-            .filter_map(|p| text[search..].find(p).map(|i| i + search))
-            .min()
-        {
+        let mut starts = ["https://", "http://", "www."].map(|start| (start, text.find(start)));
+        loop {
+            for (start, at) in &mut starts {
+                if at.is_some_and(|at| at < search) {
+                    *at = text[search..].find(*start).map(|i| i + search);
+                }
+            }
+            let Some(found) = starts.iter().filter_map(|(_, at)| *at).min() else {
+                break;
+            };
             // At a word's start only.
             let boundary = found == 0
                 || text[..found]
                     .chars()
                     .next_back()
                     .is_some_and(|c| c.is_whitespace() || "(<*_~\"'".contains(c));
+            if !boundary {
+                search = found + 1;
+                continue;
+            }
             let end = text[found..]
                 .find(|c: char| c.is_whitespace() || c == '<')
                 .map_or(text.len(), |e| found + e);
+            let opened = text[found..end].matches('(').count();
+            let mut closed = text[found..end].matches(')').count();
             let mut url_end = end;
             while url_end > found {
                 let last = text[..url_end].chars().next_back().unwrap_or(' ');
-                let unbalanced_paren = last == ')'
-                    && text[found..url_end].matches('(').count()
-                        < text[found..url_end].matches(')').count();
+                let unbalanced_paren = last == ')' && opened < closed;
                 if ".,:;!?\"'*_~".contains(last) || unbalanced_paren {
                     url_end -= last.len_utf8();
+                    closed -= usize::from(last == ')');
                 } else {
                     break;
                 }
             }
             let url = &text[found..url_end];
-            let valid = boundary && url.contains('.') && url.len() > "www.".len() + 1;
-            if !valid {
-                search = found + 1;
+            if !url.contains('.') || url.len() <= "www.".len() + 1 {
+                // Nor is any that starts inside it.
+                search = end;
                 continue;
             }
             if found > cursor {
@@ -792,7 +851,11 @@ fn autolink_blocks(blocks: &mut [Block]) {
         match block {
             Block::Paragraph(list) | Block::Heading(_, list) => autolink(list),
             Block::List { items, .. } => items.iter_mut().for_each(|item| autolink_blocks(item)),
-            Block::Quote(children) | Block::Alert(_, children) => autolink_blocks(children),
+            Block::Quote(children)
+            | Block::Alert(_, children)
+            | Block::Group {
+                blocks: children, ..
+            } => autolink_blocks(children),
             Block::Footnotes(list) => autolink_blocks(std::slice::from_mut(list.as_mut())),
             Block::Details {
                 summary, blocks, ..
@@ -804,7 +867,7 @@ fn autolink_blocks(blocks: &mut [Block]) {
                 head.iter_mut().for_each(autolink);
                 rows.iter_mut().flatten().for_each(autolink);
             }
-            Block::Code { .. } | Block::Rule | Block::Image { .. } | Block::Anchor(_) => {}
+            Block::Code { .. } | Block::Rule | Block::Image(_) | Block::Anchor(_) => {}
         }
     }
 }
@@ -825,16 +888,7 @@ fn standalone_image(events: &[Event], index: &mut usize) -> Option<Block> {
         return None;
     };
     at += 1;
-    let mut alt = String::new();
-    loop {
-        match events.get(at)? {
-            Event::End(TagEnd::Image) => break,
-            Event::Text(t) | Event::Code(t) => alt.push_str(t),
-            _ => {}
-        }
-        at += 1;
-    }
-    at += 1;
+    let alt = alt_text(events, &mut at);
     while events.get(at).is_some_and(blank) {
         at += 1;
     }
@@ -842,10 +896,25 @@ fn standalone_image(events: &[Event], index: &mut usize) -> Option<Block> {
         return None;
     }
     *index = at + 1;
-    Some(Block::Image {
+    Some(Block::Image(Picture {
         src: dest_url.to_string(),
         alt,
-    })
+        link: None,
+    }))
+}
+
+/// What an image is called, from just after its start; moves past its end.
+fn alt_text(events: &[Event], index: &mut usize) -> String {
+    let mut alt = String::new();
+    while let Some(event) = events.get(*index) {
+        *index += 1;
+        match event {
+            Event::End(TagEnd::Image) => break,
+            Event::Text(t) | Event::Code(t) => alt.push_str(t),
+            _ => {}
+        }
+    }
+    alt
 }
 
 fn parse_blocks(events: &[Event], index: &mut usize, until: Option<TagEnd>) -> Vec<Block> {
@@ -962,6 +1031,7 @@ fn parse_blocks_until(
                     },
                     code,
                     meta,
+                    part: None,
                 });
             }
             Event::Start(Tag::Table(alignments)) => {
@@ -1061,6 +1131,11 @@ fn parse_blocks_until(
                 loose.extend(parse_inline_run(events, index));
                 blocks.push(Block::Paragraph(std::mem::take(&mut loose)));
             }
+            Event::Start(Tag::Image { .. }) | Event::InlineHtml(_) if strangers::reading() => {
+                *index -= 1;
+                loose.extend(parse_inline_run(events, index));
+                blocks.push(Block::Paragraph(std::mem::take(&mut loose)));
+            }
             Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. }) => {
                 *index -= 1;
                 blocks.push(Block::Paragraph(parse_inline_run(events, index)));
@@ -1118,6 +1193,15 @@ fn parse_inline_run(events: &[Event], index: &mut usize) -> Vec<Inline> {
             Event::HardBreak => out.push(Inline::Break),
             Event::InlineHtml(t) => inline_html(t, &mut style, &mut out, &mut html_code),
             Event::FootnoteReference(label) => out.push(footnote_reference(label)),
+            Event::Start(Tag::Image { dest_url, .. }) if strangers::reading() => {
+                *index += 1;
+                out.push(Inline::Image(Picture {
+                    src: dest_url.to_string(),
+                    alt: alt_text(events, index),
+                    link: style.link.clone(),
+                }));
+                continue;
+            }
             // A nested list (or any block) ends the item's inline run.
             Event::Start(
                 Tag::List(_)
@@ -1174,6 +1258,13 @@ fn parse_inlines(events: &[Event], index: &mut usize, end: TagEnd) -> Vec<Inline
                 inline_html(t, &mut style, &mut out, &mut html_code)
             }
             Event::FootnoteReference(label) => out.push(footnote_reference(label)),
+            Event::Start(Tag::Image { dest_url, .. }) if strangers::reading() => {
+                out.push(Inline::Image(Picture {
+                    src: dest_url.to_string(),
+                    alt: alt_text(events, index),
+                    link: style.link.clone(),
+                }));
+            }
             _ => {}
         }
     }
@@ -1194,6 +1285,15 @@ struct Inlines {
     /// Section index → the inline it renders, and those inlines (copies).
     owners: Vec<Option<usize>>,
     source: Vec<Inline>,
+    /// Its links lead where a stranger chose.
+    strangers: bool,
+}
+
+/// What a click in a text opens.
+enum Opened {
+    Chip(ChipRef),
+    /// The address of a stranger's link.
+    Link(String),
 }
 
 /// `label` cut with an ellipsis to fit `max_width` in `font` (CSS `truncate`).
@@ -1253,6 +1353,7 @@ fn push_section(job: &mut LayoutJob, text: &str, leading_space: f32, format: egu
 struct Chips<'s> {
     suffixes: &'s HashMap<String, String>,
     sources: &'s HashSet<String>,
+    strangers: bool,
 }
 
 /// The job and its per-section metadata, with a line break inserted before
@@ -1335,6 +1436,10 @@ fn build_inlines(
                 }
                 if style.link.is_some() {
                     format.color = INFO_FOREGROUND;
+                }
+                if style.named {
+                    format.color = theme::warning_foreground();
+                    format.background = theme::alpha(theme::warning(), 0.16);
                 }
                 let leading = if link_icon.is_some() {
                     break_before(
@@ -1502,6 +1607,8 @@ fn build_inlines(
                 icons.push(None);
                 links.push(None);
             }
+            // Never among words: `strangers` sets it apart.
+            Inline::Image(_) => {}
         }
         owned.push((first_section..chips.len(), inline_index));
     }
@@ -1538,6 +1645,7 @@ fn build_inlines(
             size,
             owners,
             source: Vec::new(),
+            strangers: context.strangers,
         },
         origins,
     )
@@ -1877,7 +1985,7 @@ fn paint_inlines(
     highlight: Option<&(String, f32)>,
     find: Option<&mut FindMarks>,
     copy: Option<(md_copy::Kind, Vec<md_copy::Prefix>)>,
-) -> Option<ChipRef> {
+) -> Option<Opened> {
     if let Some((kind, prefixes)) = copy {
         register_copy(ui, id, inlines, kind, prefixes);
     }
@@ -2056,6 +2164,9 @@ fn paint_inlines(
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::new(widgets::TEXT_MENU_REQUEST), (at, link)));
     }
+    if inlines.strangers {
+        return strangers::links(ui, pos, inlines, &sections, id).map(Opened::Link);
+    }
     let mut opened = None;
     if let Some(pointer) = response.hover_pos() {
         if let Some((chip_rect, chip)) = file_rects.iter().find(|(r, _)| r.contains(pointer)) {
@@ -2072,7 +2183,7 @@ fn paint_inlines(
             let clicked = response.clicked();
             response.on_hover_text(tooltip);
             if clicked {
-                opened = Some(chip.clone());
+                opened = Some(Opened::Chip(chip.clone()));
                 // Where it sits, for a popover anchored on it.
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(egui::Id::new(CLICKED_CHIP), chip_rect));
@@ -2157,7 +2268,11 @@ fn skill_chip_blocks(blocks: &mut [Block]) {
         match block {
             Block::Paragraph(list) | Block::Heading(_, list) => inlines(list),
             Block::List { items, .. } => items.iter_mut().for_each(|item| skill_chip_blocks(item)),
-            Block::Quote(children) | Block::Alert(_, children) => skill_chip_blocks(children),
+            Block::Quote(children)
+            | Block::Alert(_, children)
+            | Block::Group {
+                blocks: children, ..
+            } => skill_chip_blocks(children),
             Block::Footnotes(list) => skill_chip_blocks(std::slice::from_mut(list.as_mut())),
             Block::Details {
                 summary, blocks, ..
@@ -2169,7 +2284,7 @@ fn skill_chip_blocks(blocks: &mut [Block]) {
                 head.iter_mut().for_each(inlines);
                 rows.iter_mut().flatten().for_each(inlines);
             }
-            Block::Code { .. } | Block::Rule | Block::Image { .. } | Block::Anchor(_) => {}
+            Block::Code { .. } | Block::Rule | Block::Image(_) | Block::Anchor(_) => {}
         }
     }
 }
@@ -2190,9 +2305,11 @@ fn context_display_kinds(blocks: &mut [Block], records: &[serde_json::Value]) {
             Block::List { items, .. } => items
                 .iter_mut()
                 .for_each(|item| context_display_kinds(item, records)),
-            Block::Quote(children) | Block::Alert(_, children) => {
-                context_display_kinds(children, records)
-            }
+            Block::Quote(children)
+            | Block::Alert(_, children)
+            | Block::Group {
+                blocks: children, ..
+            } => context_display_kinds(children, records),
             Block::Footnotes(list) => {
                 context_display_kinds(std::slice::from_mut(list.as_mut()), records)
             }
@@ -2208,7 +2325,7 @@ fn context_display_kinds(blocks: &mut [Block], records: &[serde_json::Value]) {
                     .flatten()
                     .for_each(|cell| inlines(cell, records));
             }
-            Block::Code { .. } | Block::Rule | Block::Image { .. } | Block::Anchor(_) => {}
+            Block::Code { .. } | Block::Rule | Block::Image(_) | Block::Anchor(_) => {}
         }
     }
 }
@@ -2269,6 +2386,8 @@ pub struct Markdown<'a> {
     origin_x: f32,
     /// Inside the footnotes: 12px text.
     small: bool,
+    /// The text is of people the owner did not choose: it shows, and does nothing by itself.
+    pub(crate) strangers: Option<Strangers>,
 }
 
 impl<'a> Markdown<'a> {
@@ -2303,6 +2422,7 @@ impl<'a> Markdown<'a> {
             used_width: 0.0,
             origin_x: 0.0,
             small: false,
+            strangers: None,
         }
     }
 
@@ -2310,6 +2430,7 @@ impl<'a> Markdown<'a> {
         Chips {
             suffixes: &self.suffixes,
             sources: &self.sources,
+            strangers: self.strangers.is_some(),
         }
     }
 
@@ -2326,11 +2447,16 @@ impl<'a> Markdown<'a> {
         self.used_width = self.used_width.max(right - self.origin_x);
     }
 
-    fn open_chip(&mut self, chip: ChipRef) {
-        match chip {
-            ChipRef::File(file) => self.opened_file = Some(file),
-            ChipRef::Citation(citation) => self.opened_citation = Some(citation),
-            ChipRef::Context { id, .. } => self.opened_context = Some(id),
+    fn open(&mut self, opened: Opened) {
+        match opened {
+            Opened::Chip(ChipRef::File(file)) => self.opened_file = Some(file),
+            Opened::Chip(ChipRef::Citation(citation)) => self.opened_citation = Some(citation),
+            Opened::Chip(ChipRef::Context { id, .. }) => self.opened_context = Some(id),
+            Opened::Link(link) => {
+                if let Some(strangers) = &mut self.strangers {
+                    strangers.opened_link = Some(link);
+                }
+            }
         }
     }
 
@@ -2338,18 +2464,27 @@ impl<'a> Markdown<'a> {
     pub fn show(&mut self, ui: &mut Ui, text: &str, width: f32) -> f32 {
         let (blocks, suffixes) = self.parsed(ui.ctx(), text);
         self.suffixes = suffixes;
+        self.show_blocks(ui, &blocks, width)
+    }
+
+    fn show_blocks(&mut self, ui: &mut Ui, blocks: &[Block], width: f32) -> f32 {
         self.origin_x = ui.cursor().left();
         self.used_width = 0.0;
         let top = ui.cursor().top();
-        self.blocks(ui, &blocks, width, 0, self.id);
+        self.blocks(ui, blocks, width, 0, self.id);
         let clicked = ui
             .ctx()
             .data(|d| d.get_temp::<String>(egui::Id::new(FRAGMENT)));
         if let Some(href) = clicked {
             ui.ctx()
                 .data_mut(|d| d.remove::<String>(egui::Id::new(FRAGMENT)));
-            if let Some(target) = fragment_target(ui.ctx(), self.id, &href) {
-                ui.scroll_to_rect(target, Some(egui::Align::Min));
+            match fragment_target(ui.ctx(), self.id, &href) {
+                Some(target) => ui.scroll_to_rect(target, Some(egui::Align::Min)),
+                // Out of view, it is not drawn: once more, with what holds it.
+                None if self.strangers.as_ref().is_some_and(|s| !s.seeking()) => {
+                    strangers::seek(ui.ctx(), self.id, href)
+                }
+                None => {}
             }
         }
         ui.cursor().top() - top
@@ -2412,6 +2547,19 @@ impl<'a> Markdown<'a> {
         depth: usize,
         parent: egui::Id,
     ) {
+        self.column(ui, blocks, None, width, depth, parent);
+    }
+
+    /// `blocks` with `gap` between them, or their own margins.
+    fn column(
+        &mut self,
+        ui: &mut Ui,
+        blocks: &[Block],
+        gap: Option<f32>,
+        width: f32,
+        depth: usize,
+        parent: egui::Id,
+    ) {
         let mut previous_bottom: Option<f32> = None;
         let mut anchors: Vec<&str> = Vec::new();
         for (index, block) in blocks.iter().enumerate() {
@@ -2421,7 +2569,7 @@ impl<'a> Markdown<'a> {
             }
             let (top, bottom) = margins(block);
             if let Some(previous) = previous_bottom {
-                ui.add_space(previous.max(top));
+                ui.add_space(gap.unwrap_or(previous.max(top)));
             }
             for anchor in anchors.drain(..) {
                 let at = Rect::from_min_size(ui.cursor().min, Vec2::new(width, 1.0));
@@ -2431,11 +2579,22 @@ impl<'a> Markdown<'a> {
             // Code, tables, images and rules take the column's width.
             if matches!(
                 block,
-                Block::Code { .. } | Block::Table { .. } | Block::Image { .. } | Block::Rule
+                Block::Code { .. } | Block::Table { .. } | Block::Image(_) | Block::Rule
             ) {
                 self.note_width(ui.cursor().left() + width);
             }
-            self.block(ui, block, width, depth, id);
+            match &self.strangers {
+                Some(strangers) if !strangers.seeks(block) => {
+                    let images = strangers.images();
+                    in_view::cell(
+                        ui,
+                        id,
+                        || strangers::guess(block, width, images.as_deref()),
+                        |ui| self.block(ui, block, width, depth, id),
+                    );
+                }
+                _ => self.block(ui, block, width, depth, id),
+            }
             previous_bottom = Some(bottom);
         }
     }
@@ -2464,7 +2623,7 @@ impl<'a> Markdown<'a> {
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(width, laid.galley.size().y), Sense::hover());
                 self.note_width(rect.left() + laid.galley.size().x);
-                if let Some(chip) = paint_inlines(
+                if let Some(opened) = paint_inlines(
                     ui,
                     rect.min,
                     &laid,
@@ -2473,7 +2632,7 @@ impl<'a> Markdown<'a> {
                     self.find.as_mut(),
                     Some((md_copy::Kind::Paragraph, self.prefixes.clone())),
                 ) {
-                    self.open_chip(chip);
+                    self.open(opened);
                 }
             }
             Block::Heading(level, inlines) => {
@@ -2501,7 +2660,7 @@ impl<'a> Markdown<'a> {
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(width, laid.galley.size().y), Sense::hover());
                 self.note_width(rect.left() + laid.galley.size().x);
-                if let Some(chip) = paint_inlines(
+                if let Some(opened) = paint_inlines(
                     ui,
                     rect.min,
                     &laid,
@@ -2510,7 +2669,7 @@ impl<'a> Markdown<'a> {
                     self.find.as_mut(),
                     Some((md_copy::Kind::Heading(*level), self.prefixes.clone())),
                 ) {
-                    self.open_chip(chip);
+                    self.open(opened);
                 }
             }
             Block::List { start, items } => {
@@ -2581,7 +2740,16 @@ impl<'a> Markdown<'a> {
                 language,
                 code,
                 meta,
-            } => self.code_block(ui, language, code, meta, width, id),
+                part,
+            } => {
+                let fence = Fence {
+                    language,
+                    code,
+                    meta,
+                    part: part.as_ref(),
+                };
+                self.code_block(ui, fence, width, id);
+            }
             Block::Table {
                 alignments,
                 head,
@@ -2633,7 +2801,8 @@ impl<'a> Markdown<'a> {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
                 ui.painter().rect_filled(rect, 0.0, theme::border());
             }
-            Block::Image { src, alt } => self.image_block(ui, src, alt, width, id),
+            Block::Image(picture) => self.image_block(ui, picture, width, id),
+            Block::Group { blocks, gap } => self.column(ui, blocks, *gap, width, depth, id),
         }
     }
 
@@ -2751,7 +2920,7 @@ impl<'a> Markdown<'a> {
             16.0,
             theme::muted_foreground(),
         );
-        if let Some(chip) = paint_inlines(
+        if let Some(opened) = paint_inlines(
             ui,
             Pos2::new(left + 24.0, row.top() + 8.0),
             &laid,
@@ -2760,7 +2929,7 @@ impl<'a> Markdown<'a> {
             self.find.as_mut(),
             Some((md_copy::Kind::Paragraph, self.prefixes.clone())),
         ) {
-            self.open_chip(chip);
+            self.open(opened);
         }
         if expanded {
             ui.scope_builder(
@@ -2794,17 +2963,18 @@ impl<'a> Markdown<'a> {
     /// loads and says "Image unavailable" if it fails. A click expands it;
     /// a right click opens its menu.
     /// `ChatMarkdownVideo`: 30rem at most, framed, playing in place.
-    fn video_block(&mut self, ui: &mut Ui, src: &str, alt: &str, width: f32) {
-        use crate::ui::media::{self, ImageSource};
-        const MAX: f32 = 480.0;
-        let classified = media::classify(
-            src,
-            self.image_base.as_deref().or(self.media_root.as_deref()),
-        );
-        let key = match &classified {
+    fn video_block(&mut self, ui: &mut Ui, src: &str, alt: &str, width: f32, id: egui::Id) {
+        use crate::ui::media::ImageSource;
+        let key = match &self.image_source(src) {
             ImageSource::Direct(uri) => {
                 let key = format!("md-video:{uri}");
                 if !crate::ui::video::known(&key) {
+                    // The player asks its host for it wherever it is: only the owner starts it.
+                    if self.strangers.is_some()
+                        && !self.click_chip(ui, "Load video", "play", (alt, uri), id)
+                    {
+                        return;
+                    }
                     crate::ui::video::set_source(&key, Some(uri.clone()));
                 }
                 key
@@ -2828,15 +2998,7 @@ impl<'a> Markdown<'a> {
                 return;
             }
         };
-        let limit = width.min(MAX);
-        let size = crate::ui::video::natural_size(&key).map_or(
-            Vec2::new(limit, (limit * 9.0 / 16.0).round()),
-            |(w, h)| {
-                let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-                let scale = 1.0_f32.min(limit / w).min(MAX / h);
-                Vec2::new((w * scale).round(), (h * scale).round())
-            },
-        );
+        let size = fitted(crate::ui::video::natural_size(&key), width);
         let (row, _) = ui.allocate_exact_size(Vec2::new(width, size.y), Sense::hover());
         let rect = Rect::from_min_size(row.min, size);
         self.note_width(rect.right());
@@ -2849,19 +3011,28 @@ impl<'a> Markdown<'a> {
         );
     }
 
-    fn image_block(&mut self, ui: &mut Ui, src: &str, alt: &str, width: f32, id: egui::Id) {
-        use crate::ui::attachments::{self, MediaState};
+    /// Where an image or a video of the text is. A stranger's is on the web or nowhere: never a
+    /// file of the server's machine.
+    fn image_source(&self, src: &str) -> crate::ui::media::ImageSource {
+        match &self.strangers {
+            Some(strangers) => strangers.image_source(src),
+            None => crate::ui::media::classify(
+                src,
+                self.image_base.as_deref().or(self.media_root.as_deref()),
+            ),
+        }
+    }
+
+    fn image_block(&mut self, ui: &mut Ui, picture: &Picture, width: f32, id: egui::Id) {
+        use crate::ui::attachments;
         use crate::ui::media::{self, ImageSource};
-        const MAX: f32 = 480.0; // 30rem
+        let Picture { src, alt, link } = picture;
         // `mediaKindFromPath`: a video plays instead.
         if crate::ui::video::is_video_path(src) {
-            self.video_block(ui, src, alt, width);
+            self.video_block(ui, src, alt, width, id);
             return;
         }
-        let classified = media::classify(
-            src,
-            self.image_base.as_deref().or(self.media_root.as_deref()),
-        );
+        let classified = self.image_source(src);
         let (key, reference, framed) = match &classified {
             ImageSource::Direct(uri) => {
                 (format!("md-direct:{uri}"), media::url_reference(uri), false)
@@ -2875,26 +3046,41 @@ impl<'a> Markdown<'a> {
                 true,
             ),
             ImageSource::Blocked => {
-                self.image_unavailable_chip(ui, alt);
+                let chip = self.image_unavailable_chip(ui, alt);
+                if let (Some(address), true) = (link, self.strangers.is_some()) {
+                    let response = ui.interact(chip, id.with("image"), Sense::click());
+                    show_focus(ui, &response, chip, 8);
+                    let label = unavailable_label(alt);
+                    if let Some(address) = strangers::lead(ui, &response, &label, address) {
+                        self.open(Opened::Link(address));
+                    }
+                }
                 return;
             }
         };
         let loaded = attachments::media_state(&key);
         if loaded.is_none() || matches!(loaded, Some(MediaState::Refused)) {
             match &classified {
-                ImageSource::Direct(uri)
-                    if loaded.is_none() && attachments::loads_by_itself(uri, &self.sources) =>
-                {
-                    let fetch = attachments::Fetch::BySelf(self.sources.clone());
-                    attachments::load_direct(&key, uri, fetch, ui.ctx());
-                }
-                // Any other remote image waits for the owner's click, and so
-                // does one the rule refused while loading.
                 ImageSource::Direct(uri) => {
-                    if self.image_click_chip(ui, alt, uri, id) {
-                        attachments::load_direct(&key, uri, attachments::Fetch::Clicked, ui.ctx());
+                    let by_itself = match &self.strangers {
+                        _ if loaded.is_some() => None,
+                        Some(strangers) => strangers.fetch(uri),
+                        None => attachments::loads_by_itself(uri, &self.sources)
+                            .then(|| Some(attachments::Fetch::BySelf(self.sources.clone()))),
+                    };
+                    // Any other remote image waits for the owner's click, and so
+                    // does one the rule refused while loading.
+                    let Some(fetch) = by_itself else {
+                        if self.click_chip(ui, "Load image", "image", (alt, uri), id) {
+                            let clicked = attachments::Fetch::Clicked;
+                            attachments::load_direct(&key, uri, clicked, ui.ctx());
+                        }
+                        return;
+                    };
+                    // Without one, too many are asked already: its turn comes.
+                    if let Some(fetch) = fetch {
+                        attachments::load_direct(&key, uri, fetch, ui.ctx());
                     }
-                    return;
                 }
                 ImageSource::File(path) => {
                     if let Some(thread) = &self.media_thread {
@@ -2915,12 +3101,7 @@ impl<'a> Markdown<'a> {
             Some(MediaState::Ready(image)) => Some((image.width(), image.height())),
             _ => attachments::image_size(&key),
         };
-        let limit = width.min(MAX);
-        let size = natural.map_or(Vec2::new(limit, (limit * 9.0 / 16.0).round()), |(w, h)| {
-            let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-            let scale = 1.0_f32.min(limit / w).min(MAX / h);
-            Vec2::new((w * scale).round(), (h * scale).round())
-        });
+        let size = fitted(natural, width);
         let (row, _) = ui.allocate_exact_size(Vec2::new(width, size.y), Sense::hover());
         let rect = Rect::from_min_size(row.min, size);
         let radius = CornerRadius::same(8);
@@ -2935,6 +3116,19 @@ impl<'a> Markdown<'a> {
             key: key.clone(),
             local_file: None,
         };
+        // A stranger's that its forge did not give, such as an upload that asks for a sign-in: the
+        // browser may have it. It is not asked again.
+        let elsewhere = match (&state, &classified) {
+            (Some(MediaState::Failed), ImageSource::Direct(uri)) if self.strangers.is_some() => {
+                Some(uri.clone())
+            }
+            _ => None,
+        };
+        let unavailable = match link {
+            Some(_) => strangers::OPEN_LINK,
+            None => strangers::OPEN_IMAGE,
+        };
+        let waiting = state.is_none() && self.strangers.is_some();
         let ready = match state {
             Some(MediaState::Ready(image)) => {
                 if framed {
@@ -2957,11 +3151,11 @@ impl<'a> Markdown<'a> {
                     .rect_filled(rect, radius, theme::alpha(theme::muted(), 0.6));
                 ui.painter()
                     .rect_stroke(rect, radius, border, egui::StrokeKind::Inside);
-                if matches!(state, Some(MediaState::Failed) | None) {
-                    let label = if alt.is_empty() {
-                        "Image unavailable".to_owned()
+                if matches!(state, Some(MediaState::Failed) | None) && !waiting {
+                    let label = if elsewhere.is_some() {
+                        unavailable.to_owned()
                     } else {
-                        format!("Image unavailable · {alt}")
+                        unavailable_label(alt)
                     };
                     let label_font = theme::font(12.0, theme::Weight::Regular);
                     let text_width = widgets::text_width(ui, &label, label_font.clone())
@@ -2991,9 +3185,38 @@ impl<'a> Markdown<'a> {
                 None
             }
         };
-        let response = ui
-            .interact(rect, id.with("image"), Sense::click())
-            .on_hover_text(source.tooltip().to_owned());
+        let response = ui.interact(rect, id.with("image"), Sense::click());
+        if self.strangers.is_some() {
+            show_focus(ui, &response, rect, 8);
+            if let Some(address) = link
+                && (ready.is_some() || elsewhere.is_some())
+            {
+                let label = match elsewhere {
+                    Some(_) => unavailable,
+                    None if alt.trim().is_empty() => "Image",
+                    None => alt.trim(),
+                };
+                if let Some(address) = strangers::lead(ui, &response, label, address) {
+                    self.open(Opened::Link(address));
+                }
+                return;
+            }
+        }
+        let response = response.on_hover_text(source.tooltip().to_owned());
+        if let Some(address) = elsewhere {
+            widgets::name_button(&response, strangers::OPEN_IMAGE);
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.clicked() {
+                self.open(Opened::Link(address));
+            }
+            return;
+        }
+        if self.strangers.is_some() {
+            let what = if ready.is_some() { "Show" } else { "Loading" };
+            widgets::name_button(&response, &format!("{what} {}", source.name));
+        }
         if ready.is_some() && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ZoomIn);
         }
@@ -3012,31 +3235,29 @@ impl<'a> Markdown<'a> {
     /// `ChatMarkdownImageFallback`: an image that can never load, as an
     /// inline chip (`rounded-md border border-border/40 bg-muted/40 px-2
     /// py-1 text-xs`).
-    fn image_unavailable_chip(&mut self, ui: &mut Ui, alt: &str) {
-        let label = if alt.is_empty() {
-            "Image unavailable".to_owned()
-        } else {
-            format!("Image unavailable · {alt}")
-        };
-        image_chip(ui, "triangle-alert", &label);
+    fn image_unavailable_chip(&mut self, ui: &mut Ui, alt: &str) -> Rect {
+        image_chip(ui, "triangle-alert", &unavailable_label(alt))
     }
 
-    /// A remote image outside the answer's sources (ADR-0022): a chip that
+    /// A remote image outside the answer's sources (ADR-0022), or a stranger's video: a chip that
     /// names its host and loads it when clicked. True on the click.
-    fn image_click_chip(&mut self, ui: &mut Ui, alt: &str, uri: &str, id: egui::Id) -> bool {
-        let host = pluto_core::media::remote_image_url(uri)
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .unwrap_or_default();
-        let label = match (alt.trim(), host.is_empty()) {
-            ("", true) => "Load image".to_owned(),
-            ("", false) => format!("Load image from {host}"),
-            (alt, true) => format!("Load image · {alt}"),
-            (alt, false) => format!("Load image from {host} · {alt}"),
-        };
-        let chip = image_chip(ui, "image", &label);
+    fn click_chip(
+        &mut self,
+        ui: &mut Ui,
+        verb: &str,
+        icon: &str,
+        (alt, uri): (&str, &str),
+        id: egui::Id,
+    ) -> bool {
+        let label = click_label(verb, alt, uri);
+        let chip = image_chip(ui, icon, &label);
         let response = ui
             .interact(chip, id.with("load-image"), Sense::click())
             .on_hover_text(uri);
+        widgets::name_button(&response, &label);
+        if self.strangers.is_some() {
+            show_focus(ui, &response, chip, 6);
+        }
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -3044,12 +3265,57 @@ impl<'a> Markdown<'a> {
     }
 }
 
+/// The room of an image or a video in a column of `width`: its own size, scaled down to fit;
+/// before that is known, the shape of a screen.
+fn fitted(natural: Option<(u32, u32)>, width: f32) -> Vec2 {
+    const MAX: f32 = 480.0; // 30rem
+    let limit = width.min(MAX);
+    natural.map_or(Vec2::new(limit, (limit * 9.0 / 16.0).round()), |(w, h)| {
+        let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+        let scale = 1.0_f32.min(limit / w).min(MAX / h);
+        Vec2::new((w * scale).round(), (h * scale).round())
+    })
+}
+
+/// What the chip of an image that waits for a click says: what the click does, and the host it asks.
+fn click_label(verb: &str, alt: &str, uri: &str) -> String {
+    let host = pluto_core::media::remote_image_url(uri)
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    match (alt.trim(), host.is_empty()) {
+        ("", true) => verb.to_owned(),
+        ("", false) => format!("{verb} from {host}"),
+        (alt, true) => format!("{verb} · {alt}"),
+        (alt, false) => format!("{verb} from {host} · {alt}"),
+    }
+}
+
+fn unavailable_label(alt: &str) -> String {
+    match alt {
+        "" => "Image unavailable".to_owned(),
+        alt => format!("Image unavailable · {alt}"),
+    }
+}
+
+/// How wide the chip of an image is that says `label` whole.
+fn chip_width(ui: &Ui, label: &str) -> f32 {
+    let font = theme::font(12.0, theme::Weight::Regular);
+    widgets::text_width(ui, label, font).ceil() + 37.0
+}
+
 /// A one-line chip in place of an image, an icon and a label; its rect.
 fn image_chip(ui: &mut Ui, icon: &str, label: &str) -> Rect {
     let label_font = theme::font(12.0, theme::Weight::Regular);
-    let text_width = widgets::text_width(ui, label, label_font.clone());
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
-    let chip = Rect::from_min_size(row.min, Vec2::new(text_width + 16.0 + 20.0, 26.0));
+    let text = widgets::galley_truncated(
+        ui,
+        label,
+        label_font,
+        theme::muted_foreground(),
+        16.0,
+        row.width() - 36.0,
+    );
+    let chip = Rect::from_min_size(row.min, Vec2::new(text.size().x + 16.0 + 20.0, 26.0));
     ui.painter().rect_filled(
         chip,
         CornerRadius::same(6),
@@ -3071,14 +3337,17 @@ fn image_chip(ui: &mut Ui, icon: &str, label: &str) -> Rect {
         14.0,
         theme::muted_foreground(),
     );
-    widgets::text_in(
-        ui,
-        Rect::from_min_max(Pos2::new(chip.left() + 28.0, chip.top()), chip.max),
-        label,
-        label_font,
-        theme::muted_foreground(),
-    );
+    let at = Pos2::new(chip.left() + 28.0, (chip.center().y - 8.0).round());
+    ui.painter().galley(at, text, theme::muted_foreground());
     chip
+}
+
+/// A block of code, whole or a part of one.
+struct Fence<'f> {
+    language: &'f str,
+    code: &'f str,
+    meta: &'f str,
+    part: Option<&'f CodePart>,
 }
 
 impl Markdown<'_> {
@@ -3180,20 +3449,22 @@ impl Markdown<'_> {
         }
     }
 
-    fn code_block(
-        &mut self,
-        ui: &mut Ui,
-        language: &str,
-        code: &str,
-        meta: &str,
-        width: f32,
-        id: egui::Id,
-    ) {
+    fn code_block(&mut self, ui: &mut Ui, fence: Fence<'_>, width: f32, id: egui::Id) {
+        let Fence {
+            language,
+            code,
+            meta,
+            part,
+        } = fence;
         // A Mermaid fence shows its diagram once it renders; its toggle
         // turns it back into code.
-        let mermaid = language.eq_ignore_ascii_case("mermaid") && !code.trim().is_empty();
+        let mermaid =
+            language.eq_ignore_ascii_case("mermaid") && !code.trim().is_empty() && part.is_none();
         let code_key = id.with("mermaid-code");
-        let show_code = ui.data(|d| d.get_temp::<bool>(code_key)).unwrap_or(false);
+        // A stranger's is drawn when the owner asks for it.
+        let show_code = ui
+            .data(|d| d.get_temp::<bool>(code_key))
+            .unwrap_or(self.strangers.is_some());
         if mermaid
             && !self.streaming
             && self.find.is_none()
@@ -3207,9 +3478,11 @@ impl Markdown<'_> {
         // Wrapped by default (`wordWrap`), each block on its own after a
         // click; unwrapped lines scroll sideways.
         let wrap_id = id.with("wrap");
-        let wrapped = ui
-            .data(|d| d.get_temp::<bool>(wrap_id))
-            .unwrap_or(self.word_wrap);
+        // Parts always wrap: each would scroll on its own.
+        let wrapped = part.is_some()
+            || ui
+                .data(|d| d.get_temp::<bool>(wrap_id))
+                .unwrap_or(self.word_wrap);
         let mut job = LayoutJob::default();
         // Plain until the worker has highlighted it: the same glyphs, so
         // nothing moves when the colors arrive.
@@ -3224,10 +3497,25 @@ impl Markdown<'_> {
         }
         job.wrap.max_width = if wrapped { inner_width } else { f32::INFINITY };
         let galley = widgets::center_rows(ui.fonts_mut(|f| f.layout_job(job)));
-        let height = 1.0 + 30.0 + 12.8 + galley.size().y + 12.8 + 1.0;
+        let (first, last) = part.map_or((true, true), |part| (part.first, part.last));
+        let above = if first { 1.0 + 30.0 + 12.8 } else { 0.0 };
+        let below = if last { 12.8 + 1.0 } else { 0.0 };
+        let height = above + galley.size().y + below;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        let (top, bottom) = (if first { 10 } else { 0 }, if last { 10 } else { 0 });
+        let corners = CornerRadius {
+            nw: top,
+            ne: top,
+            sw: bottom,
+            se: bottom,
+        };
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(10), theme::control_surface());
+            .rect_filled(rect, corners, theme::control_surface());
+        if !first {
+            let pos = rect.min + Vec2::new(1.0 + 14.4, 0.0);
+            widgets::selectable_galley(ui, id.with("code"), pos, galley, theme::foreground());
+            return;
+        }
         // Header: the fence's title (or its language), then Wrap, Run, Copy.
         let header_color = theme::alpha(theme::code_foreground(), 0.72);
         let header = Rect::from_min_size(
@@ -3298,6 +3586,23 @@ impl Markdown<'_> {
             }
             left = toggle.left() - 2.0;
         }
+        let copied = part.map_or(code, |part| &part.whole);
+        widgets::copy_button(
+            ui,
+            copy,
+            id.with("copy"),
+            "Copy code",
+            "Copied",
+            theme::muted_foreground(),
+            1.2,
+            false,
+            || copied.to_owned(),
+        );
+        let pos = rect.min + Vec2::new(1.0 + 14.4, above);
+        if part.is_some() {
+            widgets::selectable_galley(ui, id.with("code"), pos, galley, theme::foreground());
+            return;
+        }
         let wrap = Rect::from_min_size(Pos2::new(left - 24.0, copy.top()), Vec2::splat(24.0));
         let wrap_response = ui
             .interact(wrap, id.with("wrap-toggle"), Sense::click())
@@ -3327,18 +3632,6 @@ impl Markdown<'_> {
         if wrap_response.clicked() {
             ui.data_mut(|d| d.insert_temp(wrap_id, !wrapped));
         }
-        widgets::copy_button(
-            ui,
-            copy,
-            id.with("copy"),
-            "Copy code",
-            "Copied",
-            theme::muted_foreground(),
-            1.2,
-            false,
-            || code.to_owned(),
-        );
-        let pos = rect.min + Vec2::new(1.0 + 14.4, 1.0 + 30.0 + 12.8);
         if wrapped || galley.size().x <= inner_width {
             let marks = self.find.as_mut().map(|find| find.mark(ui, pos, &galley));
             widgets::selectable_galley(
@@ -3402,25 +3695,36 @@ impl Markdown<'_> {
         let suffixes = self.suffixes.clone();
         let sources = self.sources.clone();
         let highlight = self.highlight.clone();
+        let strangers = self.strangers.is_some();
+        let images = self.strangers.as_ref().and_then(Strangers::images);
         let mut find = self.find.take();
-        let mut opened = None;
-        let measure = |ui: &Ui, inlines: &[Inline], weight| {
-            layout_inlines(
-                ui,
-                inlines,
-                12.0,
-                cell_line,
-                weight,
-                color,
-                f32::INFINITY,
-                Chips {
-                    suffixes: &suffixes,
-                    sources: &sources,
-                },
-            )
-            .galley
-            .size()
-            .x
+        let mut chosen = None;
+        let measure = |ui: &Ui, cell: &[Inline], weight| {
+            let widths = cell_parts(cell).into_iter().map(|part| match part {
+                CellPart::Words(inlines) => {
+                    layout_inlines(
+                        ui,
+                        inlines,
+                        12.0,
+                        cell_line,
+                        weight,
+                        color,
+                        f32::INFINITY,
+                        Chips {
+                            suffixes: &suffixes,
+                            sources: &sources,
+                            strangers,
+                        },
+                    )
+                    .galley
+                    .size()
+                    .x
+                }
+                CellPart::Image(picture) => {
+                    strangers::room(ui, images.as_deref(), picture, CELL_MAX - 24.0).x
+                }
+            });
+            widths.fold(0.0, f32::max)
         };
         // Expanded cells wrap within 384px; collapsed ones keep one line,
         // cut at 384px. Headers never wrap. Starts as `wordWrap` says.
@@ -3463,76 +3767,116 @@ impl Markdown<'_> {
             } else {
                 Weight::Regular
             };
-            let laid: Vec<Inlines> = (0..columns)
+            let lay = |ui: &Ui, i: usize, words: &[Inline]| {
+                let wrap = match (header, expanded) {
+                    (true, true) => f32::INFINITY,
+                    (_, false) => {
+                        return layout_line(
+                            ui,
+                            words,
+                            cell_line,
+                            weight,
+                            color,
+                            widths[i] - 24.0,
+                            Chips {
+                                suffixes: &suffixes,
+                                sources: &sources,
+                                strangers,
+                            },
+                        );
+                    }
+                    (false, true) => widths[i] - 24.0,
+                };
+                layout_inlines(
+                    ui,
+                    words,
+                    12.0,
+                    cell_line,
+                    weight,
+                    color,
+                    wrap,
+                    Chips {
+                        suffixes: &suffixes,
+                        sources: &sources,
+                        strangers,
+                    },
+                )
+            };
+            // Each part of each cell, with its size.
+            let laid: Vec<Vec<(CellPart<'_, Inlines>, Vec2)>> = (0..columns)
                 .map(|i| {
                     let cell = cells.get(i).map(Vec::as_slice).unwrap_or(&[]);
-                    let wrap = match (header, expanded) {
-                        (true, true) => f32::INFINITY,
-                        (_, false) => {
-                            return layout_line(
-                                ui,
-                                cell,
-                                cell_line,
-                                weight,
-                                color,
-                                widths[i] - 24.0,
-                                Chips {
-                                    suffixes: &suffixes,
-                                    sources: &sources,
-                                },
-                            );
+                    let parts = cell_parts(cell).into_iter().map(|part| match part {
+                        CellPart::Words(words) => {
+                            let words = lay(ui, i, words);
+                            // CSS line boxes are fractional; epaint rounds each row to whole pixels.
+                            let height = words.galley.rows.len().max(1) as f32 * cell_line;
+                            let size = Vec2::new(words.galley.size().x, height);
+                            (CellPart::Words(words), size)
                         }
-                        (false, true) => widths[i] - 24.0,
-                    };
-                    layout_inlines(
-                        ui,
-                        cell,
-                        12.0,
-                        cell_line,
-                        weight,
-                        color,
-                        wrap,
-                        Chips {
-                            suffixes: &suffixes,
-                            sources: &sources,
-                        },
-                    )
+                        CellPart::Image(picture) => {
+                            let width = widths[i] - 24.0;
+                            let size = strangers::room(ui, images.as_deref(), picture, width);
+                            (CellPart::Image(picture), size)
+                        }
+                    });
+                    parts.collect()
                 })
                 .collect();
-            // CSS line boxes are fractional; epaint rounds each row to whole pixels.
-            let lines = laid
-                .iter()
-                .map(|l| l.galley.rows.len())
-                .max()
-                .unwrap_or(1)
-                .max(1);
-            let height = lines as f32 * cell_line + pad_y * 2.0 + 1.0;
+            let tallest = laid.iter().map(|parts| {
+                let heights: f32 = parts.iter().map(|(_, size)| size.y).sum();
+                heights + strangers::IMAGE_GAP * parts.len().saturating_sub(1) as f32
+            });
+            let height = tallest.fold(cell_line, f32::max) + pad_y * 2.0 + 1.0;
             let (rect, _) = ui.allocate_exact_size(Vec2::new(table_width, height), Sense::hover());
             let mut x = rect.left();
-            for (i, cell) in laid.iter().enumerate() {
-                let cell_width = cell.galley.size().x;
-                let offset = match alignments.get(i) {
-                    Some(Alignment::Right) => widths[i] - 12.0 - cell_width,
-                    Some(Alignment::Center) => (widths[i] - cell_width) / 2.0,
-                    _ => 12.0,
+            for (i, parts) in laid.iter().enumerate() {
+                let mut top = rect.top() + pad_y;
+                // A stranger's links keep the keyboard while the page scrolls under them.
+                let line = match strangers {
+                    true => row as i32,
+                    false => rect.top() as i32,
                 };
-                if let Some(chip) = paint_inlines(
-                    ui,
-                    Pos2::new(x + offset, rect.top() + pad_y),
-                    cell,
-                    id.with(("cell", header, i, rect.top() as i32)),
-                    highlight.as_ref(),
-                    find.as_mut(),
-                    Some((
-                        md_copy::Kind::Cell {
-                            table: id,
-                            row,
-                            alignment: alignments.get(i).copied().unwrap_or(Alignment::None),
-                        },
-                        prefixes.clone(),
-                    )),
-                ) {
-                    opened = Some(chip);
+                let own = id.with(("cell", header, i, line));
+                for (index, (part, size)) in parts.iter().enumerate() {
+                    let offset = match alignments.get(i) {
+                        Some(Alignment::Right) => widths[i] - 12.0 - size.x,
+                        Some(Alignment::Center) => (widths[i] - size.x) / 2.0,
+                        _ => 12.0,
+                    };
+                    let at = Pos2::new(x + offset, top);
+                    let own = if index == 0 { own } else { own.with(index) };
+                    let opened = match part {
+                        CellPart::Words(words) => paint_inlines(
+                            ui,
+                            at,
+                            words,
+                            own,
+                            highlight.as_ref(),
+                            find.as_mut(),
+                            Some((
+                                md_copy::Kind::Cell {
+                                    table: id,
+                                    row,
+                                    alignment: alignments
+                                        .get(i)
+                                        .copied()
+                                        .unwrap_or(Alignment::None),
+                                },
+                                prefixes.clone(),
+                            )),
+                        ),
+                        CellPart::Image(picture) => {
+                            let place = Rect::from_min_size(at, *size);
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
+                            self.image_block(&mut child, picture, size.x, own);
+                            None
+                        }
+                    };
+                    if opened.is_some() {
+                        chosen = opened;
+                    }
+                    top += size.y + strangers::IMAGE_GAP;
                 }
                 x += widths[i];
             }
@@ -3558,14 +3902,17 @@ impl Markdown<'_> {
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 egui::ScrollArea::horizontal()
                     .id_salt(id.with("table-scroll"))
-                    .show(ui, |ui| paint_all(ui));
+                    .show(ui, |ui| match strangers {
+                        true => follow_keyboard(ui, area, paint_all),
+                        false => paint_all(ui),
+                    });
             });
         } else {
             paint_all(ui);
         }
         self.find = find;
-        if let Some(chip) = opened {
-            self.open_chip(chip);
+        if let Some(opened) = chosen {
+            self.open(opened);
         }
         // Toolbar: expand toggle (expanded by default) and copy.
         ui.add_space(2.0);
@@ -3650,6 +3997,26 @@ impl Markdown<'_> {
         }
         ui.data_mut(|d| d.insert_temp(open_key, open));
     }
+}
+
+/// What of a table's cell is drawn apart, one below the other: its words, laid out or not, and each
+/// image of a stranger's.
+enum CellPart<'c, W> {
+    Words(W),
+    Image(&'c Picture),
+}
+
+fn cell_parts(cell: &[Inline]) -> Vec<CellPart<'_, &[Inline]>> {
+    let image = |inline: &Inline| matches!(inline, Inline::Image(_));
+    if !cell.iter().any(image) {
+        return vec![CellPart::Words(cell)];
+    }
+    let runs = cell.chunk_by(|one, next| !image(one) && !image(next));
+    runs.map(|run| match run {
+        [Inline::Image(picture)] => CellPart::Image(picture),
+        words => CellPart::Words(words),
+    })
+    .collect()
 }
 
 /// `serializeTableElementToMarkdown`: pipe rows with the alignment separator
@@ -3772,6 +4139,7 @@ pub(crate) fn inline_markdown(inlines: &[Inline]) -> String {
                 };
                 crate::ui::composer_context::format_reference(kind, id, label)
             }
+            Inline::Image(picture) => format!("![{}]({})", picture.alt, picture.src),
             Inline::Break => "\n".to_owned(),
         })
         .collect()
@@ -3788,6 +4156,7 @@ fn plain(inlines: &[Inline]) -> String {
             },
             Inline::Citation(citation) => citation.text.clone(),
             Inline::Context { label, .. } => label.clone(),
+            Inline::Image(picture) => picture.alt.clone(),
             Inline::Break => " ".to_owned(),
         })
         .collect()
@@ -3800,6 +4169,11 @@ fn margins(block: &Block) -> (f32, f32) {
         Block::Footnotes(_) => (20.0, BLOCK_MARGIN),
         Block::Alert(..) => (4.0, 4.0),
         Block::Details { .. } => (8.0, 8.0),
+        Block::Group { blocks, .. } => {
+            let mut drawn = blocks.iter().filter(|b| !matches!(b, Block::Anchor(_)));
+            let first = drawn.next().map_or(0.0, |block| margins(block).0);
+            (first, blocks.last().map_or(0.0, |block| margins(block).1))
+        }
         _ => (BLOCK_MARGIN, BLOCK_MARGIN),
     }
 }
@@ -4005,6 +4379,7 @@ mod tests {
                 Chips {
                     suffixes: &HashMap::new(),
                     sources: &HashSet::new(),
+                    strangers: false,
                 },
             ));
         });

@@ -22,7 +22,10 @@ struct Surface {
     hint: &'static str,
 }
 
-const SURFACES: [Surface; 8] = [
+/// The one that reads the pull request of the thread's branch (`crate::ui::pull_requests`).
+const PULL_REQUEST: &str = "Pull request";
+
+const SURFACES: [Surface; 9] = [
     Surface {
         label: "Browser",
         icon: "earth",
@@ -50,6 +53,13 @@ const SURFACES: [Surface; 8] = [
         shortcut: "D",
         key: Key::D,
         hint: "Available for Git repositories.",
+    },
+    Surface {
+        label: PULL_REQUEST,
+        icon: "git-pull-request-arrow",
+        shortcut: "P",
+        key: Key::P,
+        hint: "This thread's branch has no pull request yet.",
     },
     Surface {
         label: "Linked pull requests",
@@ -94,7 +104,12 @@ impl App {
     /// The surfaces to choose from, those that cannot open now included.
     fn surfaces(&self) -> Vec<&'static Surface> {
         let side_chats = self.side_chat_offered();
-        let offered = |surface: &&Surface| side_chats || surface.label != SIDE_CHAT;
+        let reads = self.reads_pull_requests();
+        let offered = |surface: &&Surface| match surface.label {
+            SIDE_CHAT => side_chats,
+            PULL_REQUEST => reads,
+            _ => true,
+        };
         SURFACES.iter().filter(offered).collect()
     }
 
@@ -112,6 +127,7 @@ impl App {
                 self.links_pull_requests() && self.linked_pull_request_count() > 0
             }
             "Diff" => self.workspace_is_repo(),
+            PULL_REQUEST => self.has_branch_pull_request(),
             "Subagents" => self.subagents_available(),
             "Design" => !self.thread_pages().is_empty(),
             _ => true,
@@ -174,6 +190,8 @@ impl App {
             if let Some(ctx) = self.egui_ctx.clone() {
                 self.open_browser_tab(&ctx, None);
             }
+        } else if label == PULL_REQUEST {
+            self.open_branch_pull_request();
         } else if label == "Linked pull requests" {
             self.show_linked_pull_requests();
         } else if label == "Subagents" {
@@ -385,6 +403,8 @@ impl App {
         let mut active_tab = Rect::NOTHING;
         for (index, tab) in panel.tabs.iter().enumerate() {
             let mut activity = None;
+            // What its glyph tells, in a word.
+            let mut said = None;
             let (label, icon, tint) = match tab {
                 crate::app::PanelTab::Subagents => {
                     activity = self.subagents_activity();
@@ -398,6 +418,15 @@ impl App {
                 crate::app::PanelTab::Diff => ("Diff".to_owned(), "file-diff", theme::foreground()),
                 crate::app::PanelTab::PullRequests => {
                     ("Pull requests".to_owned(), "link-2", theme::foreground())
+                }
+                crate::app::PanelTab::PullRequest(opened) => {
+                    let standing = self.opened_standing(opened);
+                    let (icon, tint) = standing.as_ref().map_or(
+                        ("git-pull-request-arrow", theme::muted_foreground()),
+                        crate::ui::pull_requests::state_glyph,
+                    );
+                    said = standing.map(|standing| standing.word());
+                    (opened.label(), icon, tint)
                 }
                 crate::app::PanelTab::Design => {
                     ("Design".to_owned(), "palette", theme::foreground())
@@ -474,10 +503,16 @@ impl App {
                 });
             } else if matches!(
                 tab,
-                crate::app::PanelTab::Thread { .. } | crate::app::PanelTab::Subagents
+                crate::app::PanelTab::Thread { .. }
+                    | crate::app::PanelTab::Subagents
+                    | crate::app::PanelTab::PullRequest(_)
             ) {
+                let name = match said {
+                    Some(said) => format!("{label}, {said}"),
+                    None => label.clone(),
+                };
                 response.widget_info(|| {
-                    eframe::egui::WidgetInfo::labeled(WidgetType::Button, true, &label)
+                    eframe::egui::WidgetInfo::labeled(WidgetType::Button, true, &name)
                 });
             }
             widgets::text_in(

@@ -1,0 +1,1 @@
+- Adding a comment from a maximized diff no longer crashes Pluto when a screen reader is on.

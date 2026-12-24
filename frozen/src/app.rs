@@ -558,6 +558,8 @@ pub(crate) enum PanelTab {
     },
     /// The thread's linked pull requests.
     PullRequests,
+    /// One pull request, to read (`crate::ui::pull_requests`).
+    PullRequest(crate::ui::pull_requests::Opened),
     /// A Browser tab and its page in the preview browser.
     Browser {
         id: u64,
@@ -601,6 +603,7 @@ pub(crate) fn panels_to_json(
                         PanelTab::Diff => json!({"kind": "diff"}),
                         PanelTab::Files { file } => json!({"kind": "files", "file": file}),
                         PanelTab::PullRequests => json!({"kind": "pull-requests"}),
+                        PanelTab::PullRequest(opened) => opened.to_json(),
                         PanelTab::Design => json!({"kind": "design"}),
                         PanelTab::Subagents => json!({"kind": "subagents"}),
                         PanelTab::Thread { id } => json!({"kind": "thread", "threadId": id}),
@@ -668,6 +671,13 @@ pub(crate) fn panels_from_json(
                             file: tab["file"].as_str().map(str::to_owned),
                         },
                         "pull-requests" => PanelTab::PullRequests,
+                        "pull-request" => {
+                            let opened = crate::ui::pull_requests::Opened::from_json(tab);
+                            if opened.is_none() {
+                                unknown.push((at, tab.clone()));
+                            }
+                            PanelTab::PullRequest(opened?)
+                        }
                         "design" => PanelTab::Design,
                         "terminal" => PanelTab::Terminal {
                             id: tab["id"].as_str()?.to_owned(),
@@ -1298,6 +1308,7 @@ impl App {
             self.text_generators_lost();
             self.server_settings_lost();
             self.workflows_lost();
+            self.pull_requests_lost();
             self.links_connection_lost();
             self.moves_connection_lost();
             self.command_outputs_lost();
@@ -2213,6 +2224,7 @@ impl App {
         self.text_generators.forget_server();
         self.voice.forget_server();
         self.workflows.forget_server();
+        self.forget_pull_requests();
         self.unsaved_settings = Default::default();
         self.settings_edits.clear();
         self.provider_saves = Default::default();
@@ -2241,7 +2253,7 @@ impl App {
                 });
             }
             Some(crate::ui::toasts::Action::OpenUrl(url)) => {
-                crate::ui::widgets::open_external(&url)
+                self.open_pull_request_at(&url, false);
             }
             Some(crate::ui::toasts::Action::OpenThread(thread_id)) => {
                 self.settings_page = None;
@@ -2375,6 +2387,7 @@ impl eframe::App for App {
         self.watch_diagnostics();
         self.watch_voice(ui.ctx());
         self.watch_workflows();
+        self.watch_pull_requests(ui.ctx());
         self.watch_links();
         self.watch_move();
         // The dialogs about other machines take their keys before the rest of the window.
@@ -2409,6 +2422,7 @@ impl eframe::App for App {
                 if !over_window {
                     self.palette_shortcuts(ui);
                 }
+                self.pull_request_keys(ui);
                 if self.page != Some(Page::Design) {
                     self.apply_studio();
                 }
@@ -2764,6 +2778,7 @@ impl App {
             || self.diagnostics_result(&key, &result)
             || self.text_generators_result(&key, &result)
             || self.workflows_result(&key, &result)
+            || self.pull_request_result(&key, &result)
             || self.server_settings_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
@@ -2883,9 +2898,6 @@ impl App {
             }
         } else if key.starts_with("content-search:") {
             self.content_search.receive(&key, result);
-        } else if key.starts_with("prs:") {
-            self.prs.refreshing = false;
-            self.prs.results.insert(key, result);
         } else if key == "providers-refresh" {
             self.providers_refreshing = false;
         } else if key == "sidebar-terminal-metadata" {

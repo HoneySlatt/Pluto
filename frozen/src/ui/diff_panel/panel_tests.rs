@@ -1614,3 +1614,23 @@ fn the_toolbar_shows_its_pickers_whole_at_every_width() {
         }
     }
 }
+
+/// The composer is not on screen beside a maximized panel: the comment is in it, and the keyboard
+/// is not sent where a screen reader would find nothing.
+#[test]
+fn a_comment_reaches_the_composer_from_a_diff_beside_it_or_over_it() {
+    for maximized in [false, true] {
+        let mut client = Client::of(json!({}), repositories());
+        client.branch(&added("README.md", &["of the thread"]));
+        client.fold("README.md");
+        client.app().panel_mut().unwrap().maximized = maximized;
+        client.steps(3);
+        client.comment("of the thread", "mine");
+        client.click("Comment");
+        client.steps(3);
+        assert_eq!(client.app().composer_contexts.len(), 1, "{maximized}");
+        let field = client.app().cite.prompt_field();
+        let focused = client.harness.ctx.memory(|memory| memory.focused());
+        assert_eq!(focused.is_some() && focused == field, !maximized);
+    }
+}

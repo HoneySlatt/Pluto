@@ -362,6 +362,17 @@ pub fn try_get_public(
     })
 }
 
+/// `try_get_public` for a host that `allow` knows by its exact name and that the owner reaches
+/// already: a forge of one's own is often on a private network.
+pub fn try_get_known(
+    url: &url::Url,
+    allow: impl Fn(&url::Url) -> bool,
+) -> Result<Vec<u8>, GetError> {
+    try_follow(url, allow, |url| {
+        request(url, None, "", Reach::Any, PUBLIC_IMAGE)
+    })
+}
+
 /// `try_follow` for a fetch that only says whether it failed.
 fn follow(
     url: &url::Url,

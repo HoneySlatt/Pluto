@@ -5,9 +5,11 @@
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui::Color32;
+use pluto_core::forge::one_line;
+use pluto_core::pull_requests::Standing;
 use serde_json::Value;
 
-use crate::theme;
+use crate::ui::pull_requests::state_glyph;
 
 /// `threadPullRequestKeyOf` (host and repository compared lowercase).
 fn key_of(link: &Value) -> String {
@@ -242,35 +244,10 @@ pub fn current_link(links: &[Value]) -> Option<&Value> {
     visible.into_iter().max_by_key(|l| latest_updated_at(l))
 }
 
-/// The state glyph and tone of a synced link (`resolvePullRequestState`),
-/// with its tooltip (`prStatusIndicator`): "PR #12 - Open: title".
-pub fn status(link: &Value) -> Option<(&'static str, Color32, String)> {
-    let snapshot = &link["snapshot"];
-    if snapshot.is_null() {
-        return None;
-    }
-    let (icon, tone, label) = match (snapshot["state"].as_str(), snapshot["isDraft"] == true) {
-        (Some("merged"), _) => (
-            "git-merge",
-            theme::alpha(Color32::from_rgb(0xc4, 0xb4, 0xff), 0.9),
-            "Merged",
-        ),
-        (Some("closed"), _) => (
-            "git-pull-request-closed",
-            theme::alpha(Color32::from_rgb(0xff, 0xa2, 0xa2), 0.9),
-            "Closed",
-        ),
-        (_, true) => (
-            "git-pull-request-draft",
-            theme::alpha(Color32::from_rgb(0x9f, 0x9f, 0xa9), 0.8),
-            "Draft",
-        ),
-        _ => (
-            "git-pull-request-arrow",
-            theme::alpha(theme::EMERALD_300, 0.9),
-            "Open",
-        ),
-    };
+/// The glyph and the tone of a link whose pull request was read, with its tooltip
+/// (`prStatusIndicator`): "PR #12 - Open: title". Where it stands is `App::link_standing`'s.
+pub fn status(link: &Value, standing: &Standing) -> (&'static str, Color32, String) {
+    let (icon, tone) = state_glyph(standing);
     let url = link["url"].as_str().unwrap_or_default();
     // `resolveChangeRequestPresentation`: GitLab says MR, the rest PR.
     let short = if url.contains("/-/merge_requests/") {
@@ -279,11 +256,12 @@ pub fn status(link: &Value) -> Option<(&'static str, Color32, String)> {
         "PR"
     };
     let tooltip = format!(
-        "{short} #{} - {label}: {}",
+        "{short} #{} - {}: {}",
         link["number"].as_u64().unwrap_or(0),
-        snapshot["title"].as_str().unwrap_or_default()
+        standing.word(),
+        one_line(link["snapshot"]["title"].as_str().unwrap_or_default())
     );
-    Some((icon, tone, tooltip))
+    (icon, tone, tooltip)
 }
 
 #[cfg(test)]

@@ -402,6 +402,11 @@ impl App {
             self.linked_pull_requests_panel(ui, body);
             return;
         }
+        if let crate::app::PanelTab::PullRequest(opened) = &active {
+            let body = Rect::from_min_max(Pos2::new(inner.left(), HEADER), inner.max);
+            self.pull_request_surface(ui, body, opened, false);
+            return;
+        }
         if active == crate::app::PanelTab::Subagents {
             let body = Rect::from_min_max(Pos2::new(inner.left(), HEADER), inner.max);
             self.subagents_surface(ui, body);
@@ -1432,7 +1437,7 @@ impl App {
         }
     }
 
-    fn resize_handle(&mut self, ui: &mut Ui, rect: Rect) {
+    pub(crate) fn resize_handle(&mut self, ui: &mut Ui, rect: Rect) {
         let handle = Rect::from_min_size(
             Pos2::new(rect.left() - 4.0, rect.top()),
             Vec2::new(8.0, rect.height()),

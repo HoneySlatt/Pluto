@@ -1,0 +1,2 @@
+- Read a pull request in the right panel: its summary, checks and conversation, on GitHub, GitLab and Forgejo. Open it from the panel's launcher (P), the Pull requests page, a thread's links or after a push; its tab comes back after a restart. Page Up, Page Down, Home, End, Space and the arrows scroll it. "Ask a question" and "Explain" fill the composer and never send (ADR-0089).
+- In a pull request, the forge's own images load by themselves; any other waits for a click and names its site (ADR-0096).

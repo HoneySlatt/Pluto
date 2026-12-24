@@ -180,6 +180,13 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **One page at a time in the workspace.** `App::page` says which page stands in place of the open
   thread: usage, pull requests, a new design or the workflows. While one does, `is_out_of_sight`
   (`ui/shortcuts.rs`) stops every shortcut that acts on the thread it hides.
+- **A pull request in the right panel.** Every read goes through the server, which asks the forge
+  with its own sign-in: the client holds no forge's token. `pluto-core`'s `pull_requests/cache.rs`
+  keeps what was read, bounded, and the server's signal that it changed is what reads it again, while
+  the tab shows and the window has the focus. "Ask a question" and "Explain" fill the composer and
+  never send. Its text is a stranger's: which images load by themselves is decided in
+  `pluto-core`'s `forge.rs`, at each redirect too
+  ([ADR-0096](adr/0096-the-images-of-a-pull-request.md)).
 - **Workflows run on the server**, from files in its folder. The client follows the runs only while
   their page shows. An answer names the run, the question and when it was asked: a question asked
   again is another one. After a lost connection nothing is answered, saved or deleted before the page
@@ -203,7 +210,7 @@ The screens of `frozen/src/ui/`, by group:
 | The conversation | `chat`, `chat_export`, `composer*`, `drafts`, `attachments`, `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind`, `inspector`, `command_output` (and `command_output/`: a running command's output, live), `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
 | Navigation | `sidebar*`, `palette`, `command_menu`, `content_search`, `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
-| Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests`, `linked_pull_requests`, `worktree_setup`, `publish` |
+| Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests` (their page, and in `pull_requests/` one of them in the right panel), `linked_pull_requests`, `worktree_setup`, `publish` |
 | Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `thread_servers` (the local servers of a thread, and how to stop one), `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
 | Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Workflows | `workflows` (and `workflows/`): the runs, the questions that wait, the files and their editor |
@@ -226,6 +233,7 @@ The screens of `frozen/src/ui/`, by group:
 | `spaces.rs` | The split between code projects and the chat space |
 | `workflows.rs` (and `workflows/`) | The workflow files, their runs, step by step, and the questions they ask |
 | `local_servers.rs` | Which of the machine's local servers belong to a thread |
+| `pull_requests.rs` (and `pull_requests/`), `forge.rs` | A pull request, its checks and its conversation as the server reads them, what is kept of them, and each forge's addresses |
 | `peer_links.rs`, `thread_handoff.rs` | The machines linked to the server, what agents here may do there, and the states of a thread that goes to one of them |
 | `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
 | `notifications.rs` | Which events of a thread deserve a notification |

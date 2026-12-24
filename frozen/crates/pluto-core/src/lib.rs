@@ -17,6 +17,7 @@ pub mod context;
 pub mod diagnostics;
 pub mod diff;
 pub mod durable;
+pub mod forge;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod fuzzing;
 pub mod generated_images;
@@ -32,6 +33,7 @@ pub mod order_keys;
 pub mod peer_links;
 pub mod projects;
 pub mod protocol;
+pub mod pull_requests;
 pub mod requests;
 pub mod secret_requests;
 pub mod server_settings;

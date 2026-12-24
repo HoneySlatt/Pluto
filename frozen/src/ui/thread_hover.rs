@@ -128,7 +128,8 @@ impl App {
                 .pull_requests
                 .iter()
                 .filter_map(|link| {
-                    let (icon, tone, _) = crate::ui::thread_pull_requests::status(link)?;
+                    let (icon, tone) =
+                        crate::ui::pull_requests::state_glyph(&self.link_standing(link)?);
                     let number = link["number"].as_u64().unwrap_or(0);
                     let title = link["snapshot"]["title"]
                         .as_str()

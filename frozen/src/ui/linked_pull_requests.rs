@@ -8,16 +8,20 @@
 //! single-link `thread.meta.update` mode of older servers is not ported).
 //!
 //! Not ported: the speed actions (Shift held over a row), the checks and
-//! author tooltips, avatars (initials are shown). A row opens its pull
-//! request on the host until the detail panel is ported.
+//! author tooltips, avatars (initials are shown).
 use eframe::egui::{self, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use pluto_core::forge::one_line;
+use pluto_core::pull_requests::Standing;
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::change_request::{ProjectRepository, ResolvedLink, resolve_link_input};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
+use crate::ui::forge::ghost_button;
+use crate::ui::settings_parts::show_focus;
 use crate::ui::snooze_dialog::{dialog_button, field};
+use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::thread_pull_requests::{ListLine, list_lines, visible_links};
 use crate::ui::widgets;
 
@@ -200,9 +204,13 @@ impl App {
         {
             let watching = link["watch"].is_object();
             let mut items = vec![
+                Item::new("open", "Open").icon("git-pull-request-arrow"),
+                Item::new("outside", "Open on host").icon("external-link"),
                 Item::new("copy", "Copy link").icon("link"),
-                Item::new("open", "Open").icon("arrow-up-right"),
             ];
+            if !self.reads_pull_requests() {
+                items.remove(0);
+            }
             if watch && is_open(link) {
                 items.push(if watching {
                     Item::new("unwatch", "Stop watching").icon("eye-off")
@@ -235,7 +243,8 @@ impl App {
             let url = link["url"].as_str().unwrap_or_default().to_owned();
             match action.as_str() {
                 "copy" => ui.ctx().copy_text(url),
-                "open" => widgets::open_external(&url),
+                "open" => self.open_pull_request_at(&url, false),
+                "outside" => self.open_pull_request_at(&url, true),
                 "watch" | "unwatch" => self.pull_request_command(
                     "thread.pull-request.watch",
                     &thread.id,
@@ -334,25 +343,34 @@ impl App {
         let line2 = line1 + 20.0;
         // The lifecycle glyph, with the conflict badge on its corner.
         let glyph = Rect::from_min_size(Pos2::new(left, rect.center().y - 8.0), Vec2::splat(16.0));
-        if snapshot.is_null() {
-            theme::paint_icon(
+        let standing = self.link_standing(link);
+        let state = standing.as_ref().map(Standing::word);
+        let name = format!(
+            "#{} {}, {}",
+            link["number"],
+            one_line(snapshot["title"].as_str().unwrap_or_default()),
+            state.as_deref().unwrap_or("not read yet")
+        );
+        widgets::name_button(&response, &name);
+        show_focus(ui, &response, rect, 6);
+        match standing {
+            None => theme::paint_icon(
                 ui,
                 "git-pull-request-arrow",
                 glyph,
                 16.0,
                 theme::muted_foreground(),
-            );
-        } else {
-            let (icon, tone) = crate::ui::pull_requests::state_glyph(snapshot);
-            theme::paint_icon(ui, icon, glyph, 16.0, tone);
-            if snapshot["state"] == "open"
-                && snapshot["isDraft"] != true
-                && snapshot["mergeability"] == "conflicting"
-            {
-                let badge = Rect::from_min_size(glyph.min + Vec2::new(8.0, 8.0), Vec2::splat(12.0));
-                ui.painter()
-                    .circle_filled(badge.center(), 6.0, theme::background());
-                theme::paint_icon(ui, "triangle-alert", badge, 12.0, DESTRUCTIVE);
+            ),
+            Some(standing) => {
+                let (icon, tone) = crate::ui::pull_requests::state_glyph(&standing);
+                theme::paint_icon(ui, icon, glyph, 16.0, tone);
+                if standing == Standing::Open && snapshot["mergeability"] == "conflicting" {
+                    let badge =
+                        Rect::from_min_size(glyph.min + Vec2::new(8.0, 8.0), Vec2::splat(12.0));
+                    ui.painter()
+                        .circle_filled(badge.center(), 6.0, theme::background());
+                    theme::paint_icon(ui, "triangle-alert", badge, 12.0, DESTRUCTIVE);
+                }
             }
         }
         let text_left = glyph.right() + 8.0;
@@ -464,14 +482,12 @@ impl App {
                 signals_width + 6.0
             })
         .max(0.0);
-        let title = snapshot["title"]
-            .as_str()
-            .or(link["repository"].as_str())
-            .unwrap_or_default();
+        let title = snapshot["title"].as_str().or(link["repository"].as_str());
+        let title = one_line(title.unwrap_or_default());
         let title_width = widgets::text_in(
             ui,
             Rect::from_min_size(Pos2::new(title_left, line1), Vec2::new(title_max, 20.0)),
-            title,
+            &title,
             font(14.0, Weight::Regular),
             theme::foreground(),
         );
@@ -639,34 +655,34 @@ impl App {
             }
         }
         // The "…" button over the right end of the second line.
+        let button = Rect::from_min_size(
+            Pos2::new(rect.right() - 4.0 - 20.0, rect.bottom() - 2.0 - 20.0),
+            Vec2::splat(20.0),
+        );
         if hovered {
-            let button = Rect::from_min_size(
-                Pos2::new(rect.right() - 4.0 - 20.0, rect.bottom() - 2.0 - 20.0),
-                Vec2::splat(20.0),
-            );
             ui.painter().rect_filled(
                 button.expand2(Vec2::new(6.0, 0.0)),
                 0.0,
                 theme::mix(theme::background(), theme::accent(), 0.6),
             );
-            let more = widgets::icon_button(
-                ui,
-                button,
-                ("linked-pr-more", &key),
-                "ellipsis",
-                14.0,
-                theme::muted_foreground(),
-                "More actions",
-            );
-            if more.clicked() {
-                self.linked_prs.menu = Some((
-                    key.clone(),
-                    context_menu::State::dropdown(Pos2::new(button.right(), button.bottom() + 4.0))
-                        .aligned_end(),
-                ));
-            }
         }
-        response.clicked().then(|| "open".to_owned())
+        let id = ("linked-pr-more", &key);
+        let tip = "More actions";
+        let more = widgets::icon_button_while(hovered, ui, button, id, "ellipsis", 14.0, tip);
+        show_focus(ui, &more, button, 6);
+        if more.clicked() {
+            self.linked_prs.menu = Some((
+                key.clone(),
+                context_menu::State::dropdown(Pos2::new(button.right(), button.bottom() + 4.0))
+                    .aligned_end(),
+            ));
+        }
+        let intent = open_intent(ui, &response)?;
+        let action = match intent {
+            OpenIntent::Primary => "open",
+            OpenIntent::Alternate => "outside",
+        };
+        Some(action.to_owned())
     }
 
     /// The Link pull request dialog, over everything.
@@ -898,33 +914,6 @@ impl App {
         }
         true
     }
-}
-
-/// A `size="xs" variant="ghost"` button with an icon.
-fn ghost_button(ui: &mut Ui, rect: Rect, id: &str, icon: &str, label: &str) -> bool {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), theme::accent());
-    }
-    theme::paint_icon(
-        ui,
-        icon,
-        Rect::from_min_size(
-            Pos2::new(rect.left() + 6.0, rect.top()),
-            Vec2::new(14.0, rect.height()),
-        ),
-        14.0,
-        theme::foreground(),
-    );
-    widgets::text_in(
-        ui,
-        Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.top()), rect.max),
-        label,
-        font(12.0, Weight::Medium),
-        theme::foreground(),
-    );
-    response.clicked()
 }
 
 /// `PullRequestsUnavailableState`'s title and message, centered.

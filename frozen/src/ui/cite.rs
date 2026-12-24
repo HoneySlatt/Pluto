@@ -1864,7 +1864,11 @@ impl App {
                     egui::text::CCursor::new(index),
                 )));
             state.store(ctx, id);
-            ctx.memory_mut(|m| m.request_focus(id));
+            // Under a page or a wide panel it is not there to have the keyboard, which the tree of a
+            // screen reader does not bear.
+            if ctx.read_response(id).is_some() {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
         }
     }
 

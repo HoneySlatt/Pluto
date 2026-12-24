@@ -1282,7 +1282,8 @@ fn skill_item(skill: &Value, label: String, fallback: &str) -> Item {
 fn command_row(ui: &Ui, row: Rect, item: &Item, trigger: TriggerKind) {
     let mut x = row.left() + 8.0;
     if let ItemKind::PullRequest(entry) = &item.kind {
-        let (icon, color) = crate::ui::pull_requests::state_glyph(entry);
+        let (icon, color) =
+            crate::ui::pull_requests::state_glyph(&pluto_core::pull_requests::Standing::of(entry));
         theme::paint_icon(
             ui,
             icon,

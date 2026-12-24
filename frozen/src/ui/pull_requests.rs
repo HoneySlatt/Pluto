@@ -7,27 +7,51 @@
 //! `pullRequests.list` listing grouped by involvement and sorted like
 //! upstream, the rows (state and conflict glyphs, number, title, checks and
 //! review verdict, line counts, author, repository, labels, update time), the
-//! loading ghost and the empty and error states.
+//! loading ghost and the empty and error states, and the panel beside the list
+//! where a pull request is read (`tab`, `view`).
 //!
-//! Not ported: the detail panel and right panel (selecting a row shows a
-//! notice), line-count backfill (`pullRequests.listStats`),
+//! What is read of pull requests, here and everywhere they show, is in one
+//! `Cache`.
+//!
+//! Not ported: line-count backfill (`pullRequests.listStats`),
 //! paging past the first 99 rows per repository, stacks, avatars (initials
 //! are shown) and the condensed topbar.
+mod glyphs;
+mod keys;
+mod summary;
+mod tab;
+#[cfg(test)]
+mod tests;
+mod threads;
+mod timeline;
+mod view;
+
+use std::sync::Arc;
+use std::time::Instant;
+
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use serde_json::{Value, json};
+use pluto_core::forge::{Label, Person, one_line};
+use pluto_core::pull_requests::cache::{Cache, LISTED};
+use pluto_core::pull_requests::{Failure, Reference, Standing};
+use serde_json::Value;
 
 use crate::app::{App, Page};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
+use crate::ui::forge::{AMBER, Notice, label, label_width};
+use crate::ui::in_view::{self, Guess};
+use crate::ui::settings_parts::show_focus;
+use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::widgets;
 
-const EMERALD: Color32 = Color32::from_rgb(0x5e, 0xe9, 0xb5); // emerald-300
-const RED: Color32 = Color32::from_rgb(0xff, 0xa2, 0xa2); // red-300
-const VIOLET: Color32 = Color32::from_rgb(0xc4, 0xb4, 0xff); // violet-300
-const ZINC: Color32 = Color32::from_rgb(0x9f, 0x9f, 0xa9); // zinc-400
-const AMBER_400: Color32 = Color32::from_rgb(0xff, 0xb9, 0x00);
+pub(crate) use glyphs::state_glyph;
+pub(crate) use tab::Opened;
+
 const DESTRUCTIVE: Color32 = Color32::from_rgb(251, 65, 74);
-const PAGE_SIZE: u32 = 99;
+/// Narrower than this, the panel covers the list.
+const BESIDE: f32 = 720.0;
+/// How high a row of the list is.
+const ROW: f32 = 56.0;
 
 /// `SORT_OPTIONS`.
 const SORTS: [(&str, &str, &str); 7] = [
@@ -39,32 +63,134 @@ const SORTS: [(&str, &str, &str); 7] = [
     ("largest", "Largest shown", "maximize-2"),
     ("smallest", "Smallest shown", "minimize-2"),
 ];
-/// The page's state: the sort order and the listings fetched so far.
+
+/// A pull request of the list, and what its row needs of it at each frame.
+struct Listed {
+    entry: Value,
+    reference: Option<Reference>,
+    standing: Standing,
+    title: String,
+    login: String,
+    /// Its first label, and what the chip says of them all.
+    label: Option<(Label, String)>,
+}
+
+impl Listed {
+    fn of(entry: Value) -> Self {
+        let labels = Label::read_all(&entry["labels"]);
+        let author = Person::read(&entry["author"]);
+        Self {
+            reference: Reference::of(&entry, None),
+            standing: Standing::of(&entry),
+            // A title of a megabyte is still one line, without what would not show.
+            title: one_line(str_field(&entry, "title")),
+            login: author.map_or("ghost".to_owned(), |author| author.login),
+            label: labels.first().map(|first| {
+                let words = match labels.len() {
+                    1 => first.name.clone(),
+                    all => format!("{} +{}", first.name, all - 1),
+                };
+                (first.clone(), words)
+            }),
+            entry,
+        }
+    }
+}
+
+/// The list, grouped and sorted.
+struct Grouped {
+    of: Arc<Value>,
+    sort: &'static str,
+    groups: Arc<Vec<Group<Listed>>>,
+}
+
+/// What is known of pull requests, and how they are being read.
 pub struct PullRequestsState {
-    pub sort: &'static str,
-    /// Listing results by request key, and the key last asked for.
-    pub results: std::collections::HashMap<String, Result<Value, String>>,
-    pub requested: std::collections::HashSet<String>,
-    pub refreshing: bool,
-    pub menu: Option<context_menu::State>,
+    sort: &'static str,
+    menu: Option<context_menu::State>,
+    /// What was read of them, for every place that shows one.
+    pub(crate) cache: Cache,
+    grouped: Option<Grouped>,
+    /// The one beside the list, and whether its panel is open.
+    pub(crate) opened: Option<Opened>,
+    pub(crate) panel: bool,
+    /// How each was being read, the last one first.
+    views: Vec<(Reference, view::View)>,
+    /// The page the last frame drew, whose the next keys are, and whether the pointer was last
+    /// pressed in it.
+    reading: Option<keys::Reading>,
+    pressed: bool,
+    /// The server was asked to tell what changes, of the threads' links too.
+    following: bool,
+    following_links: bool,
+    /// The connection was lost since.
+    lost: bool,
+    /// What would have opened in the browser.
+    #[cfg(test)]
+    pub(crate) browsed: Vec<String>,
 }
 
 impl Default for PullRequestsState {
     fn default() -> Self {
         Self {
             sort: "ready",
-            results: Default::default(),
-            requested: Default::default(),
-            refreshing: false,
             menu: None,
+            cache: Cache::default(),
+            grouped: None,
+            opened: None,
+            panel: false,
+            views: Vec::new(),
+            reading: None,
+            pressed: false,
+            following: false,
+            following_links: false,
+            lost: false,
+            #[cfg(test)]
+            browsed: Vec::new(),
         }
     }
 }
 
 impl PullRequestsState {
-    /// The `pullRequests.list` input: the open pull requests of every project.
-    fn input() -> Value {
-        json!({"state": "open", "limit": PAGE_SIZE})
+    /// The list in its groups, worked out once for each answer and each order.
+    fn groups(&mut self, list: &Arc<Value>) -> Arc<Vec<Group<Listed>>> {
+        if let Some(grouped) = &self.grouped
+            && Arc::ptr_eq(&grouped.of, list)
+            && grouped.sort == self.sort
+        {
+            return grouped.groups.clone();
+        }
+        let entries = list["entries"].as_array().into_iter().flatten();
+        let mut groups = group_entries(entries.cloned().collect(), &list["viewers"]);
+        sort_groups(&mut groups, self.sort);
+        let groups = groups.into_iter().map(|group| Group {
+            key: group.key,
+            label: group.label,
+            entries: group.entries.into_iter().map(Listed::of).collect(),
+        });
+        let groups = Arc::new(groups.collect::<Vec<_>>());
+        self.grouped = Some(Grouped {
+            of: list.clone(),
+            sort: self.sort,
+            groups: groups.clone(),
+        });
+        groups
+    }
+}
+
+/// Why something could not be read, in words.
+fn reason(failure: &Failure) -> String {
+    match failure {
+        Failure::NotFound => {
+            "The host has nothing under this number that this account can see.".to_owned()
+        }
+        Failure::Unsupported => {
+            "Pull requests cannot be read for this project's host yet.".to_owned()
+        }
+        Failure::OldServer => {
+            "This server is older and cannot read it. Update it first.".to_owned()
+        }
+        Failure::NotSetUp(said) | Failure::NoProject(said) | Failure::Other(said) => said.clone(),
     }
 }
 
@@ -89,10 +215,10 @@ fn authored(entry: &Value, viewers: &Value) -> bool {
 }
 
 /// One involvement group (`groupPullRequestsByInvolvement`).
-struct Group {
+struct Group<E = Value> {
     key: &'static str,
     label: &'static str,
-    entries: Vec<Value>,
+    entries: Vec<E>,
 }
 
 fn group_entries(entries: Vec<Value>, viewers: &Value) -> Vec<Group> {
@@ -212,16 +338,6 @@ fn sort_groups(groups: &mut [Group], sort: &str) {
     }
 }
 
-/// The lifecycle glyph: icon and tone (`PULL_REQUEST_STATE_PRESENTATION`).
-pub(crate) fn state_glyph(entry: &Value) -> (&'static str, Color32) {
-    match (str_field(entry, "state"), entry["isDraft"] == true) {
-        ("merged", _) => ("git-merge", theme::alpha(VIOLET, 0.9)),
-        ("closed", _) => ("git-pull-request-closed", theme::alpha(RED, 0.9)),
-        (_, true) => ("git-pull-request-draft", theme::alpha(ZINC, 0.8)),
-        _ => ("git-pull-request-arrow", theme::alpha(EMERALD, 0.9)),
-    }
-}
-
 /// Text balanced over as few lines as `max_width` allows (`text-balance`).
 fn balanced_lines(ui: &Ui, text: &str, font: egui::FontId, max_width: f32) -> Vec<String> {
     let wrap = |width: f32| -> Vec<String> {
@@ -324,17 +440,43 @@ impl App {
         self.open_menu = None;
     }
 
-    fn request_pull_requests(&mut self, force: bool) {
-        let input = PullRequestsState::input();
-        let key = format!("prs:{input}");
-        if force || !self.prs.requested.contains(&key) {
-            self.prs.requested.insert(key.clone());
-            self.send_request(key, "pullRequests.list", input);
+    fn refresh_pull_requests(&mut self) {
+        if self.connected() {
+            let request = self.prs.cache.refresh_list(Instant::now());
+            self.ask_of_pull_requests(request);
         }
     }
 
-    /// The page in the workspace area.
+    /// The page in the workspace area: the list, and beside it the pull request that is read.
     pub(crate) fn pull_requests_page(&mut self, ui: &mut Ui, rect: Rect) {
+        let opened = self.prs.opened.clone().filter(|_| self.prs.panel);
+        let Some(opened) = opened else {
+            self.pull_requests_beside(ui, rect);
+            return;
+        };
+        let mut panel = rect;
+        if rect.width() >= BESIDE {
+            let widest = (rect.width() - 360.0).max(360.0);
+            self.panel_width = self.panel_width.clamp(360.0, widest);
+            panel.min.x = rect.right() - self.panel_width;
+            let list = Rect::from_min_max(rect.min, Pos2::new(panel.left(), rect.bottom()));
+            self.pull_requests_beside(ui, list);
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(panel));
+        child.painter().rect_filled(panel, 0.0, theme::background());
+        if panel.left() > rect.left() {
+            let border = Stroke::new(1.0, theme::border());
+            child
+                .painter()
+                .vline(panel.left() + 0.5, panel.y_range(), border);
+            self.resize_handle(&mut child, panel);
+        }
+        // The panel's own row of buttons is level with the page's.
+        let body = Rect::from_min_max(panel.min + Vec2::new(1.0, 8.0), panel.max);
+        self.pull_request_surface(&mut child, body, &opened, true);
+    }
+
+    fn pull_requests_beside(&mut self, ui: &mut Ui, rect: Rect) {
         ui.painter().rect_filled(rect, 0.0, theme::background());
         widgets::text_in(
             ui,
@@ -347,30 +489,26 @@ impl App {
             theme::foreground(),
         );
         let panel = Rect::from_min_size(Pos2::new(rect.right() - 41.0, 12.0), Vec2::splat(28.0));
-        if widgets::icon_button(
-            ui,
-            panel,
-            "pr-right-panel",
-            "panel-right",
-            16.0,
-            theme::muted_foreground(),
-            "Select a pull request first",
-        )
-        .clicked()
-        {
-            self.notify(
-                crate::ui::toasts::Kind::Info,
-                "The pull request panel is not implemented yet",
-            );
+        if !self.prs.panel {
+            let tooltip = match &self.prs.opened {
+                Some(opened) => format!("Open {}", opened.label()),
+                None => "Select a pull request first".to_owned(),
+            };
+            let muted = theme::muted_foreground();
+            let id = "pr-right-panel";
+            let button = widgets::icon_button(ui, panel, id, "panel-right", 16.0, muted, &tooltip);
+            if button.clicked() && self.prs.opened.is_some() {
+                self.prs.panel = true;
+            }
         }
-        self.request_pull_requests(false);
 
         let body = Rect::from_min_max(Pos2::new(rect.left(), theme::TOPBAR_HEIGHT), rect.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
-        egui::ScrollArea::vertical()
+        let area = egui::ScrollArea::vertical()
             .id_salt("pull-requests")
-            .auto_shrink([false, false])
-            .show(&mut child, |ui| {
+            .auto_shrink([false, false]);
+        let shown = area.show(&mut child, |ui| {
+            in_view::follow(ui, |ui| {
                 // `scrollbar-gutter-both`, then the expanded container (`max-w-6xl px-6`).
                 let width = (body.width() - 32.0).min(1152.0) - 48.0;
                 let left = body.center().x - width / 2.0;
@@ -387,6 +525,8 @@ impl App {
                     Sense::hover(),
                 );
             });
+        });
+        in_view::keep_in_place(ui.ctx(), shown.id);
         self.sort_menu(ui);
     }
 
@@ -395,9 +535,8 @@ impl App {
         let refresh = Rect::from_min_size(Pos2::new(right - 32.0, top + 1.0), Vec2::splat(32.0));
         let again = outline_button(ui, refresh, "refresh", Some(("refresh-cw", 16.0)), "", true);
         widgets::name_button(&again, "Refresh pull requests");
-        if again.on_hover_text("Refresh pull requests").clicked() && !self.prs.refreshing {
-            self.prs.refreshing = true;
-            self.request_pull_requests(true);
+        if again.on_hover_text("Refresh pull requests").clicked() {
+            self.refresh_pull_requests();
         }
         let w = outline_width(ui, Some(16.0), "Sort", true);
         let rect = Rect::from_min_size(
@@ -434,34 +573,52 @@ impl App {
         width: f32,
         min_bottom: f32,
     ) -> f32 {
-        let key = format!("prs:{}", PullRequestsState::input());
-        let result = self.prs.results.get(&key).cloned();
-        let Some(result) = result else {
-            return pull_request_ghost(ui, left, top, width);
-        };
-        let value = match result {
-            Ok(value) => value,
-            Err(error) => {
-                return self.pull_requests_empty(
-                    ui,
-                    left,
-                    top,
-                    width,
-                    min_bottom,
-                    "Could not load pull requests",
-                    &error,
-                    Some("Retry"),
-                );
+        let list = &self.prs.cache.list;
+        let failure = list.failure().map(reason);
+        let connected = self.connected();
+        let Some(value) = list.value().cloned() else {
+            if failure.is_none() && connected {
+                return pull_request_ghost(ui, left, top, width);
             }
+            let why = failure.unwrap_or_else(|| "The server is not connected.".to_owned());
+            return self.pull_requests_empty(
+                ui,
+                left,
+                top,
+                width,
+                min_bottom,
+                "Could not load pull requests",
+                &why,
+                Some("Retry"),
+            );
         };
-        let viewers = value["viewers"].clone();
-        let entries: Vec<Value> = value["entries"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect();
-        if entries.is_empty() {
+        let mut top = top;
+        // What was read stays, and the page says that it may be old.
+        let old = match (connected, failure) {
+            (false, _) => Some("Not connected. This list may be old.".to_owned()),
+            (true, Some(why)) => Some(format!("Could not refresh, so this may be old. {why}")),
+            (true, None) => None,
+        };
+        if let Some(text) = old {
+            let notice = Notice {
+                icon: if connected {
+                    "triangle-alert"
+                } else {
+                    "wifi-off"
+                },
+                color: AMBER,
+                text: &text,
+                button: connected.then_some("Retry"),
+            };
+            let place = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, 200.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
+            if notice.show(&mut child, ui.id().with("list-old"), width) {
+                self.refresh_pull_requests();
+            }
+            top = child.cursor().top() + 12.0;
+        }
+        let groups = self.prs.groups(&value);
+        if groups.is_empty() {
             if self.state.projects.is_empty() {
                 return self.pull_requests_empty(
                     ui,
@@ -485,8 +642,6 @@ impl App {
                 Some("Check again"),
             );
         }
-        let mut groups = group_entries(entries, &viewers);
-        sort_groups(&mut groups, self.prs.sort);
         let multiple_hosts = value["providers"].as_array().is_some_and(|p| p.len() > 1);
         let mut y = top;
         for (index, group) in groups.iter().enumerate() {
@@ -494,21 +649,32 @@ impl App {
                 y += 12.0;
             }
             y = pull_request_group_header(ui, group, left, y, width);
-            for entry in &group.entries {
-                if self.pull_request_row(ui, entry, left, y, width, multiple_hosts) {
-                    self.notify(
-                        crate::ui::toasts::Kind::Info,
-                        "The pull request detail panel is not implemented yet",
-                    );
-                }
-                y += 56.0 + 2.0;
-            }
+            let place = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, f32::INFINITY));
+            let mut column = ui.new_child(egui::UiBuilder::new().max_rect(place));
+            let id = ui.id();
+            in_view::column(
+                &mut column,
+                group.entries.len(),
+                |row| id.with(("pr-row", str_field(&group.entries[row].entry, "url"))),
+                |_| Guess {
+                    height: ROW + 2.0,
+                    stops: true,
+                },
+                |ui, row| {
+                    let listed = &group.entries[row];
+                    if let Some(intent) = self.pull_request_row(ui, id, listed, multiple_hosts) {
+                        self.open_listed(listed, intent);
+                    }
+                    ui.add_space(ROW + 2.0);
+                },
+            );
+            y = column.cursor().top();
         }
         if value["truncated"] == true {
             widgets::text(
                 ui,
                 Pos2::new(left + width / 2.0 - 120.0, y + 12.0),
-                &format!("Only the first {PAGE_SIZE} pull requests of each repository are shown."),
+                &format!("Only the first {LISTED} pull requests of each repository are shown."),
                 font(12.0, Weight::Regular),
                 theme::muted_foreground(),
                 16.0,
@@ -518,27 +684,54 @@ impl App {
         y
     }
 
-    /// One row (`PullRequestRow`); returns whether it was clicked.
+    /// Opens an entry of the list beside it, or in the browser.
+    fn open_listed(&mut self, listed: &Listed, intent: OpenIntent) {
+        let url = str_field(&listed.entry, "url").to_owned();
+        let reference = listed.reference.clone();
+        let reference = reference.filter(|_| self.reads_pull_requests());
+        match (intent, reference) {
+            (OpenIntent::Primary, Some(reference)) => {
+                self.prs.opened = Some(Opened { reference, url });
+                self.prs.panel = true;
+            }
+            _ => self.browse(&url),
+        }
+    }
+
+    /// One row (`PullRequestRow`) at the cursor of a column of the list called `id`; returns how it
+    /// was clicked.
     fn pull_request_row(
         &self,
         ui: &Ui,
-        entry: &Value,
-        left: f32,
-        top: f32,
-        width: f32,
+        id: egui::Id,
+        listed: &Listed,
         show_provider: bool,
-    ) -> bool {
-        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, 56.0));
+    ) -> Option<OpenIntent> {
+        let entry = &listed.entry;
+        let size = Vec2::new(ui.available_width(), ROW);
+        let rect = Rect::from_min_size(ui.cursor().min, size);
         let response = ui.interact(
             rect,
-            ui.id().with(("pr-row", str_field(entry, "url"))),
+            id.with(("pr-row", str_field(entry, "url"))),
             Sense::click(),
         );
-        if response.hovered() {
+        let title = &listed.title;
+        let reference = listed.reference.as_ref();
+        let known = reference.and_then(|reference| {
+            let cache = &self.prs.cache;
+            cache.standing(reference, entry["updatedAt"].as_str())
+        });
+        let standing = known.unwrap_or_else(|| listed.standing.clone());
+        let opened = self.prs.opened.as_ref().filter(|_| self.prs.panel);
+        let selected = opened.is_some_and(|opened| Some(&opened.reference) == reference);
+        let name = format!("#{} {title}, {}", entry["number"], standing.word());
+        widgets::name_button(&response, &name);
+        show_focus(ui, &response, rect, 6);
+        if response.hovered() || selected {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(6),
-                theme::alpha(theme::accent(), 0.6),
+                theme::alpha(theme::accent(), if selected { 1.0 } else { 0.6 }),
             );
         }
         let inner_left = rect.left() + 12.0;
@@ -546,7 +739,7 @@ impl App {
         let line1 = rect.top() + 10.0;
         let line2 = line1 + 20.0;
         // Lifecycle glyph (`mt-0.75`), with the conflict badge on its corner.
-        let (icon, tone) = state_glyph(entry);
+        let (icon, tone) = state_glyph(&standing);
         theme::paint_icon(
             ui,
             icon,
@@ -554,10 +747,7 @@ impl App {
             16.0,
             tone,
         );
-        if entry["state"] == "open"
-            && entry["isDraft"] != true
-            && entry["mergeability"] == "conflicting"
-        {
+        if standing == Standing::Open && entry["mergeability"] == "conflicting" {
             let badge =
                 Rect::from_min_size(Pos2::new(inner_left + 8.0, line1 + 11.0), Vec2::splat(12.0));
             ui.painter()
@@ -607,16 +797,16 @@ impl App {
         }
         let mut signals: Vec<(&str, Color32)> = Vec::new();
         match entry["checksState"].as_str() {
-            Some("passing") => signals.push(("circle-check", theme::alpha(EMERALD, 0.9))),
+            Some("passing") => {
+                signals.push(("circle-check", theme::alpha(theme::EMERALD_300, 0.9)))
+            }
             Some("failing") => signals.push(("circle-x", DESTRUCTIVE)),
-            Some("pending") => signals.push(("circle-dot", theme::alpha(AMBER_400, 0.9))),
+            Some("pending") => signals.push(("circle-dot", theme::alpha(AMBER, 0.9))),
             _ => {}
         }
         match entry["reviewDecision"].as_str() {
-            Some("approved") => signals.push(("user-check", theme::alpha(EMERALD, 0.9))),
-            Some("changes-requested") => {
-                signals.push(("user-round-x", theme::alpha(AMBER_400, 0.8)))
-            }
+            Some("approved") => signals.push(("user-check", theme::alpha(theme::EMERALD_300, 0.9))),
+            Some("changes-requested") => signals.push(("user-round-x", theme::alpha(AMBER, 0.8))),
             Some("review-required") => {
                 signals.push(("user-round", theme::alpha(theme::muted_foreground(), 0.6)))
             }
@@ -635,7 +825,7 @@ impl App {
         let title_width = widgets::text_in(
             ui,
             Rect::from_min_size(Pos2::new(title_left, line1), Vec2::new(title_max, 20.0)),
-            str_field(entry, "title"),
+            title,
             font(14.0, Weight::Regular),
             theme::foreground(),
         );
@@ -681,7 +871,7 @@ impl App {
             x += 18.0;
         }
         // Avatar initial (`size-3.5`) and login.
-        let login = entry["author"]["login"].as_str().unwrap_or("ghost");
+        let login = &listed.login;
         let avatar = Rect::from_min_size(Pos2::new(x, line2 + 1.0), Vec2::splat(14.0));
         ui.painter()
             .circle_filled(avatar.center(), 7.0, theme::muted());
@@ -723,41 +913,15 @@ impl App {
             x += w + 6.0;
         }
         // The first label, with "+N" for the rest.
-        if let Some(labels) = entry["labels"].as_array().filter(|l| !l.is_empty())
+        if let Some((first, words)) = &listed.label
             && x + 40.0 < meta_right
         {
-            let name = labels[0]["name"].as_str().unwrap_or_default();
-            let extra = if labels.len() > 1 {
-                format!(" +{}", labels.len() - 1)
-            } else {
-                String::new()
-            };
-            let text = format!("{name}{extra}");
-            let text_width = widgets::text_width(ui, &text, font(10.0, Weight::Medium)).min(160.0);
-            let chip =
-                Rect::from_min_size(Pos2::new(x, line2 + 1.0), Vec2::new(text_width + 8.0, 14.0));
-            let color = labels[0]["color"].as_str().and_then(|hex| {
-                let hex = hex.trim_start_matches('#');
-                let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
-                Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?))
-            });
-            let (fill, text_color) = match color {
-                Some(c) => (
-                    theme::alpha(c, 0.12),
-                    theme::mix(c, theme::foreground(), 0.55),
-                ),
-                None => (theme::muted(), theme::foreground()),
-            };
-            ui.painter().rect_filled(chip, CornerRadius::same(4), fill);
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(Pos2::new(chip.left() + 4.0, chip.top()), chip.max),
-                &text,
-                font(10.0, Weight::Medium),
-                text_color,
-            );
+            let own = label_width(ui, words).min(meta_right - x);
+            let chip = Rect::from_min_size(Pos2::new(x, line2 + 1.0), Vec2::new(own, 14.0));
+            let id = id.with(("pr-label", str_field(entry, "url")));
+            label(ui, chip, id, first, words);
         }
-        response.clicked()
+        open_intent(ui, &response)
     }
 
     /// `PullRequestListEmptyState` / `PullRequestsUnavailableState`,
@@ -815,7 +979,7 @@ impl App {
         }
         if let Some(label) = button {
             y += 24.0;
-            let label = if self.prs.refreshing {
+            let label = if self.prs.cache.refreshing_list() {
                 "Checking..."
             } else {
                 label
@@ -834,10 +998,8 @@ impl App {
                 false,
             )
             .clicked()
-                && !self.prs.refreshing
             {
-                self.prs.refreshing = true;
-                self.request_pull_requests(true);
+                self.refresh_pull_requests();
             }
             y += 28.0;
         }
@@ -870,7 +1032,7 @@ impl App {
 
 /// `PullRequestGroupHeader`: glyph, name, count, a rule to the edge;
 /// returns the top of the first row.
-fn pull_request_group_header(ui: &Ui, group: &Group, left: f32, top: f32, width: f32) -> f32 {
+fn pull_request_group_header<E>(ui: &Ui, group: &Group<E>, left: f32, top: f32, width: f32) -> f32 {
     let icon = match group.key {
         "authored" => "pen-line",
         "reviewRequested" => "eye",
@@ -1035,57 +1197,5 @@ fn provider_icon(provider: &str) -> &'static str {
         "forgejo" => "sc-forgejo",
         "github" | "" => "sc-github",
         _ => "git-pull-request-arrow",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn other_forges_get_the_neutral_mark() {
-        assert_eq!(provider_icon("github"), "sc-github");
-        assert_eq!(provider_icon("gitlab"), "sc-gitlab");
-        assert_eq!(provider_icon("forgejo"), "sc-forgejo");
-        assert_eq!(provider_icon("bitbucket"), "git-pull-request-arrow");
-        assert_eq!(provider_icon("azure-devops"), "git-pull-request-arrow");
-    }
-
-    fn entry(number: u64, author: &str, review: bool) -> Value {
-        json!({"number": number, "host": "github.com", "author": {"login": author},
-               "viewerReviewRequested": review, "state": "open", "title": format!("PR {number}"),
-               "repository": "o/r", "headBranch": "b", "updatedAt": format!("2026-10-0{number}T00:00:00Z"),
-               "additions": 0, "deletions": 0})
-    }
-
-    #[test]
-    fn groups_follow_involvement() {
-        let viewers = json!({"github.com": "me"});
-        let groups = group_entries(
-            vec![
-                entry(1, "other", true),
-                entry(2, "me", false),
-                entry(3, "x", false),
-            ],
-            &viewers,
-        );
-        let keys: Vec<&str> = groups.iter().map(|g| g.key).collect();
-        assert_eq!(keys, ["authored", "reviewRequested", "others"]);
-    }
-
-    #[test]
-    fn merge_readiness_puts_approved_passing_first() {
-        let mut a = entry(1, "x", false);
-        let mut b = entry(2, "x", false);
-        b["checksState"] = json!("passing");
-        b["reviewDecision"] = json!("approved");
-        a["mergeability"] = json!("conflicting");
-        let mut groups = vec![Group {
-            key: "others",
-            label: "Others",
-            entries: vec![a, b],
-        }];
-        sort_groups(&mut groups, "ready");
-        assert_eq!(groups[0].entries[0]["number"], 2);
     }
 }

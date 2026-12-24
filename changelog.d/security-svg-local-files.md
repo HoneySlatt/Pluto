@@ -1,0 +1,1 @@
+- An SVG image can no longer show files of your machine.

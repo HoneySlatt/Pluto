@@ -140,10 +140,37 @@ pub(crate) fn local_file(key: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Who asks for a remote image: the client by itself, under ADR-0022's rule
-/// for the answer's source hosts, or the owner, by a click.
+/// for the answer's source hosts or ADR-0096's for a forge's own images, or
+/// the owner, by a click.
 pub(crate) enum Fetch {
     BySelf(Arc<HashSet<String>>),
+    Forge(Arc<pluto_core::forge::Images>, Turn),
     Clicked,
+}
+
+/// One of the few images asked of the forges at once: a discussion may hold thousands.
+pub(crate) struct Turn(());
+
+static TURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const TURNS_AT_ONCE: usize = 8;
+
+impl Turn {
+    /// `None` while they are all taken; the interface is drawn again as each ends.
+    pub(crate) fn take() -> Option<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        TURNS
+            .try_update(Relaxed, Relaxed, |taken| {
+                (taken < TURNS_AT_ONCE).then_some(taken + 1)
+            })
+            .ok()
+            .map(|_| Self(()))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TURNS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Whether the client may load `uri` by itself: a `data:` URL, or a remote
@@ -183,6 +210,7 @@ pub(crate) fn load_direct(key: &str, uri: &str, fetch: Fetch, ctx: &egui::Contex
                     Fetch::BySelf(sources) => crate::http::try_get_public(&url, |hop| {
                         pluto_core::media::loads_by_itself(hop, sources)
                     }),
+                    Fetch::Forge(images, _) => images.fetch(&url),
                     Fetch::Clicked => http_get(&url).ok_or(GetError::Failed),
                 })
         };
@@ -197,6 +225,8 @@ pub(crate) fn load_direct(key: &str, uri: &str, fetch: Fetch, ctx: &egui::Contex
             origins.urls.insert(key.clone(), uri);
         }
         store(key, state);
+        // Its turn is free before the next frame asks for one.
+        drop(fetch);
         ctx.request_repaint();
     });
 }
@@ -236,7 +266,10 @@ const MAX_DECODED_PIXELS_BYTES: u64 = 512 * 1024 * 1024;
 /// 100,000 pixels a side), so it is refused past the limits a PNG meets.
 fn rasterize_svg(bytes: &[u8]) -> Option<image::RgbaImage> {
     use resvg::{tiny_skia, usvg};
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let mut options = usvg::Options::default();
+    // Its author would otherwise have this machine's own files drawn in it, by their paths.
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    let tree = usvg::Tree::from_data(bytes, &options).ok()?;
     let size = tree.size();
     let (width, height) = (size.width().round() as u32, size.height().round() as u32);
     let fits = width <= MAX_DECODED_SIDE
@@ -1299,6 +1332,20 @@ impl App {
 mod tests {
     use super::*;
 
+    /// However many a discussion holds, a forge is asked for a few at once.
+    #[test]
+    fn few_images_are_asked_of_a_forge_at_once() {
+        let turns: Vec<Turn> = (0..100).filter_map(|_| Turn::take()).collect();
+        assert!(turns.len() <= 8, "{}", turns.len());
+        drop(turns);
+        // Each is another's as it ends; tests beside this one take some too.
+        let next = (0..500).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            Turn::take()
+        });
+        assert!(next.is_some());
+    }
+
     /// The lightbox asks for an image's full size once zoomed in: 10,000 pixels a side passes
     /// the 8,192 that wgpu's default limits allow.
     #[test]
@@ -1342,6 +1389,31 @@ mod tests {
         assert!(decode(svg(16_385).as_bytes()).is_none());
         let small = decode(svg(64).as_bytes()).expect("a small SVG is drawn");
         assert_eq!(small.dimensions(), (64, 64));
+    }
+
+    /// A stranger's SVG that names a file of this machine does not have it drawn.
+    #[test]
+    fn an_svg_reads_no_file() {
+        use base64::Engine;
+        let red = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>"#;
+        let file = std::env::temp_dir().join(format!("pluto-svg-{}.svg", std::process::id()));
+        std::fs::write(&file, red).unwrap();
+        let drawn = |href: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{href}" width="4" height="4"/></svg>"#
+            );
+            decode(svg.as_bytes())
+                .expect("the SVG is drawn")
+                .get_pixel(2, 2)
+                .0
+        };
+        let read = drawn(&file.display().to_string());
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read, [0; 4]);
+        // One it carries in itself shows.
+        let inside = base64::engine::general_purpose::STANDARD.encode(red);
+        let inside = drawn(&format!("data:image/svg+xml;base64,{inside}"));
+        assert_eq!(inside, [255, 0, 0, 255]);
     }
 
     #[test]

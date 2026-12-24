@@ -10,6 +10,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::forge::Terms;
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -19,27 +20,9 @@ use crate::ui::toasts::{self, Kind, Toast};
 use crate::ui::widgets;
 
 /// `getChangeRequestTerminology`: GitLab says "MR", the rest "PR".
-#[derive(Clone, Copy)]
-pub(crate) struct Terminology {
-    pub short: &'static str,
-    pub singular: &'static str,
-}
-
-pub(crate) fn terminology(status: Option<&Value>) -> Terminology {
-    match status.and_then(|s| s["sourceControlProvider"]["kind"].as_str()) {
-        Some("gitlab") => Terminology {
-            short: "MR",
-            singular: "merge request",
-        },
-        Some("unknown") => Terminology {
-            short: "change request",
-            singular: "change request",
-        },
-        _ => Terminology {
-            short: "PR",
-            singular: "pull request",
-        },
-    }
+pub(crate) fn terminology(status: Option<&Value>) -> Terms {
+    let kind = status.and_then(|s| s["sourceControlProvider"]["kind"].as_str());
+    Terms::of(kind.unwrap_or_default())
 }
 
 /// The provider's mark (`getSourceControlPresentation(...).Icon`).
@@ -323,7 +306,7 @@ pub(crate) fn progress_stages(
     has_changes: bool,
     feature_branch: bool,
     push_before_pr: bool,
-    t: Terminology,
+    t: Terms,
 ) -> Vec<String> {
     let branch: Vec<String> = if feature_branch {
         vec!["Preparing feature ref...".into()]
@@ -368,7 +351,7 @@ pub(crate) fn default_branch_copy(
     action: &str,
     branch: &str,
     includes_commit: bool,
-    t: Terminology,
+    t: Terms,
 ) -> (String, String, String) {
     let suffix = format!(
         " on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
@@ -501,14 +484,18 @@ impl App {
         };
     }
 
+    /// The address of the pull request that git's status gives the branch.
+    pub(crate) fn git_pull_request_url(&self) -> Option<String> {
+        let url = self.git_status()?["pr"]["url"].as_str();
+        url.map(str::to_owned)
+    }
+
     fn open_existing_pr(&mut self) {
-        let url = self
+        let open = self
             .git_status()
-            .filter(|s| s["pr"]["state"] == "open")
-            .and_then(|s| s["pr"]["url"].as_str())
-            .map(str::to_owned);
-        match url {
-            Some(url) => widgets::open_external(&url),
+            .is_some_and(|status| status["pr"]["state"] == "open");
+        match self.git_pull_request_url().filter(|_| open) {
+            Some(url) => self.open_pull_request_at(&url, false),
             None => {
                 self.toasts
                     .add(Toast::new(Kind::Error, "No open pull request found."));

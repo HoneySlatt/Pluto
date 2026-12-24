@@ -94,6 +94,16 @@ impl Client {
             .collect()
     }
 
+    /// The commands sent since the last look, whatever the page under test. What else was sent is
+    /// lost.
+    pub fn commands(&mut self) -> Vec<Value> {
+        let sent = self.actions.try_iter().filter_map(|action| match action {
+            Action::Dispatch(command) => Some(command),
+            _ => None,
+        });
+        sent.collect()
+    }
+
     pub fn answer(&mut self, key: &str, result: Result<Value, &str>) {
         let route = Route::Rpc(key.to_owned());
         self.receive(match result {

@@ -1,0 +1,442 @@
+//! The pull request that is open to be read, in a tab of the thread's panel or beside the list of
+//! them all: what opens it, what it asks of the server while it shows, and what it asks of the
+//! rest of the application.
+
+use std::time::Instant;
+
+use eframe::egui::{self, Id, Rect, Sense, Ui};
+use pluto_core::context::format_reference;
+use pluto_core::pull_requests::cache::{Offers, Request, Screen as InView};
+use pluto_core::pull_requests::{Handoff, Reference, Standing};
+use serde_json::{Value, json};
+
+use super::keys::Reading;
+use super::view::{self, Around, Ask, View};
+use crate::app::{App, Page, PanelTab, Screen};
+use crate::protocol::Action;
+use crate::ui::forge::Wish;
+use crate::ui::in_view;
+use crate::ui::settings::SOURCE_CONTROL_PAGE;
+use crate::ui::toasts::{Kind, Toast};
+
+/// The streams that tell what changed, open while a pull request or their list is on screen.
+const CHANGES: &str = "pull-request-changes";
+const LINKS: &str = "pull-request-links";
+/// How many pull requests keep how they were being read.
+const VIEWS: usize = 16;
+
+/// A pull request that is open to be read.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Opened {
+    pub reference: Reference,
+    /// Its page on the forge.
+    pub url: String,
+}
+
+impl Opened {
+    /// As the panels are saved (T3's `pull-request` surface).
+    pub(crate) fn to_json(&self) -> Value {
+        let mut saved = self.reference.payload();
+        saved["kind"] = json!("pull-request");
+        saved["url"] = json!(self.url);
+        saved
+    }
+
+    pub(crate) fn from_json(saved: &Value) -> Option<Self> {
+        Some(Self {
+            reference: Reference::of(saved, None)?,
+            url: saved["url"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+
+    pub(crate) fn label(&self) -> String {
+        format!("#{}", self.reference.number)
+    }
+}
+
+impl App {
+    /// Whether this server reads pull requests.
+    pub(crate) fn reads_pull_requests(&self) -> bool {
+        self.capability("pullRequests")
+    }
+
+    /// Opens an address in the browser.
+    pub(crate) fn browse(&mut self, address: &str) {
+        #[cfg(test)]
+        self.prs.browsed.push(address.to_owned());
+        #[cfg(not(test))]
+        crate::ui::widgets::open_external(address);
+    }
+
+    /// The pull request at `url`, when a project of this server's reads it.
+    pub(crate) fn pull_request_at(&self, url: &str) -> Option<Opened> {
+        if !self.reads_pull_requests() {
+            return None;
+        }
+        let thread = self.current_thread();
+        let near = thread.as_ref().map(|thread| thread.project_id.as_str());
+        Some(Opened {
+            reference: Reference::at(url, near, &self.state.projects)?,
+            url: url.to_owned(),
+        })
+    }
+
+    /// Opens the pull request at `url` in a tab of the open thread's panel; in the browser when
+    /// this server cannot read it, or when `outside` asks for its own page.
+    pub(crate) fn open_pull_request_at(&mut self, url: &str, outside: bool) {
+        let opened = self.pull_request_at(url).filter(|_| !outside);
+        match opened {
+            Some(opened) if self.main_thread_id().is_some() => self.show_pull_request(opened),
+            _ => self.browse(url),
+        }
+    }
+
+    /// The same for the one of a thread of the sidebar, which opens with it.
+    pub(crate) fn open_pull_request_of(&mut self, thread: &str, url: &str, outside: bool) {
+        if !outside && self.reads_pull_requests() && self.selected.as_deref() != Some(thread) {
+            let project = self.listed_thread(thread).map(|t| t.project_id.clone());
+            if Reference::at(url, project.as_deref(), &self.state.projects).is_some() {
+                self.select_thread(Some(thread.to_owned()));
+            }
+        }
+        self.open_pull_request_at(url, outside);
+    }
+
+    fn show_pull_request(&mut self, opened: Opened) {
+        self.page = None;
+        let Some(panel) = self.panel_mut() else {
+            return;
+        };
+        let reference = opened.reference.clone();
+        panel.show(
+            PanelTab::PullRequest(opened),
+            |tab| matches!(tab, PanelTab::PullRequest(other) if other.reference.same_place(&reference)),
+        );
+        panel.open = true;
+    }
+
+    /// The address of the pull request that the open thread's branch has
+    /// (`resolveThreadCurrentPullRequestLink`, then what the server found for the branch).
+    fn branch_pull_request_url(&self) -> Option<String> {
+        let thread = self.current_thread()?;
+        let links = &thread.pull_requests;
+        let linked = crate::ui::thread_pull_requests::current_link(links);
+        let url = |entry: &Value| {
+            let url = entry["url"].as_str().filter(|url| !url.is_empty());
+            url.map(str::to_owned)
+        };
+        linked
+            .and_then(url)
+            .or_else(|| thread.linked_pull_request.as_ref().and_then(url))
+            .or_else(|| thread.branch_pull_request.as_ref().and_then(url))
+            .or_else(|| self.git_pull_request_url())
+    }
+
+    /// Whether the open thread's branch has a pull request that this server reads.
+    pub(crate) fn has_branch_pull_request(&self) -> bool {
+        self.reads_pull_requests()
+            && self
+                .branch_pull_request_url()
+                .is_some_and(|url| self.pull_request_at(&url).is_some())
+    }
+
+    pub(crate) fn open_branch_pull_request(&mut self) {
+        if let Some(url) = self.branch_pull_request_url() {
+            self.open_pull_request_at(&url, false);
+        }
+    }
+
+    /// Where the pull request of a thread's link stands, by the freshest read of it: the one the
+    /// server keeps with the link, or this client's own. `None` when nothing has read it.
+    pub(crate) fn link_standing(&self, link: &Value) -> Option<Standing> {
+        let snapshot = &link["snapshot"];
+        let updated_at = snapshot["updatedAt"].as_str();
+        let known = Reference::of(link, Some(""))
+            .and_then(|reference| self.prs.cache.standing(&reference, updated_at));
+        known.or_else(|| (!snapshot.is_null()).then(|| Standing::of(snapshot)))
+    }
+
+    /// Where the pull request of a tab stands.
+    pub(crate) fn opened_standing(&self, opened: &Opened) -> Option<Standing> {
+        let thread = self.current_thread();
+        let links = thread.as_ref().map_or(&[][..], |t| &t.pull_requests);
+        let link = links.iter().find(|link| {
+            Reference::of(link, Some(""))
+                .is_some_and(|reference| reference.same_place(&opened.reference))
+        });
+        match link {
+            Some(link) => self.link_standing(link),
+            None => self.prs.cache.standing(&opened.reference, None),
+        }
+    }
+
+    /// The pull request that shows, and whether it is beside the list of them all.
+    fn pull_request_in_view(&self) -> Option<(Opened, bool)> {
+        if self.screen != Screen::Main || self.settings_page.is_some() {
+            return None;
+        }
+        if self.page == Some(Page::PullRequests) {
+            let opened = self.prs.opened.clone().filter(|_| self.prs.panel);
+            return opened.map(|opened| (opened, true));
+        }
+        if !self.panel_on_screen() {
+            return None;
+        }
+        match self.panel().active_tab()? {
+            PanelTab::PullRequest(opened) => Some((opened.clone(), false)),
+            _ => None,
+        }
+    }
+
+    /// Asks the server for what shows of pull requests, and follows their changes while it does.
+    /// To be called once a frame, before they are drawn.
+    pub(crate) fn watch_pull_requests(&mut self, ctx: &egui::Context) {
+        let list = self.screen == Screen::Main
+            && self.settings_page.is_none()
+            && self.page == Some(Page::PullRequests);
+        let opened = self.pull_request_in_view();
+        let shown = list || opened.is_some();
+        let now = Instant::now();
+        let connected = self.connected();
+        let offered = self.reads_pull_requests();
+        let links = self.capability("linkedThreadRefreshes");
+        if self.prs.following && !shown {
+            self.prs.following = false;
+            self.send(Action::StopStream(CHANGES.into()));
+            if self.prs.following_links {
+                self.send(Action::StopStream(LINKS.into()));
+            }
+        } else if shown && connected && offered && !self.prs.following {
+            self.prs.following = true;
+            self.prs.following_links = links;
+            self.prs.lost = false;
+            self.prs.cache.followed(now);
+            self.send(Action::Stream {
+                key: CHANGES.into(),
+                method: "pullRequests.subscribeRefreshes",
+                payload: json!({"scoped": true}),
+            });
+            if links {
+                self.send(Action::Stream {
+                    key: LINKS.into(),
+                    method: "pullRequests.subscribeLinkedThreadRefreshes",
+                    payload: json!({}),
+                });
+            }
+        } else if self.prs.following && connected && std::mem::take(&mut self.prs.lost) {
+            // The streams opened again with the connection.
+            self.prs.cache.followed(now);
+        }
+        // The keys go to a page that shows once it is pressed.
+        self.prs.pressed &= opened.is_some();
+        if !shown || !connected || !offered {
+            return;
+        }
+        let screen = InView {
+            list,
+            pull_request: opened.as_ref().map(|(opened, _)| &opened.reference),
+            threads: opened.as_ref().is_some_and(|(_, beside_list)| *beside_list),
+            focused: self.focused,
+        };
+        let offers = Offers {
+            checks: self.capability("pullRequestChecks"),
+            linked_signals: links,
+        };
+        for request in self.prs.cache.look(screen, offers, now) {
+            self.ask_of_pull_requests(Some(request));
+        }
+        // Without the focus nothing is read again: it comes back with a frame of its own.
+        if self.focused
+            && let Some(next) = self.prs.cache.next()
+        {
+            ctx.request_repaint_after(next);
+        }
+    }
+
+    pub(super) fn ask_of_pull_requests(&mut self, request: Option<Request>) {
+        if let Some(request) = request {
+            self.send_request(request.key, request.method, request.payload);
+        }
+    }
+
+    /// The answer to a request about pull requests, or a signal of their streams; whether it was
+    /// one.
+    pub(crate) fn pull_request_result(
+        &mut self,
+        key: &str,
+        result: &Result<Value, String>,
+    ) -> bool {
+        match (key, result) {
+            (CHANGES, Ok(signal)) => self.prs.cache.changed(signal),
+            (LINKS, Ok(signal)) => self.prs.cache.linked(signal),
+            // Without them, what shows is still read again at its own pace.
+            (CHANGES | LINKS, Err(_)) => {}
+            _ => return self.prs.cache.answer(key, result, Instant::now()),
+        }
+        true
+    }
+
+    /// The connection is gone: what was read stays, and is said to be old.
+    pub(crate) fn pull_requests_lost(&mut self) {
+        self.prs.lost = true;
+        self.prs.cache.lost();
+    }
+
+    /// Another server: nothing the last one said stays.
+    pub(crate) fn forget_pull_requests(&mut self) {
+        self.prs.cache.forget();
+        self.prs.views.clear();
+        self.prs.opened = None;
+        self.prs.panel = false;
+        self.prs.grouped = None;
+        self.prs.following = false;
+    }
+
+    pub(crate) fn pull_request_surface(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        opened: &Opened,
+        beside_list: bool,
+    ) {
+        // In a narrow window the chat, or the list, is under it: no click goes through.
+        ui.interact(body, ui.id().with("pull-request"), Sense::click());
+        let press = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+        if let Some(Some(at)) = press {
+            self.prs.pressed = body.contains(at);
+        }
+        let (layer, from) = (ui.layer_id(), in_view::count_drawn(ui.ctx(), ui.layer_id()));
+        let reference = &opened.reference;
+        let connected = self.connected();
+        let mut left = body.left() + 12.0;
+        if beside_list {
+            left = left.max(self.titlebar_left(ui.ctx().content_rect()));
+        }
+        let around = Around {
+            id: Id::new((
+                "pull-request",
+                beside_list,
+                &reference.project,
+                &reference.host,
+                reference.repository.to_lowercase(),
+                reference.number,
+            )),
+            address: &opened.url,
+            repository: &reference.repository,
+            number: reference.number,
+            connected,
+            offered: !connected || self.reads_pull_requests(),
+            now: self.now,
+            clock: Instant::now(),
+            beside_list,
+            left,
+        };
+        let views = &mut self.prs.views;
+        let place = views.iter().position(|(of, _)| of == reference);
+        // The one seen the longest ago is the last.
+        let mut own = match place {
+            Some(place) => views.remove(place),
+            None => (reference.clone(), View::default()),
+        };
+        views.truncate(VIEWS - 1);
+        let known = self.prs.cache.known(reference);
+        let highlighter = &mut self.highlighter;
+        let (asks, wishes) = view::show(ui, body, known, around, &mut own.1, highlighter);
+        self.prs.views.insert(0, own);
+        let focused = ui.memory(|memory| memory.focused());
+        let holds = |control| in_view::controls(ui.ctx(), layer, from).contains(&control);
+        self.prs.reading = Some(Reading {
+            reference: reference.clone(),
+            alone: beside_list || self.is_read_alone(body, ui.ctx().content_rect()),
+            holds: focused.is_some_and(holds),
+        });
+        for wish in wishes {
+            match wish {
+                Wish::Open(address) => self.browse(&address),
+                Wish::Show(source, image) => {
+                    self.markdown_media(Vec::new(), Some((source, image)), None);
+                }
+                Wish::ImageMenu(source, at) => {
+                    self.markdown_media(Vec::new(), None, Some((source, at)));
+                }
+            }
+        }
+        for ask in asks {
+            self.answer_ask(ui, reference, ask);
+        }
+    }
+
+    fn answer_ask(&mut self, ui: &Ui, reference: &Reference, ask: Ask) {
+        let now = Instant::now();
+        match ask {
+            Ask::Refresh if self.connected() => {
+                let request = self.prs.cache.refresh(reference, now);
+                self.ask_of_pull_requests(request);
+            }
+            Ask::Breakdown if self.connected() => {
+                let request = self.prs.cache.ask_breakdown(reference, now);
+                self.ask_of_pull_requests(request);
+            }
+            Ask::Refresh | Ask::Breakdown => {}
+            Ask::Settings => {
+                self.open_settings();
+                self.open_settings_page(SOURCE_CONTROL_PAGE);
+            }
+            Ask::Fill(handoff) => self.fill_composer(ui.ctx(), reference, handoff),
+            Ask::OpenThread(thread) => {
+                self.page = None;
+                self.select_thread(Some(thread));
+            }
+            Ask::Close => self.prs.panel = false,
+        }
+    }
+
+    /// Writes a question about a pull request in the composer. It is never sent from here
+    /// (`startAsk`).
+    fn fill_composer(&mut self, ctx: &egui::Context, reference: &Reference, handoff: Handoff) {
+        let known = self.prs.cache.known(reference);
+        let Some(detail) = known.and_then(|known| known.detail.value()).cloned() else {
+            return;
+        };
+        let (prompt, record) = handoff.write(&detail);
+        let term = detail.terms().singular;
+        let title = match self.page {
+            // Beside the list there is no thread: the question starts one.
+            Some(_) => {
+                let project = match detail.project.is_empty() {
+                    true => reference.project.clone(),
+                    false => detail.project.clone(),
+                };
+                self.page = None;
+                self.start_draft(Some(project));
+                "Asked in a thread"
+            }
+            None => "Added to the composer",
+        };
+        let of = |key: &str| record[key].as_str().unwrap_or_default().to_owned();
+        let (id, link) = (
+            of("contextId"),
+            format_reference(&of("kind"), &of("contextId"), &of("label")),
+        );
+        // Asked before, it is named already: what goes with its name is the last one asked.
+        self.composer_contexts.retain(|one| one["contextId"] != id);
+        match self.composer.contains(&link) {
+            true => self.composer_contexts.push(record),
+            false => self.add_composer_context(ctx, record),
+        }
+        if !prompt.is_empty() && !self.composer.contains(&prompt) {
+            if !self.composer.ends_with(char::is_whitespace) {
+                self.composer.push(' ');
+            }
+            self.composer.push_str(&prompt);
+        }
+        let description = match prompt.is_empty() {
+            true => {
+                format!("The {term} is in the composer. Type your question, then send.")
+            }
+            false => "The question is in the composer. Read it over, then send.".to_owned(),
+        };
+        let toast = Toast::new(Kind::Success, title).description(description);
+        self.toasts.add(toast);
+    }
+}

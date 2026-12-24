@@ -1511,7 +1511,10 @@ impl App {
             gx += terminal_width;
         }
         if let (Some(link), Some(label)) = (&pull_request, &pr_label) {
-            let (icon, tone, tooltip) = crate::ui::thread_pull_requests::status(link).unwrap_or((
+            let standing = self.link_standing(link);
+            let status =
+                standing.map(|standing| crate::ui::thread_pull_requests::status(link, &standing));
+            let (icon, tone, tooltip) = status.unwrap_or((
                 "git-pull-request-arrow",
                 theme::muted_foreground(),
                 format!(
@@ -1536,18 +1539,17 @@ impl App {
                 tone,
                 16.0,
             );
-            if ui
-                .interact(
-                    badge,
-                    ui.id().with(("pr-badge", &thread.id)),
-                    Sense::click(),
-                )
+            let id = ui.id().with(("pr-badge", &thread.id));
+            let response = ui.interact(badge, id, Sense::click());
+            widgets::name_button(&response, &tooltip);
+            crate::ui::settings_parts::show_focus(ui, &response, badge, 4);
+            let intent = crate::ui::thread_pane::open_intent(ui, &response);
+            response
                 .on_hover_text(tooltip)
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-                && let Some(url) = link["url"].as_str()
-            {
-                widgets::open_external(url);
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if let (Some(intent), Some(url)) = (intent, link["url"].as_str()) {
+                let outside = intent == crate::ui::thread_pane::OpenIntent::Alternate;
+                self.open_pull_request_of(&thread.id, url, outside);
             }
         }
     }
