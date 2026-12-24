@@ -11,7 +11,10 @@ use eframe::egui::{
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
-use crate::ui::settings::{PAGES, command_label};
+use crate::ui::providers::TEXT_GENERATORS;
+use crate::ui::settings::{
+    PAGES, PROVIDERS_PAGE, SOURCE_CONTROL_PAGE, STORAGE_PAGE, command_label,
+};
 use crate::ui::tools_settings::TOOLS_PAGE;
 use crate::ui::widgets;
 
@@ -84,6 +87,7 @@ fn catalog() -> Vec<(Item, String)> {
         .chain(
             AFTER
                 .iter()
+                .chain(SERVER)
                 .map(|item| (item.clone(), format!("{}\0{}", item.title, item.terms))),
         )
         .collect()
@@ -160,6 +164,16 @@ impl App {
         self.state.config["environment"]["capabilities"]["threadAutoSettlement"] == true
     }
 
+    /// [`search`] without the settings of `SERVER` that no page shows now.
+    pub(crate) fn search_settings(&self, query: &str) -> Vec<Found> {
+        let mut found = search(query, self.auto_settlement_available());
+        found.retain(|found| match found.target.as_str() {
+            TEXT_GENERATORS => self.has_text_generators(),
+            id => SERVER.iter().all(|item| item.id != id) || self.shows_server_row(id),
+        });
+        found
+    }
+
     /// The sidebar field: Search with its "/" key, or the clear button.
     pub(crate) fn settings_search_field(&mut self, ui: &mut Ui, left: f32) {
         let row = Rect::from_min_size(Pos2::new(left + 8.0, 60.0), Vec2::new(239.0, 32.0));
@@ -233,7 +247,7 @@ impl App {
             );
         }
         if (response.has_focus() || response.lost_focus()) && searching {
-            let results = search(&self.settings_search, self.auto_settlement_available());
+            let results = self.search_settings(&self.settings_search);
             let (up, down, enter, escape) = ui.input_mut(|i| {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -265,7 +279,7 @@ impl App {
         if self.settings_search.trim().is_empty() {
             return false;
         }
-        let results = search(&self.settings_search, self.auto_settlement_available());
+        let results = self.search_settings(&self.settings_search);
         if results.is_empty() {
             let message = "No settings found";
             let width = widgets::text_width(ui, message, font(12.0, Weight::Regular));
@@ -419,6 +433,121 @@ impl App {
         ui.ctx().request_repaint();
     }
 }
+
+/// A setting whose row has its id.
+const fn setting(id: &'static str, title: &'static str, page: usize, terms: &'static str) -> Item {
+    Item {
+        id,
+        title,
+        page,
+        target: id,
+        terms,
+        secondary: false,
+        auto_settlement: false,
+    }
+}
+
+const GENERAL_PAGE: usize = 0;
+/// The text generators, and the rows of `server_settings.rs`: `search_settings` offers those that
+/// this server has.
+const SERVER: &[Item] = &[
+    setting(
+        TEXT_GENERATORS,
+        "Text generators",
+        PROVIDERS_PAGE,
+        "model api api key openai openrouter anthropic ollama lm studio custom endpoint base url thread titles commit messages",
+    ),
+    setting(
+        "compact-idle-threads",
+        "Compact idle threads",
+        PROVIDERS_PAGE,
+        "claude context compaction idle cache tokens usage summary resume",
+    ),
+    setting(
+        "background-compaction",
+        "Background compaction",
+        PROVIDERS_PAGE,
+        "beta compact compaction context window summarize pause codex claude pi opencode",
+    ),
+    setting(
+        "keep-threads-with-pull-requests",
+        "Keep threads with a PR",
+        GENERAL_PAGE,
+        "pull request inactivity auto-settle merge close sidebar",
+    ),
+    setting(
+        "auto-resume-limited-threads",
+        "Resume after usage limits",
+        GENERAL_PAGE,
+        "usage quota rate limit reset recover continue",
+    ),
+    setting(
+        "snooze-limited-threads",
+        "Snooze until limits reset",
+        GENERAL_PAGE,
+        "usage quota rate limit reset wake recover continue",
+    ),
+    setting(
+        "keep-awake-while-agents-work",
+        "Keep awake while agents work",
+        GENERAL_PAGE,
+        "caffeinate sleep prevent stay awake power laptop lid inhibit",
+    ),
+    setting(
+        "fast-worktree-checkout",
+        "Fast worktree checkout",
+        GENERAL_PAGE,
+        "mac beta clone copy cache new worktrees",
+    ),
+    setting(
+        "prompt-suggestions",
+        "Suggest next prompt",
+        GENERAL_PAGE,
+        "tab complete autocomplete completion predict next prompt message claude codex ghost text",
+    ),
+    setting(
+        "thread-title-instructions",
+        "Thread title instructions",
+        GENERAL_PAGE,
+        "generated thread titles prompt custom style naming rename regenerate",
+    ),
+    setting(
+        "remove-agent-credits-on-merge",
+        "Remove agent credits when merging",
+        SOURCE_CONTROL_PAGE,
+        "co-authored-by attribution trailer squash merge commit message",
+    ),
+    setting(
+        "worktree-branch-naming",
+        "Worktree branch naming",
+        SOURCE_CONTROL_PAGE,
+        "branches static semantic prefix custom prompt instructions feat fix refactor chore",
+    ),
+    setting(
+        "storage-worktrees-location",
+        "Worktree location",
+        STORAGE_PAGE,
+        "creation worktree location folder directory path drive external disk",
+    ),
+    setting(
+        "worktreeKeepWhen",
+        "Keep worktrees with local changes",
+        STORAGE_PAGE,
+        "any local files uncommitted changes edited tracked files ignored env build output cleanup",
+    ),
+    setting(
+        "worktreeSettledAfterDays",
+        "Delete settled worktrees",
+        STORAGE_PAGE,
+        "disk storage delete settled threads retention days cleanup",
+    ),
+    setting(
+        "usage-history-retention",
+        "Delete old usage history",
+        STORAGE_PAGE,
+        "usage page cost tokens retention days unlimited history",
+    ),
+];
 
 /// Ported catalog entries before the keybinding commands.
 const BEFORE: &[Item] = &[

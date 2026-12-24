@@ -1,0 +1,1 @@
+- Text generators: in Settings → Providers, connect OpenAI, Anthropic, OpenRouter or a server of your own to write thread titles, branch names, commit messages and pull requests without starting an agent.

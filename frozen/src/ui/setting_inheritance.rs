@@ -62,7 +62,7 @@ fn format_value(key: &str, value: &Value) -> String {
             ("pullRequestMergeMethod", "squash") => "Squash and merge".to_owned(),
             ("pullRequestMergeMethod", "rebase") => "Rebase and merge".to_owned(),
             (_, "") => "Empty".to_owned(),
-            _ => s.clone(),
+            _ => crate::ui::server_settings::value_label(key, s).unwrap_or_else(|| s.clone()),
         },
         Value::Array(items) => format!(
             "{} {}",
@@ -284,7 +284,7 @@ impl App {
         }
 
         let target_value = if project.is_some() {
-            self.scoped_settings()[key].clone()
+            self.scoped_setting(key)
         } else {
             settings[key].clone()
         };

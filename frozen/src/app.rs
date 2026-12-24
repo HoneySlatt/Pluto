@@ -251,6 +251,10 @@ pub struct App {
     pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
     /// Settings → Tools: the MCP servers (`ui/tools_settings.rs`).
     pub(crate) tools: crate::ui::tools_settings::ToolsSettings,
+    /// Settings → Providers: the text generators (`ui/providers/text_generators.rs`).
+    pub(crate) text_generators: crate::ui::providers::TextGenerators,
+    /// The changes of `ui/server_settings.rs` on their way.
+    pub(crate) unsaved_settings: crate::ui::server_settings::Unsaved,
     /// The sign-in of the provider on its settings page (`ui/providers/sign_in.rs`).
     pub(crate) provider_sign_in: crate::ui::providers::ProviderSignIn,
     /// Prompts put aside (`ui/stash.rs`).
@@ -842,6 +846,8 @@ impl App {
             agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
             tools: Default::default(),
+            text_generators: Default::default(),
+            unsaved_settings: Default::default(),
             provider_sign_in: Default::default(),
             background_launches: Default::default(),
             restoring_branch: None,
@@ -1068,6 +1074,7 @@ impl App {
                         }
                         if matches!(value["type"].as_str(), Some("snapshot" | "settingsUpdated")) {
                             self.provider_settings_told();
+                            self.server_settings_told();
                             self.turn_off_provider_update_checks();
                         }
                     }
@@ -1189,6 +1196,8 @@ impl App {
             self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
             self.tools_connection_lost();
+            self.text_generators_lost();
+            self.server_settings_lost();
             self.connection = None;
             self.synced = false;
             if self.screen == Screen::Main && !self.connect.busy {
@@ -2019,6 +2028,9 @@ impl App {
         self.discovery_stream = false;
         self.mcp_sign_ins.forget_server();
         self.tools.forget_server();
+        self.text_generators.forget_server();
+        self.unsaved_settings = Default::default();
+        self.settings_edits.clear();
         self.provider_saves = Default::default();
     }
 
@@ -2329,6 +2341,7 @@ impl eframe::App for App {
             }
         }
         self.settle_provider_page(ui.ctx());
+        self.settle_server_settings();
         // Relative times tick; repaint at least once a minute.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(30));
@@ -2557,6 +2570,8 @@ impl App {
             || self.agent_request_result(&key, &result)
             || self.mcp_sign_in_result(&key, &result)
             || self.tools_result(&key, &result)
+            || self.text_generators_result(&key, &result)
+            || self.server_settings_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
             || self.clone_result(&key, &result)

@@ -18,8 +18,10 @@ use crate::theme::{self, Weight, font};
 use crate::ui::context_menu;
 use crate::ui::memory_settings::MEMORY_PAGE;
 use crate::ui::projects_page::PROJECT_PAGE;
+use crate::ui::providers::GENERATOR_ROW;
 use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::secret_field::{REDACTED, field_id};
+use crate::ui::server_settings::{Place, confirm_height, lines_height};
 use crate::ui::tools_settings::TOOLS_PAGE;
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
@@ -121,14 +123,17 @@ pub(crate) fn default_server_setting(key: &str) -> Value {
             "customInstructions": "",
             "followChangeRequestTemplates": true,
         }),
-        "storageCleanup" => json!({
-            "worktreeAfterDays": null,
-            "worktreeOnMerge": false,
-            "worktreeOnDelete": false,
-            "worktreeUnchanged": false,
-            "browserArtifactsAfterDays": null,
-            "logsAfterDays": null,
-        }),
+        "keepAwakeWhileAgentsWork" | "promptSuggestionsEnabled" => json!(true),
+        "sidebarAutoSettleKeepPullRequests"
+        | "autoResumeLimitedThreads"
+        | "snoozeLimitedThreads"
+        | "fastWorktreeCheckout"
+        | "removeAgentCreditsOnMerge"
+        | "backgroundCompactionEnabled" => json!(false),
+        "branchNamingMode" => json!("static"),
+        "branchNamePrefix" => json!("t3"),
+        "threadTitleInstructions" | "branchNameInstructions" | "worktreesDirectory" => json!(""),
+        "usageHistoryRetentionDays" => json!(92),
         _ => Value::Null,
     }
 }
@@ -275,8 +280,19 @@ pub(crate) enum Control {
         placeholder: String,
         width: f32,
     },
+    /// A text area under the row (`Textarea rows={4}`), committing on blur.
+    Lines {
+        value: String,
+        placeholder: &'static str,
+    },
     /// `RetentionControl`: a day count with its switch, or "Off".
     Retention(Option<i64>),
+    /// A rule that deletes, shown as the user left it until the button `confirm`, under the row,
+    /// saves it (`server_settings::deletions`).
+    Unconfirmed {
+        control: Box<Control>,
+        confirm: String,
+    },
     Text(String),
     /// The default model buttons: model label with its provider glyph, traits.
     Model {
@@ -308,6 +324,16 @@ pub(crate) enum Control {
         icon: &'static str,
     },
     None,
+}
+
+impl Control {
+    /// The control at the end of the row.
+    fn drawn(&self) -> &Self {
+        match self {
+            Self::Unconfirmed { control, .. } => control,
+            _ => self,
+        }
+    }
 }
 
 pub(crate) struct Row {
@@ -362,11 +388,11 @@ impl App {
     }
 
     fn server_setting(&self, key: &str) -> Value {
-        let value = &self.scoped_settings()[key];
+        let value = self.scoped_setting(key);
         if value.is_null() {
             default_server_setting(key)
         } else {
-            value.clone()
+            value
         }
     }
 
@@ -522,16 +548,15 @@ impl App {
 
         // New threads (`ProjectDefaultsSettings`, category "general"),
         // read at the selected scope.
-        let scoped = self.scoped_settings();
+        let scoped = |key: &str| self.scoped_setting(key);
         let project_scope = self.is_project_scope();
-        let selection = serde_json::from_value::<crate::model::ModelSelection>(
-            scoped["defaultModelSelection"].clone(),
-        )
-        .ok()
-        .filter(|s| !s.model.is_empty())
-        .unwrap_or_else(|| self.composer_model_selection(true));
+        let selection =
+            serde_json::from_value::<crate::model::ModelSelection>(scoped("defaultModelSelection"))
+                .ok()
+                .filter(|s| !s.model.is_empty())
+                .unwrap_or_else(|| self.composer_model_selection(true));
         let (model, model_icon) = self.model_label(&selection);
-        let runtime = scoped["defaultRuntimeMode"]
+        let runtime = scoped("defaultRuntimeMode")
             .as_str()
             .unwrap_or("full-access")
             .to_owned();
@@ -539,11 +564,11 @@ impl App {
             .iter()
             .find(|m| m.0 == runtime)
             .map(|m| m.2);
-        let env_mode = scoped["defaultThreadEnvMode"]
+        let env_mode = scoped("defaultThreadEnvMode")
             .as_str()
             .unwrap_or("local")
             .to_owned();
-        let submodules = scoped["worktreeSubmodules"]
+        let submodules = scoped("worktreeSubmodules")
             .as_str()
             .unwrap_or("recursive")
             .to_owned();
@@ -561,7 +586,7 @@ impl App {
                         "Default model for new threads. Projects can override it."
                     }
                     .into(),
-                    status: scoped["defaultModelSelection"]
+                    status: scoped("defaultModelSelection")
                         .is_null()
                         .then(|| "Automatic".to_owned()),
                     layers: true,
@@ -625,7 +650,7 @@ impl App {
                     .into(),
                     status: None,
                     layers: true,
-                    reset: !scoped["worktreeSubmodules"].is_null(),
+                    reset: !scoped("worktreeSubmodules").is_null(),
                     control: Control::Select {
                         value: submodules,
                         options: options(&SUBMODULES),
@@ -669,6 +694,7 @@ impl App {
                 control: Control::Number(days),
             });
         }
+        organization.extend(self.server_rows(Place::Organization));
 
         let streaming = self
             .server_setting("responseStreamingMode")
@@ -688,7 +714,7 @@ impl App {
             .as_str()
             .unwrap_or("balanced")
             .to_owned();
-        let behavior = vec![
+        let mut behavior = vec![
             Row {
                 id: "thread-notifications".into(),
                 title: "Thread notifications".into(),
@@ -881,8 +907,9 @@ impl App {
                 control: switch("contextWindowMeterEnabled"),
             },
         ];
+        behavior.extend(self.server_rows(Place::Behavior));
 
-        let projects = vec![
+        let mut projects = vec![
             Row {
                 id: "start-from-origin".into(),
                 title: "Start from origin".into(),
@@ -907,6 +934,7 @@ impl App {
                 ),
             },
         ];
+        projects.extend(self.server_rows(Place::Projects));
 
         let confirmations = vec![
             Row {
@@ -948,27 +976,30 @@ impl App {
         ];
 
         let text_generation = {
-            let selection = serde_json::from_value::<crate::model::ModelSelection>(
-                scoped["textGenerationModelSelection"].clone(),
-            )
+            let selection = serde_json::from_value::<crate::model::ModelSelection>(scoped(
+                "textGenerationModelSelection",
+            ))
             .ok()
             .filter(|s| !s.model.is_empty())
             .unwrap_or_else(|| self.composer_model_selection(true));
-            let (label, icon) = self.model_label(&selection);
-            vec![Row {
+            let (label, icon) = self.writer_label(&selection);
+            let model = Row {
                 id: "text-generation-model".into(),
                 title: "Text generation model".into(),
-                description: "Used for thread titles and other generated text on connected devices with this provider. Source control can override it.".into(),
-                status: None,
+                description: "For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.".into(),
+                status: self.writer_status(&selection, "a coding agent writes these instead"),
                 layers: true,
                 reset: false,
                 control: Control::Model {
                     label,
                     icon,
-                    traits: self.traits_label(&selection),
+                    traits: self.writer_traits(&selection),
                     switch: None,
                 },
-            }]
+            };
+            let mut rows = vec![model];
+            rows.extend(self.server_rows(Place::TextGeneration));
+            rows
         };
 
         vec![
@@ -1050,6 +1081,9 @@ impl App {
 
     pub(crate) fn apply_general(&mut self, id: &str, action: RowAction) {
         use RowAction::*;
+        if self.apply_server_row(id, &action) {
+            return;
+        }
         let client =
             |app: &mut App, key: &str, value: Value| app.update_setting(Store::Client, key, value);
         let server =
@@ -1184,7 +1218,15 @@ impl App {
         let style_dirty = mode != "repo_conventions"
             || style["customInstructions"].as_str().unwrap_or_default() != "";
         let templates = style["followChangeRequestTemplates"] != false;
-        vec![
+        let writer = self.server_setting("sourceControlWriterModelSelection");
+        let selection = serde_json::from_value::<crate::model::ModelSelection>(writer.clone())
+            .ok()
+            .filter(|s| !s.model.is_empty())
+            .unwrap_or_else(|| self.composer_model_selection(true));
+        let (writer_label, writer_icon) = self.writer_label(&selection);
+        let writer_status = (!writer.is_null())
+            .then(|| self.writer_status(&selection, "the text generation model is used instead"));
+        let mut sections = vec![
             Section {
                 title: "Repositories".into(),
                 project: None,
@@ -1248,35 +1290,35 @@ impl App {
                         !templates,
                         Control::Switch(templates),
                     ),
-                    row(
-                        "source-control-writer-model",
-                        "Source control writer model",
-                        "Model for source control text and branch or bookmark names. Off uses the environment's text generation model.",
-                        false,
-                        {
-                            let writer = self.server_setting("sourceControlWriterModelSelection");
-                            let selection = serde_json::from_value::<crate::model::ModelSelection>(
-                                writer.clone(),
-                            )
-                            .ok()
-                            .filter(|s| !s.model.is_empty())
-                            .unwrap_or_else(|| self.composer_model_selection(true));
-                            let (label, icon) = self.model_label(&selection);
+                    Row {
+                        status: writer_status.flatten(),
+                        ..row(
+                            "source-control-writer-model",
+                            "Source control writer model",
+                            "Model for source control text and branch or bookmark names. Off uses the environment's text generation model.",
+                            false,
                             Control::Model {
-                                label,
-                                icon,
+                                label: writer_label,
+                                icon: writer_icon,
                                 traits: None,
                                 switch: Some(!writer.is_null()),
-                            }
-                        },
-                    ),
+                            },
+                        )
+                    },
                 ],
             },
-        ]
+        ];
+        sections[0]
+            .rows
+            .extend(self.server_rows(Place::Repositories));
+        sections
     }
 
     fn apply_source_control(&mut self, id: &str, action: RowAction) {
         use RowAction::*;
+        if self.apply_server_row(id, &action) {
+            return;
+        }
         let server =
             |app: &mut App, key: &str, value: Value| app.update_setting(Store::Server, key, value);
         let mut style = self.server_setting("sourceControlWritingStyle");
@@ -1733,76 +1775,30 @@ impl App {
         }]
     }
 
-    /// `StorageSettingsPanel` at environment scope: worktree cleanup rules
-    /// and artifact retention from `storageCleanup`.
+    /// `StorageSettingsPanel` at environment scope: the rules by which the server deletes
+    /// (`server_settings::deletions`), and its cleanups.
     fn storage_sections(&self) -> Vec<Section> {
-        let cleanup = self.server_setting("storageCleanup");
-        let row = |id: &str, title: &str, description: &str, control: Control| Row {
-            id: id.into(),
+        let mut worktrees = self.deletion_rows(&[
+            "worktreeOnDelete",
+            "worktreeAfterDays",
+            "worktreeOnMerge",
+            "worktreeUnchanged",
+        ]);
+        worktrees.extend(self.server_rows(Place::Worktrees));
+        let mut artifacts = self.deletion_rows(&["browserArtifactsAfterDays", "logsAfterDays"]);
+        artifacts.extend(self.server_rows(Place::History));
+        let section = |title: &str, rows| Section {
             title: title.into(),
-            description: description.into(),
-            status: None,
-            layers: false,
-            reset: false,
-            control,
+            project: None,
+            unavailable: None,
+            rows,
         };
-        let switch = |key: &str| Control::Switch(cleanup[key] == true);
-        let days = |key: &str| Control::Retention(cleanup[key].as_i64());
-        vec![
-            Section {
-                title: "Worktrees".into(),
-                project: None,
-                unavailable: None,
-                rows: vec![
-                    row(
-                        "worktreeOnDelete",
-                        "Delete worktrees with deleted threads",
-                        "Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.",
-                        switch("worktreeOnDelete"),
-                    ),
-                    row(
-                        "worktreeAfterDays",
-                        "Delete inactive worktrees",
-                        "Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.",
-                        days("worktreeAfterDays"),
-                    ),
-                    row(
-                        "worktreeOnMerge",
-                        "Delete merged worktrees",
-                        "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
-                        switch("worktreeOnMerge"),
-                    ),
-                    row(
-                        "worktreeUnchanged",
-                        "Delete unchanged worktrees",
-                        "Remove worktrees with no commits beyond the default branch.",
-                        switch("worktreeUnchanged"),
-                    ),
-                ],
-            },
-            Section {
-                title: "Artifacts and logs".into(),
-                project: None,
-                unavailable: None,
-                rows: vec![
-                    row(
-                        "browserArtifactsAfterDays",
-                        "Delete old browser artifacts",
-                        "Delete saved browser captures after this many days. Older capture links will no longer open.",
-                        days("browserArtifactsAfterDays"),
-                    ),
-                    row(
-                        "logsAfterDays",
-                        "Delete old rotated logs",
-                        "Delete inactive rotated log files after this many days. Current logs are kept.",
-                        days("logsAfterDays"),
-                    ),
-                ],
-            },
-        ]
-        .into_iter()
-        .chain(self.cleanup_sections())
-        .collect()
+        let mut sections = vec![
+            section("Worktrees", worktrees),
+            section("Artifacts and logs", artifacts),
+        ];
+        sections.extend(self.cleanup_sections());
+        sections
     }
 
     /// Follows the last cleanup report while the server can run one.
@@ -1977,38 +1973,22 @@ impl App {
         sections
     }
 
-    /// Writes one `storageCleanup` rule; a retention switch turns on at 8 days.
+    /// Does `action` on a row of the Storage page.
     fn apply_storage(&mut self, key: &str, action: RowAction) {
-        if key == "storage-delete-now" {
-            if matches!(action, RowAction::Click) && !self.storage_running {
-                self.storage_running = true;
-                self.send_request(
-                    "storage-cleanup-run".into(),
-                    "server.runStorageCleanup",
-                    json!({}),
-                );
-            }
+        if self.apply_server_row(key, &action) {
             return;
         }
-        let retention = key.ends_with("Days");
-        let value = match action {
-            RowAction::Toggle(on) if retention => {
-                if on {
-                    json!(8)
-                } else {
-                    Value::Null
-                }
-            }
-            RowAction::Toggle(on) => json!(on),
-            RowAction::Number(days) => json!(days.clamp(1, 3650)),
-            _ => return,
-        };
-        let mut cleanup = self.server_setting("storageCleanup");
-        if !cleanup.is_object() {
-            cleanup = json!({});
+        if key == "storage-delete-now"
+            && matches!(action, RowAction::Click)
+            && !self.storage_running
+        {
+            self.storage_running = true;
+            self.send_request(
+                "storage-cleanup-run".into(),
+                "server.runStorageCleanup",
+                json!({}),
+            );
         }
-        cleanup[key] = value;
-        self.update_setting(Store::Server, "storageCleanup", cleanup);
     }
 
     /// `RetentionControl`'s day field ending at `right`: decrement, the
@@ -2021,10 +2001,12 @@ impl App {
         center_y: f32,
         days: i64,
     ) -> Option<RowAction> {
+        let (least, most) = self.day_bounds(&row.id);
+        let key = self.edit_key(&row.id);
         let digits_font = font(14.0, Weight::Regular);
         let draft = self
             .settings_edits
-            .get(&row.id)
+            .get(&key)
             .cloned()
             .unwrap_or_else(|| days.to_string());
         let width = retention_width(ui, &draft);
@@ -2075,8 +2057,8 @@ impl App {
             theme::paint_icon(ui, icon, button, 16.0, theme::foreground());
             if response.clicked() {
                 let next = if index == 0 { days - 1 } else { days + 1 };
-                self.settings_edits.remove(&row.id);
-                action = Some(RowAction::Number(next.clamp(1, 3650)));
+                self.settings_edits.remove(&key);
+                action = Some(RowAction::Number(next.clamp(least, most)));
             }
         }
         let digits_width = widgets::tabular_width(ui, &draft, digits_font.clone()).max(7.0);
@@ -2099,14 +2081,14 @@ impl App {
         );
         if response.changed() {
             buffer.retain(|c| c.is_ascii_digit());
-            self.settings_edits.insert(row.id.clone(), buffer.clone());
+            self.settings_edits.insert(key.clone(), buffer.clone());
         }
         if response.lost_focus() {
-            self.settings_edits.remove(&row.id);
+            self.settings_edits.remove(&key);
             if let Ok(next) = buffer.trim().parse::<i64>()
                 && next != days
             {
-                action = Some(RowAction::Number(next.clamp(1, 3650)));
+                action = Some(RowAction::Number(next.clamp(least, most)));
             }
         }
         widgets::text(
@@ -2138,6 +2120,8 @@ impl App {
             "source-control-writer-model" => "sourceControlWriterModelSelection",
             _ => "defaultModelSelection",
         };
+        // The models that write texts are those of the generators too.
+        let writes = key != "defaultModelSelection";
         let current =
             serde_json::from_value::<crate::model::ModelSelection>(self.server_setting(key))
                 .ok()
@@ -2161,9 +2145,12 @@ impl App {
             }
             return;
         }
-        if let Some(chosen) =
+        let chosen = if writes {
+            self.writer_picker_popup(ui, anchor, &model_menu, current, None)
+        } else {
             self.model_picker_popup(ui, anchor, &model_menu, current, true, true, None)
-        {
+        };
+        if let Some(chosen) = chosen {
             self.update_setting(
                 Store::Server,
                 key,
@@ -2189,8 +2176,11 @@ impl App {
             || self.icon_picker.is_some()
             || self.palette.open
             || (page == TOOLS_PAGE && self.tools.dialog_open())
+            || (page == PROVIDERS_PAGE && self.text_generators.dialog_open())
             || (self.custom_model_input.is_some() && ui.memory(|m| m.focused().is_some()));
-        if ui.input(|i| i.key_pressed(Key::Escape)) && !overlay {
+        // As in T3, an Escape gives up a rule that is not saved yet before it closes the page.
+        let escape = ui.input(|i| i.key_pressed(Key::Escape)) && !overlay;
+        if escape && !self.give_up_deletions() {
             self.settings_page = None;
             return;
         }
@@ -2205,6 +2195,9 @@ impl App {
         self.scheduled_context_menu(ui);
         if page == TOOLS_PAGE {
             self.tools_dialog(ui, screen);
+        }
+        if page == PROVIDERS_PAGE {
+            self.text_generator_layers(ui, screen);
         }
     }
 
@@ -2454,6 +2447,7 @@ impl App {
                 if page == PROVIDERS_PAGE {
                     // The page draws its own scope sentence ("on <machine>").
                     let bottom = self.providers_page(ui, left, top);
+                    let bottom = self.provider_page_sections(ui, left, bottom);
                     ui.allocate_rect(
                         Rect::from_min_max(
                             Pos2::new(left, top),
@@ -2701,6 +2695,10 @@ impl App {
         self.settings_target_row(ui, &row.id, rect);
         let inner_top = rect.top() + if divided { 1.0 } else { 0.0 } + ROW_PAD_Y;
         let mut left = rect.left() + ROW_PAD_X;
+        if let Some(mark) = self.generator_row_mark(&row.id) {
+            self.paint_provider_mark(ui, mark, Pos2::new(left, inner_top), 1.0);
+        }
+        left += row_mark(row);
         let base_left = left;
         // Archived rows open Unarchive / Delete on a secondary click.
         let mut menu = None;
@@ -2825,8 +2823,8 @@ impl App {
         };
         let mut y = inner_top + title_height;
         let control_width = control_width(ui, &row.control);
-        let text_width =
-            (rect.width() - 2.0 * ROW_PAD_X - 32.0 - control_width).min(DESCRIPTION_MAX);
+        let text_width = (rect.width() - 2.0 * ROW_PAD_X - 32.0 - control_width - row_mark(row))
+            .min(DESCRIPTION_MAX);
         // A lone emoji (the project icon's) is drawn in color.
         let lone_emoji = crate::ui::emoji::first_emoji(&row.description).as_deref()
             == Some(row.description.trim());
@@ -2871,7 +2869,22 @@ impl App {
         let center_y = rect.top()
             + (if divided { 1.0 } else { 0.0 })
             + (rect.height() - extra - if divided { 1.0 } else { 0.0 }) / 2.0;
-        if extra > 0.0 {
+        if let Control::Lines { value, placeholder } = &row.control {
+            let area = Rect::from_min_max(
+                Pos2::new(base_left, rect.bottom() - extra),
+                Pos2::new(right, rect.bottom()),
+            );
+            return self
+                .settings_lines(ui, area, &row.id, value, placeholder)
+                .or(action);
+        }
+        if let Control::Unconfirmed { confirm, .. } = &row.control {
+            let area = Rect::from_min_max(
+                Pos2::new(base_left, rect.bottom() - extra),
+                Pos2::new(right, rect.bottom()),
+            );
+            action = self.confirm_deletion(ui, area, &row.id, confirm).or(action);
+        } else if extra > 0.0 {
             self.row_children(ui, rect, row, extra);
         }
         if environment_wide {
@@ -2897,6 +2910,30 @@ impl App {
             .or(menu)
     }
 
+    /// The one-line field of the row `id`, at `value` until the user types: another client's
+    /// change shows, and is not undone as the field is left. Returns the text to save.
+    fn settings_field(
+        &mut self,
+        ui: &mut Ui,
+        field: Rect,
+        id: &str,
+        value: &str,
+        placeholder: &str,
+    ) -> Option<String> {
+        let key = self.edit_key(id);
+        let typed = self.settings_edits.remove(&key);
+        let mut text = typed.unwrap_or_else(|| value.to_owned());
+        let (_, done, _) = number_or_text_field(ui, field, &key, &mut text, placeholder);
+        if done {
+            let text = text.trim();
+            return (text != value).then(|| text.to_owned());
+        }
+        if text != value {
+            self.settings_edits.insert(key, text);
+        }
+        None
+    }
+
     fn settings_control(
         &mut self,
         ui: &mut Ui,
@@ -2904,7 +2941,7 @@ impl App {
         right: f32,
         center_y: f32,
     ) -> Option<RowAction> {
-        match &row.control {
+        match row.control.drawn() {
             Control::Switch(on) => {
                 switch(ui, right, center_y, *on, &row.id).then_some(RowAction::Toggle(!on))
             }
@@ -2954,7 +2991,7 @@ impl App {
                 width,
                 icon,
             } => {
-                let width = select_width(ui, &row.control).unwrap_or(*width);
+                let width = select_width(ui, row.control.drawn()).unwrap_or(*width);
                 let trigger = Rect::from_min_size(
                     Pos2::new(right - width, center_y - 14.0),
                     Vec2::new(width, 28.0),
@@ -3047,26 +3084,9 @@ impl App {
                     Pos2::new(right - 96.0, center_y - 14.0),
                     Vec2::new(96.0, 28.0),
                 );
-                let text = self
-                    .settings_edits
-                    .entry(row.id.to_owned())
-                    .or_insert_with(|| value.to_string());
-                let (changed, done, buffer) = number_or_text_field(ui, field, &row.id, text, "");
-                *self
-                    .settings_edits
-                    .get_mut(&row.id)
-                    .expect("inserted above") = buffer.clone();
-                if done {
-                    self.settings_edits.remove(&row.id);
-                    return buffer
-                        .trim()
-                        .parse::<i64>()
-                        .ok()
-                        .filter(|n| n != value)
-                        .map(RowAction::Number);
-                }
-                let _ = changed;
-                None
+                let typed = self.settings_field(ui, field, &row.id, &value.to_string(), "")?;
+                let typed = typed.parse().ok().filter(|typed| typed != value);
+                typed.map(RowAction::Number)
             }
             Control::Field {
                 value,
@@ -3077,21 +3097,8 @@ impl App {
                     Pos2::new(right - width, center_y - 14.0),
                     Vec2::new(*width, 28.0),
                 );
-                let text = self
-                    .settings_edits
-                    .entry(row.id.to_owned())
-                    .or_insert_with(|| value.clone());
-                let (_, done, buffer) = number_or_text_field(ui, field, &row.id, text, placeholder);
-                *self
-                    .settings_edits
-                    .get_mut(&row.id)
-                    .expect("inserted above") = buffer.clone();
-                if done {
-                    self.settings_edits.remove(&row.id);
-                    return (buffer.trim() != value)
-                        .then(|| RowAction::Text(buffer.trim().to_owned()));
-                }
-                None
+                self.settings_field(ui, field, &row.id, value, placeholder)
+                    .map(RowAction::Text)
             }
             Control::Secret {
                 saved,
@@ -3126,21 +3133,8 @@ impl App {
                     Pos2::new(right - 288.0, center_y - 14.0),
                     Vec2::new(288.0, 28.0),
                 );
-                let text = self
-                    .settings_edits
-                    .entry(row.id.to_owned())
-                    .or_insert_with(|| value.clone());
-                let (_, done, buffer) = number_or_text_field(ui, field, &row.id, text, "~/");
-                *self
-                    .settings_edits
-                    .get_mut(&row.id)
-                    .expect("inserted above") = buffer.clone();
-                if done {
-                    self.settings_edits.remove(&row.id);
-                    return (buffer.trim() != value)
-                        .then(|| RowAction::Text(buffer.trim().to_owned()));
-                }
-                None
+                self.settings_field(ui, field, &row.id, value, "~/")
+                    .map(RowAction::Text)
             }
             Control::Model {
                 label,
@@ -3243,7 +3237,8 @@ impl App {
                 }
                 clicked.then_some(RowAction::Click)
             }
-            Control::None => None,
+            // Drawn under the row.
+            Control::Lines { .. } | Control::Unconfirmed { .. } | Control::None => None,
             Control::OutlineIcon {
                 label,
                 icon,
@@ -3483,7 +3478,7 @@ pub(crate) fn number_or_text_field(
 }
 
 /// The field itself; `named` gives the text edit its id, and what else sets it apart.
-fn text_input(
+pub(crate) fn text_input(
     ui: &mut Ui,
     rect: Rect,
     text: &mut String,
@@ -3527,6 +3522,7 @@ fn text_input(
 }
 
 fn control_width(ui: &Ui, control: &Control) -> f32 {
+    let control = control.drawn();
     match control {
         Control::Switch(_) => 30.0,
         Control::SwitchMenu(_) => 30.0 + 8.0 + 28.0,
@@ -3538,6 +3534,8 @@ fn control_width(ui: &Ui, control: &Control) -> f32 {
         Control::Retention(Some(days)) => 42.0 + retention_width(ui, &days.to_string()),
         Control::Text(_) => 288.0,
         Control::Field { width, .. } | Control::Secret { width, .. } => *width,
+        // Under the row.
+        Control::Lines { .. } | Control::Unconfirmed { .. } => 0.0,
         Control::Model { label, traits, .. } => {
             let w = |t: &str| widgets::text_width(ui, t, font(14.0, Weight::Medium)) + 60.0;
             w(label) + traits.as_deref().map_or(0.0, |t| w(t) + 8.0)
@@ -3559,11 +3557,21 @@ fn control_width(ui: &Ui, control: &Control) -> f32 {
     }
 }
 
+/// What the mark of a text generator's service takes before its row's text.
+fn row_mark(row: &Row) -> f32 {
+    if row.id.starts_with(GENERATOR_ROW) {
+        30.0
+    } else {
+        0.0
+    }
+}
+
 /// Row height: padding, the 20px title line, the wrapped description and the
 /// optional status, plus the divider above every row but the first.
 pub(crate) fn row_height(ui: &Ui, row: &Row, card_width: f32) -> f32 {
-    let text_width = (card_width - 2.0 - 2.0 * ROW_PAD_X - 32.0 - control_width(ui, &row.control))
-        .min(DESCRIPTION_MAX);
+    let control = control_width(ui, &row.control);
+    let text_width =
+        (card_width - 2.0 - 2.0 * ROW_PAD_X - 32.0 - control - row_mark(row)).min(DESCRIPTION_MAX);
     let title = if row.id == "archive-empty" {
         22.0
     } else {
@@ -3587,10 +3595,13 @@ pub(crate) fn row_height(ui: &Ui, row: &Row, card_width: f32) -> f32 {
     height + row_children_height(row) + 1.0
 }
 
-/// Content under a row's header: the browser profile list (`mt-2`, 42).
+/// Content under a row's header: a text area, what saves a rule that deletes, or the browser
+/// profile list (`mt-2`, 42).
 fn row_children_height(row: &Row) -> f32 {
-    match row.id.as_str() {
-        "browser-profiles" => 8.0 + 42.0,
+    match (&row.control, row.id.as_str()) {
+        (Control::Lines { .. }, _) => lines_height(),
+        (Control::Unconfirmed { .. }, _) => confirm_height(),
+        (_, "browser-profiles") => 8.0 + 42.0,
         _ => 0.0,
     }
 }

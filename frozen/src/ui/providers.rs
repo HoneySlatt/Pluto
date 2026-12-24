@@ -49,10 +49,12 @@ mod setup;
 mod sign_in;
 #[cfg(test)]
 pub(crate) mod testing;
+mod text_generators;
 pub(crate) use add_instance::AddInstance;
 pub(crate) use environment::EnvDraft;
 pub(crate) use saving::ProviderSaves;
 pub(crate) use sign_in::{ProviderSignIn, SIGN_OUT_COMMAND};
+pub(crate) use text_generators::{GENERATOR_ROW, TEXT_GENERATORS, TextGenerators};
 
 const WIDTH: f32 = 976.0;
 /// The page's margin in a window too narrow for `WIDTH`.

@@ -134,6 +134,7 @@ impl App {
     pub(crate) fn settle_provider_page(&mut self, ctx: &egui::Context) {
         let connected = self.connected();
         self.settle_provider_sign_in(ctx);
+        self.settle_text_generators();
         self.secret_fields.settle(ctx, connected);
         self.env_drafts
             .retain(|instance, draft| draft.settle(ctx, instance, connected));

@@ -136,8 +136,7 @@ next update is a small job.
   4. threads and projects: groups and tags, the working section, moving a thread, a new or cloned
      project, pinned and archived projects, snooze times (2.5, 2.6, 2.16, 2.17, 3.7-3.9);
   5. repositories: several in one project (3.3);
-  6. the settings: text generators, secret sources, pairing, diagnostics, and the
-     server's new settings (3.13-3.16, 4.10);
+  6. the settings: secret sources, pairing, diagnostics (3.14-3.16);
   7. workflows, issues and webhook tasks (3.1, 3.2, 3.6);
   8. voice, mathematics, several environments, guest links, and the minor rows (the rest).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.

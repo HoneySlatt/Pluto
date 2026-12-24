@@ -1,0 +1,4 @@
+- The server's newer settings have their controls: keep the computer awake while agents work, resume or snooze a thread at a usage limit, compact idle threads, instructions for titles and branch names, where worktrees go and when they are cleaned, how long the usage history is kept.
+- A storage rule that would delete more waits for a button that says what goes.
+- The Usage page says when the server leaves some models out.
+- The settings' search offers only what your server has.

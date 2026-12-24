@@ -12,6 +12,7 @@
 //! switches between "across All environments" and "on <machine>".
 
 use eframe::egui::{CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
+use pluto_core::text_generators;
 use serde_json::{Map, Value, json};
 
 use crate::app::App;
@@ -20,7 +21,7 @@ use crate::theme::{self, Weight, font};
 use crate::ui::{project_icon, widgets};
 
 /// `PROJECT_SCOPED_SERVER_SETTING_KEYS`.
-pub(crate) const PROJECT_SCOPED_KEYS: [&str; 17] = [
+pub(crate) const PROJECT_SCOPED_KEYS: [&str; 23] = [
     "worktreeCleanup",
     "defaultModelSelection",
     "defaultRuntimeMode",
@@ -36,8 +37,14 @@ pub(crate) const PROJECT_SCOPED_KEYS: [&str; 17] = [
     "pullRequestMergeMethod",
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
+    "sidebarAutoSettleKeepPullRequests",
     "continueThreadsAfterServerUpdate",
     "responseStreamingMode",
+    "threadTitleInstructions",
+    "removeAgentCreditsOnMerge",
+    "branchNamingMode",
+    "branchNamePrefix",
+    "branchNameInstructions",
 ];
 
 /// `NULLABLE_PROJECT_SETTINGS_OVERRIDES`: overrides that may store null.
@@ -86,6 +93,19 @@ pub(crate) fn row_server_keys(id: &str) -> &'static [&'static str] {
             &["sourceControlWritingStyle"]
         }
         "source-control-writer-model" => &["sourceControlWriterModelSelection"],
+        "keep-threads-with-pull-requests" => &["sidebarAutoSettleKeepPullRequests"],
+        "auto-resume-limited-threads" => &["autoResumeLimitedThreads"],
+        "snooze-limited-threads" => &["snoozeLimitedThreads"],
+        "keep-awake-while-agents-work" => &["keepAwakeWhileAgentsWork"],
+        "fast-worktree-checkout" => &["fastWorktreeCheckout"],
+        "prompt-suggestions" => &["promptSuggestionsEnabled"],
+        "thread-title-instructions" => &["threadTitleInstructions"],
+        "remove-agent-credits-on-merge" => &["removeAgentCreditsOnMerge"],
+        "worktree-branch-naming" => &["branchNamingMode"],
+        "worktree-branch-prefix" => &["branchNamePrefix"],
+        "worktree-branch-instructions" => &["branchNameInstructions"],
+        "storage-worktrees-location" => &["worktreesDirectory"],
+        "usage-history-retention" => &["usageHistoryRetentionDays"],
         "project-actions" => &["defaultProjectScripts"],
         "agent-browser-access" => &["enableAgentBrowserAccess"],
         // Storage's retention and worktree rules (`storageCleanup`); the
@@ -94,6 +114,8 @@ pub(crate) fn row_server_keys(id: &str) -> &'static [&'static str] {
         | "worktreeAfterDays"
         | "worktreeOnMerge"
         | "worktreeUnchanged"
+        | "worktreeSettledAfterDays"
+        | "worktreeKeepWhen"
         | "browserArtifactsAfterDays"
         | "logsAfterDays" => &["storageCleanup"],
         _ => &[],
@@ -112,17 +134,40 @@ const PROJECT_MENU: &str = "settings-scope-project";
 const ENVIRONMENT_MENU: &str = "settings-scope-environment";
 
 impl App {
-    /// The project of a project scope, while it exists.
     pub(crate) fn settings_project(&self) -> Option<Project> {
-        self.settings_scope
-            .project
-            .as_deref()
-            .and_then(|id| self.state.project(id))
-            .cloned()
+        self.settings_project_ref().cloned()
+    }
+
+    /// The project of a project scope, while it exists.
+    pub(crate) fn settings_project_ref(&self) -> Option<&Project> {
+        self.state.project(self.settings_scope.project.as_deref()?)
     }
 
     pub(crate) fn is_project_scope(&self) -> bool {
-        self.settings_project().is_some()
+        self.settings_project_ref().is_some()
+    }
+
+    /// The scoped project's own value of a setting, unless it is a model that cannot run.
+    fn project_value(&self, key: &str) -> Option<&Value> {
+        let project = self.settings_project_ref()?;
+        let overrides = &self.state.config["settings"]["projectSettingsOverrides"];
+        let value = overrides[&project.id].get(key)?;
+        let is_model = matches!(
+            key,
+            "textGenerationModelSelection" | "defaultModelSelection"
+        );
+        (!is_model || value.is_null() || self.model_provider_enabled(value)).then_some(value)
+    }
+
+    /// One setting of [`Self::scoped_settings`], which copies those of every project.
+    pub(crate) fn scoped_setting(&self, key: &str) -> Value {
+        let own = self.project_value(key).filter(|_| is_project_scoped(key));
+        let value = own.unwrap_or(&self.state.config["settings"][key]);
+        let built_in = built_in_project_default(key);
+        match built_in.filter(|_| value.is_null() && self.is_project_scope()) {
+            Some(built_in) => built_in.into(),
+            None => value.clone(),
+        }
     }
 
     /// `resolveProjectSettings`: the environment settings with the scoped
@@ -130,34 +175,13 @@ impl App {
     /// back to the environment value); keys with a built-in value that are
     /// left unset take it.
     pub(crate) fn scoped_settings(&self) -> Value {
-        let settings = self.state.config["settings"].clone();
-        let Some(project) = self.settings_project() else {
-            return settings;
-        };
-        let empty = Map::new();
-        let entries = settings["projectSettingsOverrides"][&project.id]
-            .as_object()
-            .unwrap_or(&empty);
-        let mut effective = settings.clone();
-        for key in PROJECT_SCOPED_KEYS {
-            let Some(value) = entries.get(key) else {
-                continue;
-            };
-            if matches!(
-                key,
-                "textGenerationModelSelection" | "defaultModelSelection"
-            ) && !value.is_null()
-                && !self.model_provider_enabled(value)
-            {
-                continue;
-            }
-            effective[key] = value.clone();
-        }
-        for key in PROJECT_SCOPED_KEYS {
-            if effective[key].is_null()
-                && let Some(builtin) = built_in_project_default(key)
-            {
-                effective[key] = Value::from(builtin);
+        let mut effective = self.state.config["settings"].clone();
+        if self.is_project_scope() {
+            for key in PROJECT_SCOPED_KEYS {
+                let value = self.scoped_setting(key);
+                if !value.is_null() || effective.get(key).is_some() {
+                    effective[key] = value;
+                }
             }
         }
         effective
@@ -183,6 +207,11 @@ impl App {
     /// `isModelSelectionProviderEnabled`.
     fn model_provider_enabled(&self, selection: &Value) -> bool {
         let id = selection["instanceId"].as_str().unwrap_or_default();
+        // A generator comes before a provider of the same id
+        // (`resolveTextGenerationSelectionEnabled`).
+        if let Some(generator) = text_generators::generator(&self.state.config["settings"], id) {
+            return text_generators::is_on(generator);
+        }
         self.retired_agent(id).is_none()
             && self
                 .providers()
@@ -194,17 +223,7 @@ impl App {
     /// Whether `key`'s effective value comes from the scoped project's
     /// override (`resolveProjectSettings`' "project" source).
     pub(crate) fn project_source(&self, key: &str) -> bool {
-        let Some(project) = self.settings_project() else {
-            return false;
-        };
-        let entry = &self.state.config["settings"]["projectSettingsOverrides"][&project.id];
-        entry.get(key).is_some_and(|value| {
-            !matches!(
-                key,
-                "textGenerationModelSelection" | "defaultModelSelection"
-            ) || value.is_null()
-                || self.model_provider_enabled(value)
-        })
+        self.project_value(key).is_some()
     }
 
     /// Whether the scoped project overrides any of `keys`.
@@ -686,6 +705,72 @@ fn scope_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::providers::testing::Client;
+
+    /// A generator and an agent may have the same id: the server then takes the generator.
+    #[test]
+    fn a_project_s_writer_is_the_generator_of_its_id_before_the_agent() {
+        let environment = json!({"instanceId": "claude", "model": "haiku"});
+        let own = json!({"instanceId": "codex", "model": "gpt-6-mini"});
+        for (generator, agent, written) in [
+            (Some(false), true, &environment),
+            (Some(true), false, &own),
+            (None, true, &own),
+            (None, false, &environment),
+        ] {
+            let mut settings = json!({
+                "enableProviderUpdateChecks": false,
+                "textGenerators": {},
+                "textGenerationModelSelection": environment,
+                "projectSettingsOverrides": {"p": {"textGenerationModelSelection": own}},
+            });
+            if let Some(on) = generator {
+                settings["textGenerators"]["codex"] = json!({"kind": "openaiCompatible",
+                    "baseUrl": "http://desk:1234/v1", "apiKey": "", "enabled": on});
+            }
+            let agent = json!({"instanceId": "codex", "driver": "codex", "enabled": agent,
+                "installed": true, "status": "ready", "models": []});
+            let mut client = Client::new(settings, json!([agent]), "codex");
+            let app = client.harness.state_mut();
+            app.settings_scope.project = Some("p".into());
+            let key = "textGenerationModelSelection";
+            assert_eq!(app.scoped_setting(key), *written, "{generator:?} {agent}");
+            assert_eq!(app.scoped_settings()[key], *written);
+            assert_eq!(app.project_source(key), written == &own);
+        }
+    }
+
+    #[test]
+    fn a_project_reads_its_own_settings_then_the_environment_s_then_the_built_in_ones() {
+        let settings = json!({
+            "enableProviderUpdateChecks": false,
+            "defaultRuntimeMode": "full-access",
+            "sidebarAutoSettleAfterDays": 3,
+            "keepAwakeWhileAgentsWork": true,
+            "projectSettingsOverrides": {"p": {"defaultRuntimeMode": "ask",
+                "sidebarAutoSettleAfterDays": null, "keepAwakeWhileAgentsWork": false}},
+        });
+        let mut client = Client::new(settings, json!([]), "codex");
+        let app = client.harness.state_mut();
+        let keys = [
+            "defaultRuntimeMode",
+            "sidebarAutoSettleAfterDays",
+            "worktreeSubmodules",
+            // No project has its own of this one.
+            "keepAwakeWhileAgentsWork",
+        ];
+        for (project, read) in [
+            (None, json!(["full-access", 3, null, true])),
+            (Some("p"), json!(["ask", null, "recursive", true])),
+            // A project that is gone.
+            (Some("q"), json!(["full-access", 3, null, true])),
+        ] {
+            app.settings_scope.project = project.map(str::to_owned);
+            assert_eq!(json!(keys.map(|key| app.scoped_setting(key))), read);
+            let all = app.scoped_settings();
+            assert_eq!(json!(keys.map(|key| all[key].clone())), read);
+        }
+    }
 
     #[test]
     fn row_keys_cover_scoped_rows() {

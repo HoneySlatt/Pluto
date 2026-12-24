@@ -468,24 +468,22 @@ impl App {
                         },
                         Group {
                             label: "Settings".into(),
-                            items: crate::ui::settings_search::search(
-                                &query,
-                                self.auto_settlement_available(),
-                            )
-                            .into_iter()
-                            .map(|found| {
-                                let section = crate::ui::settings::PAGES[found.page].0;
-                                let mut item = Item::new(
-                                    "settings",
-                                    &found.title,
-                                    Action::OpenSetting(found.page, found.target),
-                                );
-                                item.subtitle = Some(format!("Settings · {section}"));
-                                item.terms.extend(found.fields);
-                                item.secondary = found.secondary;
-                                item
-                            })
-                            .collect(),
+                            items: self
+                                .search_settings(&query)
+                                .into_iter()
+                                .map(|found| {
+                                    let section = crate::ui::settings::PAGES[found.page].0;
+                                    let mut item = Item::new(
+                                        "settings",
+                                        &found.title,
+                                        Action::OpenSetting(found.page, found.target),
+                                    );
+                                    item.subtitle = Some(format!("Settings · {section}"));
+                                    item.terms.extend(found.fields);
+                                    item.secondary = found.secondary;
+                                    item
+                                })
+                                .collect(),
                         },
                         Group {
                             label: "Threads".into(),

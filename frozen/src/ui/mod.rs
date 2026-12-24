@@ -88,6 +88,7 @@ pub mod scratch;
 pub mod secret_field;
 pub mod secret_request;
 pub mod server_browser;
+pub mod server_settings;
 pub mod setting_inheritance;
 pub mod settings;
 pub mod settings_scope;

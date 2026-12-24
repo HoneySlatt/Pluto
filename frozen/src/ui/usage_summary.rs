@@ -14,6 +14,7 @@ use chrono::{DateTime, Local, NaiveDate, Timelike, Utc};
 use eframe::egui::{
     self, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::server_settings::usage_model_filter;
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -21,6 +22,8 @@ use crate::theme::{self, Weight, font};
 use crate::ui::usage::segmented;
 use crate::ui::widgets;
 
+/// Said over figures that leave models out.
+const FILTERED: &str = "These figures count only the models that usageModelFilter chooses in the server's settings.json.";
 const CONTRACT_VERSION: i64 = 6;
 const COMPATIBLE_SINCE: i64 = 4;
 const COLUMN: f32 = 976.0;
@@ -634,21 +637,26 @@ fn tabular_right(ui: &Ui, right: f32, top: f32, text: &str, size: f32, color: Co
 }
 
 impl App {
-    /// The window the page reads, made on first use and on period changes.
+    /// The window the page reads, made on first use and on period changes, with the models that
+    /// the server's settings choose: it filters nothing unasked (`usageSummaryInput`).
     fn usage_window(&mut self) -> Value {
         let days = crate::ui::usage::PERIODS[self.usage.period].1;
-        self.usage
-            .window
-            .get_or_insert_with(|| make_window(days, Utc::now()))
-            .clone()
+        let filter = usage_model_filter(&self.state.config["settings"]).cloned();
+        let window = self.usage.window.take();
+        let mut window = window.unwrap_or_else(|| make_window(days, Utc::now()));
+        if let Some(window) = window.as_object_mut() {
+            window.remove("modelFilter");
+            window.extend(filter.map(|filter| ("modelFilter".to_owned(), filter)));
+        }
+        self.usage.window = Some(window.clone());
+        window
     }
 
     /// Refresh: re-anchor the window, refresh pricing, then rescan.
     pub(crate) fn refresh_usage_summary(&mut self) {
         let days = crate::ui::usage::PERIODS[self.usage.period].1;
-        let window = make_window(days, Utc::now());
-        let key = summary_key(&window);
-        self.usage.window = Some(window);
+        self.usage.window = Some(make_window(days, Utc::now()));
+        let key = summary_key(&self.usage_window());
         self.usage.requested.insert(key.clone());
         self.send_request(
             format!("usage-rates:{key}"),
@@ -678,6 +686,7 @@ impl App {
         let hourly = window["resolution"] == "hour";
         let summary = self.usage.summaries.get(&key).map(|r| r.as_ref().ok());
         let merged = summary.map(|s| s.map(merge).unwrap_or_default());
+        let filtered = (!window["modelFilter"].is_null()).then(|| FILTERED.to_owned());
         let messages: Vec<String> = summary
             .flatten()
             .and_then(|s| s["sources"].as_array())
@@ -690,7 +699,7 @@ impl App {
                         || s["fingerprint"]["provider"] == "cursor")
             })
             .filter_map(|s| s["message"].as_str().map(str::to_owned))
-            .fold(Vec::new(), |mut all, m| {
+            .fold(Vec::from_iter(filtered), |mut all, m| {
                 if !all.contains(&m) {
                     all.push(m);
                 }
@@ -1541,6 +1550,58 @@ fn breakdown_by_period(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Action;
+    use crate::ui::providers::testing::Client;
+
+    /// The requests of the page since the last look: method, key and payload.
+    fn requests(client: &mut Client) -> Vec<(&'static str, String, Value)> {
+        let sent = client.sent().into_iter().filter_map(|action| match action {
+            Action::Request {
+                key,
+                method: method @ ("server.getUsageSummary" | "server.refreshUsageRates"),
+                payload,
+            } => Some((method, key, payload)),
+            _ => None,
+        });
+        sent.collect()
+    }
+
+    #[test]
+    fn the_models_that_the_server_s_settings_choose_go_with_each_request() {
+        let filter = json!({"exclude": [{"model": "haiku"}]});
+        let filtered = json!({"usageModelFilter": filter, "enableProviderUpdateChecks": false});
+        let plain = json!({"enableProviderUpdateChecks": false});
+        let mut client = Client::new(filtered, json!([]), "codex");
+        let app = client.harness.state_mut();
+        app.usage_open = true;
+        app.usage.metric = 0;
+        client.harness.run_steps(3);
+        let sent = requests(&mut client);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].2["modelFilter"], filter);
+        let empty = json!({"contractVersion": 6, "buckets": [], "sources": []});
+        client.answer(&sent[0].1, Ok(empty.clone()));
+        client.assert_shows(FILTERED);
+
+        // A refresh asks for the prices, then for the same models.
+        client.harness.state_mut().refresh_usage_summary();
+        let sent = requests(&mut client);
+        assert_eq!(sent[0].0, "server.refreshUsageRates");
+        client.answer(&sent[0].1, Ok(json!({})));
+        let sent = requests(&mut client);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].2["modelFilter"], filter);
+        client.answer(&sent[0].1, Ok(empty.clone()));
+        client.assert_shows(FILTERED);
+
+        // The filter gone, the figures are asked for again, whole.
+        client.settings(plain);
+        let sent = requests(&mut client);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].2.get("modelFilter").is_none());
+        client.answer(&sent[0].1, Ok(empty));
+        client.assert_hides(FILTERED);
+    }
 
     #[test]
     fn numbers_format_like_intl() {
