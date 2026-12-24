@@ -297,7 +297,7 @@ pub(super) fn dialog(
     area.show(ui.ctx(), |ui| {
         // The backdrop swallows clicks: the page behind stays inert, and nothing typed is lost to
         // a click beside the dialog.
-        let (backdrop, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+        let (backdrop, _) = widgets::dialog_backdrop(ui, screen.size());
         let veil = theme::alpha(theme::background(), 200.0 / 255.0);
         ui.painter().rect_filled(backdrop, 0.0, veil);
 

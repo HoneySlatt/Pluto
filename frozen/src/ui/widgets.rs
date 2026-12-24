@@ -865,14 +865,23 @@ pub fn popup_surface(ui: &Ui, rect: Rect) {
     );
 }
 
+/// The backdrop of a dialog, `size` being the window's: until the dialog closes, neither the pointer
+/// nor the keyboard reaches what is behind it. The caller paints it.
+pub fn dialog_backdrop(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
+    ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+    ui.allocate_exact_size(size, Sense::click())
+}
+
 /// Whether a press landed neither on the popup that `area` shows nor on the `anchor` that opened it.
 ///
 /// It reads where the area is drawn: near the window's edge, egui moves an area back inside, but its
 /// response's `contains_pointer` still answers for the place asked for.
 pub fn pressed_outside(ui: &Ui, area: &Response, anchor: Rect) -> bool {
-    ui.input(|i| i.pointer.any_pressed())
+    // The anchor may be in a dialog, on another layer than `ui`: its place alone counts.
+    let on_anchor =
+        |i: &egui::InputState| i.pointer.interact_pos().is_some_and(|p| anchor.contains(p));
+    ui.input(|i| i.pointer.any_pressed() && !on_anchor(i))
         && !ui.ctx().rect_contains_pointer(area.layer_id, area.rect)
-        && !ui.rect_contains_pointer(anchor)
 }
 
 /// Shows a popup at `rect` in the foreground layer; closes `open` on an
@@ -1352,5 +1361,98 @@ mod tests {
         assert!(open(Pos2::new(120.0, 80.0)), "a press on its left part");
         assert!(open(Pos2::new(280.0, 80.0)), "a press on its right part");
         assert!(!open(Pos2::new(50.0, 80.0)), "a press beside it");
+    }
+
+    #[test]
+    fn a_dialog_keeps_the_keyboard_from_the_page_behind() {
+        #[derive(Default)]
+        struct Seen {
+            open: bool,
+            behind: usize,
+            dialog: [usize; 2],
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(300.0, 200.0))
+            .build_ui_state(
+                |ui, seen: &mut Seen| {
+                    for name in ["one", "two", "three"] {
+                        seen.behind += usize::from(ui.button(name).clicked());
+                    }
+                    if !seen.open {
+                        return;
+                    }
+                    egui::Area::new(egui::Id::new("dialog"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(Pos2::ZERO)
+                        .show(ui.ctx(), |ui| {
+                            let (rect, _) = dialog_backdrop(ui, Vec2::new(300.0, 200.0));
+                            for (n, name) in ["yes", "no"].into_iter().enumerate() {
+                                let y = 100.0 + 30.0 * n as f32;
+                                let at = Rect::from_min_size(
+                                    rect.min + Vec2::new(20.0, y),
+                                    Vec2::new(80.0, 24.0),
+                                );
+                                let pressed = ui.put(at, egui::Button::new(name)).clicked();
+                                seen.dialog[n] += usize::from(pressed);
+                            }
+                        });
+                },
+                Seen::default(),
+            );
+        // The button that opens a dialog still has the focus when it opens.
+        harness.key_press(egui::Key::Tab);
+        harness.run_steps(2);
+        harness.state_mut().open = true;
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        for _ in 0..7 {
+            harness.key_press(egui::Key::Tab);
+            harness.run_steps(2);
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(2);
+        }
+        assert_eq!(harness.state().behind, 0, "presses on the page behind");
+        let [yes, no] = harness.state().dialog;
+        assert!(yes > 0 && no > 0, "yes pressed {yes} times, no {no} times");
+    }
+
+    #[test]
+    fn a_quick_tap_in_a_dialog_opens_a_popup_drawn_from_the_page() {
+        let button = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(80.0, 24.0));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(300.0, 200.0))
+            .build_ui_state(
+                move |ui, open: &mut Option<String>| {
+                    egui::Area::new(egui::Id::new("dialog"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(Pos2::ZERO)
+                        .show(ui.ctx(), |ui| {
+                            dialog_backdrop(ui, Vec2::new(300.0, 200.0));
+                            if ui.put(button, egui::Button::new("model")).clicked() {
+                                *open = Some("test".to_owned());
+                            }
+                        });
+                    if open.is_some() {
+                        let rect = button.translate(Vec2::new(0.0, 28.0));
+                        popup(ui, open, "test", rect, button, |_, _| {});
+                    }
+                },
+                None,
+            );
+        harness.run_steps(2);
+        let pos = button.center();
+        harness.event(egui::Event::PointerMoved(pos));
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Both in one frame, as a touchpad's tap.
+        let tap = [press(true), press(false)];
+        harness.input_mut().events.extend(tap);
+        harness.run_steps(2);
+        assert!(harness.state().is_some());
     }
 }

@@ -577,6 +577,7 @@ impl crate::app::App {
             .painter()
             .rect_filled(screen, 0.0, Color32::from_black_alpha(200));
         let backdrop = child.interact(screen, egui::Id::new("video-backdrop"), Sense::click());
+        child.memory_mut(|m| m.set_modal_layer(layer));
         let bounds = screen.shrink2(Vec2::new(screen.width() * 0.1, screen.height() * 0.1));
         let (w, h) = natural_size(&key).unwrap_or((16, 9));
         let scale = (bounds.width() / w as f32).min(bounds.height() / h as f32);

@@ -1,0 +1,2 @@
+- While a dialog is open, Tab and Enter stay in it: they no longer press the buttons of the page behind.
+- A quick tap on a dialog's model button opens the picker.

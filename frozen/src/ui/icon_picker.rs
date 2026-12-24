@@ -159,7 +159,7 @@ impl App {
             .order(egui::Order::Foreground)
             .fixed_pos(screen.min)
             .show(ui.ctx(), |ui| {
-                let (backdrop, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+                let (backdrop, response) = widgets::dialog_backdrop(ui, screen.size());
                 ui.painter().rect_filled(
                     backdrop,
                     0.0,

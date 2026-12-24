@@ -886,7 +886,7 @@ impl App {
             .fixed_pos(screen.min)
             .show(ui.ctx(), |ui| {
                 // Backdrop (upstream also blurs the app behind).
-                let (backdrop, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+                let (backdrop, response) = widgets::dialog_backdrop(ui, screen.size());
                 ui.painter().rect_filled(
                     backdrop,
                     0.0,

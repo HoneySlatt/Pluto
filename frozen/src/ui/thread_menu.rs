@@ -415,9 +415,7 @@ impl App {
             .fixed_pos(screen.min)
             .show(ui.ctx(), |ui| {
                 // The backdrop swallows clicks so the app behind stays inert.
-                let (backdrop, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-                // Nor does it keep the keyboard: Enter and Escape answer here only.
-                ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+                let (backdrop, _) = widgets::dialog_backdrop(ui, screen.size());
                 ui.painter()
                     .rect_filled(backdrop, 0.0, Color32::from_black_alpha(140));
                 let width = 400.0;
