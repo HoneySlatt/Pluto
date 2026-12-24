@@ -20,9 +20,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - The egui client is worked on again: repairs first (A2). T3's missing features, Stage B of the
   [roadmap](ROADMAP.md), are already being added alongside, by several agents at once.
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
-  and catches up with T3's after Stage B
-  ([ADR-0090](adr/0090-the-android-app-stays-plutos-own.md)). Until then it takes fixes only, and
-  the switch (A3) waits until it works with the new server
+  and moves to uwui after the desktop client
+  ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the
+  additions the owner asks for; the switch (A3) waits until it works with the new server
   ([what is left](parity/phone-apps.md#what-the-switch-waited-for)).
 - **The owner's steps**, which no agent can take: switch the NixOS configuration at A3; copy the
   server's branches off the machine; a real DeepSeek Harness turn

@@ -1,15 +1,17 @@
 # What Pluto asks of uwui
 
 Pluto's desktop client is drawn with egui today. It will move to uwui, the owner's UI framework,
-once uwui runs applications, at the ROADMAP's stage C ([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md),
-[ADR-0003](adr/0003-what-pluto-is-to-become.md)). The needs of the spaces decided on
-2026-11-15 (the design canvas, visual editing of a running app or mockup, the context inspector)
-are added here when stage C is planned. Pluto's client is one of the programs of uwui's
-first stage, and uwui's API is not declared stable before it runs Pluto at its bar (SlimeEngine's
-ADR-0203). SlimeEngine's M6d.1b3b chose how an application's state changes its interface,
-signals, from three lists like this one: Opium's, Pluto's and a DAW's (SlimeEngine's ADR-0205).
-This file is Pluto's. SlimeEngine's M6d.10 weighs it again for uwui's first stage, and its M6d.9a
-and M6d.9b design what agents may do in an application.
+once uwui runs applications, at the ROADMAP's stage C
+([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md),
+[ADR-0003](adr/0003-what-pluto-is-to-become.md)), and its Android app after it
+([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Since 2026-12-24 the client aims at
+what T3 Code's own client does ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)):
+the needs follow the [inventory](parity/t3-v0.1.17.md), less what the owner cut. Pluto's client is
+one of the programs of uwui's first stage, and uwui's API is not declared stable before it runs
+Pluto at its bar (SlimeEngine's ADR-0203). SlimeEngine's M6d.1b3b chose how an application's state
+changes its interface, signals, from three lists like this one: Opium's, Pluto's and a DAW's
+(SlimeEngine's ADR-0205). This file is Pluto's. SlimeEngine's M6d.10 weighs it again for uwui's
+first stage, and its M6d.9a and M6d.9b design what agents may do in an application.
 
 Because Pluto is a pilot, the components it needs belong to uwui's first stage. uwui's ROADMAP
 lists several of them only "to its 1.0":
@@ -29,9 +31,9 @@ and on messages, against ADR-0190 and ADR-0284 on 2026-12-13:
 - *Precision*: they hold it in general terms, and Pluto says what it needs exactly.
 - *New*: they do not mention it.
 
-The needs come from the egui client as it is (`frozen/src/`, `frozen/crates/pluto-core`) and from
-the requirements of 2026-11-06 (ADR-0003). Module paths are under `frozen/src/` unless they name a
-crate.
+Rows marked *New (parity)* came on 2026-12-24. The needs come from the egui client as it is
+(`frozen/src/`, `frozen/crates/pluto-core`) and from the requirements of 2026-11-06 (ADR-0003).
+Module paths are under `frozen/src/` unless they name a crate.
 
 ## Pluto's state, for M6d.1b3
 
@@ -44,7 +46,7 @@ leave the interface's thread free, and draw nothing once it is over.
   browser tab's screencast replaces a texture 30 to 60 times a second. A spinner and a "Working
   for" timer move.
 - **Every second.** Elapsed times and relative times ("2 min ago") in the sidebar and the
-  timeline. The dashboard's resource figures: memory and processor per agent and per machine.
+  timeline.
 - **In bursts, from other threads.**
   - A thread's history loads, thousands of items, page by page.
   - A reconnection replays the events missed.
@@ -87,13 +89,11 @@ SlimeEngine's ADR-0202 does not script either case yet.
 | Many streams changing state that is not on screen, at the cost of the change and with nothing built or drawn for hidden views | 15 threads at once, one visible | Precision: the state model |
 | State changed from other threads in bursts (one network thread per server), gathered into the next frame, the interface's thread never waiting | Every server connection (`frozen/crates/pluto-core/src/protocol.rs`) | Precision: ADR-0190's two executors; the state model decides how |
 | Timers bound to what is visible: a clock that ticks each second only while its text is on screen, and at the granularity it shows ("2 min ago" wakes once a minute) | Elapsed and relative times; today 46 `request_repaint_after` calls | New |
-| A list changed in place by key: items reordered, inserted and removed, animated, the selection kept by identity | The sidebar, the dashboard | Precision: Opium asks the same of its table |
-| A 3D viewport for a glTF model: orbited and lit, in a thread and a panel, drawing nothing while untouched | A model an agent generated or changed, previewed in place ([specification §8](specification.md#8-features-from-other-harnesses-add-ons)); until it exists, a turning image rendered by the server | New |
+| A list changed in place by key: items reordered, inserted and removed, animated, the selection kept by identity | The sidebar | Precision: Opium asks the same of its table |
 | Text selected and copied across many elements, including items of a virtual list that are not built, copied as Markdown or plain text | Selecting part of a conversation | Precision: ADR-0190 has selection across elements, not across a virtual list |
 | Find in a long view: matches highlighted over virtualized content, next and previous, the count | Find in a thread, in a diff, in a file | New |
 | A rich text input: inline atomic chips (a file, a thread, a skill), a popover of suggestions at the caret, IME, undo across chips, a paste of 100,000 characters without a freeze, images pasted and dropped | The composer | Precision: ADR-0190 has rich text, not atomic chips and caret popovers |
 | A view of code, read-mostly with light edits: syntax colours, line numbers, a gutter of comments, folding, a small edit saved; cheap in memory when many are open | The Files panel (`ui/file_editor.rs`) | Precision: ADR-0190's code editor; Pluto needs its light mode first |
-| The whole code editor: a buffer that merges concurrent edits (a CRDT) from the user and agents, with a caret per author; Vim's and Helix's modal engines on one core of selections; LSP and DAP; files held by a remote core, the window only drawing; huge files read in pieces in bounded memory; multibuffers; extensions in WebAssembly that may draw under a frame budget; a terminal rendering of the same editor; a virtual document a screen reader can read | Pluto's editor, an idea since [ADR-0040](adr/0040-out-of-the-plan.md) ([ADR-0019](adr/0019-a-code-editor-in-pluto.md)) | Precision: ADR-0190's code editor (Tree-sitter, LSP, several carets, folding, a minimap); the merge, the modal engines, the remote core, huge files, the terminal rendering and screen readers on a virtual document are new |
 | A diff view: unified and side by side, colours, words changed within a line, thousands of lines, comments anchored to lines, files that load when opened | The diff panel, cross-agent review | New: ADR-0190 has a code editor, not a diff view. An editor, a git tool and any review tool need it too |
 | A terminal fed by a stream of bytes from anywhere, not only from a local process: mouse reporting, wide characters, links, the Kitty keyboard; many open, only the visible ones drawn | Terminals whose process runs on a server, maybe another machine (`terminal.rs`) | Precision: ADR-0190's terminal crate, fed by the network |
 | A texture replaced at each frame from decoded images, decoded away from the interface's thread, input forwarded from the element | The browser on the server, seen through its screencast (`server_browser.rs`) | Yes: uwui's ROADMAP, "textures updated at each frame" |
@@ -103,16 +103,16 @@ SlimeEngine's ADR-0202 does not script either case yet.
 | An optional modal navigation of lists, timelines and panels (j/k, gg, /, a leader key), on the code editor's modal core | Keyboard first, modal navigation outside the editor ([ADR-0022](adr/0022-the-triage-row-by-row.md)) | New |
 | Popovers, hover cards, context menus with submenus, toasts with actions, sheets and dialogs | Everywhere | Yes: ADR-0190 |
 | Notifications with actions answered from the notification (approve, reply), an icon in the tray, a start with the session, one instance, deep links (`pluto://`), files dropped in and dragged out | The server works while the window is closed | Precision: ADR-0190 has all of it except actions in notifications |
-| Charts, live ones | The dashboard: quotas, usage, resources | Yes: ADR-0190's optional crate |
+| Charts, live ones | Usage over time, the server's resources | Yes: ADR-0190's optional crate |
 | Embedded web content: an HTML page or an MCP app shown inside a message, sandboxed, sized to its content, and whole in a panel; no network and no files by default | `html_render` pages, MCP apps (`ui/html_render.rs`, `ui/mcp_apps.rs`) | Precision: ADR-0190's web view, inside a scrolled list |
-| SVG, PDF, video and audio in place | Mermaid diagrams, files of the workspace (`ui/media.rs`) | Yes: ADR-0190 |
+| SVG, video and audio in place; a PDF in a panel, through the web view if it reads them | Mermaid diagrams, files of the workspace (`ui/media.rs`) | Yes: ADR-0190 |
 | Every writing system, colour emoji, fallback fonts | Agents answer in Chinese, Japanese, with emoji | Yes: ADR-0190 |
 | Bidirectional text in a conversation: each paragraph's direction resolved on the whole paragraph and kept stable while it streams in; mixed directions in a rich text input with its chips; code and diffs laid out left to right, their bidirectional control characters shown and flagged (the Trojan Source attack); a message's arguments isolated from its text; copy in logical order; selection across a virtual list of mixed directions; a terminal's base direction left to right, with its implicit bidirectional text | Answers, the composer, code and diffs in Arabic, Hebrew or Persian ([ADR-0061](adr/0061-the-interfaces-languages.md)) | Precision: ADR-0190 has layouts mirrored for right-to-left, not streamed paragraphs, chips, control characters or a terminal |
 | Text as a message or a literal, a locale, a pseudo-language for tests | Every text the client shows; English only until Pluto goes public ([ADR-0061](adr/0061-the-interfaces-languages.md)) | Yes: SlimeEngine's ADR-0284 |
 | An element marked sensitive: never in an agent's capture or a screenshot taken by uwui, never in logs, readable by the user's screen reader only on request | Secrets shown masked ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)) | Precision: ADR-0190 keeps secrets out of agents' captures; the mark on an element is new |
 | Text that streams announced to screen readers politely, batched by sentence, never flooding | Accessibility of the timeline | New: ADR-0190 has screen readers, not live regions that stream |
 | The window's state restored: the open thread, each list's scroll by the item shown, panels and tabs per thread | Pluto reopens where the user was | Precision: Opium asks the same |
-| One interface's code for the desktop, the phone and the web, with screens of one platform where needed | Android and the web client move to uwui (ADR-0003) | Yes: ADR-0190 |
+| One interface's code for the desktop and the phone, with screens of one platform where needed | The Android app moves to uwui after the desktop client ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)) | Yes: ADR-0190 |
 | A whole Android application in Rust, with notifications pushed through UnifiedPush without Google's service, Android's live notifications answered in place, a widget, two panes on large screens | The phone app ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)) | Precision: ADR-0190 has whole Android applications; ADR-0213 gives uwui long work, but names neither UnifiedPush nor live notifications |
 | Glass, motion interrupted without a jump, effects lightened on low tiers and on battery | Pluto's look (ADR-0003) | Yes: ADR-0190 |
 | Themes in files, a theme and a density of Pluto's own that extend uwui's core look; Glass taken from uwui's official theme Glass, or its glass material | Pluto's look ([ADR-0016](adr/0016-uwuis-decisions-of-2026-11-07-taken-by-pluto.md)) | Yes: ADR-0213, the core's look and the official themes |
@@ -120,12 +120,23 @@ SlimeEngine's ADR-0202 does not script either case yet.
 | Every control with a name, a role and its state (a switch on or off, a radio chosen, a toast read), a failing test for any control without them; the whole application by the keyboard, a focus ring drawn; contrasts checked | Today's client fails all four of the bar's needs: its text painted, unread by a screen reader; about 260 controls without a name, the composer's Stop among them; no focus ring; a thread renamed, archived or deleted only by the pointer; its primary button's label at 2.7:1 (Stage 1's audit, [`docs/audits/2026-11-18-stage-1.md`](audits/2026-11-18-stage-1.md#accessibility)) | Precision: uwui's ROADMAP holds WCAG 2.2 AA, the whole application by the keyboard and contrasts checked in CI; a test that fails on a control without its name or state is new |
 | Accessibility that wakes nothing at rest | AccessKit's D-Bus thread wakes today's client twice a second, the largest of its wake-ups ([measured](measurements.md#the-client-at-rest)) | Precision: uwui's budget at rest, which AccessKit's adapter must keep too |
 | Fonts held once in memory, each loaded when a text first needs it | Today's client holds 12.7 MiB of fonts, some of their bytes twice | Precision: uwui's ROADMAP loads fonts when first needed, and does not say they are held once |
-| Microphone capture, and audio played from its first bytes and cut at once, for dictation and voice | Local dictation and a conversation aloud ([ADR-0020](adr/0020-the-chat.md)) | New |
-| A global shortcut that opens a small window over the desktop, and a window or part of the screen captured at the user's request, through Wayland's portals | The chat outside Pluto's window ([ADR-0020](adr/0020-the-chat.md)) | New |
+| Microphone capture, and audio played from its first bytes and cut at once, with the microphone's level while it records | Dictation, answers read aloud | New |
+| The same view shown twice at once, each with its own state, focus, scroll and shortcuts | A thread and a side chat or a subagent beside it, each with a composer (`app/panes.rs`) | New (parity) |
+| Mathematics in Markdown, inline and in blocks, streamed like the rest | Answers with formulas | New (parity) |
+| Output with a terminal's colours inside an item of a list: bounded, following its end until scrolled up, resized by a handle | A running command's output in the timeline | New (parity) |
+| Content from strangers: remote images that load only on a click, a link that shows where it goes | Issues and pull requests, beside agents' answers (`ui/markdown.rs`) | New (parity) |
+| A secret field: masked, and its undo history keeps nothing of it | A provider's keys, an agent's request for a secret | New (parity) |
+| Forms that fit any width by themselves: a control goes under its text, nothing is cut or overlaps, what is typed outlives a change of width, the page follows the keyboard | The settings, from 576 points to a 4K window (`ui/settings/layout.rs`) | New (parity) |
+| A key's press and its release both seen by a shortcut, a modifier's included | Hold to dictate; a switcher of recent threads open while Ctrl is held | New (parity) |
 
-All are indispensable: the port would lose a function Pluto has, or an ADR asks for it. The whole
-code editor is needed only if Pluto's editor returns from its ideas
-([ADR-0040](adr/0040-out-of-the-plan.md)).
+All are indispensable but the modal navigation: the port would lose a function Pluto has or is
+gaining, or an ADR asks for it. Three needs left the list on 2026-12-24, as nothing planned asks for
+them: the whole code editor ([ADR-0040](adr/0040-out-of-the-plan.md)), the 3D viewport, and the
+global shortcut's small window with its captures of the screen.
+
+The phone's rows wait for the Android app's move. The rest is needed before the egui client is
+removed; these come first, since no screen is usable without them: the sidebar's list, the timeline,
+the composer, panels with tabs, the palette and the shortcuts, dialogs and menus, accessibility.
 
 ## Pluto as an agent, and as an application driven
 
@@ -157,7 +168,7 @@ These stay in Pluto. uwui gives them only the general pieces above.
 - Pluto's Markdown: thread links, alerts, footnotes, prompt links. uwui's Markdown crate needs only
   a way to add inline and block kinds.
 - Finding the secrets to mask, and the masking.
-- What the dashboard shows, the quotas and the suggested switch between agents.
+- What the usage pages show, and the model proposed when a quota is spent.
 - The terminal's emulation state, if uwui's terminal crate does not own one: today
   `alacritty_terminal`.
 - On Android, the foreground service that keeps the connection, and the notifications through a

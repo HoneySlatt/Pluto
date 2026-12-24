@@ -16,8 +16,8 @@ in Rust, for Linux first, under MIT.
   TypeScript, at `~/Projects/pluto-server` (its `PLUTO.md`). Its next version is prepared in a
   worktree beside it.
 - **Android app**: Kotlin and Compose over the core through UniFFI (`android/`,
-  `frozen/crates/pluto-ffi`), fixes only until the desktop client has caught up with T3
-  ([ADR-0090](docs/adr/0090-the-android-app-stays-plutos-own.md)).
+  `frozen/crates/pluto-ffi`), fixes, and what the owner asks to add, until it moves to uwui
+  after the desktop client ([ADR-0094](docs/adr/0094-the-android-app-moves-to-uwui-too.md)).
 - **The archived harness**: the crates of `crates/` from 2026-11-15 to 2026-12-24, kept whole under
   the tag `archive/new-foundation-2026-12-24`. Only its tools serve now: `pluto-recording`,
   `pluto-fake-model`, `pluto-measure`, `pluto-input`. Nothing is added to the others.
@@ -41,7 +41,8 @@ You remember nothing from earlier sessions. What is not written in these files i
 - Do not start later stages; build for them only what an accepted ADR asks.
 - A feature enters the desktop client from the [inventory](docs/parity/t3-v0.1.17.md), in the order
   the PLAN gives; what the owner cut stays cut
-  ([ADR-0022](docs/adr/0022-the-triage-row-by-row.md)). The Android app takes fixes only.
+  ([ADR-0022](docs/adr/0022-the-triage-row-by-row.md)). The Android app takes fixes only, unless the
+  owner asks for more.
 - When experience contradicts the roadmap, propose a change; once accepted, record it in an ADR.
 
 ## Commands

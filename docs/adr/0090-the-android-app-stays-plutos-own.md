@@ -1,7 +1,8 @@
 # 0090. The Android app stays Pluto's own, and catches up later
 
 - Status: Accepted; amends [0087](0087-pluto-follows-t3-code-with-its-own-client.md) (the Android
-  app's fate)
+  app's fate); amended by [0094](0094-the-android-app-moves-to-uwui-too.md) (it moves to
+  uwui, and catches up there)
 - Date: 2026-12-24
 
 ## Context

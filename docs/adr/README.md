@@ -112,7 +112,8 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0087](0087-pluto-follows-t3-code-with-its-own-client.md) | Pluto follows T3 Code's server, with a client of its own | Accepted; supersedes 0030, 0038, 0079, 0082 and 0083; supersedes in part 0003 and 0010; amended by 0090 and 0092 |
 | [0088](0088-grok-through-t3s-grok-build.md) | Grok runs through T3's Grok Build | Accepted; supersedes in part 0003, 0022 and 0025 |
 | [0089](0089-the-pull-request-in-the-right-panel.md) | The pull request comes back to the right panel | Accepted; supersedes in part 0022 |
-| [0090](0090-the-android-app-stays-plutos-own.md) | The Android app stays Pluto's own, and catches up later | Accepted; amends 0087 |
+| [0090](0090-the-android-app-stays-plutos-own.md) | The Android app stays Pluto's own, and catches up later | Accepted; amends 0087; amended by 0094 |
 | [0091](0091-workflows-issues-and-webhooks-wait-for-uwui.md) | Workflows, issues and webhook tasks wait for uwui; no 1Password | Superseded by 0092 |
 | [0092](0092-workflows-issues-and-webhooks-before-uwui.md) | Everything but 1Password before uwui | Accepted; supersedes 0091; amends 0087; amended by 0093 |
 | [0093](0093-no-guest-links.md) | No guest links | Accepted; amends 0092 |
+| [0094](0094-the-android-app-moves-to-uwui-too.md) | The Android app moves to uwui too | Accepted; amends 0090 |

@@ -98,7 +98,6 @@ Open, each decided by an ADR when it becomes necessary:
 
 | Topic | Candidates | Decide at |
 |---|---|---|
-| When the Android app catches up ([ADR-0090](adr/0090-the-android-app-stays-plutos-own.md)) | before the client on uwui; after it | the end of stage B |
 | Kimi Code, Mistral Vibe and Z Code | keep each, or drop those the owner does not use | the next update of the server |
 | An addition outside the fork | proposed to T3; written as an ACP agent | when each is next touched |
 | The new foundation's crates | left in the tree; removed, the tag keeping them | the end of stage A |
@@ -122,7 +121,8 @@ next update is a small job.
 
 ### Stage B — The client caught up with T3
 
-**Goal.** The client does everything T3's own client does, but for what the owner cut.
+**Goal.** The owner misses nothing of T3's own client. It is not a copy: what they do not want stays
+out, and Pluto keeps what T3 lacks.
 
 - Every row of groups 2, 3 and 4 of the [inventory](parity/t3-v0.1.17.md), in lots. Lots that touch
   different parts of the client are built side by side:
@@ -155,10 +155,13 @@ next update is a small job.
 **Exit.** The client's budgets are met on the high tier and measured on the HP; the owner works in
 the client on uwui only.
 
+The Android app moves to uwui after the desktop client
+([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)); its stage is written when this one
+ends. Until then the Kotlin app takes fixes, and an addition only when the owner asks.
+
 ### After
 
-Not planned, kept in [`ideas.md`](ideas.md): the personal assistant, going public, the phone on
-uwui.
+Not planned, kept in [`ideas.md`](ideas.md): the personal assistant, going public.
 
 The server is updated during every stage: each stable release of T3 is weighed when it comes out,
 and taken unless it brings nothing the owner wants.
