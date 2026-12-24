@@ -1,7 +1,7 @@
 75c4031db707b7661a771fca9535ba669d1e6fc31926ddf15eb488d12b73d386  crates/pluto-recording/Cargo.toml
 1226df02a925412b5e4655c1023e5900db558a4ba5a3254f00c39ea45d8693e9  crates/pluto-recording/fork-harness/fake-claude.sh
 6f217de749dfe128d597dfa939fd586e762d2383958bfe4dda157ff962179730  crates/pluto-recording/fork-harness/harness.ts
-7b3eee90b1de7c8c8410500fa03c64dc2b0ab3e5383525149165776e74dfd806  crates/pluto-recording/fork-harness/record.test.ts
+d84c954fff6cda581796f1f15c3e265c3fabfb567f4f8a43677e909a2bb8e2a7  crates/pluto-recording/fork-harness/record.test.ts
 e0aea945673938bd3a8c35ab33b366753c5530b3815d5f6c6a6e6e2f4662f0ac  crates/pluto-recording/fork-harness/replay.test.ts
 453cd656c4c15d013b9c13b42c4abc5780ef1b5e37cb9d89971cced0e10cf4fc  crates/pluto-recording/fork-harness/scenarios.ts
 7c93ff7d19ec0902aba7adddac18a5fdb25eab8f530f596fcf3dbca25511dacf  crates/pluto-recording/fork-harness/self-test.test.ts

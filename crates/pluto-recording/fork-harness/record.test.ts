@@ -101,7 +101,9 @@ const record = (agent: Agent, name: string) => {
     Effect.sync(() => {
       for (const file of [recording, reference]) {
         if (NodeFS.existsSync(file)) {
-          NodeFS.renameSync(file, NodePath.join(kept, NodePath.basename(file)));
+          // Copied, not renamed: the temporary folder may be on another file system.
+          NodeFS.copyFileSync(file, NodePath.join(kept, NodePath.basename(file)));
+          NodeFS.rmSync(file);
         }
       }
       NodeFS.writeFileSync(NodePath.join(kept, "error.txt"), `${error}\n`);
