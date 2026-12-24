@@ -428,7 +428,7 @@ impl App {
     /// `PreviewEmptyState`: the live local servers to open, or "No preview yet".
     fn preview_empty_state(&mut self, ui: &mut Ui, body: Rect, tab: u64) {
         self.watch_discovered_servers();
-        let mut servers: Vec<(String, String, String)> = self
+        let mut servers: Vec<(String, u64, String, String)> = self
             .discovered_servers
             .iter()
             .filter_map(|server| {
@@ -441,16 +441,16 @@ impl App {
                     .filter(|n| !n.is_empty())
                     .unwrap_or("Listening")
                     .to_owned();
-                Some((url, title, format!("{host}:{port}")))
+                Some((url, port, title, format!("{host}:{port}")))
             })
             .collect();
         // `mergeServers`: by port.
-        servers.sort_by_key(|(url, _, _)| {
+        servers.sort_by_key(|(url, ..)| {
             url::Url::parse(url)
                 .ok()
                 .and_then(|u| u.port_or_known_default())
         });
-        servers.dedup_by(|a, b| a.2 == b.2);
+        servers.dedup_by(|a, b| a.3 == b.3);
         if servers.is_empty() {
             no_preview(ui, body);
             return;
@@ -489,7 +489,7 @@ impl App {
             StrokeKind::Inside,
         );
         let mut open = None;
-        for (index, (url, title, address)) in servers.iter().enumerate() {
+        for (index, (url, port, title, address)) in servers.iter().enumerate() {
             let row = Rect::from_min_size(
                 Pos2::new(left + 1.0, y + 1.0 + index as f32 * row_height),
                 Vec2::new(width - 2.0, row_height),
@@ -545,7 +545,7 @@ impl App {
                 theme::muted_foreground(),
             );
             if response.clicked() {
-                open = Some(url.clone());
+                open = Some((url.clone(), *port));
             }
         }
         y = list.bottom() + 12.0;
@@ -556,8 +556,8 @@ impl App {
             font(12.0, Weight::Regular),
             theme::muted_foreground(),
         );
-        if let Some(url) = open {
-            self.browser_navigate(tab, url);
+        if let Some((url, port)) = open {
+            self.browse_local_server(tab, url, port);
         }
     }
 

@@ -1,0 +1,1 @@
+- Open a running command to follow its output live, with its colours; drag the handle to resize it. An output that stops coming says why, and can be asked for again.

@@ -98,7 +98,7 @@ impl App {
     }
 
     /// Shows the thread `id` in a tab of the panel: its own if it has one.
-    fn show_thread_tab(&mut self, id: &str) {
+    pub(crate) fn show_thread_tab(&mut self, id: &str) {
         if let Some(panel) = self.panel_mut() {
             let of_it =
                 |tab: &PanelTab| matches!(tab, PanelTab::Thread { id: shown } if shown == id);

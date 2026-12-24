@@ -1,0 +1,1 @@
+- A text cut in the middle of an emoji no longer drops the connection.

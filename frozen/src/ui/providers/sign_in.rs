@@ -549,7 +549,7 @@ impl App {
     /// loopback address does not say it: an SSH tunnel ends on one too, and carries the server's
     /// port alone. The machine's name does, for a server that tells its own; two machines of one
     /// name are taken for one, which `Act::UseCode` leaves a way out of.
-    fn server_catches_callback(&self) -> bool {
+    pub(crate) fn server_catches_callback(&self) -> bool {
         let same_machine = |name: &str| {
             // What the server reads too; the kernel answers, no disk does.
             let own = std::fs::read_to_string("/proc/sys/kernel/hostname");

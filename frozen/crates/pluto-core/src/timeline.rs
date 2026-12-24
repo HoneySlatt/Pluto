@@ -13,6 +13,7 @@
 //! attempt a steer cut off folds behind `attempt-fold`.
 //! A secret request is a lifecycle event row, drawn by the client as its
 //! card.
+//! What the reader chose not to see leaves before any of that (`visibility`).
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -22,10 +23,14 @@ use crate::model::{CheckpointFile, Detail, RunAttempt, RunSummary, Thread, TurnI
 
 pub mod notices;
 mod run_changes;
+mod visibility;
+
+use visibility::{Answering, turn_ended};
 
 pub use run_changes::{
     FolderChanges, Repository, RunChanges, repository_file_path, repository_scope,
 };
+pub use visibility::{Showing, ToolCalls, live_answer};
 
 /// `ChatMessage`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -2559,7 +2564,6 @@ fn changes_by_message(detail: &Detail) -> HashMap<String, RunChanges> {
     out
 }
 
-/// The fold that hides `entry_id` while folded (a citation reveal opens it).
 /// The role of the timeline message `message_id`, when it is loaded.
 pub fn message_role(detail: &Detail, message_id: &str) -> Option<String> {
     entries(detail).into_iter().find_map(|entry| match entry {
@@ -2568,8 +2572,16 @@ pub fn message_role(detail: &Detail, message_id: &str) -> Option<String> {
     })
 }
 
-pub fn fold_containing(thread: &Thread, detail: &Detail, entry_id: &str) -> Option<String> {
-    let entries = entries(detail);
+/// The fold that hides `entry_id` while folded (a citation reveal opens it).
+pub fn fold_containing(
+    thread: &Thread,
+    detail: &Detail,
+    showing: &Showing,
+    entry_id: &str,
+) -> Option<String> {
+    if showing.zen() {
+        return None;
+    }
     let runtime = thread.runtime.as_ref();
     let working = runtime.is_some_and(|r| matches!(r.status.as_str(), "running" | "waiting"));
     let running = runtime
@@ -2577,6 +2589,11 @@ pub fn fold_containing(thread: &Thread, detail: &Detail, entry_id: &str) -> Opti
         .and_then(|r| r.active_run_id.as_deref());
     let latest = thread.latest_run.as_ref();
     let unsettled = unsettled_run_id(latest, running);
+    let answering = Answering {
+        working,
+        unsettled: unsettled.as_deref(),
+    };
+    let entries = showing.filter(entries(detail), detail, &answering);
     let unfolded: HashSet<String> = active_response_runs(&entries, unsettled.as_deref(), working)
         .union(&failed_run_ids(&entries, latest))
         .cloned()
@@ -2598,22 +2615,41 @@ pub fn fold_containing(thread: &Thread, detail: &Detail, entry_id: &str) -> Opti
 /// `deriveMessagesTimelineRows` for `thread` (the shell row: its latest run
 /// and runtime) and its projection.
 pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row> {
-    let entries = entries(detail);
+    rows_showing(thread, detail, expansion, &Showing::default())
+}
+
+/// The same, of what `showing` leaves.
+pub fn rows_showing(
+    thread: &Thread,
+    detail: &Detail,
+    expansion: &Expansion,
+    showing: &Showing,
+) -> Vec<Row> {
     let runtime = thread.runtime.as_ref();
     let is_working = runtime.is_some_and(|r| matches!(r.status.as_str(), "running" | "waiting"));
     let running_run = runtime
         .filter(|r| r.is_active())
         .and_then(|r| r.active_run_id.as_deref());
     let latest = thread.latest_run.as_ref();
-    let terminal = terminal_assistant_ids(&entries);
     let unsettled = unsettled_run_id(latest, running_run);
+    let ended = showing.zen() && turn_ended(detail, latest);
+    let answering = Answering {
+        working: is_working && !ended,
+        unsettled: unsettled.as_deref(),
+    };
+    let entries = showing.filter(entries(detail), detail, &answering);
+    let terminal = terminal_assistant_ids(&entries);
     let failed = failed_run_ids(&entries, latest);
     let active_runs = active_response_runs(&entries, unsettled.as_deref(), is_working);
     let unfolded: HashSet<String> = active_runs.union(&failed).cloned().collect();
     let attempts = entry_attempts(detail);
     let complete = complete_superseded_replies(&entries, &attempts);
     let attempt_folds = attempt_folds(&entries, &attempts, &failed, &complete);
-    let folds = turn_folds(&entries, &terminal, latest, &unfolded, &complete);
+    let folds = if showing.zen() {
+        BTreeMap::new()
+    } else {
+        turn_folds(&entries, &terminal, latest, &unfolded, &complete)
+    };
     let mut collapsed: HashSet<String> = HashSet::new();
     for fold in folds.values() {
         if !expansion.turns.contains(&fold.run_id) {
@@ -2635,6 +2671,12 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
     } else {
         usize::MAX
     };
+    // `zenAnswerLanded`: the answer is there, and nothing more is to come before the run settles.
+    let landed = ended
+        && latest.is_some_and(|latest| {
+            let last = |entry: &Entry| entry.run_id() == Some(latest.run_id.as_str());
+            entries.iter().rposition(last) >= Some(working_index)
+        });
     let started_at = thread.working_started_at();
     let breaks_group = |entry: &WorkEntry| {
         entry.tone == "error"
@@ -2729,7 +2771,7 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
     let mut out = Vec::new();
     let mut index = 0;
     while index < entries.len() {
-        if index == working_index {
+        if index == working_index && !landed {
             out.push(Row::Working {
                 started_at: started_at.clone(),
             });
@@ -2909,10 +2951,10 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
         }
         index += 1;
     }
-    if is_working && working_index >= entries.len() {
+    if is_working && !landed && working_index >= entries.len() {
         out.push(Row::Working { started_at });
     }
-    if is_working && !compacting && (!has_activity || latest_failed) {
+    if is_working && !ended && !compacting && (!has_activity || latest_failed) {
         // A failed latest tool hands the row back to thinking; its group
         // stays one click away.
         let group_id = anchor_group.filter(|_| latest_failed);

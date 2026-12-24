@@ -1,0 +1,1 @@
+- The empty preview no longer opens this computer's port for a server on another machine.

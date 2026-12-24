@@ -28,6 +28,7 @@ use crate::app::App;
 use crate::ui::attachments::{self, Attached, ComposerFile, ComposerImage, FileSource, Incoming};
 use crate::ui::cite::{self, Chip, CommentEditor};
 use crate::ui::side_chat::Interrupted;
+use crate::ui::worktree_setup::Resent;
 
 /// The pause in typing before the drafts are written.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -911,15 +912,16 @@ impl App {
     }
 
     /// The attached file `id`, whichever composer holds it: one on screen, the
-    /// draft a queued message set aside there, or another's.
+    /// draft a queued message set aside there, or another's; or the message that leaves with it.
     pub(crate) fn attached_file(&mut self, id: &str) -> Option<&mut ComposerFile> {
         let edits = self.queue.editing.iter_mut();
         let set_aside = edits.flat_map(|edit| &mut edit.saved.files);
         let beside = self.panes.files_beside();
         let stored = self.drafts.stored.values_mut();
         let stored = stored.flat_map(|draft| &mut draft.files);
+        let leaving = self.resent.values_mut().filter_map(Resent::file);
         let open = self.composer_files.iter_mut().chain(set_aside);
-        let mut files = open.chain(beside).chain(stored);
+        let mut files = open.chain(beside).chain(stored).chain(leaving);
         files.find(|file| file.id == id)
     }
 

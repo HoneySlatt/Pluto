@@ -720,6 +720,8 @@ impl App {
                     .font(theme::composer_font())
                     .text_color(theme::foreground())
                     .desired_width(text_rect.width())
+                    // The least height is the box's: egui's own, four lines, is more and scrolls.
+                    .desired_rows(1)
                     .min_size(Vec2::new(text_rect.width(), text_height))
                     .layouter(&mut |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                         cite::composer_galley(ui, text.as_str(), &chips, wrap)
@@ -2531,18 +2533,7 @@ impl App {
     /// (`may_start_turn`), its folder is missing or turns may not start in this
     /// run: what was typed for it stays, or comes back.
     pub(crate) fn start_turn(&mut self, mut send: TurnSend) -> bool {
-        if !self.may_send_to(&send.thread_id)
-            || !self.may_start_in_folder(&send.thread_id)
-            || !self.may_start_turn(&send.instance_id())
-        {
-            self.give_back(&send.send_key());
-            return false;
-        }
-        if self.blocks_turn_starts() {
-            self.notify(
-                crate::ui::toasts::Kind::Warning,
-                "Turn starts are blocked in this run",
-            );
+        if !self.may_leave(&send) {
             return false;
         }
         self.side_chats.follow_first_message(&send);
@@ -2569,6 +2560,25 @@ impl App {
         true
     }
 
+    /// Whether the message of `send` may leave now. Says why when it may not.
+    pub(crate) fn may_leave(&mut self, send: &TurnSend) -> bool {
+        if !self.may_send_to(&send.thread_id)
+            || !self.may_start_in_folder(&send.thread_id)
+            || !self.may_start_turn(&send.instance_id())
+        {
+            self.give_back(&send.send_key());
+            return false;
+        }
+        if self.blocks_turn_starts() {
+            self.notify(
+                crate::ui::toasts::Kind::Warning,
+                "Turn starts are blocked in this run",
+            );
+            return false;
+        }
+        true
+    }
+
     /// The persisted images of a message on its way, a launch's outcome or a
     /// Force stop's.
     pub(crate) fn turn_send_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
@@ -2580,15 +2590,7 @@ impl App {
                 Ok(_) => {
                     self.sent_done(key);
                     if self.background_launches.remove(thread) {
-                        let mut toast = crate::ui::toasts::Toast::new(
-                            crate::ui::toasts::Kind::Success,
-                            "Started in background",
-                        );
-                        toast.action = Some((
-                            "Open".into(),
-                            crate::ui::toasts::Action::OpenThread(thread.to_owned()),
-                        ));
-                        self.toasts.add(toast);
+                        self.started_in_background(thread);
                     }
                 }
                 Err(error) => {
@@ -2619,6 +2621,19 @@ impl App {
             }
         }
         true
+    }
+
+    /// Says that `thread` started, which nothing on screen shows.
+    pub(crate) fn started_in_background(&mut self, thread: &str) {
+        let mut toast = crate::ui::toasts::Toast::new(
+            crate::ui::toasts::Kind::Success,
+            "Started in background",
+        );
+        toast.action = Some((
+            "Open".into(),
+            crate::ui::toasts::Action::OpenThread(thread.to_owned()),
+        ));
+        self.toasts.add(toast);
     }
 
     /// A message that did not go: a new thread that will not exist leaves

@@ -200,11 +200,11 @@ The screens of `frozen/src/ui/`, by group:
 | Group | Files |
 |---|---|
 | Connection | `connect` (the connection screen), `requests_panel` (approvals and questions above the composer), `secret_request`, `agent_requests`, `thread_handoff` (a thread that goes to another machine), `prompt_links` (`pluto://` links), `quit_hold`, `mod` (the modules and shared helpers) |
-| The conversation | `chat`, `chat_export`, `composer*`, `drafts`, `attachments`, `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind`, `inspector`, `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
+| The conversation | `chat`, `chat_export`, `composer*`, `drafts`, `attachments`, `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind`, `inspector`, `command_output` (and `command_output/`: a running command's output, live), `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
 | Navigation | `sidebar*`, `palette`, `command_menu`, `content_search`, `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests`, `linked_pull_requests`, `worktree_setup`, `publish` |
-| Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
+| Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `thread_servers` (the local servers of a thread, and how to stop one), `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
 | Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Workflows | `workflows` (and `workflows/`): the runs, the questions that wait, the files and their editor |
 | Dictation | `voice` (and `voice/`): the recording, its keys and its first use; `voice_settings` (and `voice_settings/`): the page |
@@ -218,12 +218,14 @@ The screens of `frozen/src/ui/`, by group:
 | `protocol.rs` | The connection, its worker thread and the RPC envelopes (above) |
 | `http.rs` | A small blocking HTTP/1.1 client over rustls, for the calls outside the socket |
 | `model.rs` | `State`: the shell (projects, threads) and the open thread's detail, updated by events |
-| `timeline.rs` | The rows of a conversation, built from its turns: folds, tool groups |
+| `timeline.rs` (and `timeline/visibility.rs`) | The rows of a conversation, built from its turns: folds, tool groups, the tool calls that a setting hides |
+| `command_output.rs`, `terminal_output.rs` | A running command's output as it comes, bounded, and its terminal's colours and line edits as text |
 | `tool_presentation.rs` | How a tool call is named and classed |
 | `diff.rs` | A unified diff parser, with word-level emphasis |
 | `context.rs`, `requests.rs`, `commands.rs`, `chat_requests.rs` | The composer's context records, pending approvals and questions, the commands sent |
 | `spaces.rs` | The split between code projects and the chat space |
 | `workflows.rs` (and `workflows/`) | The workflow files, their runs, step by step, and the questions they ask |
+| `local_servers.rs` | Which of the machine's local servers belong to a thread |
 | `peer_links.rs`, `thread_handoff.rs` | The machines linked to the server, what agents here may do there, and the states of a thread that goes to one of them |
 | `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
 | `notifications.rs` | Which events of a thread deserve a notification |

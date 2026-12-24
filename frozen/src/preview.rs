@@ -393,6 +393,16 @@ impl FakeBrowser {
         tabs.entry(tab).or_default().app_messages.push(message);
     }
 
+    /// The addresses gone to since the last call.
+    pub(crate) fn visited(&self) -> Vec<String> {
+        let inputs = self.inbox.try_iter();
+        let gone_to = inputs.filter_map(|input| match input {
+            Input::Panel(Request::Navigate { url, .. }) => Some(url),
+            _ => None,
+        });
+        gone_to.collect()
+    }
+
     /// The sizes asked for and the scripts run since the last call, in order.
     pub(crate) fn asked(&self) -> (Vec<(u32, u32)>, Vec<String>) {
         let (mut sizes, mut scripts) = (Vec::new(), Vec::new());

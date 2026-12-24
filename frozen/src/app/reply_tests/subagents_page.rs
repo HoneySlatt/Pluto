@@ -450,7 +450,7 @@ fn the_tabs_are_saved_with_the_others() {
 
 /// The texts in sight, each with the part of its place that its clip leaves, and whether that is all
 /// of it.
-fn in_sight(desk: &Desk) -> Vec<(String, egui::Rect, bool)> {
+pub(super) fn in_sight(desk: &Desk) -> Vec<(String, egui::Rect, bool)> {
     let shapes = desk.harness.output().shapes.iter();
     let texts = shapes.filter_map(|shape| match &shape.shape {
         egui::Shape::Text(text) => {

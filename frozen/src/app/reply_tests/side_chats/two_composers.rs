@@ -992,6 +992,27 @@ fn nothing_overlaps_under_a_narrow_prompt() {
     }
 }
 
+/// A prompt that fits its box has no scroll bar; one of thirty lines has.
+#[test]
+fn only_a_long_prompt_scrolls() {
+    let mut desk = two();
+    for (text, bars) in [(String::new(), 0), ("line\n".repeat(30), 1)] {
+        of(&mut desk, "a", |app| app.composer = text);
+        desk.steps(3);
+        let prompt = box_of(&mut desk, "a");
+        let shown = desk.harness.ctx.viewport(|viewport| {
+            let widgets = viewport.prev_pass.widgets.layers().flat_map(|(_, w)| w);
+            let thin = widgets.filter(|widget| {
+                widget.sense.senses_drag()
+                    && widget.rect.width() <= 8.0
+                    && prompt.contains_rect(widget.rect)
+            });
+            thin.count()
+        });
+        assert_eq!(shown, bars);
+    }
+}
+
 /// The offer to compact before a send reads the thread it is made in.
 #[test]
 fn an_old_session_is_compacted_in_its_own_thread() {

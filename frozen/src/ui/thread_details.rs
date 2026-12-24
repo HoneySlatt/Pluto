@@ -8,9 +8,9 @@
 //! chats, in a section of their own. A fork pairs its parent's row with "Merge
 //! back" (`thread.merge_back` from its latest finished run).
 //!
-//! The automations bound to the thread (`ThreadAutomationsPanel.tsx`) come
-//! first: each scheduled task's schedule and next run, Edit (Settings), Run
-//! now and its pause switch.
+//! The thread's local servers (`thread_servers.rs`), then the automations bound
+//! to it (`ThreadAutomationsPanel.tsx`) come first: each scheduled task's
+//! schedule and next run, Edit (Settings), Run now and its pause switch.
 //!
 //! Not ported: the workspace section's pickers, scripts, editor and git
 //! controls (the header keeps them), the inline card beside a wide canvas,
@@ -30,6 +30,7 @@ use crate::app::App;
 use crate::model::{Detail, Subagent, Thread};
 use crate::theme::{self, Weight, font};
 use crate::ui::thread_pane::{OpenIntent, open_intent};
+use crate::ui::thread_servers::Pick as ServerPick;
 use crate::ui::widgets;
 
 pub(crate) const MENU: &str = "thread-details";
@@ -382,6 +383,8 @@ pub(crate) struct DetailsState {
     /// Rows shown per lineage group, by group.
     visible: HashMap<&'static str, usize>,
     previous_open: bool,
+    /// Local servers shown, until the card closes.
+    servers: Option<usize>,
 }
 
 /// One drawn lineage row's action.
@@ -395,6 +398,7 @@ enum Pick {
     Merge(String),
     More(&'static str),
     TogglePrevious,
+    Server(ServerPick),
 }
 
 impl App {
@@ -407,6 +411,7 @@ impl App {
     /// The card under the header's toggle at `anchor`.
     pub(crate) fn thread_details_card(&mut self, ui: &mut Ui, anchor: Rect) {
         if self.open_menu.as_deref() != Some(MENU) {
+            self.thread_details.servers = None;
             return;
         }
         let (Some(thread), Some(detail)) = (self.current_thread(), self.current_detail()) else {
@@ -463,6 +468,7 @@ impl App {
                 Some(Err(error)) => (Vec::new(), Some(error.clone())),
                 None => (Vec::new(), None),
             };
+        let servers = self.thread_servers(&thread.id, self.thread_details.servers);
         let automations_shown = !automations.is_empty() || automation_error.is_some();
         let lineage = rows.len() > side_chats.len() || running > 0;
         // Heights: the workspace rows, then the lineage heading, its groups
@@ -471,7 +477,7 @@ impl App {
             (visible as f32 * ROW).min(LIST_MAX) + if len > visible { ROW } else { 0.0 }
         };
         let workspace = 8.0 + 2.0 * ROW + 10.0;
-        let mut height = workspace;
+        let mut height = workspace + servers.as_ref().map_or(0.0, |servers| servers.height());
         if automations_shown {
             height += 1.0 + 8.0 + 32.0 + 4.0 + automations.len() as f32 * AUTOMATION_ROW + 10.0;
             if automation_error.is_some() {
@@ -581,6 +587,11 @@ impl App {
                             );
                         }
                         y += ROW + 10.0;
+                        if let Some(servers) = &servers {
+                            section_rule(ui, clip, y);
+                            pick = servers.show(ui, left, width, y).map(Pick::Server);
+                            y += servers.height();
+                        }
                         if automations_shown {
                             section_rule(ui, clip, y);
                             y += 1.0 + 8.0;
@@ -787,6 +798,17 @@ impl App {
             }
             Some(Pick::TogglePrevious) => {
                 self.thread_details.previous_open = !self.thread_details.previous_open;
+            }
+            Some(Pick::Server(ServerPick::Open(server, intent))) => {
+                // The panel opens where the card is.
+                if intent == OpenIntent::Primary {
+                    self.open_menu = None;
+                }
+                self.open_local_server(ui.ctx(), &server, intent);
+            }
+            Some(Pick::Server(ServerPick::Stop(server))) => self.stop_local_server(server),
+            Some(Pick::Server(ServerPick::Show(count))) => {
+                self.thread_details.servers = Some(count);
             }
             None => {}
         }

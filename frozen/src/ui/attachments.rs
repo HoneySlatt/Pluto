@@ -17,6 +17,9 @@
 //! then a POST of the bytes to the signed URL, and sent as `file`
 //! attachments the agent reads by path. Their chips are Pluto's own drawing;
 //! upstream's upload progress, retry and file viewer are not ported.
+//!
+//! A file of a message that was sent goes to another message as a copy
+//! (`sent_file`): read from the server, then uploaded in the same way.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -490,11 +493,17 @@ impl App {
                 self.send_request(
                     format!("attachment:{id}"),
                     "assets.createUrl",
-                    json!({"resource": {"_tag": "attachment", "attachmentId": id}}),
+                    attachment_resource(id),
                 );
                 None
             }
         }
+    }
+
+    /// The address that the server signed, which it gives relative to its own.
+    fn signed_url(&self, signed: &Value) -> Option<url::Url> {
+        let server = url::Url::parse(self.connect.server.trim()).ok()?;
+        server.join(signed["relativeUrl"].as_str()?).ok()
     }
 
     /// The signed URL of an attachment: fetch and decode it off the UI thread.
@@ -504,7 +513,6 @@ impl App {
         result: Result<Value, String>,
         ctx: &egui::Context,
     ) {
-        let base = url::Url::parse(self.connect.server.trim()).ok();
         if let (Ok(r), Ok(mut origins)) = (&result, origins().lock())
             && let (Some(width), Some(height)) = (
                 r["imageDimensions"]["width"].as_u64(),
@@ -515,10 +523,7 @@ impl App {
                 .sizes
                 .insert(id.to_owned(), (width as u32, height as u32));
         }
-        let url = result.ok().and_then(|r| {
-            let relative = r["relativeUrl"].as_str()?.to_owned();
-            base?.join(&relative).ok()
-        });
+        let url = result.ok().and_then(|signed| self.signed_url(&signed));
         let Some(url) = url else {
             store(id.to_owned(), Loaded::Missing);
             return;
@@ -580,6 +585,97 @@ pub(crate) enum FileSource {
     /// A large paste, kept in memory: written to a temporary file it would wait on the disk on
     /// the interface's thread and stay there, readable by the machine's other users.
     Pasted(Arc<[u8]>),
+    /// A file of a message that was sent, which the server has.
+    Sent {
+        /// The attachment's id there.
+        attachment: String,
+        /// It is uploaded as an image, which the agent sees.
+        image: bool,
+        /// Where to read it, once the server said.
+        url: Option<url::Url>,
+    },
+}
+
+impl ComposerFile {
+    /// The attachment's `type`.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self.source {
+            FileSource::Sent { image: true, .. } => "image",
+            _ => "file",
+        }
+    }
+
+    /// The next request of its upload: where to read it when only the server has it, then where to
+    /// send it.
+    pub(crate) fn next_request(&self) -> (String, &'static str, Value) {
+        if let FileSource::Sent {
+            attachment,
+            url: None,
+            ..
+        } = &self.source
+        {
+            let key = format!("{SENT_FILE}{}", self.id);
+            return (key, "assets.createUrl", attachment_resource(attachment));
+        }
+        (
+            format!("{FILE_UPLOAD}{}", self.id),
+            "attachments.createUploadUrl",
+            json!({"type": self.kind(), "name": self.name, "mimeType": self.mime_type,
+                "sizeBytes": self.size}),
+        )
+    }
+}
+
+/// `assets.createUrl`'s input for the attachment `id`.
+fn attachment_resource(id: &str) -> Value {
+    json!({"resource": {"_tag": "attachment", "attachmentId": id}})
+}
+
+/// `attachment` of a message that was sent, to upload again for another message: the server
+/// deletes a file with any thread that names it, so two must not name the same one. None for what
+/// goes as it is: an upload that no thread has taken, and what this client does not know.
+pub(crate) fn sent_file(attachment: &Value) -> Option<Result<ComposerFile, String>> {
+    let id = attachment["id"].as_str().filter(|id| !is_upload(id))?;
+    let image = match attachment["type"].as_str()? {
+        "image" => true,
+        "file" => false,
+        _ => return None,
+    };
+    let mime = attachment["mimeType"].as_str().unwrap_or_default();
+    let mime = mime.to_ascii_lowercase();
+    let source = FileSource::Sent {
+        attachment: id.to_owned(),
+        // Another image is taken as a file only.
+        image: image && SUPPORTED_IMAGE_TYPES.contains(&mime.as_str()),
+        url: None,
+    };
+    // The server holds `sizeBytes` at the cap, for clients that know no larger file.
+    let full = attachment["fullSizeBytes"].as_u64();
+    let size = full.or_else(|| attachment["sizeBytes"].as_u64());
+    let name = attachment["name"].as_str().unwrap_or("file");
+    let file = attachable_file(name, size.unwrap_or_default(), source);
+    Some(file.map(|file| ComposerFile {
+        mime_type: mime,
+        ..file
+    }))
+}
+
+/// Whether the attachment `id` is an upload that no thread has taken: `pending-` and a UUID, where
+/// a thread's file has the thread's id.
+fn is_upload(id: &str) -> bool {
+    let unique = id.strip_prefix("pending-").and_then(|id| id.get(..36));
+    unique.is_some_and(|unique| uuid::Uuid::try_parse(unique).is_ok())
+}
+
+/// The bytes of a sent file, whole.
+fn read_sent(url: Option<url::Url>, size: u64) -> Result<Vec<u8>, String> {
+    let url = url.ok_or(NO_ADDRESS)?;
+    let bytes = crate::http::get_with_headers(&url, "")?;
+    if bytes.len() as u64 != size {
+        let got = bytes.len();
+        return Err(format!("The server gave {got} bytes of it, not {size}."));
+    }
+    Ok(bytes)
 }
 
 /// What an attach brought: an image shown inline, or any other file.
@@ -605,10 +701,16 @@ pub(crate) fn read_so_far(incoming: &Incoming) -> Vec<Result<Attached, String>> 
 
 /// The key of a request for a file's upload address, before the file's id.
 pub(crate) const FILE_UPLOAD: &str = "file-upload:";
+/// That of a request for the address of a file that was sent.
+pub(crate) const SENT_FILE: &str = "sent-file:";
+/// That of an upload's deletion, before the attachment's id.
+const FILE_DELETE: &str = "file-delete:";
+const NO_ADDRESS: &str = "The server gave no address for it.";
 
-/// Finished file uploads: the file's id, and the stored attachment id or
-/// why the upload failed.
-pub(crate) type Uploads = Arc<Mutex<Vec<(String, Result<String, String>)>>>;
+/// A finished file upload: the file's id, the stored attachment's, and why it
+/// failed if it did.
+type Uploaded = (String, String, Result<(), String>);
+pub(crate) type Uploads = Arc<Mutex<Vec<Uploaded>>>;
 
 /// A file's mime type, by extension; `application/octet-stream` otherwise.
 fn file_mime(name: &str) -> &'static str {
@@ -997,7 +1099,7 @@ pub(crate) fn upload_payload(images: &[ComposerImage]) -> Vec<Value> {
 
 impl App {
     /// Moves read attachments into the composer, starting file uploads and
-    /// reporting refusals, then records finished uploads.
+    /// reporting refusals.
     pub(crate) fn take_incoming_images(&mut self) {
         let mut joined = false;
         for attached in read_so_far(&self.incoming_images) {
@@ -1013,12 +1115,20 @@ impl App {
             self.say_where_it_went();
         }
         self.take_incoming_elsewhere();
+    }
+
+    /// Records the uploads that ended, whatever is on screen: not all files are a composer's.
+    pub(crate) fn take_finished_uploads(&mut self) {
         let finished: Vec<_> = match self.file_uploads.lock() {
             Ok(mut uploads) => uploads.drain(..).collect(),
             Err(_) => return,
         };
-        for (id, result) in finished {
-            self.finish_upload(&id, result);
+        for (id, attachment, result) in finished {
+            // The server may have it all, and its answer be lost.
+            if result.is_err() {
+                self.delete_upload(&attachment);
+            }
+            self.finish_upload(&id, result.map(|()| attachment));
         }
     }
 
@@ -1035,13 +1145,8 @@ impl App {
             }
             Ok(attached) => {
                 if let Attached::File(file) = &attached {
-                    // `attachments.createUploadUrl`, then the bytes to it.
-                    self.send_request(
-                        format!("{FILE_UPLOAD}{}", file.id),
-                        "attachments.createUploadUrl",
-                        json!({"type": "file", "name": file.name, "mimeType": file.mime_type,
-                            "sizeBytes": file.size}),
-                    );
+                    let (key, method, payload) = file.next_request();
+                    self.send_request(key, method, payload);
                 }
                 return Some(attached);
             }
@@ -1051,8 +1156,12 @@ impl App {
         None
     }
 
-    /// The upload of the file `id` ended, whichever composer holds it.
+    /// The upload of the file `id` ended, whichever composer holds it, or the message that leaves
+    /// with it.
     fn finish_upload(&mut self, id: &str, result: Result<String, String>) {
+        if self.leaving_file_uploaded(id, &result) {
+            return;
+        }
         match self.attached_file(id) {
             Some(file) => {
                 file.upload = Some(result);
@@ -1075,21 +1184,24 @@ impl App {
 
     /// An upload URL arrived: send the file's bytes to it off the UI thread.
     pub(crate) fn file_upload_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
-        if key.starts_with("file-delete:") {
+        if let Some(attachment) = key.strip_prefix(FILE_DELETE) {
+            if result.is_ok() {
+                self.unwanted_uploads.remove(attachment);
+            }
+            return true;
+        }
+        if let Some(id) = key.strip_prefix(SENT_FILE) {
+            self.sent_file_found(id, result);
             return true;
         }
         let Some(id) = key.strip_prefix(FILE_UPLOAD) else {
             return false;
         };
-        let base = url::Url::parse(self.connect.server.trim()).ok();
         let target = result.as_ref().map_err(Clone::clone).and_then(|value| {
             let attachment = value["attachmentId"]
                 .as_str()
                 .ok_or("No upload was created.")?;
-            let url = value["relativeUrl"]
-                .as_str()
-                .and_then(|relative| base?.join(relative).ok())
-                .ok_or("The upload URL is invalid.")?;
+            let url = self.signed_url(value).ok_or("The upload URL is invalid.")?;
             Ok((attachment.to_owned(), url))
         });
         let (attachment, url) = match target {
@@ -1105,6 +1217,7 @@ impl App {
             return true;
         };
         let (id, source, mime) = (file.id.clone(), file.source.clone(), file.mime_type.clone());
+        let size = file.size;
         let uploads = self.file_uploads.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -1113,9 +1226,12 @@ impl App {
                     .map_err(|_| "The file could not be read.".to_owned())
                     .and_then(|bytes| crate::http::post(&url, &mime, &bytes)),
                 FileSource::Pasted(bytes) => crate::http::post(&url, &mime, &bytes),
+                FileSource::Sent { url: from, .. } => {
+                    read_sent(from, size).and_then(|bytes| crate::http::post(&url, &mime, &bytes))
+                }
             };
             if let Ok(mut uploads) = uploads.lock() {
-                uploads.push((id, sent.map(|()| attachment)));
+                uploads.push((id, attachment, sent));
             }
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
@@ -1124,13 +1240,41 @@ impl App {
         true
     }
 
-    /// Drops a pending upload the message will not send.
+    /// Where to read the sent file `id`, or why the server does not say: it can go up again.
+    fn sent_file_found(&mut self, id: &str, result: &Result<Value, String>) {
+        let found = result.as_ref().map_err(Clone::clone);
+        let found = found.and_then(|signed| self.signed_url(signed).ok_or(NO_ADDRESS.into()));
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => return self.finish_upload(id, Err(error)),
+        };
+        // It may have been removed meanwhile.
+        let Some(file) = self.attached_file(id) else {
+            return;
+        };
+        if let FileSource::Sent { url, .. } = &mut file.source {
+            *url = Some(found);
+        }
+        let (key, method, payload) = file.next_request();
+        self.send_request(key, method, payload);
+    }
+
+    /// Drops a pending upload the message will not send. What the connection takes with it is
+    /// asked again once the server is back.
     pub(crate) fn delete_upload(&mut self, attachment: &str) {
+        self.unwanted_uploads.insert(attachment.to_owned());
         self.send_request(
-            format!("file-delete:{attachment}"),
+            format!("{FILE_DELETE}{attachment}"),
             "attachments.delete",
             json!({"attachmentId": attachment}),
         );
+    }
+
+    /// The server is back: the uploads that it was to delete, it may have still.
+    pub(crate) fn delete_unwanted_uploads(&mut self) {
+        for attachment in self.unwanted_uploads.clone() {
+            self.delete_upload(&attachment);
+        }
     }
 
     /// The composer's files as `file` attachments, or why the message has
@@ -1144,7 +1288,7 @@ impl App {
                     "'{}' could not be uploaded: {error} Remove it and attach it again.",
                     file.name
                 )),
-                Some(Ok(id)) => Ok(json!({"type": "file", "id": id, "name": file.name,
+                Some(Ok(id)) => Ok(json!({"type": file.kind(), "id": id, "name": file.name,
                     "mimeType": file.mime_type, "sizeBytes": file.size})),
             })
             .collect()

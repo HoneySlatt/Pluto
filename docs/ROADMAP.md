@@ -128,8 +128,8 @@ out, and Pluto keeps what T3 lacks.
   1. threads and subagents in the right panel, two threads live at once, then side chats,
      which stand on them (done);
   2. the day's work in a thread: a command's live output, how much tool activity shows, local
-     servers, `/clear` and the other commands, the suggested prompt, files in answers, the fallback
-     model, the switch between recent threads (2.3, 2.7, 2.8, 2.12-2.15, 2.18-2.21);
+     servers (done), `/clear` and the other commands, the suggested prompt, files in answers, the
+     fallback model, the switch between recent threads (2.12-2.15, 2.18-2.20);
   3. the pull request in the right panel
      ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md));
   4. threads: groups and tags, snooze times (done);

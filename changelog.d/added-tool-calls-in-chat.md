@@ -1,0 +1,1 @@
+- Settings → General → Tool calls in chat hides the calls that succeed, all of them, or everything but the final answers (Zen).

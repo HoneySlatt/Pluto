@@ -362,6 +362,20 @@ pub struct CopyCleanup {
     pub capture_plain: bool,
 }
 
+impl CopyCleanup {
+    /// How many texts "Select All" gathered so far in this frame.
+    pub fn gathered(&self) -> usize {
+        self.collected.len()
+    }
+
+    /// Gathers `whole` in place of the texts drawn since there were `from`, the part of it in
+    /// sight.
+    pub fn gather_whole(&mut self, from: usize, whole: String) {
+        self.collected.truncate(from);
+        self.collected.push(whole);
+    }
+}
+
 impl egui::Plugin for CopyCleanup {
     fn debug_name(&self) -> &'static str {
         "CopyCleanup"

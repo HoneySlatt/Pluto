@@ -101,9 +101,10 @@ fn image_key(item: &TurnItem, index: usize) -> String {
 
 impl App {
     /// The opened call's fetched item, asking for it the first time; `None`
-    /// when the timeline withheld nothing.
+    /// when the timeline withheld nothing, or when the output comes by a
+    /// stream (`command_output.rs`).
     pub(crate) fn fetched_tool_item(&mut self, item: &TurnItem) -> Option<ToolOutput> {
-        if !has_withheld_output(item) {
+        if !has_withheld_output(item) || self.streams_output(item) {
             return None;
         }
         let key = format!("{}@{}", item.id, revision(item));

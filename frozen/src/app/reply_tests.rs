@@ -11,12 +11,18 @@ use super::{App, Options};
 use crate::protocol::{Action, Connection, Event, Route};
 use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 
+mod activity_widths;
+mod command_outputs;
+mod local_servers;
 mod outside_the_draw;
 mod refusals;
 mod side_by_side;
 mod side_chats;
 mod subagents_page;
 mod terminal_keys;
+mod tool_calls;
+mod work_locally;
+mod work_locally_files;
 
 const AT: &str = "2026-12-24T10:00:00.000Z";
 const NONE: egui::Modifiers = egui::Modifiers::NONE;

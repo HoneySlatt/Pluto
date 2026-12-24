@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::model::{History, Project};
 use crate::theme::{self, Weight, font};
 use crate::timeline::Message;
-use crate::timeline::{self, Row, WorkEntry};
+use crate::timeline::{self, Row, ToolCalls, WorkEntry};
 use crate::ui::markdown::Markdown;
 use crate::ui::thread_find::{self, FindPaint};
 use crate::ui::thread_pane::open_intent;
@@ -763,6 +763,15 @@ impl App {
         }
     }
 
+    /// The setting "Tool calls in chat". A search finds what the agent wrote before its answer, so
+    /// it shows while the search is open.
+    fn tool_calls_shown(&self) -> ToolCalls {
+        match ToolCalls::read(&self.client_setting("toolCallVisibility")) {
+            ToolCalls::Zen if self.find.is_open() => ToolCalls::HideAll,
+            calls => calls,
+        }
+    }
+
     /// The rows of the thread being drawn, in the main view or in the panel.
     pub(crate) fn timeline(
         &mut self,
@@ -783,9 +792,10 @@ impl App {
         } else {
             Vec::new()
         };
+        let calls = self.tool_calls_shown();
         let mut rows =
             self.timeline_view
-                .rows(&thread, &detail, &self.expansion, revision, &images);
+                .rows(&thread, &detail, &self.expansion, calls, revision, &images);
         rows = self.with_worktree_setup(rows, &thread, &detail);
         // A revealed citation's message: its folded turn opens, and the
         // timeline stops following its end until it is in view.
@@ -799,12 +809,12 @@ impl App {
             let shown = rows
                 .iter()
                 .any(|r| matches!(r, Row::Assistant { message, .. } if &message.id == message_id));
-            let fold = timeline::fold_containing(&thread, &detail, message_id);
-            if !shown && let Some(fold) = fold {
-                self.expansion.turns.insert(fold);
-                rows =
-                    self.timeline_view
-                        .rows(&thread, &detail, &self.expansion, revision, &images);
+            if !shown {
+                let view = &mut self.timeline_view;
+                let fold = view.fold_containing(&thread, &detail, message_id);
+                self.expansion.turns.extend(fold);
+                view.revealed = Some(message_id.clone());
+                rows = view.rows(&thread, &detail, &self.expansion, calls, revision, &images);
             }
             self.keep_scroll = true;
         }
@@ -816,12 +826,16 @@ impl App {
             let row_id = find_row_id(&detail, &selection.matched.entry_id);
             let shown = |rows: &[Row]| rows.iter().any(|r| row_entry(r) == Some(row_id.as_str()));
             if !shown(&rows) {
-                if let Some(fold) = timeline::fold_containing(&thread, &detail, &row_id) {
+                let fold = self
+                    .timeline_view
+                    .fold_containing(&thread, &detail, &row_id);
+                if let Some(fold) = fold {
                     self.expansion.turns.insert(fold);
                     rows = self.timeline_view.rows(
                         &thread,
                         &detail,
                         &self.expansion,
+                        calls,
                         revision,
                         &images,
                     );
@@ -918,21 +932,12 @@ impl App {
         let waiting = pluto_core::agent_requests::pending(&detail);
         let footer =
             self.agent_requests.height(&waiting) + if status_line.is_some() { 24.0 } else { 0.0 };
-        let content_height =
-            24.0 + history_height + guesses.iter().sum::<f32>() + footer + bottom_padding;
-        // Older turns loaded above keep what is on screen in place
-        // (`maintainVisibleContentPosition`).
-        if !view.follow {
-            let first = view
-                .first
-                .and_then(|first| keys.iter().position(|key| *key == first));
-            if let Some(index) = first {
-                view.offset += guesses[..index].iter().sum::<f32>();
-            }
-            view.offset += history_height - view.header;
-        }
-        view.first = keys.first().copied();
-        view.header = history_height;
+        let content_height = timeline_view::TOP
+            + history_height
+            + guesses.iter().sum::<f32>()
+            + footer
+            + bottom_padding;
+        view.keep_in_place(&keys, &guesses, history_height);
         // A view that follows starts from the end as it is now: the rows
         // may have grown, or arrived, since the last pass.
         let mut offset = if view.follow && !keep_scroll {
@@ -956,6 +961,11 @@ impl App {
         let before_open =
             ui.input(|i| i.time_since_last_scroll() > (i.time - view.opened_at) as f32);
         if wheel != 0.0 && before_open {
+            ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+            wheel = 0.0;
+        }
+        // A command's output under the pointer scrolls first, up to its end.
+        if wheel != 0.0 && self.scroll_command_output(ui, wheel) {
             ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
             wheel = 0.0;
         }
@@ -1014,7 +1024,7 @@ impl App {
                 let origin = ui.max_rect().top();
                 let overscan = (viewport.height() * 0.5).max(240.0);
                 ui.set_width(rect.width());
-                ui.add_space(24.0);
+                ui.add_space(timeline_view::TOP);
                 let inner = Rect::from_min_size(
                     Pos2::new(column_left, ui.cursor().top()),
                     Vec2::new(column, f32::INFINITY),
@@ -1048,15 +1058,16 @@ impl App {
                             continue;
                         }
                         let before = ui.cursor().top();
-                        let header = match row {
+                        let aside = match row {
                             Row::Assistant { message, .. }
                                 if turn_openers.contains(message.id.as_str()) =>
                             {
                                 Some(reply_header.as_str())
                             }
+                            Row::Thinking { .. } => view.live_answer(),
                             _ => None,
                         };
-                        self.row(ui, row, column, header);
+                        self.row(ui, row, column, aside);
                         let height = ui.cursor().top() - before;
                         if find_key == Some(*key) {
                             find_row_rect = Some(Rect::from_min_max(
@@ -1162,7 +1173,7 @@ impl App {
         // scrolls to it.
         {
             let mut items = Vec::new();
-            let mut top = 24.0 + history_height;
+            let mut top = timeline_view::TOP + history_height;
             for (row, key) in rows.iter().zip(&keys) {
                 let height = view.height(*key, row, column);
                 match row {
@@ -1193,6 +1204,7 @@ impl App {
             ui.ctx().request_discard("timeline row heights");
         }
         view.offset = next;
+        view.drawn(keys);
         self.timeline_view = view;
         if load_earlier {
             self.load_earlier_history();
@@ -1243,7 +1255,9 @@ impl App {
         clicked
     }
 
-    fn row(&mut self, ui: &mut Ui, row: &Row, width: f32, header: Option<&str>) {
+    /// `aside` is what the row says besides its own: the header of a turn's first answer, or what
+    /// the agent is writing in place of "Thinking".
+    fn row(&mut self, ui: &mut Ui, row: &Row, width: f32, aside: Option<&str>) {
         match row {
             Row::User(message) => {
                 if message.notes.new_session {
@@ -1263,7 +1277,7 @@ impl App {
                 ..
             } => {
                 let changes = run_changes.as_ref();
-                self.assistant_row(ui, message, header, *show_meta, changes, width);
+                self.assistant_row(ui, message, aside, *show_meta, changes, width);
                 ui.add_space(if *show_meta { 16.0 } else { 8.0 });
             }
             Row::TurnFold {
@@ -1319,7 +1333,9 @@ impl App {
                 ui.add_space(8.0);
             }
             Row::Thinking { group_id, expanded } => {
-                if self.thinking_row(ui, group_id.is_some(), width).clicked()
+                if self
+                    .thinking_row(ui, aside, group_id.is_some(), width)
+                    .clicked()
                     && let Some(group_id) = group_id
                 {
                     self.toggle_work_group(group_id);
@@ -2362,7 +2378,8 @@ impl App {
             expanded_body(entry, label)
         };
         // A call whose output the timeline withheld opens to fetch it.
-        let withheld = call.as_deref().is_some_and(crate::ui::inspector::has_body);
+        let streams = call.as_deref().is_some_and(|c| self.streams_output(c));
+        let withheld = streams || call.as_deref().is_some_and(crate::ui::inspector::has_body);
         let can_expand = entry.question.is_some()
             || (failed && !label.trim().is_empty())
             || body.is_some()
@@ -2622,7 +2639,12 @@ impl App {
             );
         }
         if expanded && let Some(item) = &call {
-            self.inspector_body(ui, item, rect.left() + 2.0 + 28.0, width - 30.0);
+            let left = rect.left() + 2.0 + 28.0;
+            if streams {
+                self.command_output_body(ui, item, left, width - 30.0);
+            } else {
+                self.inspector_body(ui, item, left, width - 30.0);
+            }
         }
         // `V2ItemInspector`'s checkpoint: its state and files, and Roll back
         // while it is ready.
@@ -2823,7 +2845,7 @@ impl App {
     }
 
     /// The failed run a workspace preparation error can retry.
-    fn retryable_preparation(&self, item: &crate::model::TurnItem) -> Option<String> {
+    fn retryable_preparation(&self, item: &crate::model::TurnItem) -> Option<crate::model::Run> {
         if item.kind != "error"
             || item.status != "failed"
             || item.get("failure")["code"] != "workspace_preparation_failed"
@@ -2832,13 +2854,10 @@ impl App {
         }
         let run_id = item.run_id.as_deref()?;
         let detail = self.current_detail()?;
-        detail
-            .runs
-            .iter()
-            .any(|run| {
-                run.id == run_id && run.status == "failed" && run.workspace_preparation.is_some()
-            })
-            .then(|| run_id.to_owned())
+        let failed = detail.runs.iter().find(|run| {
+            run.id == run_id && run.status == "failed" && run.workspace_preparation.is_some()
+        });
+        failed.cloned()
     }
 
     /// Opens or closes a work group, keeping the clicked row in place.

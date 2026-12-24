@@ -266,7 +266,13 @@ impl App {
     }
 
     /// `ThinkingTimelineRow`: a button when it stands for a failed group.
-    pub(crate) fn thinking_row(&mut self, ui: &mut Ui, opens: bool, width: f32) -> Response {
+    pub(crate) fn thinking_row(
+        &mut self,
+        ui: &mut Ui,
+        answer: Option<&str>,
+        opens: bool,
+        width: f32,
+    ) -> Response {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW), Sense::hover());
         let response = ui.interact(
             rect,
@@ -277,7 +283,7 @@ impl App {
                 Sense::hover()
             },
         );
-        self.live_line(ui, rect, "brain", "Thinking", false, true);
+        self.live_line(ui, rect, "brain", answer.unwrap_or("Thinking"), false, true);
         if opens {
             response.on_hover_cursor(CursorIcon::PointingHand)
         } else {

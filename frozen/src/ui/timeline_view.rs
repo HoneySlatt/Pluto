@@ -3,14 +3,18 @@
 //! the viewport. Each row's height is kept from when it was last drawn
 //! (an estimate stands in before that), so a frame lays out and paints only
 //! the rows around the visible part; heights that change above the visible
-//! part move the scroll offset with them, keeping what is on screen in place.
+//! part move the scroll offset with them, keeping what is on screen in place,
+//! and so do rows that come or go.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::Id;
 
 use crate::model::{Detail, Thread};
-use crate::timeline::{self, Expansion, Row};
+use crate::timeline::{self, Expansion, Row, Showing, ToolCalls};
+
+/// The space above the first row.
+pub(crate) const TOP: f32 = 24.0;
 
 #[derive(Default)]
 pub(crate) struct TimelineView {
@@ -33,10 +37,11 @@ pub(crate) struct TimelineView {
     /// The wheel or the scroll bar moved the view this pass (the wheel
     /// delta is used up by then).
     pub scrolled: bool,
-    /// The first row and the history control's height of the last pass:
-    /// rows loaded above move the offset with them.
-    pub first: Option<Id>,
-    pub header: f32,
+    /// The rows of the last pass, and the history control's height then.
+    keys: Vec<Id>,
+    header: f32,
+    /// The answer a citation led to, which stays shown where only the last ones are.
+    pub revealed: Option<String>,
     /// The first message or plan in view (find's reading position).
     pub first_entry: Option<String>,
     /// When the view stopped following the end (the Scroll to end pill
@@ -48,39 +53,68 @@ struct RowsCache {
     thread_id: String,
     revision: u64,
     expansion: Expansion,
+    showing: Showing,
     images: Vec<crate::generated_images::GeneratedImage>,
     rows: Arc<Vec<Row>>,
+    live_answer: Option<String>,
 }
 
 impl TimelineView {
-    /// The thread's rows, rebuilt only when the thread or the folds change.
+    /// The thread's rows, rebuilt only when the thread, the folds or what the reader wants to see of
+    /// the tool `calls` change.
     pub fn rows(
         &mut self,
         thread: &Thread,
         detail: &Detail,
         expansion: &Expansion,
+        calls: ToolCalls,
         revision: u64,
         images: &[crate::generated_images::GeneratedImage],
     ) -> Arc<Vec<Row>> {
+        let showing = Showing {
+            calls,
+            revealed: self.revealed.clone(),
+        };
         if let Some(cache) = &self.rows
             && cache.thread_id == thread.id
             && cache.revision == revision
             && cache.expansion == *expansion
+            && cache.showing == showing
             && cache.images == images
         {
             return cache.rows.clone();
         }
-        let mut rows = timeline::rows(thread, detail, expansion);
+        let mut rows = timeline::rows_showing(thread, detail, expansion, &showing);
         timeline::insert_generated_images(&mut rows, images);
         let rows = Arc::new(rows);
         self.rows = Some(RowsCache {
             thread_id: thread.id.clone(),
             revision,
             expansion: expansion.clone(),
+            showing,
             images: images.to_vec(),
             rows: rows.clone(),
+            live_answer: (calls == ToolCalls::Zen)
+                .then(|| timeline::live_answer(detail))
+                .flatten(),
         });
         rows
+    }
+
+    /// The run whose fold hides `entry_id` from the rows made last.
+    pub fn fold_containing(
+        &self,
+        thread: &Thread,
+        detail: &Detail,
+        entry_id: &str,
+    ) -> Option<String> {
+        let showing = &self.rows.as_ref()?.showing;
+        timeline::fold_containing(thread, detail, showing, entry_id)
+    }
+
+    /// What the agent is writing, where its answer shows only once it is whole.
+    pub fn live_answer(&self) -> Option<&str> {
+        self.rows.as_ref()?.live_answer.as_deref()
     }
 
     /// The revision of the rows made last, if they are those of the thread `id`.
@@ -102,13 +136,62 @@ impl TimelineView {
         self.opened_at = now;
         self.follow = true;
         self.pinned.clear();
-        self.first = None;
+        self.keys.clear();
         self.header = 0.0;
+        self.revealed = None;
         // Heights are kept by message and turn ids, so threads opened again
         // come back measured; the map is dropped once it grows large.
         if self.heights.len() > 5000 {
             self.heights.clear();
         }
+    }
+
+    /// The rows are now `keys`, as high as `heights`, under a history control `header` high. Unless
+    /// the view follows its end, the first row in sight that is still there stays where it was
+    /// (`maintainVisibleContentPosition`), whether older turns came above it or rows left.
+    pub fn keep_in_place(&mut self, keys: &[Id], heights: &[f32], header: f32) {
+        let moved = header - self.header;
+        self.header = header;
+        if self.follow {
+            return;
+        }
+        if self.keys != keys && !self.keys.is_empty() {
+            let mut end = 0.0;
+            let now: HashMap<Id, f32> = keys
+                .iter()
+                .zip(heights)
+                .map(|(key, height)| {
+                    end += height;
+                    (*key, end - height)
+                })
+                .collect();
+            // Where the view starts, from the first row on.
+            let start = self.offset - TOP - (self.header - moved);
+            // These two go along with the turn: they hold no place.
+            let live = [Id::new("live-activity"), Id::new("working")];
+            let mut top = 0.0;
+            let mut before = None;
+            for key in &self.keys {
+                let height = self.heights.get(key).copied().unwrap_or_default();
+                let bottom = top + height;
+                if let Some(place) = now.get(key).filter(|_| !live.contains(key)) {
+                    if bottom > start {
+                        before = Some(place - top);
+                        break;
+                    }
+                    // All that was in sight left: what follows takes its place.
+                    before = Some(place + height - start);
+                }
+                top = bottom;
+            }
+            self.offset += before.unwrap_or_default();
+        }
+        self.offset += moved;
+    }
+
+    /// The rows drawn by this pass.
+    pub fn drawn(&mut self, keys: Vec<Id>) {
+        self.keys = keys;
     }
 
     /// The row's last drawn height, else an estimate (kept until it is drawn).
@@ -227,17 +310,103 @@ mod tests {
         };
         let detail = Detail::default();
         let expansion = Expansion::default();
-        let empty = view.rows(&thread, &detail, &expansion, 1, &[]);
+        let empty = view.rows(&thread, &detail, &expansion, ToolCalls::ShowAll, 1, &[]);
         assert!(empty.is_empty());
         let images = vec![crate::generated_images::GeneratedImage {
             path: "/fixture/native/exec-image.png".into(),
             modified: std::time::SystemTime::UNIX_EPOCH,
             bytes: 128,
         }];
-        let loaded = view.rows(&thread, &detail, &expansion, 1, &images);
+        let loaded = view.rows(&thread, &detail, &expansion, ToolCalls::ShowAll, 1, &images);
         assert!(matches!(&loaded[..], [Row::GeneratedImage { .. }]));
         assert!(estimate(&loaded[0], 768.0) > 0.0);
-        let unchanged = view.rows(&thread, &detail, &expansion, 1, &images);
+        let unchanged = view.rows(&thread, &detail, &expansion, ToolCalls::ShowAll, 1, &images);
         assert!(Arc::ptr_eq(&loaded, &unchanged));
+    }
+
+    /// A view of rows `names`, each 100 high, that starts `offset` under the top of the first.
+    fn read(names: &[&str], offset: f32) -> TimelineView {
+        let mut view = TimelineView::default();
+        for name in names {
+            view.measured(Id::new(name), 100.0);
+        }
+        view.drawn(names.iter().map(Id::new).collect());
+        view.offset = TOP + offset;
+        view
+    }
+
+    /// Where the view starts once its rows are `names`.
+    fn moved(view: &mut TimelineView, names: &[&str]) -> f32 {
+        let keys: Vec<Id> = names.iter().map(Id::new).collect();
+        view.keep_in_place(&keys, &vec![100.0; keys.len()], 0.0);
+        view.offset - TOP
+    }
+
+    #[test]
+    fn the_row_that_is_read_stays_where_it_is() {
+        let all = ["a", "b", "c", "d", "e"];
+        // Rows leave above it, and come back.
+        assert_eq!(moved(&mut read(&all, 230.0), &["c", "d", "e"]), 30.0);
+        assert_eq!(moved(&mut read(&["c", "d", "e"], 30.0), &all), 230.0);
+        // Rows leave and come under it: nothing moves.
+        assert_eq!(moved(&mut read(&all, 30.0), &["a", "d", "x"]), 30.0);
+        // It leaves itself: the next one keeps its own place on screen.
+        assert_eq!(moved(&mut read(&all, 230.0), &["a", "d", "e"]), 30.0);
+        // Nothing of what was in sight stays, nor of what came after.
+        assert_eq!(moved(&mut read(&all, 230.0), &["a", "b"]), 200.0);
+        assert_eq!(moved(&mut read(&all, 230.0), &["x", "y"]), 230.0);
+        assert_eq!(moved(&mut read(&all, 230.0), &[]), 230.0);
+        // The line of a working turn goes along with it.
+        let mut live = read(&["a"], 0.0);
+        live.measured(Id::new("working"), 100.0);
+        live.measured(Id::new("b"), 100.0);
+        live.drawn(vec![Id::new("working"), Id::new("b"), Id::new("a")]);
+        assert_eq!(moved(&mut live, &["b", "a", "working"]), -100.0);
+        // A view that follows its end stays with it.
+        let mut follows = read(&all, 230.0);
+        follows.follow = true;
+        assert_eq!(moved(&mut follows, &["c"]), 230.0);
+    }
+
+    #[test]
+    fn the_history_control_moves_the_rows_with_it() {
+        let mut view = read(&["b", "c"], 50.0);
+        let keys = ["a", "b", "c"].map(Id::new);
+        view.keep_in_place(&keys, &[80.0, 100.0, 100.0], 40.0);
+        assert_eq!(view.offset, TOP + 50.0 + 80.0 + 40.0);
+        view.drawn(keys.to_vec());
+        view.measured(keys[0], 80.0);
+        view.keep_in_place(&keys[1..], &[100.0, 100.0], 0.0);
+        assert_eq!(view.offset, TOP + 50.0);
+    }
+
+    #[test]
+    fn a_choice_of_what_shows_makes_the_rows_once() {
+        let mut view = TimelineView::default();
+        let (thread, detail) = (Thread::default(), Detail::default());
+        let expansion = Expansion::default();
+        let mut rows = |calls| view.rows(&thread, &detail, &expansion, calls, 1, &[]);
+        let all = rows(ToolCalls::ShowAll);
+        assert!(Arc::ptr_eq(&all, &rows(ToolCalls::ShowAll)));
+        let zen = rows(ToolCalls::Zen);
+        assert!(!Arc::ptr_eq(&all, &zen));
+        assert!(Arc::ptr_eq(&zen, &rows(ToolCalls::Zen)));
+        view.revealed = Some("m".into());
+        let revealed = view.rows(&thread, &detail, &expansion, ToolCalls::Zen, 1, &[]);
+        assert!(!Arc::ptr_eq(&zen, &revealed));
+    }
+
+    /// Coming back to a thread shows it as it is, without what a citation once led to.
+    #[test]
+    fn what_a_citation_revealed_hides_again_with_its_thread() {
+        let mut view = TimelineView::default();
+        view.open("a", 0.0);
+        view.revealed = Some("m".into());
+        view.open("a", 1.0);
+        assert_eq!(view.revealed.as_deref(), Some("m"));
+        view.open("b", 2.0);
+        assert_eq!(view.revealed, None);
+        view.open("a", 3.0);
+        assert_eq!(view.revealed, None);
     }
 }

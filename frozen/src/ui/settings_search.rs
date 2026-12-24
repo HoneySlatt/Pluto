@@ -463,7 +463,7 @@ pub(super) const fn setting(
     }
 }
 
-const GENERAL_PAGE: usize = 0;
+pub(super) const GENERAL_PAGE: usize = 0;
 /// The text generators, and the rows of `server_settings.rs`: `search_settings` offers those that
 /// this server has.
 const SERVER: &[Item] = &[
@@ -909,6 +909,15 @@ const BEFORE: &[Item] = &[
         page: 0,
         target: "follow-up-behavior",
         terms: "queue steer running turn send default behavior composer",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "tool-call-visibility",
+        title: "Tool calls in chat",
+        page: 0,
+        target: "tool-call-visibility",
+        terms: "hide tool calls commands edits searches work log activity quiet chat zen final answers only",
         secondary: false,
         auto_settlement: false,
     },

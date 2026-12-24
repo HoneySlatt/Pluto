@@ -6,8 +6,8 @@
 //! Not ported: a workflow's phases and agents, which the parent thread holds.
 use std::sync::LazyLock;
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
-use serde_json::Value;
+use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
+use serde_json::{Value, json};
 
 use super::mcp_sign_in::Wanted;
 use super::{DESTRUCTIVE, MESSAGE_LINE, fold_fade, fold_toggle};
@@ -18,6 +18,7 @@ use crate::timeline::notices::{ModelSwitch, verification_url};
 use crate::timeline::{Message, WorkEntry};
 use crate::ui::markdown::Markdown;
 use crate::ui::widgets;
+use crate::ui::worktree_setup::Stranded;
 
 /// The icon's slot, before a row's label and what is under it (`ms-7.5`).
 pub(super) const INDENT: f32 = 30.0;
@@ -182,29 +183,38 @@ impl App {
         self.retry_preparation_button(ui, entry, width);
     }
 
-    /// `workspacePreparationRetryRunIds`: a failed preparation retries.
+    /// `workspacePreparationRetryRunIds`: a failed preparation retries, unless its message goes on
+    /// without it, which the setup's card says.
     fn retry_preparation_button(&mut self, ui: &mut Ui, entry: &WorkEntry, width: f32) {
         let Some(item) = entry.item.as_deref() else {
             return;
         };
-        let Some(run_id) = self.retryable_preparation(item) else {
+        let Some(run) = self.retryable_preparation(item) else {
             return;
         };
+        let stranded = self.stranded(&run);
+        if matches!(stranded, Stranded::WentOn(_)) {
+            return;
+        }
         let label = "Retry";
         let button = button_line(ui, width, widgets::outline_button_width(ui, true, label));
         let icon = Some(("rotate-ccw", theme::foreground()));
-        let id = ("retry-preparation", &run_id);
-        if widgets::outline_button(ui, button, id, icon, label, CornerRadius::same(6)).clicked() {
-            let detail = self.current_detail();
-            let run = detail
-                .as_ref()
-                .and_then(|detail| detail.runs.iter().find(|run| run.id == run_id));
-            if !run.is_none_or(|run| self.may_start_turn(&run.model_selection.instance_id)) {
-                return;
-            }
+        let id = ("retry-preparation", &run.id);
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(button));
+        if stranded != Stranded::Free {
+            ui.disable();
+        }
+        let corners = CornerRadius::same(6);
+        let pressed = widgets::outline_button(&mut ui, button, id, icon, label, corners).clicked();
+        if pressed && self.may_start_turn(&run.model_selection.instance_id) {
             let mut command = crate::model::command("prepared-run.retry", &item.thread_id);
-            command["runId"] = run_id.into();
+            command["runId"] = json!(run.id);
+            let id = command["commandId"].as_str().unwrap_or_default().to_owned();
             self.dispatch(command);
+            // It may have been kept here.
+            if self.awaits_reply(&id) {
+                self.setup_retried(&run, id);
+            }
         }
     }
 

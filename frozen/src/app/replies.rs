@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::App;
 use crate::protocol::{Action, NO_RECEIPT};
-use crate::ui::attachments::FILE_UPLOAD;
+use crate::ui::attachments::{FILE_UPLOAD, SENT_FILE};
 use crate::ui::toasts::{Action as ToastAction, Kind, Toast};
 
 #[derive(Default)]
@@ -134,7 +134,11 @@ impl App {
     /// back where it was written, and says so.
     pub(super) fn replies_lost(&mut self) {
         let asked = std::mem::take(&mut self.replies).asked;
-        for file in asked.keys().filter_map(|key| key.strip_prefix(FILE_UPLOAD)) {
+        for key in asked.keys() {
+            let file = key.strip_prefix(FILE_UPLOAD);
+            let Some(file) = file.or_else(|| key.strip_prefix(SENT_FILE)) else {
+                continue;
+            };
             self.upload_lost(file);
         }
         self.queue.forget_resumes();

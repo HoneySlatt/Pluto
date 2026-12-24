@@ -1,0 +1,1 @@
+- When a worktree's setup fails or is cancelled, Work locally sends the message again in a new thread, in the project's folder.

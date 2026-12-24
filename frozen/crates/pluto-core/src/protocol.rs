@@ -334,7 +334,9 @@ impl Api {
         }
         headers.push_str("x-t3-orchestration-protocol: 2\r\n");
         let body = crate::http::get_with_headers(&url, &headers)?;
-        serde_json::from_slice(&body).map_err(|_| "Could not load earlier activity.".into())
+        let text = std::str::from_utf8(&body).ok();
+        text.and_then(|text| read_json(text).ok())
+            .ok_or_else(|| "Could not load earlier activity.".into())
     }
 }
 
@@ -435,11 +437,54 @@ pub fn request(id: u64, method: &str, payload: Value) -> Value {
 }
 
 pub fn frames(text: &str) -> Result<Vec<Value>, String> {
-    let value: Value = serde_json::from_str(text).map_err(|_| "The server sent invalid JSON")?;
+    let value = read_json(text).map_err(|_| "The server sent invalid JSON")?;
     Ok(match value {
         Value::Array(values) => values,
         value => vec![value],
     })
+}
+
+/// Reads the JSON that the server wrote. JavaScript counts text in UTF-16 units and may cut a
+/// character in two, as the server does at the ends of a command's output: such a half is read as
+/// U+FFFD, for one of them must not cost the connection. Only a text that is refused is read again.
+fn read_json(text: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(text).or_else(|refused| match without_halves(text) {
+        Some(whole) => serde_json::from_str(&whole),
+        None => Err(refused),
+    })
+}
+
+/// The JSON `text` with U+FFFD for each surrogate escape that has not its other half; None when it
+/// has none.
+fn without_halves(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let unit = |at: usize| {
+        let digits = bytes.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        digits.iter().try_fold(0, |unit, digit| {
+            Some(unit << 4 | char::from(*digit).to_digit(16)?)
+        })
+    };
+    let mut whole = String::new();
+    let (mut copied, mut at) = (0, 0);
+    while let Some(next) = bytes
+        .get(at..)
+        .and_then(|rest| rest.iter().position(|byte| *byte == b'\\'))
+    {
+        at += next;
+        at += match unit(at) {
+            Some(0xD800..0xDC00) if matches!(unit(at + 6), Some(0xDC00..0xE000)) => 12,
+            Some(0xD800..0xE000) => {
+                whole.push_str(&text[copied..at]);
+                whole.push_str("\\ufffd");
+                copied = at + 6;
+                6
+            }
+            Some(_) => 6,
+            // Another escape, whose second character may be a backslash.
+            None => 2,
+        };
+    }
+    (copied > 0).then(|| whole + &text[copied..])
 }
 
 /// Writes wait until sent; reads never wait (`wait` does instead).
@@ -940,6 +985,8 @@ fn run(
 pub const NO_RECEIPT: &str = "No receipt received. The operation may have been accepted; check the conversation before retrying.";
 /// What `remote_error` says of a refusal that carries no words.
 pub const UNNAMED_ERROR: &str = "The server rejected the request";
+/// What it says of a new thread whose id the server gave already: the thread is there, or was.
+pub const THREAD_ID_TAKEN: &str = "The server already has this thread";
 /// What it says of a method the server does not have, being older than this client.
 pub const UNKNOWN_REQUEST: &str = "The server does not know this request";
 
@@ -963,6 +1010,9 @@ pub fn remote_error(exit: &Value) -> String {
             .flatten()
             .map(|cause| &cause["error"])
     };
+    if errors().any(|error| error["threadIdTaken"] == true) {
+        return THREAD_ID_TAKEN.to_owned();
+    }
     // The failure of a request answered here carries a reason, its message being a client-side
     // getter.
     for error in errors() {
@@ -1097,6 +1147,60 @@ mod tests {
         }
     }
 
+    /// `OrchestrationV2ThreadLaunchError`, whose message says nothing of it.
+    #[test]
+    fn a_thread_that_the_server_already_has_is_told_from_a_refusal() {
+        let refused = |taken: Value| {
+            let error = json!({"_tag": "OrchestrationV2ThreadLaunchError",
+                "message": "Failed to launch thread", "threadIdTaken": taken});
+            remote_error(&json!({"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]}))
+        };
+        assert_eq!(refused(json!(true)), THREAD_ID_TAKEN);
+        for other in [Value::Null, json!(false), json!("true")] {
+            assert_eq!(refused(other), "Failed to launch thread");
+        }
+    }
+
+    /// Half of a character, which JavaScript sends as it is.
+    #[test]
+    fn half_a_character_costs_a_character_not_the_message() {
+        let read = |text: &str| frames(text).map(|values| values[0].clone());
+        for (sent, expected) in [
+            // At the end of a text, at its start, alone, and in a name.
+            (r#""ok \ud83d""#, json!("ok \u{fffd}")),
+            (r#""\ude00 ok""#, json!("\u{fffd} ok")),
+            (
+                r#"{"text":"\uD83D","é":1}"#,
+                json!({"text": "\u{fffd}", "é": 1}),
+            ),
+            (r#"{"\ud83d":"👍"}"#, json!({"\u{fffd}": "👍"})),
+            // Beside whole ones, in any case, and beside other escapes.
+            (r#""\ud83d\ud83d\ude00\ude00""#, json!("\u{fffd}😀\u{fffd}")),
+            (r#""\uD83D\uDE00\ud83d\u00e9\n""#, json!("😀\u{fffd}é\n")),
+            // An escaped backslash before the letters of one is no escape.
+            (r#""\\ud83d \ud83d""#, json!("\\ud83d \u{fffd}")),
+            (r#""\\\ud83d\\""#, json!("\\\u{fffd}\\")),
+            (r#""\\ud83d""#, json!("\\ud83d")),
+            (r#""\ud83d\ude00""#, json!("😀")),
+        ] {
+            assert_eq!(read(sent), Ok(expected), "{sent}");
+        }
+        for malformed in [
+            r#"{"text":"\ud83d""#,
+            r#""\ud83d\""#,
+            r#""\ud83d\é""#,
+            r#""\ud8""#,
+            r#""\ud83d\u12"#,
+            r#""\ud83d\u+123""#,
+            r"\ud83d",
+            r#""\ud83d" x"#,
+            "\\",
+            "",
+        ] {
+            assert!(read(malformed).is_err(), "{malformed}");
+        }
+    }
+
     #[test]
     fn a_method_the_server_does_not_have_is_told_from_a_refusal() {
         let ended = |cause: Value| remote_error(&json!({"_tag": "Failure", "cause": cause}));
@@ -1152,8 +1256,8 @@ mod tests {
                 let read = stream.read(&mut buffer).unwrap();
                 request.extend_from_slice(&buffer[..read]);
             }
-            let body =
-                r#"{"snapshotSequence":4,"items":[],"nextCursor":null,"hasMoreHistory":false}"#;
+            // The half of a character that a cut output ends with.
+            let body = r#"{"snapshotSequence":4,"items":["cut \ud83d"],"nextCursor":null,"hasMoreHistory":false}"#;
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1174,6 +1278,7 @@ mod tests {
             .history_page("thread:a%3Ab", "abc=", Some("m1"), Some("conversation"))
             .unwrap();
         assert_eq!(page["snapshotSequence"], 4);
+        assert_eq!(page["items"][0], "cut \u{fffd}");
         let request = server.join().unwrap();
         assert!(
             request.starts_with(

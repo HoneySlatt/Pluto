@@ -2,28 +2,120 @@
 //! `subscribeWorktreeSetup`): while a new worktree is made, its stages
 //! (fetch, checkout, submodules, setup script, agent) with their times, the
 //! script's last lines, Details (branch, base, path, script), Open terminal
-//! and Cancel; failed or cancelled, it stays under the send. The working row
-//! reads "Setting up worktree…" meanwhile, and a send waits.
+//! and Cancel; failed or cancelled, it stays under the send, and Work locally
+//! sends the message again in a new thread, without the worktree and with
+//! files of its own. The working row reads "Setting up worktree…" meanwhile,
+//! and a send waits.
 //!
-//! Not ported: Work locally (resending the draft without the worktree) and
-//! the background chip with its popover once the agent took over.
+//! Upstream offers Work locally while the setup runs, to a draft that it
+//! cancels and sends again as another thread. Here it is offered once the
+//! setup is over, and the thread it leaves is kept as it is.
+//!
+//! Not ported: the background chip with its popover once the agent took over.
 
+use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
-use crate::app::App;
-use crate::model::{Detail, Thread};
+use crate::app::{App, not_done};
+use crate::commands::rename_attachment;
+use crate::model::{Detail, Run, Thread};
+use crate::protocol::{NO_RECEIPT, THREAD_ID_TAKEN};
 use crate::theme::{self, Weight, font};
 use crate::timeline::{self, Row};
+use crate::ui::attachments::{ComposerFile, FileSource, sent_file};
+use crate::ui::composer::TurnSend;
+use crate::ui::settings_parts::show_focus;
+use crate::ui::toasts::Kind;
 use crate::ui::widgets;
-use crate::worktree_setup::{WorktreeSetup, stage_label, visible};
+use crate::worktree_setup::{WorktreeSetup, local_thread, stage_label, unsent, visible};
 
 const STAGE: f32 = 28.0;
 const TAIL_LINE: f32 = 17.875;
 const TAIL: f32 = 4.0 * TAIL_LINE + 12.0 + 2.0;
 const DESTRUCTIVE_FOREGROUND: Color32 = Color32::from_rgb(255, 100, 103);
+const GONE: &str = "This thread is no longer available";
+
+/// The message of a run whose worktree could not be made, once the owner chose what becomes of it.
+#[derive(Default)]
+pub(crate) struct Resent {
+    /// The thread that it was written in.
+    from: String,
+    /// How many times the server refused it in a thread without a worktree.
+    attempt: u32,
+    state: ResentState,
+}
+
+impl Resent {
+    /// The file on its way is uploaded: the message names `upload` in its place.
+    fn uploaded(&mut self, upload: &str) {
+        let ResentState::Leaving(leaving) = &mut self.state else {
+            return;
+        };
+        let file = leaving.files.pop_front();
+        if let Some(file) = file
+            && let FileSource::Sent { attachment, .. } = &file.source
+            && let Some(launch) = &mut leaving.launch
+        {
+            let message = &mut launch.message["initialMessage"];
+            rename_attachment(message, attachment, upload, file.kind());
+        }
+        leaving.uploads.push(upload.to_owned());
+    }
+
+    /// The file that is being uploaded again for it.
+    pub(crate) fn file(&mut self) -> Option<&mut ComposerFile> {
+        match &mut self.state {
+            ResentState::Leaving(leaving) => leaving.files.front_mut(),
+            _ => None,
+        }
+    }
+}
+
+/// A message on its way: its files first, then itself.
+struct Leaving {
+    /// None once it left.
+    launch: Option<TurnSend>,
+    /// The files that it still waits for, uploaded one after another: no two are in memory.
+    files: VecDeque<ComposerFile>,
+    /// The uploads that it names. The server copies them for the new thread.
+    uploads: Vec<String>,
+}
+
+#[derive(Default)]
+enum ResentState {
+    /// Nothing is on its way, or it may not have arrived.
+    #[default]
+    Here,
+    /// On its way to its new thread.
+    Leaving(Box<Leaving>),
+    WentOn,
+    /// The setup is tried again, by this command. Until the run that ended at `ended` says so, it
+    /// looks as before.
+    Retried {
+        command: String,
+        ended: Option<String>,
+    },
+}
+
+/// What can be done of such a message: its setup tried again, or sent without a worktree.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Stranded {
+    Free,
+    /// Its setup is tried again.
+    Waits,
+    /// It is on its way to its new thread.
+    Leaves,
+    /// It went on in this thread.
+    WentOn(String),
+}
+
+fn ended_badly(setup: &WorktreeSetup) -> bool {
+    matches!(setup.phase.as_str(), "failed" | "cancelled")
+}
 
 fn tail_shown(setup: &WorktreeSetup, stage: &crate::worktree_setup::Stage) -> bool {
     stage.id == "setup-script"
@@ -148,9 +240,21 @@ impl App {
         true
     }
 
-    /// `resolveVisibleWorktreeSetup` for `thread`.
-    fn visible_worktree_setup(&self, thread: &Thread, detail: &Detail) -> Option<&WorktreeSetup> {
-        let setup = self.worktree_setups.get(&thread.id)?;
+    /// `resolveVisibleWorktreeSetup` for `thread`. The card of a message that went on elsewhere
+    /// stays to say so, whatever was sent since, and though the server forgets a setup soon after
+    /// its end.
+    fn visible_worktree_setup(
+        &self,
+        thread: &Thread,
+        detail: &Detail,
+    ) -> Option<Cow<'_, WorktreeSetup>> {
+        let held = self.worktree_setups.get(&thread.id);
+        if let Some(left) = unsent(detail)
+            && matches!(self.stranded(left.run), Stranded::WentOn(_))
+        {
+            let ended = held.filter(|setup| ended_badly(setup));
+            return Some(ended.map_or_else(|| Cow::Owned(left.setup()), Cow::Borrowed));
+        }
         let turn_started = thread
             .latest_run
             .as_ref()
@@ -160,7 +264,8 @@ impl App {
             .iter()
             .filter(|v| v.item.kind == "user_message")
             .count();
-        visible(setup, turn_started, users > 1).then_some(setup)
+        let shown = held.filter(|setup| visible(setup, turn_started, users > 1));
+        shown.map(Cow::Borrowed)
     }
 
     /// `isPreparingWorktree`: the run prepares, or the setup runs before
@@ -188,6 +293,264 @@ impl App {
             .map(|_| "Preparing worktree")
     }
 
+    /// What can be done of the message of `run`, whose worktree could not be made. The list of
+    /// threads says that it went on, after a restart and from another client too.
+    pub(crate) fn stranded(&self, run: &Run) -> Stranded {
+        let there = local_thread(&run.id);
+        let listed = self.listed_thread(&there).is_some();
+        match self.resent.get(&run.id).map(|resent| &resent.state) {
+            Some(ResentState::WentOn) => Stranded::WentOn(there),
+            _ if listed => Stranded::WentOn(there),
+            Some(ResentState::Leaving(_)) => Stranded::Leaves,
+            Some(ResentState::Retried { ended, .. }) if *ended == run.completed_at => {
+                Stranded::Waits
+            }
+            _ => Stranded::Free,
+        }
+    }
+
+    /// What the card of `setup` can say of its message, if one was left behind.
+    fn left_by(&self, setup: &WorktreeSetup) -> Option<Stranded> {
+        if !ended_badly(setup) {
+            return None;
+        }
+        self.listed_thread(&setup.thread_id)?;
+        let detail = self.open_detail(&setup.thread_id)?;
+        unsent(&detail).map(|left| self.stranded(left.run))
+    }
+
+    /// Sends the message of the thread `id` again, in a new thread without a worktree, which gets
+    /// files of its own: the server deletes a file with any thread that names it. What is in the
+    /// composer stays there.
+    fn work_locally(&mut self, id: &str) {
+        let (Some(thread), Some(detail)) = (self.listed_thread(id).cloned(), self.open_detail(id))
+        else {
+            return;
+        };
+        let Some(left) = unsent(&detail) else {
+            return;
+        };
+        if self.stranded(left.run) != Stranded::Free || !self.may_send_to(id) {
+            return;
+        }
+        let attempt = self.resent.get(&left.run.id).map_or(0, |r| r.attempt);
+        let send = TurnSend {
+            thread_id: local_thread(&left.run.id),
+            before: Vec::new(),
+            message: left.launch(&thread, attempt),
+            launch: true,
+            uploads: Vec::new(),
+        };
+        // Before its files go up for nothing.
+        if !self.may_leave(&send) {
+            return;
+        }
+        let attachments = send.message["initialMessage"]["attachments"].as_array();
+        let files = attachments.into_iter().flatten().filter_map(sent_file);
+        let files = match files.collect::<Result<_, _>>() {
+            Ok(files) => files,
+            Err(refusal) => {
+                self.refused(not_done("Message not sent", &refusal), false);
+                return;
+            }
+        };
+        let leaving = Leaving {
+            launch: Some(send),
+            files,
+            uploads: Vec::new(),
+        };
+        let resent = Resent {
+            from: id.to_owned(),
+            attempt,
+            state: ResentState::Leaving(Box::new(leaving)),
+        };
+        self.resent.insert(left.run.id.clone(), resent);
+        self.go_on(&left.run.id);
+    }
+
+    /// The next step of the message of `run` that leaves: its next file goes up, or itself.
+    fn go_on(&mut self, run: &str) {
+        // It arrived before the connection dropped, or another client sent it meanwhile.
+        if self.listed_thread(&local_thread(run)).is_some() {
+            self.stays(run);
+            self.went_on(run, true);
+            return;
+        }
+        let state = self.resent.get_mut(run).map(|resent| &mut resent.state);
+        let Some(ResentState::Leaving(leaving)) = state else {
+            return;
+        };
+        if let Some(file) = leaving.files.front() {
+            let (key, method, payload) = file.next_request();
+            self.send_request(key, method, payload);
+        } else if let Some(send) = leaving.launch.take()
+            && !self.start_turn(send)
+        {
+            self.stays(run);
+        }
+    }
+
+    /// The file `id` was uploaded again, or why it was not: the message that leaves with it goes
+    /// on, or stays. False for a file that is a composer's.
+    pub(crate) fn leaving_file_uploaded(
+        &mut self,
+        id: &str,
+        result: &Result<String, String>,
+    ) -> bool {
+        let mut resent = self.resent.iter_mut();
+        let found = resent.find_map(|(run, resent)| {
+            let holds = resent.file()?.id == id;
+            holds.then(|| (run.clone(), resent))
+        });
+        let Some((run, resent)) = found else {
+            return false;
+        };
+        let from = Some(resent.from.clone());
+        match result {
+            Ok(upload) => {
+                resent.uploaded(upload);
+                self.on_behalf_of(from, |app| app.go_on(&run));
+            }
+            Err(why) => self.on_behalf_of(from, |app| app.not_copied(&run, why)),
+        }
+        true
+    }
+
+    /// The message of `run` stays, for want of the file that was being uploaded.
+    fn not_copied(&mut self, run: &str, why: &str) {
+        let file = self.resent.get_mut(run).and_then(Resent::file);
+        let Some(name) = file.map(|file| file.name.clone()) else {
+            return;
+        };
+        self.stays(run);
+        // `NO_RECEIPT` speaks of a message that may have arrived. This one did not leave.
+        let why = match why {
+            NO_RECEIPT => "The server did not answer in time.",
+            why => why,
+        };
+        let refusal = format!("'{name}' could not be copied: {why}");
+        self.refused(not_done("Message not sent", &refusal), false);
+    }
+
+    /// The message of `run` can be sent again, and what was uploaded for it is of no use.
+    fn stays(&mut self, run: &str) {
+        let Some(resent) = self.resent.get_mut(run) else {
+            return;
+        };
+        if let ResentState::Leaving(leaving) = std::mem::take(&mut resent.state) {
+            for upload in &leaving.uploads {
+                self.delete_upload(upload);
+            }
+        }
+    }
+
+    /// The answer to a message sent again without its worktree: its new thread opens in place of
+    /// its own, or the button is back. False for another key.
+    pub(crate) fn work_locally_result(
+        &mut self,
+        key: &str,
+        result: &Result<serde_json::Value, String>,
+    ) -> bool {
+        let Some(to) = key.strip_prefix("launch:") else {
+            return false;
+        };
+        let mut runs = self.resent.keys();
+        let Some(run) = runs.find(|run| local_thread(run) == to).cloned() else {
+            return false;
+        };
+        let refusal = result.as_ref().err().map(String::as_str);
+        if refusal.is_some() {
+            self.stays(&run);
+        }
+        match refusal {
+            Some(refusal) if refusal != THREAD_ID_TAKEN => {
+                // Without an answer the server may have it: the same command again.
+                if refusal != NO_RECEIPT
+                    && let Some(resent) = self.resent.get_mut(&run)
+                {
+                    resent.attempt += 1;
+                }
+                self.refused(not_done("Message not sent", refusal), false);
+            }
+            taken => self.went_on(&run, taken.is_some()),
+        }
+        true
+    }
+
+    /// The message of `run` is in its new thread, which opens in place of its own. If it was there
+    /// `before`, it may have been deleted since.
+    fn went_on(&mut self, run: &str, before: bool) {
+        let Some(resent) = self.resent.get_mut(run) else {
+            return;
+        };
+        resent.state = ResentState::WentOn;
+        let from = resent.from.clone();
+        let to = local_thread(run);
+        let to = to.as_str();
+        if before && self.listed_thread(to).is_none() {
+            self.notify(Kind::Info, GONE);
+            return;
+        }
+        let main = self.selected.as_deref();
+        let beside = self.panel_thread();
+        if main == Some(to) || beside.as_deref() == Some(to) {
+            return;
+        }
+        let covered = self.page.is_some() || self.settings_page.is_some();
+        if beside.as_deref() == Some(from.as_str()) {
+            self.show_thread_tab(to);
+        } else if main == Some(from.as_str()) && !covered {
+            self.select_thread(Some(to.to_owned()));
+        } else {
+            self.started_in_background(to);
+        }
+    }
+
+    /// Opens the thread `to` where the one being drawn is.
+    fn open_in_place(&mut self, to: &str) {
+        if self.listed_thread(to).is_none() {
+            self.notify(Kind::Info, GONE);
+        } else if self.in_panel() && self.main_thread_id().is_some_and(|main| main != to) {
+            self.show_thread_tab(to);
+        } else {
+            self.select_thread(Some(to.to_owned()));
+        }
+    }
+
+    /// The setup of `run` is tried again by `command`.
+    pub(crate) fn setup_retried(&mut self, run: &Run, command: String) {
+        let resent = self.resent.entry(run.id.clone()).or_default();
+        resent.state = ResentState::Retried {
+            command,
+            ended: run.completed_at.clone(),
+        };
+    }
+
+    /// The server refused the command `id`: a setup that it was to try again is as it was.
+    pub(crate) fn setup_retry_refused(&mut self, id: &str) {
+        for resent in self.resent.values_mut() {
+            if matches!(&resent.state, ResentState::Retried { command, .. } if command == id) {
+                resent.state = ResentState::Here;
+            }
+        }
+    }
+
+    /// The connection dropped. A message whose files were on their way stays, and says so. One
+    /// that left may have arrived: it can go once more under the same names, and is taken once.
+    pub(crate) fn work_locally_lost(&mut self) {
+        let resent = self.resent.iter();
+        let resent = resent.filter(|(_, resent)| !matches!(resent.state, ResentState::WentOn));
+        let runs: Vec<_> = resent
+            .map(|(run, resent)| (run.clone(), resent.from.clone()))
+            .collect();
+        for (run, from) in runs {
+            self.on_behalf_of(Some(from), |app| {
+                app.not_copied(&run, "The connection dropped.");
+                app.stays(&run);
+            });
+        }
+    }
+
     /// The rows with the setup card in its place.
     pub(crate) fn with_worktree_setup(
         &self,
@@ -203,7 +566,7 @@ impl App {
             .latest_run
             .as_ref()
             .is_some_and(|r| r.started_at.is_some());
-        crate::worktree_setup::insert_row(&mut rows, setup, run_started);
+        crate::worktree_setup::insert_row(&mut rows, &setup, run_started);
         Arc::new(rows)
     }
 
@@ -248,7 +611,7 @@ impl App {
         let small = font(12.0, Weight::Regular);
         // Collapsed once the agent took over: one row.
         if embedded && !running {
-            let failed = matches!(setup.phase.as_str(), "failed" | "cancelled")
+            let failed = ended_badly(setup)
                 || setup
                     .stages
                     .iter()
@@ -395,37 +758,49 @@ impl App {
                 }
             }
         }
-        if setup.phase == "failed"
-            && let Some(error) = setup.error.as_deref().filter(|e| !e.is_empty())
-        {
+        let note = |ui: &mut Ui, text: &str, color: Color32| {
             ui.add_space(4.0);
             let (row, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::hover());
             widgets::text_in(
                 ui,
                 Rect::from_min_max(Pos2::new(row.left() + 32.0, row.top()), row.max),
-                error,
+                text,
                 small.clone(),
-                muted,
+                color,
             );
+        };
+        if setup.phase == "failed"
+            && let Some(error) = setup.error.as_deref().filter(|e| !e.is_empty())
+        {
+            note(ui, error, muted);
+        }
+        let left = self.left_by(setup);
+        let words = match left {
+            Some(Stranded::WentOn(_)) => Some("The message went on in another thread."),
+            Some(Stranded::Leaves) => Some("Sending the message to a new thread\u{2026}"),
+            _ => None,
+        };
+        if let Some(words) = words {
+            note(ui, words, theme::secondary_label());
         }
         let details_key = egui::Id::new(("worktree-setup-details", &setup.thread_id));
         let details_open = ui
             .data(|d| d.get_temp::<bool>(details_key))
             .unwrap_or(false);
+        let terms: Vec<(&str, String)> = [
+            ("Branch", setup.branch.clone()),
+            ("Base", setup.base_ref.clone()),
+            ("Path", setup.worktree_path.clone()),
+            (
+                "Setup",
+                setup.setup_script.as_ref().map(|s| s.command.clone()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(term, value)| value.map(|v| (term, v)))
+        .collect();
         if details_open {
             ui.add_space(4.0);
-            let terms: Vec<(&str, String)> = [
-                ("Branch", setup.branch.clone()),
-                ("Base", setup.base_ref.clone()),
-                ("Path", setup.worktree_path.clone()),
-                (
-                    "Setup",
-                    setup.setup_script.as_ref().map(|s| s.command.clone()),
-                ),
-            ]
-            .into_iter()
-            .filter_map(|(term, value)| value.map(|v| (term, v)))
-            .collect();
             let term_width = terms
                 .iter()
                 .map(|(t, _)| widgets::text_width(ui, t, small.clone()))
@@ -453,23 +828,26 @@ impl App {
             }
             ui.add_space(6.0);
         }
-        // Details, Open terminal, Cancel (`xs ghost-muted`).
+        // Details, Open terminal, Work locally or its thread, Cancel (`xs ghost-muted`).
         ui.add_space(2.0);
         let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
         let mut x = bar.left() + 19.0;
-        let mut button = |ui: &mut Ui, id: &str, icon: &str, label: &str| {
+        let mut button = |ui: &mut Ui, id: &str, icon: &str, label: &str, enabled: bool| {
             let w = 7.0 + 14.0 + 4.0 + widgets::text_width(ui, label, small.clone()) + 7.0;
             let rect = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(w, 24.0));
             x += w + 2.0;
             let response = ui.interact(rect, ui.id().with(("worktree-setup", id)), Sense::click());
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-            let hovered = response.hovered();
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
+            });
+            show_focus(ui, &response, rect, 8);
+            let hovered = response.hovered() && enabled;
             if hovered {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(8), theme::accent());
             }
             let color = if hovered { theme::foreground() } else { muted };
+            let color = theme::alpha(color, if enabled { 1.0 } else { 0.64 });
             theme::paint_icon(
                 ui,
                 icon,
@@ -487,18 +865,14 @@ impl App {
                 small.clone(),
                 color,
             );
-            response.clicked()
+            response.clicked() && enabled
         };
-        if button(
-            ui,
-            "details",
-            if details_open {
-                "chevron-down"
-            } else {
-                "chevron-right"
-            },
-            "Details",
-        ) {
+        let chevron = if details_open {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        };
+        if !terms.is_empty() && button(ui, "details", chevron, "Details", true) {
             ui.data_mut(|d| d.insert_temp(details_key, !details_open));
         }
         let terminal: Option<String> = setup
@@ -512,12 +886,26 @@ impl App {
         // The terminals are in the drawer of the main view's thread: a thread beside it has none.
         if let Some(terminal) = terminal.filter(|_| script_started && !self.in_panel())
             && self.selected.as_deref() == Some(setup.thread_id.as_str())
-            && button(ui, "terminal", "terminal", "Open terminal")
+            && button(ui, "terminal", "terminal", "Open terminal", true)
         {
             let thread = setup.thread_id.clone();
             self.open_terminal_by_id(&thread, &terminal);
         }
-        if running && !embedded && button(ui, "cancel", "x", "Cancel") {
+        match left {
+            Some(Stranded::WentOn(to)) => {
+                if button(ui, "gone", "arrow-right", "Open thread", true) {
+                    self.open_in_place(&to);
+                }
+            }
+            Some(left) => {
+                let ready = left == Stranded::Free && self.connected();
+                if button(ui, "local", "laptop", "Work locally", ready) {
+                    self.work_locally(&setup.thread_id);
+                }
+            }
+            None => {}
+        }
+        if running && !embedded && button(ui, "cancel", "x", "Cancel", true) {
             self.send_request(
                 "worktree-cancel".into(),
                 "worktreeSetup.cancel",

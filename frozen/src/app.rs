@@ -75,6 +75,8 @@ pub struct App {
     pub(crate) worktree_setups:
         std::collections::HashMap<String, crate::worktree_setup::WorktreeSetup>,
     pub(crate) worktree_streams: std::collections::HashSet<String>,
+    /// The messages whose worktree could not be made, by run.
+    pub(crate) resent: std::collections::HashMap<String, crate::ui::worktree_setup::Resent>,
     /// Threads whose Compact chip is turned off (`fullHistoryThreadKeys`).
     pub(crate) keep_full_history: std::collections::HashSet<String>,
     pub(crate) clones: Vec<Value>,
@@ -153,6 +155,8 @@ pub struct App {
     /// Files attached to the composer, uploading or uploaded.
     pub(crate) composer_files: Vec<crate::ui::attachments::ComposerFile>,
     pub(crate) file_uploads: crate::ui::attachments::Uploads,
+    /// Uploads that no message will send, until the server says that they are gone.
+    pub(crate) unwanted_uploads: std::collections::HashSet<String>,
     /// The prompt recalled with the arrows, and the thread it came from.
     pub(crate) prompt_recall: Option<(String, crate::ui::prompt_history::Position)>,
     /// Clipboard and dropped images read off the UI thread.
@@ -347,10 +351,9 @@ pub struct App {
     pub(crate) terminal_metadata: std::collections::HashMap<(String, String), Value>,
     /// `subscribeDiscoveredLocalServers`: the latest server list.
     pub(crate) discovered_servers: Vec<Value>,
+    pub(crate) local_servers: crate::ui::thread_servers::LocalServers,
     /// Whether `subscribeTerminalMetadata` runs.
     pub(crate) terminal_metadata_open: bool,
-    /// Whether `subscribeDiscoveredLocalServers` runs.
-    discovery_stream: bool,
     /// The text menu (Electron's context menu) and the link under it.
     /// The text menu (Electron's context menu): its state, the link under it
     /// and whether Copy applies, both read when it opened.
@@ -368,6 +371,8 @@ pub struct App {
     pub(crate) find_keys: u64,
     /// Opened tool calls' fetched images, by item and revision.
     pub(crate) tool_outputs: std::collections::HashMap<String, crate::ui::tool_images::ToolOutput>,
+    /// The live outputs of the open command rows, by command.
+    pub(crate) command_outputs: crate::ui::command_output::CommandOutputs,
     /// The Browser surface's preview browser (`ui::preview`).
     pub(crate) preview: crate::ui::preview::PreviewUi,
     pub(crate) html_renders: crate::ui::html_render::HtmlRenders,
@@ -809,6 +814,7 @@ impl App {
             pending_links: Vec::new(),
             worktree_setups: Default::default(),
             worktree_streams: Default::default(),
+            resent: Default::default(),
             keep_full_history: Default::default(),
             question_advance: None,
             clones: Vec::new(),
@@ -846,6 +852,7 @@ impl App {
             composer_images: Vec::new(),
             composer_files: Vec::new(),
             file_uploads: Default::default(),
+            unwanted_uploads: Default::default(),
             prompt_recall: None,
             incoming_images: Default::default(),
             turn_sends: Default::default(),
@@ -969,7 +976,7 @@ impl App {
             terminal_metadata: Default::default(),
             discovered_servers: Vec::new(),
             terminal_metadata_open: false,
-            discovery_stream: false,
+            local_servers: Default::default(),
             text_menu: None,
             pending_copy: false,
             cite: Default::default(),
@@ -978,6 +985,7 @@ impl App {
             find_attempts: 0,
             find_keys: 0,
             tool_outputs: Default::default(),
+            command_outputs: Default::default(),
             preview: Default::default(),
             html_renders: Default::default(),
             design: Default::default(),
@@ -1292,6 +1300,9 @@ impl App {
             self.workflows_lost();
             self.links_connection_lost();
             self.moves_connection_lost();
+            self.command_outputs_lost();
+            self.local_servers_lost();
+            self.work_locally_lost();
             self.connection = None;
             self.synced = false;
             if self.screen == Screen::Main && !self.connect.busy {
@@ -1312,6 +1323,7 @@ impl App {
     }
 
     fn command_refused(&mut self, id: &str, message: String) {
+        self.setup_retry_refused(id);
         if self.link_pull_request_settled(id, Some(&message))
             || self.organize_settled(id, Some(&message))
             || self.side_chat_settled(id, Some(&message))
@@ -1423,6 +1435,7 @@ impl App {
                 payload,
             });
         }
+        self.delete_unwanted_uploads();
         self.watched_vcs = None;
         let followed = self.state.followed().map(str::to_owned);
         self.thread_retry = followed
@@ -2183,8 +2196,12 @@ impl App {
         self.watched_vcs = None;
         self.terminal_metadata.clear();
         self.terminal_metadata_open = false;
-        self.discovery_stream = false;
+        self.forget_local_servers();
+        self.resent.clear();
+        // It deletes by itself what no thread takes.
+        self.unwanted_uploads.clear();
         self.mcp_sign_ins.forget_server();
+        self.command_outputs.forget_server();
         self.tools.forget_server();
         self.organize = Default::default();
         self.forget_projects();
@@ -2320,6 +2337,7 @@ impl eframe::App for App {
         self.next_turn(ui.ctx());
         self.watch_side_chat_start(ui.ctx());
         self.poll_events();
+        self.take_finished_uploads();
         self.poll_thread_find(ui.ctx());
         self.thread_notifications(ui.ctx());
         self.egui_ctx = Some(ui.ctx().clone());
@@ -2497,6 +2515,10 @@ impl eframe::App for App {
                 self.voice_setup_dialog(ui, rect);
             }
         }
+        // On every screen: what no longer shows a command's output or the local servers no longer
+        // asks for them.
+        self.command_outputs_end_frame();
+        self.discovered_servers_end_frame();
         self.settle_provider_page(ui.ctx());
         self.settle_server_settings();
         // Relative times tick; repaint at least once a minute.
@@ -2689,19 +2711,6 @@ impl App {
         Some(self.panels.entry(id).or_default())
     }
 
-    /// Starts `subscribeDiscoveredLocalServers` once, for the preview's
-    /// local servers.
-    pub(crate) fn watch_discovered_servers(&mut self) {
-        if !self.discovery_stream && self.connected() {
-            self.discovery_stream = true;
-            self.send(crate::protocol::Action::Stream {
-                key: "discovered-servers".into(),
-                method: "subscribeDiscoveredLocalServers",
-                payload: serde_json::json!({}),
-            });
-        }
-    }
-
     pub(crate) fn panel_open(&self) -> bool {
         self.panel().open
     }
@@ -2716,7 +2725,10 @@ impl App {
 
     fn rpc_result(&mut self, key: String, result: Result<Value, String>) {
         if self.thread_find_result(&key, &result)
+            || self.command_output_result(&key, &result)
+            || self.local_servers_result(&key, &result)
             || self.turn_item_result(&key, &result)
+            || self.work_locally_result(&key, &result)
             || self.turn_send_result(&key, &result)
             || self.scratch_result(&key, &result)
             || self.open_in_result(&key, &result)
@@ -2920,10 +2932,6 @@ impl App {
                         .description(error),
                     );
                 }
-            }
-        } else if key == "discovered-servers" {
-            if let Ok(list) = result {
-                self.discovered_servers = list["servers"].as_array().cloned().unwrap_or_default();
             }
         } else if key == "source-control-discovery" {
             self.discovery.pending = false;

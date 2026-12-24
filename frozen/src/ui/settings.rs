@@ -73,6 +73,7 @@ pub fn default_client_settings() -> Value {
         "composerCollapseOnScroll": true,
         "sendShortcut": "enter",
         "followUpBehavior": "queue",
+        "toolCallVisibility": "showAll",
         "chatWidth": "comfortable",
         "diffColorScheme": "red-green",
         "confirmThreadUnpin": false,
@@ -213,6 +214,13 @@ const SEND_SHORTCUTS: [(&str, &str); 3] = [
     ("mod-enter", "Ctrl + Enter always"),
 ];
 const FOLLOW_UPS: [(&str, &str); 2] = [("queue", "Queue"), ("steer", "Steer")];
+/// `TOOL_CALL_VISIBILITY_LABELS`.
+const TOOL_CALLS: [(&str, &str); 4] = [
+    ("showAll", "Show all"),
+    ("hideSuccessful", "Hide successful"),
+    ("hideAll", "Hide all"),
+    ("zen", "Zen"),
+];
 const BACKGROUND_PROFILES: [(&str, &str, &str); 3] = [
     (
         "balanced",
@@ -902,6 +910,15 @@ impl App {
                 control: client_select("followUpBehavior", &FOLLOW_UPS, AUTO_WIDTH),
             },
             Row {
+                id: "tool-call-visibility".into(),
+                title: "Tool calls in chat".into(),
+                description: "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.".into(),
+                status: None,
+                layers: false,
+                reset: !is_default("toolCallVisibility"),
+                control: client_select("toolCallVisibility", &TOOL_CALLS, 160.0),
+            },
+            Row {
                 id: "continue-threads-after-server-update".into(),
                 title: "Continue threads after restarts".into(),
                 description: "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.".into(),
@@ -1152,6 +1169,7 @@ impl App {
             "diff-layout" => Some("diffLayout"),
             "send-shortcut" => Some("sendShortcut"),
             "follow-up-behavior" => Some("followUpBehavior"),
+            "tool-call-visibility" => Some("toolCallVisibility"),
             "chat-width" => Some("chatWidth"),
             "diff-color-scheme" => Some("diffColorScheme"),
             "thread-group-tint" => Some("sidebarThreadGroupTint"),

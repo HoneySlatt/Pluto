@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::protocol::Action;
 use crate::ui::providers::testing::Client;
+use crate::ui::settings_search::GENERAL_PAGE;
 use crate::ui::{access_settings, diagnostics_settings};
 
 /// The narrowest window (`with_min_inner_size` in `main.rs`) at the largest interface size, which
@@ -407,6 +408,8 @@ fn client() -> Client {
         style.interaction.show_tooltips_only_when_still = false;
     });
     let app = client.harness.state_mut();
+    // The longest of its choices, not the first one: the row has its reset too.
+    app.client_settings["toolCallVisibility"] = json!("hideSuccessful");
     let config = &mut app.state.config;
     config["environment"] = json!({"environmentId": "e", "label": "Workshop of the second floor",
         "capabilities": {"threadAutoSettlementScope": true, "fastWorktreeCheckout": true,
@@ -1201,14 +1204,19 @@ fn every_control_has_a_name() {
 #[test]
 fn a_select_shows_its_choice_whole() {
     let mut client = client();
-    open(&mut client, INTEGRATIONS_PAGE, false);
-    for width in [NARROWEST, USUAL, 1440.0] {
-        resize(&mut client, width, WHOLE);
-        let texts = Drawn::of(&client).texts;
-        let browser = texts
-            .iter()
-            .find(|text| text.words.starts_with("Your default"));
-        assert_eq!(browser.expect("the choice").words, "Your default browser");
+    for (page, title, choice) in [
+        (INTEGRATIONS_PAGE, "Open links in", "Your default browser"),
+        (GENERAL_PAGE, "Tool calls in chat", "Hide successful"),
+    ] {
+        open(&mut client, page, false);
+        for width in [NARROWEST, USUAL, 1440.0] {
+            resize(&mut client, width, WHOLE);
+            client.assert_shows(title);
+            let texts = Drawn::of(&client).texts;
+            let start = &choice[..12];
+            let shown = texts.iter().find(|text| text.words.starts_with(start));
+            assert_eq!(shown.expect(title).words, choice, "{title} at {width}");
+        }
     }
 }
 

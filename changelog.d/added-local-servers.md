@@ -1,0 +1,1 @@
+- A thread's details list the local servers its terminals and agent started: open one in the panel or in your browser, or stop it.

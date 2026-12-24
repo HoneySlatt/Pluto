@@ -1,0 +1,1 @@
+- The empty prompt no longer shows a scroll bar.
