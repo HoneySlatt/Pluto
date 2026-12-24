@@ -1,19 +1,23 @@
 //! Command palette (`CommandPalette.tsx`, `CommandPalette.logic.ts`): root
-//! actions and recent threads, "New thread in…", "Add project" with local
-//! folder browsing (`filesystem.browse`), and the "Go to file" mode
-//! (`files/ProjectFilePicker.tsx`), and project content search (see
-//! `content_search`). Actions whose screens are not ported yet
-//! say so when run.
+//! actions and recent threads, "New thread in…", "Add project" (see
+//! `projects`), the "Go to file" mode (`files/ProjectFilePicker.tsx`), and
+//! project content search (see `content_search`).
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use serde_json::{Value, json};
 use std::sync::mpsc::Receiver;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::app::App;
 use crate::model::{Project, Thread};
 use crate::theme::{self, Weight, font};
+use crate::ui::secret_field::forget_typing;
 use crate::ui::{pickers, project_icon, widgets};
+
+mod projects;
+
+pub use projects::Source;
 
 const WIDTH: f32 = 576.0;
 const TOP: f32 = 90.0;
@@ -33,7 +37,15 @@ pub enum View {
     Root,
     NewThreadIn,
     AddProject,
+    /// A project made from its name.
+    NewProject,
+    /// A folder of the server to add.
     Browse,
+    /// The repository to clone, then where it goes.
+    Repository(Source),
+    CloneInto,
+    /// The folder where a thread goes, a mode of its own.
+    ThreadFolder,
     /// The file picker, a mode of its own: Esc closes it.
     Files,
     /// Project content search, also a mode of its own.
@@ -61,6 +73,14 @@ pub struct PaletteState {
     picking_favicon: Option<Receiver<PickedFavicon>>,
     /// Threads whose messages match the query, by id.
     matches: std::collections::HashMap<String, crate::ui::thread_search::Match>,
+    adding: projects::Adding,
+}
+
+impl Drop for PaletteState {
+    /// The address of a repository may hold a password.
+    fn drop(&mut self) {
+        self.query.zeroize();
+    }
 }
 
 impl PaletteState {
@@ -71,6 +91,11 @@ impl PaletteState {
     /// Modes replace the palette rather than nest in it: no back button.
     fn in_mode(&self) -> bool {
         matches!(self.view(), View::Files | View::Content | View::Favicon(_))
+    }
+
+    /// Whether the view shown came from another one of the palette.
+    fn in_submenu(&self) -> bool {
+        !self.stack.is_empty() && !self.in_mode() && self.view() != View::ThreadFolder
     }
 }
 
@@ -89,14 +114,14 @@ enum Action {
     Push(View),
     OpenThread(String),
     BrowseInto(String),
-    AddPath(String),
+    /// The button of the step on screen (see `projects`).
+    Submit,
     OpenFile(String),
     /// Sets the project's favicon path: (project id, path).
     SetFavicon(String, String),
     OpenSetting(usize, String),
     Call(fn(&mut App)),
     ProjectSettings(String),
-    Missing(&'static str),
 }
 
 /// Subtitle data of a thread row.
@@ -175,12 +200,19 @@ pub enum Browse {
         parent: String,
         entries: Vec<(String, String)>,
     },
+    /// No such folder.
+    Missing,
+    /// A file, or another entry that holds none.
+    NotFolder,
     Failed(String),
 }
 
 impl Browse {
     pub fn from_result(result: Result<Value, String>) -> Self {
         match result {
+            Ok(value) if value["parentPath"].as_str().is_none_or(str::is_empty) => {
+                Browse::Failed(crate::ui::project_requests::UNREADABLE.to_owned())
+            }
             Ok(value) => Browse::Loaded {
                 parent: value["parentPath"].as_str().unwrap_or_default().to_owned(),
                 entries: value["entries"]
@@ -211,24 +243,13 @@ impl App {
             return;
         }
         self.content_search.reset();
-        self.palette = PaletteState {
-            open: true,
-            query: if view == View::Browse {
-                "~/".into()
-            } else {
-                String::new()
-            },
-            stack: if view == View::Root {
-                Vec::new()
-            } else {
-                vec![view]
-            },
-            highlight: 0,
-            focus: true,
-            keyboard_moved: false,
-            picking_favicon: None,
-            matches: Default::default(),
-        };
+        self.palette = PaletteState::default();
+        self.palette.open = true;
+        self.palette.focus = true;
+        if view != View::Root {
+            let query = self.prepare_project_view(&view);
+            self.palette.enter(view, query);
+        }
     }
 
     fn status_badge(thread: &Thread) -> Option<(&'static str, Color32)> {
@@ -298,7 +319,7 @@ impl App {
 
     /// The visible groups, and the message shown when there are none.
     fn palette_groups(&mut self) -> (Vec<Group>, Option<String>) {
-        let query = self.palette.query.trim().to_owned();
+        let query = Zeroizing::new(self.palette.query.trim().to_owned());
         let view = self.palette.view();
         let mut searchable = false;
         let mut empty = None;
@@ -389,11 +410,13 @@ impl App {
                         actions.push(show);
                     }
                 }
-                actions.push(Item::new(
-                    "folder-git-2",
-                    "New project",
-                    Action::Missing("New project"),
-                ));
+                if self.new_projects_root().is_some() {
+                    actions.push(Item::new(
+                        "folder-git-2",
+                        "New project",
+                        Action::Push(View::NewProject),
+                    ));
+                }
                 actions.push(Item::new(
                     "folder-plus",
                     "Add project",
@@ -523,80 +546,34 @@ impl App {
             }
             View::AddProject => {
                 searchable = true;
-                let mut new_project = Item::new(
-                    "folder-git-2",
-                    "New project",
-                    Action::Missing("New project"),
-                );
-                new_project.subtitle = Some("Start a new Git repository from a name".into());
-                let mut local =
-                    Item::new("folder-plus", "Local folder", Action::Push(View::Browse));
-                local.subtitle = Some("Browse a folder on disk".into());
-                let mut git = Item::new("link", "Git URL", Action::Missing("Cloning from a URL"));
-                git.subtitle = Some("Clone from a remote URL".into());
-                let mut github = Item::new(
-                    "github",
-                    "GitHub repository",
-                    Action::Missing("Cloning from GitHub"),
-                );
-                github.icon = Icon::Brand("github", theme::foreground());
-                github.subtitle = Some("Clone GitHub owner/repo".into());
                 vec![Group {
                     label: "Sources".into(),
-                    items: vec![new_project, local, git, github],
+                    items: self.project_sources(),
                 }]
             }
-            View::Browse => {
-                let path = if query.is_empty() {
-                    "~/".to_owned()
-                } else {
-                    self.palette.query.clone()
-                };
-                let key = format!("browse:{path}");
-                if !self.browse.contains_key(&key) {
-                    self.browse.insert(key.clone(), Browse::Loading);
-                    self.send_request(
-                        key.clone(),
-                        "filesystem.browse",
-                        json!({"partialPath": path}),
-                    );
-                }
-                let items = match self.browse.get(&key) {
-                    Some(Browse::Loaded { parent, entries }) => {
-                        let parent = parent.trim_end_matches('/').to_owned();
-                        let base = match path.rfind('/') {
-                            Some(index) => path[..=index].to_owned(),
-                            None => format!("{parent}/"),
-                        };
-                        // Hidden folders appear only once the typed segment starts with a dot.
-                        let show_hidden =
-                            path.rsplit('/').next().is_some_and(|s| s.starts_with('.'));
-                        entries
-                            .iter()
-                            .filter(|(name, _)| show_hidden || !name.starts_with('.'))
-                            .map(|(name, _full)| {
-                                Item::new(
-                                    "folder",
-                                    name,
-                                    Action::BrowseInto(format!("{base}{name}/")),
-                                )
-                            })
-                            .collect()
-                    }
-                    Some(Browse::Failed(message)) => {
-                        let mut item = Item::new(
-                            "circle-alert",
-                            "Could not read this folder",
-                            Action::BrowseInto(path.clone()),
-                        );
-                        item.subtitle = Some(message.clone());
-                        vec![item]
-                    }
-                    _ => Vec::new(),
-                };
+            View::NewProject => {
+                let sources = Action::Push(View::AddProject);
+                let mut existing = Item::new("folder-plus", "Add existing project", sources);
+                existing.subtitle = Some("Open a folder or clone a repository".into());
+                existing.submenu = true;
                 vec![Group {
-                    label: "Directories".into(),
-                    items,
+                    label: "Existing".into(),
+                    items: vec![existing],
+                }]
+            }
+            View::Repository(source) => {
+                empty = Some(source.hint().to_owned());
+                Vec::new()
+            }
+            View::Browse | View::CloneInto | View::ThreadFolder => {
+                let label = match view {
+                    View::CloneInto => "Select where to clone",
+                    _ => "Directories",
+                };
+                empty = self.no_folder();
+                vec![Group {
+                    label: label.into(),
+                    items: self.folder_rows(),
                 }]
             }
             View::Content => Vec::new(),
@@ -775,15 +752,40 @@ impl App {
         let rows: Vec<&Item> = groups.iter().flat_map(|g| g.items.iter()).collect();
         let count = rows.len();
         self.palette.highlight = self.palette.highlight.min(count.saturating_sub(1));
+        let step = self.project_step(&self.palette.view());
 
         // Keyboard navigation.
-        let (up, down, enter, escape, backspace) = ui.input_mut(|i| {
+        let folders = matches!(
+            self.palette.view(),
+            View::Browse | View::CloneInto | View::ThreadFolder
+        );
+        let shown = (
+            self.palette.stack.len(),
+            // Walking into a folder is a step too.
+            folders.then_some(&self.palette.query),
+            self.palette.waits(),
+        );
+        widgets::fresh_answers(ui.ctx(), egui::Id::new("palette-keys"), shown);
+        let (submit, tab, up, down, enter, escape, backspace) = ui.input_mut(|i| {
             (
+                step.is_some() && i.consume_key(Modifiers::COMMAND, Key::Enter),
+                folders && i.consume_key(Modifiers::NONE, Key::Tab),
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::NONE, Key::Enter),
                 i.consume_key(Modifiers::NONE, Key::Escape),
-                i.key_pressed(Key::Backspace),
+                // Held to empty the field, it does not leave the view as well.
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Backspace,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }),
             )
         });
         // A cleared highlight (after typing or entering a submenu): the
@@ -803,14 +805,14 @@ impl App {
             self.palette.highlight = (self.palette.highlight + count - 1) % count;
         }
         let mut run: Option<Action> = None;
-        if enter {
-            if self.palette.view() == View::Browse && !self.palette.keyboard_moved {
-                run = Some(Action::AddPath(self.palette.query.clone()));
-            } else if let Some(item) = rows.get(self.palette.highlight) {
-                run = Some(item.action.clone());
-            }
+        if submit || enter && step.is_some() && !self.palette.keyboard_moved {
+            run = Some(Action::Submit);
+        } else if enter && let Some(item) = rows.get(self.palette.highlight) {
+            run = Some(item.action.clone());
+        } else if tab {
+            run = self.completion(&rows);
         }
-        let in_submenu = !self.palette.stack.is_empty() && !self.palette.in_mode();
+        let in_submenu = self.palette.in_submenu();
         // Escape in a mode (files, content) goes back to the commands
         // (`toggleMode("command")`); otherwise it closes.
         if escape && self.palette.in_mode() {
@@ -825,11 +827,12 @@ impl App {
             self.palette = PaletteState::default();
             return;
         }
-        if backspace && in_submenu && self.palette.query.is_empty() {
-            self.palette.stack.pop();
-            self.palette.highlight = 0;
-        }
+        let mut back = backspace && in_submenu && self.palette.query.is_empty();
 
+        let width = WIDTH.min(screen.width() - 16.0);
+        let notes = step.as_ref().map(|step| lay_out_notes(ui, step, width));
+        let notes = notes.unwrap_or_default();
+        let notes_height: f32 = notes.iter().map(|line| line.size().y + 4.0).sum();
         let list_height: f32 = groups
             .iter()
             .map(|g| GROUP + g.items.iter().map(Item::height).sum::<f32>())
@@ -851,21 +854,20 @@ impl App {
         let height = if self.palette.view() == View::Content {
             420.0 // `h-105`
         } else {
-            SEARCH + 4.0 + list_height + bottom_pad + FOOTER
+            SEARCH + 4.0 + notes_height + list_height + bottom_pad + FOOTER
         };
         let rect = Rect::from_min_size(
-            Pos2::new(screen.center().x - WIDTH / 2.0, TOP),
-            Vec2::new(WIDTH, height),
+            Pos2::new(screen.center().x - width / 2.0, TOP),
+            Vec2::new(width, height),
         );
         let highlight = self.palette.highlight;
         let keyboard_moved = self.palette.keyboard_moved;
         let view = self.palette.view();
         let mut query = std::mem::take(&mut self.palette.query);
-        let typed_from = query.clone();
+        let typed_from = Zeroizing::new(query.clone());
         let focus = std::mem::take(&mut self.palette.focus);
         let mut hovered_row = None;
         let mut clicked_row = None;
-        let mut back = false;
         let mut close = false;
         let content_target = self.content_search_target();
         let mut opened = false;
@@ -904,7 +906,7 @@ impl App {
                 // Search row.
                 let search = Rect::from_min_size(
                     rect.min + Vec2::new(9.0, 7.0),
-                    Vec2::new(WIDTH - 18.0, 36.0),
+                    Vec2::new(width - 18.0, 36.0),
                 );
                 let icon_rect = Rect::from_min_size(
                     Pos2::new(search.left() + 8.0, search.top()),
@@ -927,54 +929,32 @@ impl App {
                     self.content_search_options(ui, search);
                     input_right = search.right() - 120.0; // `pe-30`
                 }
-                if view == View::Browse {
-                    let add = Rect::from_min_size(
-                        Pos2::new(search.right() - 2.0 - 79.0, search.top() + 6.0),
-                        Vec2::new(79.0, 24.0),
-                    );
-                    if widgets::outline_button(
-                        ui,
-                        add,
-                        "palette-add",
-                        None,
-                        "Add",
-                        CornerRadius::same(8),
-                    )
-                    .clicked()
-                    {
-                        run = Some(Action::AddPath(query.clone()));
+                if let Some(step) = &step {
+                    // The path needs the key's place on a narrow window.
+                    let button = submit_button(ui, search, step, width == WIDTH);
+                    if button.clicked() {
+                        run = Some(Action::Submit);
                     }
-                    let kbd = Rect::from_min_size(
-                        Pos2::new(add.left() + 35.0, add.top() + 2.0),
-                        Vec2::new(38.0, 20.0),
-                    );
-                    ui.painter()
-                        .rect_filled(kbd, CornerRadius::same(4), theme::muted());
-                    widgets::text_in(
-                        ui,
-                        Rect::from_min_max(kbd.min + Vec2::new(4.0, 0.0), kbd.max),
-                        "Enter",
-                        font(12.0, Weight::Medium),
-                        theme::muted_foreground(),
-                    );
-                    input_right = add.left() - 8.0;
+                    input_right = button.rect.left() - 8.0;
                 }
                 let input = Rect::from_min_max(
                     Pos2::new(search.left() + 32.0, search.top() + 8.0),
                     Pos2::new(input_right, search.bottom() - 8.0),
                 );
-                let placeholder = match view {
-                    View::Root => "Search commands, projects, and threads...".to_owned(),
-                    View::Browse => "Enter project path (e.g. ~/projects/my-app)".to_owned(),
-                    View::Files => "Search files…".to_owned(),
-                    View::Favicon(_) => "Search image files…".to_owned(),
-                    View::Content => match &content_target {
+                let placeholder = match (&view, &step) {
+                    (_, Some(step)) => step.placeholder.to_owned(),
+                    (View::Root, _) => "Search commands, projects, and threads...".to_owned(),
+                    (View::Files, _) => "Search files…".to_owned(),
+                    (View::Favicon(_), _) => "Search image files…".to_owned(),
+                    (View::Content, _) => match &content_target {
                         Some((_, project)) => format!("Search in {project}"),
                         None => "Search project contents…".to_owned(),
                     },
                     _ => "Search...".to_owned(),
                 };
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(input));
+                // A step may stay open for long: a still cursor redraws nothing.
+                child.visuals_mut().text_cursor.blink &= step.is_none();
                 let response = child.add(
                     egui::TextEdit::singleline(&mut query)
                         .id(egui::Id::new("palette-input"))
@@ -1001,6 +981,9 @@ impl App {
                         .set_char_range(Some(egui::text::CCursorRange::one(end)));
                     state.store(ui.ctx(), response.id);
                 }
+                if matches!(view, View::Repository(_)) {
+                    forget_typing(ui.ctx(), response.id);
+                }
 
                 if view == View::Content {
                     let body = Rect::from_min_max(
@@ -1010,10 +993,18 @@ impl App {
                     opened = self.content_search_body(ui, body, &query, (up, down, enter));
                 }
 
+                let mut top = rect.top() + SEARCH + 4.0;
+                for line in notes {
+                    let height = line.size().y;
+                    let pos = Pos2::new(rect.left() + 17.0, top);
+                    ui.painter().galley(pos, line, theme::muted_foreground());
+                    top += height + 4.0;
+                }
+
                 // List.
                 let list = Rect::from_min_size(
-                    Pos2::new(rect.left() + 9.0, rect.top() + SEARCH + 4.0),
-                    Vec2::new(WIDTH - 18.0, list_height),
+                    Pos2::new(rect.left() + 9.0, top),
+                    Vec2::new(width - 18.0, list_height),
                 );
                 let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list));
                 egui::ScrollArea::vertical()
@@ -1049,7 +1040,7 @@ impl App {
                                 }
                                 // Typed queries keep their first result unmarked
                                 // (Enter still runs it) until the arrows move.
-                                let unmarked = matches!(view, View::Browse | View::Files)
+                                let unmarked = view == View::Files
                                     || view == View::Root && !query.trim().is_empty()
                                     || view != View::Root && !matches!(view, View::Content);
                                 if index == highlight && (!unmarked || keyboard_moved) {
@@ -1135,16 +1126,18 @@ impl App {
                     );
                     x + width
                 };
-                x = key_chip(ui, x, "arrow-up", true) + 4.0;
-                x = key_chip(ui, x, "arrow-down", true) + 4.0;
-                x = label(ui, x, "Navigate") + 12.0;
+                if width == WIDTH {
+                    x = key_chip(ui, x, "arrow-up", true) + 4.0;
+                    x = key_chip(ui, x, "arrow-down", true) + 4.0;
+                    x = label(ui, x, "Navigate") + 12.0;
+                }
                 if matches!(view, View::Files | View::Content) {
                     x = key_chip(ui, x, "Enter", false) + 4.0;
                     x = label(ui, x, "Open file") + 12.0;
                 } else if matches!(view, View::Favicon(_)) {
                     x = key_chip(ui, x, "Enter", false) + 4.0;
                     x = label(ui, x, "Select icon") + 12.0;
-                } else if view != View::Browse {
+                } else if step.is_none() {
                     x = key_chip(ui, x, "Enter", false) + 4.0;
                     x = label(ui, x, "Select") + 12.0;
                 }
@@ -1194,9 +1187,8 @@ impl App {
         if start_pick && let Some((project_id, cwd)) = pick_external {
             self.palette.picking_favicon = Some(pick_favicon(ui.ctx(), project_id, &cwd));
         }
-        if query != typed_from {
-            self.palette.keyboard_moved = false;
-            self.palette.highlight = 0;
+        if query != *typed_from {
+            self.palette.typed();
         }
         self.palette.query = query;
         if let Some(index) = hovered_row {
@@ -1212,12 +1204,8 @@ impl App {
             return;
         }
         if back {
-            self.palette.stack.pop();
-            self.palette.query.clear();
-            self.palette.highlight = 0;
-            self.palette.focus = true;
-        }
-        if let Some(action) = run {
+            self.palette.back();
+        } else if let Some(action) = run {
             self.run_palette_action(action);
         }
     }
@@ -1229,18 +1217,11 @@ impl App {
                 self.start_draft(Some(project));
             }
             Action::Push(view) => {
-                self.palette.query = if view == View::Browse {
-                    "~/".into()
-                } else {
-                    String::new()
-                };
                 if view == View::Content {
                     self.content_search.reset();
                 }
-                self.palette.stack.push(view);
-                self.palette.highlight = 0;
-                self.palette.keyboard_moved = false;
-                self.palette.focus = true;
+                let query = self.prepare_project_view(&view);
+                self.palette.enter(view, query);
             }
             Action::OpenThread(id) => {
                 self.palette = PaletteState::default();
@@ -1250,12 +1231,8 @@ impl App {
                 self.palette = PaletteState::default();
                 self.open_project_settings(&project);
             }
-            Action::BrowseInto(path) => {
-                self.palette.query = path;
-                self.palette.highlight = 0;
-                self.palette.focus = true;
-            }
-            Action::AddPath(path) => self.add_project(path.trim()),
+            Action::BrowseInto(path) => self.browse_into(path),
+            Action::Submit => self.submit_project_step(),
             Action::OpenFile(path) => {
                 self.palette = PaletteState::default();
                 self.open_file(path);
@@ -1279,63 +1256,94 @@ impl App {
                 self.palette = PaletteState::default();
                 open(self);
             }
-            Action::Missing(what) => {
-                self.palette = PaletteState::default();
-                self.notify(
-                    crate::ui::toasts::Kind::Info,
-                    format!("{what} is not implemented yet"),
-                );
-            }
         }
     }
 
-    /// `handleAddProjectForEnvironment`: reuse a project at that path or create one.
-    fn add_project(&mut self, raw: &str) {
-        let path = raw.trim_end_matches('/').to_owned();
-        if path.is_empty() || path == "~" && raw.is_empty() {
-            return;
-        }
+    /// `handleAddProjectForEnvironment`: reuse a project at that path or create one, and its
+    /// folder when it is `missing`.
+    fn add_project(&mut self, path: &str, missing: bool) {
+        let trimmed = pluto_core::projects::trimmed;
+        let path = trimmed(path);
         self.palette = PaletteState::default();
-        if let Some(existing) = self
-            .state
-            .projects
-            .iter()
-            .find(|p| p.workspace_root.trim_end_matches('/') == path)
-        {
-            let id = existing.id.clone();
-            // Adding an archived project's folder again brings it back.
-            if existing.archived_at.is_some() {
-                self.dispatch_titled(
-                    json!({
-                        "type": "project.update",
-                        "commandId": uuid::Uuid::new_v4().to_string(),
-                        "projectId": id,
-                        "archived": false,
-                    }),
-                    "Failed to unarchive project",
-                );
-            }
+        self.settings_page = None;
+        let mut known = self.state.projects.iter();
+        let known = known.find(|project| trimmed(&project.workspace_root) == path);
+        if let Some(id) = known.map(|project| project.id.clone()) {
+            self.bring_back(&id);
             self.start_draft(Some(id));
             return;
         }
-        let title = path
-            .rsplit('/')
-            .find(|s| !s.is_empty())
-            .unwrap_or(&path)
-            .to_owned();
         let project_id = uuid::Uuid::new_v4().to_string();
-        self.dispatch(json!({
-            "type": "project.create",
-            "commandId": uuid::Uuid::new_v4().to_string(),
-            "projectId": project_id,
-            "title": title,
-            "workspaceRoot": path,
-            "createWorkspaceRootIfMissing": true,
-            "defaultModelSelection": null,
-        }));
+        let command = pluto_core::projects::create(&project_id, path, missing);
+        self.dispatch_titled(command, "Failed to add project");
         self.select_thread(None);
         self.draft_project_id = Some(project_id);
     }
+
+    /// An archived project whose folder is added again leaves the archives.
+    fn bring_back(&mut self, id: &str) {
+        let project = self.state.project(id);
+        if project.is_some_and(|project| project.archived_at.is_some()) {
+            let command = pluto_core::projects::archive(id, false);
+            self.dispatch_titled(command, "Failed to unarchive project");
+        }
+    }
+}
+
+/// A step's button at the end of the search row, with the key that presses it when `key` says so.
+fn submit_button(ui: &mut Ui, search: Rect, step: &projects::Step, key: bool) -> egui::Response {
+    let label_width = widgets::outline_button_width(ui, false, step.submit);
+    let width = label_width + if key { 41.0 } else { 0.0 };
+    let rect = Rect::from_min_size(
+        Pos2::new(search.right() - 2.0 - width, search.top() + 6.0),
+        Vec2::new(width, 24.0),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    if !step.ready {
+        child.disable();
+    }
+    let corners = CornerRadius::same(8);
+    let response =
+        widgets::outline_button(&mut child, rect, "palette-add", None, step.submit, corners);
+    if key {
+        let chip = Rect::from_min_size(
+            Pos2::new(rect.right() - 44.0, rect.top() + 2.0),
+            Vec2::new(38.0, 20.0),
+        );
+        child
+            .painter()
+            .rect_filled(chip, CornerRadius::same(4), theme::muted());
+        widgets::text_in(
+            &child,
+            Rect::from_min_max(chip.min + Vec2::new(4.0, 0.0), chip.max),
+            "Enter",
+            font(12.0, Weight::Medium),
+            theme::muted_foreground(),
+        );
+    }
+    response
+}
+
+/// A step's notes, wrapped in a palette of this `width`.
+fn lay_out_notes(ui: &Ui, step: &projects::Step, width: f32) -> Vec<std::sync::Arc<egui::Galley>> {
+    let line = |note: &projects::Note| {
+        let (size, weight, color) = match note.tone {
+            projects::Tone::Strong => (14.0, Weight::Medium, theme::foreground()),
+            projects::Tone::Plain => (12.0, Weight::Regular, theme::muted_foreground()),
+            projects::Tone::Warning => (12.0, Weight::Regular, theme::warning_foreground()),
+            projects::Tone::Error => (12.0, Weight::Regular, theme::error_foreground()),
+        };
+        let height = widgets::line_height_for(size);
+        widgets::galley(
+            ui,
+            &note.text,
+            font(size, weight),
+            color,
+            height,
+            width - 34.0,
+        )
+    };
+    step.notes.iter().map(line).collect()
 }
 
 /// `rankCommandPaletteItemMatch`: the first search field holding every
@@ -1433,6 +1441,28 @@ fn paint_item(ui: &Ui, row: Rect, item: &Item) {
         );
         right -= width + 12.0;
     }
+    if let Some(badge) = item.badge {
+        let width = widgets::text_width(ui, badge, font(11.0, Weight::Medium)) + 12.0;
+        let chip = Rect::from_min_size(
+            Pos2::new(right - width, row.center().y - 10.0),
+            Vec2::new(width, 20.0),
+        );
+        ui.painter().rect(
+            chip,
+            CornerRadius::same(4),
+            theme::alpha(theme::warning_foreground(), 0.12),
+            Stroke::new(1.0, theme::alpha(theme::warning_foreground(), 0.5)),
+            StrokeKind::Inside,
+        );
+        widgets::text_in(
+            ui,
+            Rect::from_min_max(chip.min + Vec2::new(6.0, 0.0), chip.max),
+            badge,
+            font(11.0, Weight::Medium),
+            theme::warning_foreground(),
+        );
+        right = chip.left() - 8.0;
+    }
     let title_top = row.top() + 6.0;
     let mut x = row.left() + 32.0;
     if let Some((label, color)) = item.status {
@@ -1472,27 +1502,6 @@ fn paint_item(ui: &Ui, row: Rect, item: &Item) {
             bold,
             font(14.0, Weight::SemiBold),
             theme::foreground(),
-        );
-    }
-    if let Some(badge) = item.badge {
-        let width = widgets::text_width(ui, badge, font(11.0, Weight::Medium)) + 12.0;
-        let chip = Rect::from_min_size(
-            Pos2::new(right - width, row.center().y - 10.0),
-            Vec2::new(width, 20.0),
-        );
-        ui.painter().rect(
-            chip,
-            CornerRadius::same(4),
-            theme::alpha(theme::warning_foreground(), 0.12),
-            Stroke::new(1.0, theme::alpha(theme::warning_foreground(), 0.5)),
-            StrokeKind::Inside,
-        );
-        widgets::text_in(
-            ui,
-            Rect::from_min_max(chip.min + Vec2::new(6.0, 0.0), chip.max),
-            badge,
-            font(11.0, Weight::Medium),
-            theme::warning_foreground(),
         );
     }
     let mut sub_top = title_top + 20.0;
@@ -1712,9 +1721,9 @@ mod tests {
             "threads": []}});
         let config = json!({"type": "snapshot", "config": {"providers": []}});
         app.load_offline(&config, &shell).unwrap();
-        app.add_project("/w/open");
+        app.add_project("/w/open", false);
         assert!(app.pending_commands.is_empty());
-        app.add_project("/w/archived/");
+        app.add_project("/w/archived/", false);
         let sent: Vec<&str> = app.pending_commands.values().map(|c| c.failure).collect();
         assert_eq!(sent, ["Failed to unarchive project"]);
         assert_eq!(app.draft_project_id.as_deref(), Some("archived"));

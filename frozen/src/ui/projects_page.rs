@@ -1,13 +1,19 @@
 //! The Project settings page for the scoped project
 //! (`components/settings/ProjectsSettings.tsx`, `ProjectSettingsPanel.tsx`):
-//! the scope hint, name and icon, the project's new-thread defaults
-//! (`ProjectDefaultsSettings category="project"`), its actions, and removal.
+//! the scope hint, name and icon, its pin and its archive, the project's
+//! new-thread defaults (`ProjectDefaultsSettings category="project"`), its
+//! actions, and removal. Without one, the projects to choose from.
 //!
 //! "Choose icon" opens `icon_picker`, "Choose file" the palette's favicon
 //! mode; the desktop app's "Open in <file manager>" image picker is not
 //! ported.
 
-use eframe::egui::{CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    Align, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    WidgetType,
+};
+use pluto_core::projects;
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -18,11 +24,58 @@ use crate::ui::settings::{
     Control, Row, RowAction, card_border, card_fill, row_divider, row_height,
 };
 use crate::ui::thread_menu::Confirm;
-use crate::ui::widgets;
+use crate::ui::{project_icon, widgets};
 
 /// The page index, after the entries of `PAGES`.
 pub const PROJECT_PAGE: usize = 10;
 const CARD_WIDTH: f32 = 848.0;
+/// A project to choose.
+const ITEM: f32 = 45.0;
+
+/// The cards' width in a window that may be narrow.
+fn card_width(ui: &Ui) -> f32 {
+    CARD_WIDTH.min(ui.max_rect().width() - 40.0)
+}
+
+/// `renderChoices` of `SettingsScopeNotice.tsx`, for a project.
+fn project_item(ui: &mut Ui, row: Rect, project: &Project) -> Response {
+    let response = ui.interact(
+        row,
+        ui.id().with(("choose-project", &project.id)),
+        Sense::click(),
+    );
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &project.title));
+    if response.hovered() {
+        let fill = theme::alpha(theme::accent(), 0.5);
+        ui.painter().rect_filled(
+            row.shrink2(Vec2::new(0.0, 1.0)),
+            CornerRadius::same(12),
+            fill,
+        );
+    }
+    let icon =
+        |left: f32| Rect::from_min_size(Pos2::new(left, row.center().y - 8.0), Vec2::splat(16.0));
+    project_icon::paint(ui, icon(row.left() + 16.0), project);
+    let muted = theme::muted_foreground();
+    let end = icon(row.right() - 32.0);
+    theme::paint_icon(ui, "chevron-right", end, 16.0, muted);
+    let mut text = Rect::from_min_max(
+        Pos2::new(row.left() + 44.0, row.top()),
+        Pos2::new(end.left() - 12.0, row.bottom()),
+    );
+    let medium = font(14.0, Weight::Medium);
+    let title = widgets::text_in(ui, text, &project.title, medium, theme::foreground());
+    text.min.x += title + 8.0;
+    let root = &project.workspace_root;
+    let place = match &project.archived_at {
+        Some(_) => format!("Archived · {root}"),
+        None => root.clone(),
+    };
+    if text.width() > 24.0 {
+        widgets::text_in(ui, text, &place, font(12.0, Weight::Regular), muted);
+    }
+    response.on_hover_text(place)
+}
 
 /// The icon row's description: the chosen icon, the favicon path, or "Automatic".
 fn icon_description(project: &Project) -> String {
@@ -65,19 +118,21 @@ impl App {
                 self.settings_page = None;
                 return top;
             }
-            // `SettingsScopeNotice target="project"`.
-            widgets::text(
-                ui,
-                Pos2::new(left + 16.0, top),
-                "Choose a project to manage its name, icon, checkouts and actions.",
-                font(14.0, Weight::Regular),
-                theme::muted_foreground(),
-                20.0,
-            );
-            return top + 20.0;
+            return self.choose_project(ui, left, top);
         };
+        let width = card_width(ui);
+        let left = left + (CARD_WIDTH - width) / 2.0;
         // `Alert variant="info"`.
-        let alert = Rect::from_min_size(Pos2::new(left, top), Vec2::new(CARD_WIDTH, 46.0));
+        let hint = widgets::galley(
+            ui,
+            "Can't find a setting? Keep this project picked above and hop to any other settings page.",
+            font(14.0, Weight::Regular),
+            theme::muted_foreground(),
+            20.0,
+            width - 54.0,
+        );
+        let height = 26.0 + hint.size().y;
+        let alert = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height));
         ui.painter().rect(
             alert,
             CornerRadius::same(14),
@@ -95,18 +150,13 @@ impl App {
             16.0,
             theme::primary(),
         );
-        widgets::text_in(
-            ui,
-            Rect::from_min_max(Pos2::new(alert.left() + 39.0, alert.top()), alert.max),
-            "Can't find a setting? Keep this project picked above and hop to any other settings page.",
-            font(14.0, Weight::Regular),
-            theme::muted_foreground(),
-        );
+        let at = alert.min + Vec2::new(39.0, 13.0);
+        ui.painter().galley(at, hint, theme::muted_foreground());
         let mut y = alert.bottom() + 24.0;
         let mut actions: Vec<(String, RowAction)> = Vec::new();
 
-        // Name and icon (`SettingsSection hideTitle`).
-        let overview = vec![
+        // Name, icon and place (`SettingsSection hideTitle`).
+        let mut overview = vec![
             Row {
                 id: "project-name".into(),
                 title: "Name".into(),
@@ -131,6 +181,42 @@ impl App {
                 control: Control::ProjectIcon(Box::new(project.clone())),
             },
         ];
+        // An older server drops both.
+        if self.capability("projectOrganization") {
+            let row = |id: &str, title: &str, about: &str, control| Row {
+                id: id.into(),
+                title: title.into(),
+                description: about.into(),
+                status: None,
+                layers: false,
+                reset: false,
+                control,
+            };
+            let archived = project.archived_at.is_some();
+            let (about, label) = if archived {
+                (
+                    "Hidden from project pickers. Threads and files are kept.",
+                    "Unarchive",
+                )
+            } else {
+                (
+                    "Hides the project from project pickers. Threads and files are kept.",
+                    "Archive",
+                )
+            };
+            overview.push(row(
+                "project-pin",
+                "Pin",
+                "Pinned projects come first in project pickers.",
+                Control::Switch(project.pinned_at.is_some()),
+            ));
+            overview.push(row(
+                "project-archive",
+                "Archive",
+                about,
+                Control::Button(label),
+            ));
+        }
         y = self.project_card(ui, left, y, None, &overview, &mut actions) + 24.0;
 
         // `ProjectDefaultsSettings category="project"`: model and workspace.
@@ -204,6 +290,93 @@ impl App {
         y
     }
 
+    /// The page without a project (`ProjectsSettings`): one to add, or one of those there are,
+    /// where an archived one is found again.
+    fn choose_project(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
+        let width = card_width(ui);
+        let left = left + (CARD_WIDTH - width) / 2.0;
+        let (strong, muted) = (theme::foreground(), theme::muted_foreground());
+        let title = font(18.0, Weight::SemiBold);
+        let regular = font(14.0, Weight::Regular);
+        let lines = [
+            ("Choose a project", title, strong, 24.0),
+            (
+                "Choose a project to manage its name, icon, checkouts and actions.",
+                regular.clone(),
+                muted,
+                20.0,
+            ),
+        ];
+        let mut y = top + 24.0;
+        for (text, font, color, height) in lines {
+            let format = widgets::format(font, color, height);
+            let mut job = LayoutJob::single_section(text.to_owned(), format);
+            job.wrap.max_width = width - 32.0;
+            job.halign = Align::Center;
+            let line = ui.fonts_mut(|fonts| fonts.layout_job(job));
+            let at = Pos2::new(left + width / 2.0, y);
+            y += line.size().y + 8.0;
+            ui.painter().galley(at, line, color);
+        }
+        let label = "Add project";
+        let button = widgets::outline_button_width(ui, true, label);
+        let add = Rect::from_min_size(
+            Pos2::new(left + (width - button) / 2.0, y + 8.0),
+            Vec2::new(button, 24.0),
+        );
+        let icon = Some(("folder-plus", muted));
+        let round = CornerRadius::same(8);
+        if widgets::outline_button(ui, add, "projects-add", icon, label, round).clicked() {
+            self.toggle_palette(View::AddProject);
+        }
+        y = add.bottom() + 32.0;
+
+        let mut projects: Vec<Project> = self.pickable_projects().into_iter().cloned().collect();
+        let archived = self.state.projects.iter();
+        projects.extend(archived.filter(|p| p.archived_at.is_some()).cloned());
+        projects.retain(|project| !self.is_scratch(project) && !self.is_chats(project));
+        if projects.is_empty() {
+            return y;
+        }
+        let heading = Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width, 28.0));
+        let color = theme::alpha(strong, 0.7);
+        widgets::text_in(ui, heading, "Your projects", regular, color);
+        y = heading.bottom() + 10.0;
+        let height = 2.0 + ITEM * projects.len() as f32;
+        let card = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, height));
+        ui.painter().rect(
+            card,
+            CornerRadius::same(14),
+            card_fill(),
+            Stroke::new(1.0, card_border()),
+            StrokeKind::Inside,
+        );
+        for (index, project) in projects.iter().enumerate() {
+            let row = Rect::from_min_size(
+                card.min + Vec2::new(1.0, 1.0 + ITEM * index as f32),
+                Vec2::new(width - 2.0, ITEM),
+            );
+            if index > 0 {
+                let line = Rect::from_min_size(row.min, Vec2::new(row.width(), 1.0));
+                ui.painter().rect_filled(line, 0.0, row_divider());
+            }
+            if project_item(ui, row, project).clicked() {
+                self.open_project_settings(&project.id);
+            }
+        }
+        card.bottom()
+    }
+
+    /// `useProjectPin`.
+    pub(crate) fn pin_project(&mut self, project_id: &str, pinned: bool) {
+        let failure = if pinned {
+            "Failed to pin project"
+        } else {
+            "Failed to unpin project"
+        };
+        self.dispatch_titled(projects::pin(project_id, pinned), failure);
+    }
+
     /// A settings section on this page: optional title, then its card.
     fn project_card(
         &mut self,
@@ -214,10 +387,11 @@ impl App {
         rows: &[Row],
         actions: &mut Vec<(String, RowAction)>,
     ) -> f32 {
+        let width = card_width(ui);
         if let Some(title) = title {
             widgets::text_in(
                 ui,
-                Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(CARD_WIDTH, 28.0)),
+                Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width, 28.0)),
                 title,
                 font(14.0, Weight::Regular),
                 theme::alpha(theme::foreground(), 0.7),
@@ -234,14 +408,14 @@ impl App {
                     // `ProjectActionsList` rows: `py-2`.
                     8.0 + 20.0 + 4.0 + 18.0 + 8.0 + 1.0
                 } else {
-                    row_height(ui, row, CARD_WIDTH)
+                    row_height(ui, row, width)
                 };
                 base - if i == 0 { 1.0 } else { 0.0 }
             })
             .collect();
         let card = Rect::from_min_size(
             Pos2::new(left, y),
-            Vec2::new(CARD_WIDTH, heights.iter().sum::<f32>() + 2.0),
+            Vec2::new(width, heights.iter().sum::<f32>() + 2.0),
         );
         ui.painter().rect(
             card,
@@ -254,7 +428,7 @@ impl App {
         for (index, (row, height)) in rows.iter().zip(&heights).enumerate() {
             let rect = Rect::from_min_size(
                 Pos2::new(card.left() + 1.0, row_top),
-                Vec2::new(CARD_WIDTH - 2.0, *height),
+                Vec2::new(width - 2.0, *height),
             );
             if index > 0 {
                 ui.painter().rect_filled(
@@ -429,6 +603,16 @@ impl App {
             }
             ("project-icon", RowAction::Select(_)) => {
                 self.toggle_palette(View::Favicon(project.id.clone()));
+            }
+            ("project-pin", RowAction::Toggle(pinned)) => self.pin_project(&project.id, pinned),
+            ("project-archive", RowAction::Click) => {
+                let archived = project.archived_at.is_none();
+                let failure = if archived {
+                    "Failed to archive project"
+                } else {
+                    "Failed to unarchive project"
+                };
+                self.dispatch_titled(projects::archive(&project.id, archived), failure);
             }
             ("project-actions", RowAction::Click) => self.open_action_editor(&project.id, None),
             (id, RowAction::Click) if id.starts_with("project-action:") => {

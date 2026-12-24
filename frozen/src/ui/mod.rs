@@ -69,7 +69,12 @@ pub mod proactive_panels;
 pub mod project_actions;
 pub mod project_grouping;
 pub mod project_icon;
+pub(crate) mod project_missing;
+pub(crate) mod project_move;
+pub(crate) mod project_requests;
 pub mod project_scope;
+#[cfg(test)]
+mod project_tests;
 pub mod projects_page;
 pub mod prompt_editor;
 pub mod prompt_history;

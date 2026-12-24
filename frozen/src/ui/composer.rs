@@ -273,9 +273,9 @@ impl App {
         let mut height = cite::composer_galley(ui, &collapsed.display, &chips, width - 34.0)
             .size()
             .y;
-        // Why the agent takes no message stands in the empty prompt, whole.
+        // Why no message can leave stands in the empty prompt, whole.
         if self.composer.is_empty()
-            && let Some(reason) = self.composer_retired(self.selected.is_none())
+            && let Some(reason) = self.composer_block(self.selected.is_none())
         {
             height = height.max(placeholder_galley(ui, reason, width - 34.0).size().y);
         }
@@ -522,7 +522,7 @@ impl App {
             !self.providers().is_empty() && self.composer_provider(draft).is_none();
         // `phase === "disconnected"`: a thread that never ran (or a draft).
         let never_ran = draft || self.current_thread().is_none_or(|t| t.runtime.is_none());
-        let retired = self.composer_retired(draft).map(str::to_owned);
+        let blocked = self.composer_block(draft).map(str::to_owned);
         let placeholder = match mode {
             Mode::Approval(..) => "Resolve this approval request to continue",
             Mode::Question(_) if question.is_none() => "This question cannot be answered here",
@@ -534,7 +534,7 @@ impl App {
             Mode::Normal if draft && self.draft_project().is_none() => {
                 "Choose a project above to start a thread"
             }
-            Mode::Normal | Mode::Plan(_) if let Some(reason) = &retired => reason.as_str(),
+            Mode::Normal | Mode::Plan(_) if let Some(reason) = &blocked => reason.as_str(),
             Mode::Plan(_) => "Add feedback to refine the plan, or leave this blank to implement it",
             Mode::Normal if provider_unavailable => {
                 "Enable a provider in Settings to send a message"
@@ -596,6 +596,10 @@ impl App {
             self.refresh_skill_metas(draft);
             self.command_menu_keys(ui, editor_id, draft);
         }
+        // The Enter that chose this thread, or closed a dialog, sends nothing while it is held.
+        let dialog = ui.memory(|memory| memory.top_modal_layer().is_some());
+        let opened = (self.composer_key(draft), dialog);
+        widgets::fresh_answers(ui.ctx(), egui::Id::new("composer-keys"), opened);
         // Ctrl or Cmd+Enter sends the other way during a turn.
         // `composerRequiresModifier`: the Send shortcut setting decides
         // whether a plain Enter sends or starts a new line.
@@ -761,8 +765,8 @@ impl App {
             Mode::Question(input) => {
                 self.question_actions(ui, right, bar_top, input, &thread_id, submit)
             }
-            // A plan's own buttons would send to an agent that takes nothing more.
-            Mode::Plan(plan) if retired.is_none() => {
+            // A plan's own buttons would send what cannot leave.
+            Mode::Plan(plan) if blocked.is_none() => {
                 self.plan_actions(ui, right, bar_top, plan, submit)
             }
             _ => self.send_actions(ui, right, bar_top, draft, submit),
@@ -1227,8 +1231,9 @@ impl App {
             return send.left();
         }
         let resume = !draft && !has_content && !editing && self.can_resume();
-        let retired = self
-            .composer_retired(draft)
+        // A queued message can still be changed.
+        let blocked = self
+            .composer_block(draft)
             .filter(|_| !editing)
             .map(str::to_owned);
         // `submitStatus`: why the button is off, shown as its tooltip.
@@ -1239,9 +1244,10 @@ impl App {
                 "Environment disconnected"
             })
         } else {
-            self.worktree_send_block()
+            let blocked = blocked.as_deref();
+            blocked
+                .or_else(|| self.worktree_send_block())
                 .or_else(|| self.clone_send_block())
-                .or(retired.as_deref())
         };
         let can_send = (has_content || resume) && status.is_none();
         // `compactBeforeSendTokens`: a stale Claude session offers to compact
@@ -1336,7 +1342,7 @@ impl App {
                 let alternate = ui.input(|i| i.modifiers.command);
                 self.submit_message(draft, alternate);
             }
-        } else if let Some(reason) = retired.filter(|_| submit && has_content) {
+        } else if let Some(reason) = blocked.filter(|_| submit && has_content) {
             // The prompt hides the reason, and the button's tooltip is out of the keyboard's reach.
             self.notify(crate::ui::toasts::Kind::Warning, reason);
         }
@@ -2401,10 +2407,11 @@ impl App {
 
     /// Sends a message: persists its images, then each command it waits on,
     /// then the message (`startThreadTurn`). False when nothing leaves, as its
-    /// agent takes no message (`may_start_turn`) or turns may not start in
-    /// this run: what was typed for it stays, or comes back.
+    /// agent takes no message (`may_start_turn`), its folder is missing or
+    /// turns may not start in this run: what was typed for it stays, or comes
+    /// back.
     pub(crate) fn start_turn(&mut self, mut send: TurnSend) -> bool {
-        if !self.may_start_turn(&send.instance_id()) {
+        if !self.may_start_in_folder(&send.thread_id) || !self.may_start_turn(&send.instance_id()) {
             self.give_back(&send.send_key());
             return false;
         }

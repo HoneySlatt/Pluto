@@ -1,0 +1,1 @@
+- A project that cannot be added or changed now says why.

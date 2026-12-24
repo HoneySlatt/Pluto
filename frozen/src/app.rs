@@ -251,6 +251,8 @@ pub struct App {
     pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
     /// Settings → Tools: the MCP servers (`ui/tools_settings.rs`).
     pub(crate) tools: crate::ui::tools_settings::ToolsSettings,
+    /// Adding projects and moving threads between them (`ui/project_requests.rs`).
+    pub(crate) projects: crate::ui::project_requests::ProjectRequests,
     /// Settings → Connections: who may use the server (`ui/access_settings.rs`).
     pub(crate) access: crate::ui::access_settings::AccessSettings,
     /// Settings → Diagnostics (`ui/diagnostics_settings.rs`).
@@ -850,6 +852,7 @@ impl App {
             agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
             tools: Default::default(),
+            projects: Default::default(),
             access: Default::default(),
             diagnostics: Default::default(),
             text_generators: Default::default(),
@@ -1202,6 +1205,7 @@ impl App {
             self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
             self.tools_connection_lost();
+            self.projects_connection_lost();
             self.diagnostics.connection_lost();
             self.text_generators_lost();
             self.server_settings_lost();
@@ -2036,6 +2040,7 @@ impl App {
         self.discovery_stream = false;
         self.mcp_sign_ins.forget_server();
         self.tools.forget_server();
+        self.forget_projects();
         self.access.forget_server();
         self.diagnostics.forget_server();
         self.text_generators.forget_server();
@@ -2588,6 +2593,7 @@ impl App {
             || self.server_settings_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
+            || self.project_result(&key, &result)
             || self.clone_result(&key, &result)
             || self.worktree_setup_result(&key, &result)
             || self.commit_result(&key, &result)
@@ -2665,9 +2671,6 @@ impl App {
                 crate::ui::diff_panel::DiffLoad::Loading => return,
             };
             self.diff_file_patches.insert(key, Some((file, truncated)));
-        } else if key.starts_with("browse:") {
-            self.browse
-                .insert(key, crate::ui::palette::Browse::from_result(result));
         } else if key.starts_with("usage-summary:") {
             self.usage.summaries.insert(key, result);
         } else if let Some(summary) = key.strip_prefix("usage-rates:") {

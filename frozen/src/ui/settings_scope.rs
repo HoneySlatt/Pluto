@@ -420,6 +420,7 @@ impl App {
         });
         let mut items: Vec<MenuRow> = vec![MenuRow::Item {
             label: "All projects".into(),
+            note: None,
             icon: Icon::None,
             checked: project.is_none(),
         }];
@@ -427,6 +428,7 @@ impl App {
         for candidate in &projects {
             items.push(MenuRow::Item {
                 label: candidate.title.clone(),
+                note: candidate.archived_at.as_ref().map(|_| "Archived"),
                 icon: Icon::Project(Box::new(candidate.clone())),
                 checked: project.as_ref().is_some_and(|p| p.id == candidate.id),
             });
@@ -447,12 +449,14 @@ impl App {
         let items = vec![
             MenuRow::Item {
                 label: "All environments".into(),
+                note: None,
                 icon: Icon::Named("layers"),
                 checked: !machine,
             },
             MenuRow::Separator,
             MenuRow::Item {
                 label: environment,
+                note: None,
                 icon: Icon::Named("monitor"),
                 checked: machine,
             },
@@ -560,6 +564,8 @@ enum Icon {
 enum MenuRow {
     Item {
         label: String,
+        /// What is said of it, muted, after its label.
+        note: Option<&'static str>,
         icon: Icon,
         checked: bool,
     },
@@ -589,11 +595,17 @@ fn scope_menu(
         return None;
     }
     let label_font = font(14.0, Weight::Regular);
+    let note_font = font(12.0, Weight::Regular);
     let content = rows
         .iter()
         .map(|row| match row {
-            MenuRow::Item { label, icon, .. } => {
-                widgets::text_width(ui, label, label_font.clone()) + label_offset(icon)
+            MenuRow::Item {
+                label, note, icon, ..
+            } => {
+                let note = note.map_or(0.0, |note| {
+                    8.0 + widgets::text_width(ui, note, note_font.clone())
+                });
+                widgets::text_width(ui, label, label_font.clone()) + label_offset(icon) + note
             }
             MenuRow::Separator => 0.0,
         })
@@ -634,6 +646,7 @@ fn scope_menu(
                 }
                 MenuRow::Item {
                     label,
+                    note,
                     icon,
                     checked,
                 } => {
@@ -666,16 +679,17 @@ fn scope_menu(
                             project_icon::paint(ui, icon_rect(8.0), project);
                         }
                     }
-                    widgets::text_in(
-                        ui,
-                        Rect::from_min_max(
-                            Pos2::new(x, item.top()),
-                            Pos2::new(item.right() - 28.0, item.bottom()),
-                        ),
-                        label,
-                        label_font.clone(),
-                        theme::foreground(),
+                    let room = Rect::from_min_max(
+                        Pos2::new(x, item.top()),
+                        Pos2::new(item.right() - 28.0, item.bottom()),
                     );
+                    let color = theme::foreground();
+                    let end = x + widgets::text_in(ui, room, label, label_font.clone(), color);
+                    if let Some(note) = note {
+                        let room = room.with_min_x(end + 8.0);
+                        let color = theme::muted_foreground();
+                        widgets::text_in(ui, room, note, note_font.clone(), color);
+                    }
                     if *checked {
                         theme::paint_icon(
                             ui,

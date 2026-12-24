@@ -133,8 +133,7 @@ next update is a small job.
      model, the switch between recent threads (2.3, 2.7, 2.8, 2.12-2.15, 2.18-2.21);
   3. the pull request in the right panel
      ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md));
-  4. threads and projects: groups and tags, the working section, moving a thread, a new or cloned
-     project, pinned and archived projects, snooze times (2.5, 2.6, 2.16, 2.17, 3.7-3.9);
+  4. threads: groups and tags, the working section, snooze times (2.5, 2.6, 3.9);
   5. repositories: several in one project (3.3);
   6. pasted keys kept out of the conversation (3.14);
   7. workflows, issues and webhook tasks (3.1, 3.2, 3.6);

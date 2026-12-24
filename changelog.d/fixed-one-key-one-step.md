@@ -1,0 +1,1 @@
+- One press of Enter never opens a dialog and answers it, nor sends twice while it is held.

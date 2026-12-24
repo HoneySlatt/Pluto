@@ -123,6 +123,18 @@ impl App {
         if self.is_chat_thread(thread) {
             items.push(Item::new("export-markdown", "Export as Markdown").icon("download"));
         }
+        if self.can_move(thread) {
+            items.push(Item {
+                disabled: thread.is_running(),
+                ..Item::new("move-workspace", "Move to project…").icon("folder")
+            });
+        }
+        if self.can_become_project(thread) {
+            items.push(Item {
+                disabled: thread.is_running() || self.becomes_project(&thread.id),
+                ..Item::new("turn-into-project", "Turn into project").icon("folder-plus")
+            });
+        }
         // An archived project is no scope.
         if let Some(project) = self
             .state
@@ -269,6 +281,8 @@ impl App {
                 self.dispatch(cmd);
             }
             "mark-unread" => self.mark_unread(&thread),
+            "move-workspace" => self.ask_to_move(id, false),
+            "turn-into-project" => self.become_project(&thread),
             "filter-by-project" => {
                 // Picking the scoped project again goes back to all projects.
                 self.project_scope = if self.project_scope.as_deref() == Some(&thread.project_id) {
@@ -406,6 +420,7 @@ impl App {
     /// Modal confirmation over the whole window.
     pub(crate) fn confirm_dialog(&mut self, ui: &mut Ui, screen: Rect) {
         self.close_outdated_force_stop();
+        self.move_dialog(ui, screen);
         let Some(confirm) = &self.confirm else {
             return;
         };

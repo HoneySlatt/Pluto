@@ -73,6 +73,25 @@ pub(crate) enum NoticeAction {
     },
 }
 
+/// What Cancel deletes.
+const CANCEL_DELETES: &str = "Cancelling deletes what was downloaded.";
+/// What Retry and Remove project do, once a clone failed: the server empties its folder first.
+const LEFT_DELETED: &str = "Retry and Remove project delete what the clone left in its folder.";
+
+impl NoticeAction {
+    /// What the button's label leaves out.
+    fn about(&self) -> Option<&'static str> {
+        let NoticeAction::Clone { action, .. } = self else {
+            return None;
+        };
+        Some(match *action {
+            "cancel" => CANCEL_DELETES,
+            "retry" => "Deletes what the clone left in its folder, then starts again.",
+            _ => "Removes the project and deletes what the clone left in its folder.",
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Notice {
     id: String,
@@ -747,6 +766,10 @@ impl App {
                     Sense::click(),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let response = match action.about() {
+                Some(about) => response.on_hover_text(about),
+                None => response,
+            };
             if response.hovered() {
                 painter.rect_filled(button, CornerRadius::same(6), theme::accent());
             }
@@ -1020,7 +1043,9 @@ impl App {
             let toast = match phase.as_str() {
                 "running" => {
                     let mut toast = Toast::new(Kind::Loading, format!("Cloning {name}"));
-                    toast.description = clone_progress(&clone);
+                    let progress = clone_progress(&clone).into_iter();
+                    let lines = progress.chain([CANCEL_DELETES.to_owned()]);
+                    toast.description = Some(lines.collect::<Vec<_>>().join("\n"));
                     toast.action = Some((
                         "Cancel".into(),
                         Action::Clone {
@@ -1047,12 +1072,15 @@ impl App {
                         Toast::new(Kind::Info, format!("Cancelled cloning {name}"))
                             .description(text("destinationPath"))
                     } else {
-                        Toast::new(Kind::Error, format!("Failed to clone {name}")).description(
-                            clone["error"]
-                                .as_str()
-                                .unwrap_or("The clone failed.")
-                                .to_owned(),
-                        )
+                        let error = clone["error"].as_str().unwrap_or("The clone failed.");
+                        // The end of a long text is cut.
+                        let lines = if error.chars().count() < 100 {
+                            [error, LEFT_DELETED]
+                        } else {
+                            [LEFT_DELETED, error]
+                        };
+                        Toast::new(Kind::Error, format!("Failed to clone {name}"))
+                            .description(lines.join("\n"))
                     };
                     toast.timeout = None;
                     toast.hide_copy = cancelled;
@@ -1258,7 +1286,9 @@ fn clone_notice(snapshot: &serde_json::Value) -> Option<Notice> {
                 "download",
                 format!("Cloning {name}"),
             );
-            notice.description = clone_progress(snapshot);
+            let progress = clone_progress(snapshot).into_iter();
+            let parts = progress.chain([CANCEL_DELETES.to_owned()]);
+            notice.description = Some(parts.collect::<Vec<_>>().join(" · "));
             notice.actions.push((
                 "Cancel".into(),
                 NoticeAction::Clone {
@@ -1282,10 +1312,8 @@ fn clone_notice(snapshot: &serde_json::Value) -> Option<Notice> {
                 },
             );
             notice.description = Some(if failed {
-                snapshot["error"]
-                    .as_str()
-                    .unwrap_or("The clone failed.")
-                    .to_owned()
+                let error = snapshot["error"].as_str().unwrap_or("The clone failed.");
+                format!("{error} · {LEFT_DELETED}")
             } else {
                 "Retry to bring in the repository.".into()
             });
@@ -1411,7 +1439,7 @@ mod presenter_tests {
         assert_eq!(notice.title, "Cloning pluto");
         assert_eq!(
             notice.description.as_deref(),
-            Some("Receiving objects · 45% · 12 MiB")
+            Some("Receiving objects · 45% · 12 MiB · Cancelling deletes what was downloaded.")
         );
         assert_eq!(notice.actions.len(), 1);
         let failed = serde_json::json!({
@@ -1420,8 +1448,25 @@ mod presenter_tests {
         });
         let notice = clone_notice(&failed).unwrap();
         assert_eq!(notice.title, "Failed to clone a/b");
-        assert_eq!(notice.description.as_deref(), Some("denied"));
+        assert_eq!(
+            notice.description.as_deref(),
+            Some("denied · Retry and Remove project delete what the clone left in its folder.")
+        );
         assert_eq!(notice.actions.len(), 2);
+        let about = notice.actions.iter().map(|(_, action)| action.about());
+        assert!(
+            about
+                .flatten()
+                .all(|about| about.contains("eletes what the clone left"))
+        );
+        // Cancelling has deleted it.
+        let mut cancelled = failed;
+        cancelled["phase"] = "cancelled".into();
+        let notice = clone_notice(&cancelled).expect("a notice");
+        assert_eq!(
+            notice.description.as_deref(),
+            Some("Retry to bring in the repository.")
+        );
         assert!(clone_notice(&serde_json::json!({"projectId": "p", "phase": "done"})).is_none());
     }
 }

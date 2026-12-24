@@ -1,0 +1,4 @@
+- Add a project from the desktop client: a new one from its name, a folder of the server, or a repository cloned from its address or from GitHub. A password in an address is never shown again.
+- Move a thread to another project, to none or to another folder, and give a new folder to a thread whose own is gone, on a server that can.
+- Turn a thread without a project into a project, on a server that can.
+- Pin and archive projects; an archived one is found again on the Project settings page.

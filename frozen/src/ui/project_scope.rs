@@ -21,6 +21,9 @@ const PROJECT_ROW: f32 = 32.0; // py-1 around the 24px settings button
 pub struct ScopeMenu {
     pub query: String,
     pub highlight: usize,
+    /// The projects as the menu opened: one pinned from its row stays under the pointer
+    /// (`useOrderWhileOpen`).
+    order: Vec<String>,
 }
 
 /// `sortLogicalProjectsForSidebar` with the default `updated_at` order, among
@@ -63,6 +66,28 @@ pub fn sorted_projects(app: &App) -> Vec<Project> {
     projects.into_iter().map(|(_, p)| p).collect()
 }
 
+/// A 24px button at the end of a project's row.
+fn row_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: (&str, usize),
+    icon: &str,
+    label: String,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.id().with(id), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str()));
+    let color = if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(8), theme::accent());
+        theme::foreground()
+    } else {
+        theme::muted_foreground()
+    };
+    theme::paint_icon(ui, icon, rect, 14.0, color);
+    response.on_hover_text(label)
+}
+
 impl App {
     /// The scoped project, while it exists and is not archived
     /// (`resolveSidebarProjectScope`).
@@ -88,6 +113,7 @@ impl App {
         self.scope_menu = ScopeMenu {
             query: String::new(),
             highlight,
+            order: projects.into_iter().map(|project| project.id).collect(),
         };
         self.open_menu = Some(MENU_ID.into());
     }
@@ -97,7 +123,14 @@ impl App {
         if self.open_menu.as_deref() != Some(MENU_ID) {
             return;
         }
-        let projects = sorted_projects(self);
+        widgets::fresh_answers(ui.ctx(), egui::Id::new(MENU_ID), ());
+        let mut projects = sorted_projects(self);
+        let order = &self.scope_menu.order;
+        projects.sort_by_key(|project| {
+            let at = order.iter().position(|id| *id == project.id);
+            at.unwrap_or(order.len())
+        });
+        let pins = self.capability("projectOrganization");
         let needle = self.scope_menu.query.trim().to_lowercase();
         // "All projects" is the default row, not a searchable entry.
         let mut rows: Vec<Option<&Project>> = Vec::new();
@@ -116,8 +149,9 @@ impl App {
             .map(|p| widgets::text_width(ui, &p.title, label_font.clone()))
             .chain([widgets::text_width(ui, "All projects", label_font.clone())])
             .fold(0.0_f32, f32::max);
-        // Border, list padding, item padding, icon, gaps and settings button.
-        let width = (widest.ceil() + 82.0).clamp(anchor.width(), MAX_WIDTH);
+        // Border, list padding, item padding, icon, gaps and buttons.
+        let buttons = if pins { 106.0 } else { 82.0 };
+        let width = (widest.ceil() + buttons).clamp(anchor.width(), MAX_WIDTH);
         let list_height = if rows.is_empty() {
             36.0
         } else {
@@ -147,6 +181,8 @@ impl App {
         let mut chosen: Option<Option<String>> = None;
         // The project whose settings gear was clicked (id).
         let mut settings: Option<String> = None;
+        // The one whose pin was, and whether it is to be pinned.
+        let mut pinned: Option<(String, bool)> = None;
         if !rows.is_empty() && ui.input(|i| i.key_pressed(Key::Enter)) {
             chosen = Some(rows[self.scope_menu.highlight].map(|p| p.id.clone()));
         }
@@ -224,36 +260,30 @@ impl App {
                                     Vec2::splat(24.0),
                                 );
                                 label_right = gear.left() - 8.0;
-                                let gear_response = ui.interact(
-                                    gear,
-                                    ui.id().with(("scope-settings", index)),
-                                    Sense::click(),
-                                );
-                                if gear_response.hovered() {
-                                    ui.painter().rect_filled(
-                                        gear,
-                                        egui::CornerRadius::same(8),
-                                        theme::accent(),
-                                    );
-                                }
-                                theme::paint_icon(
-                                    ui,
-                                    "settings",
-                                    gear,
-                                    14.0,
-                                    if gear_response.hovered() {
-                                        theme::foreground()
-                                    } else {
-                                        theme::muted_foreground()
-                                    },
-                                );
-                                let gear_response = gear_response.on_hover_text(format!(
-                                    "Project settings for {}",
-                                    project.title
-                                ));
-                                if gear_response.clicked() {
+                                let title = &project.title;
+                                let label = format!("Project settings for {title}");
+                                let id = ("scope-settings", index);
+                                if row_button(ui, gear, id, "settings", label).clicked() {
                                     settings = Some(project.id.clone());
                                     continue;
+                                }
+                                // `ProjectPinButton`: that of a pinned project always shows.
+                                let pin = project.pinned_at.is_none();
+                                if pins && (!pin || index == highlight) {
+                                    let place = gear.translate(Vec2::new(-24.0, 0.0));
+                                    label_right = place.left() - 8.0;
+                                    let icon = if !pin && ui.rect_contains_pointer(place) {
+                                        "pin-off"
+                                    } else {
+                                        "pin"
+                                    };
+                                    let label = if pin { "Pin" } else { "Unpin" };
+                                    let label = format!("{label} {title}");
+                                    let id = ("scope-pin", index);
+                                    if row_button(ui, place, id, icon, label).clicked() {
+                                        pinned = Some((project.id.clone(), pin));
+                                        continue;
+                                    }
                                 }
                             }
                             None => theme::paint_icon(
@@ -291,7 +321,9 @@ impl App {
         self.scope_menu.query = query;
         self.scope_menu.highlight = highlight;
         self.open_menu = open;
-        if let Some(id) = settings {
+        if let Some((id, pin)) = pinned {
+            self.pin_project(&id, pin);
+        } else if let Some(id) = settings {
             self.open_menu = None;
             self.open_project_settings(&id);
         } else if let Some(scope) = chosen {

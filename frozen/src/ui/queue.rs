@@ -811,8 +811,11 @@ impl App {
     }
 
     /// The thread can resume (`canResume`): its last run stopped, or its
-    /// queue is held.
+    /// queue is held, and its folder is there.
     pub(crate) fn can_resume(&self) -> bool {
+        if self.folder_block().is_some() {
+            return false;
+        }
         let (Some(thread), Some(detail)) = (self.current_thread(), self.current_detail()) else {
             return false;
         };
@@ -873,7 +876,7 @@ impl App {
     }
 
     fn release_queue(&mut self, held: &HeldQueue) {
-        if self.may_start_turn(&held.instance_id) {
+        if self.may_start_in_folder(&held.thread_id) && self.may_start_turn(&held.instance_id) {
             self.dispatch(crate::model::command("queue.resume", &held.thread_id));
         }
     }

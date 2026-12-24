@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, Vec2, text::LayoutJob,
+    self, Align, Color32, CornerRadius, Event, FontId, Galley, Id, Key, Pos2, Rect, Response,
+    Sense, Stroke, StrokeKind, Ui, Vec2, text::LayoutJob,
 };
 
 use crate::theme;
@@ -865,10 +865,69 @@ pub fn popup_surface(ui: &Ui, rect: Rect) {
     );
 }
 
+/// The keys that answer a dialog.
+const ANSWERS: [Key; 3] = [Key::Enter, Key::Space, Key::Escape];
+
+/// The presses that a dialog on screen may not take for answers.
+#[derive(Clone, Copy)]
+struct OldPresses {
+    step: Id,
+    opened: u64,
+    drawn: u64,
+    /// The keys, among `ANSWERS`, not pressed anew since the step is on screen.
+    held: [bool; 3],
+}
+
+/// Leaves `dialog` only the answers given to what it shows: neither the press that opened it, which
+/// it would read in the same frame, nor the one that led to its present `step`, as long as the key
+/// is held. `dialog_backdrop` calls it; a dialog of several steps, or one that reads its keys before
+/// it is drawn, does so itself, before it reads them.
+pub fn fresh_answers(ctx: &egui::Context, dialog: Id, step: impl egui::AsId) {
+    let id = dialog.with("old-presses");
+    let step = Id::new(step);
+    let frame = ctx.cumulative_frame_nr();
+    let known = ctx.data(|data| data.get_temp::<OldPresses>(id));
+    let known = known.filter(|known| known.drawn + 1 >= frame);
+    let opened = known.map_or(frame, |known| known.opened);
+    let same = known.filter(|known| known.step == step);
+    let mut held = same.map_or([true; 3], |known| known.held);
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            let Event::Key {
+                key,
+                pressed,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            let Some(held) = ANSWERS.iter().zip(&mut held).find(|(k, _)| *k == key) else {
+                return true;
+            };
+            let held = held.1;
+            if opened == frame {
+                return !pressed;
+            }
+            *held &= *pressed && *repeat;
+            !*held
+        });
+    });
+    let known = OldPresses {
+        step,
+        opened,
+        drawn: frame,
+        held,
+    };
+    ctx.data_mut(|data| data.insert_temp(id, known));
+}
+
 /// The backdrop of a dialog, `size` being the window's: until the dialog closes, neither the pointer
-/// nor the keyboard reaches what is behind it. The caller paints it.
+/// nor the keyboard reaches what is behind it, and what opened it does not answer it. The caller
+/// paints it.
 pub fn dialog_backdrop(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
     ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+    fresh_answers(ui.ctx(), ui.layer_id().id, ());
     // Tab goes from control to control, never to the backdrop.
     ui.allocate_exact_size(size, Sense::click() - Sense::FOCUSABLE)
 }
