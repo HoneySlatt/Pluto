@@ -654,14 +654,23 @@ impl App {
         );
     }
 
-    /// The Cost or Tokens view in `body`.
-    pub(crate) fn usage_summary(&mut self, ui: &mut Ui, body: Rect) {
+    /// What the agents that still wait for the owner's answer keep of the
+    /// window's summary, asked for on first use: `accessRequests` alone.
+    pub(crate) fn current_usage_summary(&mut self) -> Option<Value> {
         let window = self.usage_window();
         let key = summary_key(&window);
         if !self.usage.requested.contains(&key) {
             self.usage.requested.insert(key.clone());
-            self.send_request(key.clone(), "server.getUsageSummary", window.clone());
+            self.send_request(key.clone(), "server.getUsageSummary", window);
         }
+        let summary = self.usage.summaries.get(&key)?.as_ref().ok()?;
+        Some(json!({"accessRequests": summary["accessRequests"]}))
+    }
+
+    /// The Cost or Tokens view in `body`.
+    pub(crate) fn usage_summary(&mut self, ui: &mut Ui, body: Rect) {
+        let window = self.usage_window();
+        let key = summary_key(&window);
         let tokens = self.usage.metric == 1;
         let hourly = window["resolution"] == "hour";
         let summary = self.usage.summaries.get(&key).map(|r| r.as_ref().ok());

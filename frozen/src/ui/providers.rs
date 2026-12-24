@@ -671,6 +671,15 @@ impl App {
         rows
     }
 
+    /// The instance as an edit of it saves it: its entry, or the one made of
+    /// the settings it had before instances.
+    pub(crate) fn saved_instance(&self, id: &str) -> Option<Value> {
+        self.provider_rows()
+            .into_iter()
+            .find(|row| row.id == id)
+            .map(|row| row.instance)
+    }
+
     fn live_provider(&self, id: &str) -> Option<Value> {
         self.providers()
             .iter()
@@ -1074,7 +1083,7 @@ impl App {
         height
     }
 
-    fn paint_provider_mark(&self, ui: &Ui, driver: &str, min: Pos2, fade: f32) {
+    pub(crate) fn paint_provider_mark(&self, ui: &Ui, driver: &str, min: Pos2, fade: f32) {
         let Some((icon, tint)) = crate::ui::pickers::provider_icon(driver) else {
             return;
         };
@@ -1328,9 +1337,30 @@ impl App {
                 },
             });
         }
+        let reads = crate::ui::usage_access::reads_in_full(&row.driver)
+            .filter(|_| self.server_asks_usage_access());
+        if let Some(description) = reads {
+            field_rows.push(Row {
+                id: format!("provider:{}:usageAccess", row.id),
+                title: "Usage access".into(),
+                description: description.into(),
+                status: None,
+                layers: false,
+                reset: false,
+                control: Control::Switch(row.instance["usageAccess"] == "allowed"),
+            });
+        }
         let actions = self.provider_card_rows(ui, left, y + 38.0, width, &field_rows);
         y += 38.0 + self.rows_height(ui, &field_rows, width) + 24.0;
         for (id, action) in actions {
+            if let RowAction::Toggle(allowed) = action {
+                let agent = crate::ui::usage_access::Request {
+                    instance: row.id.clone(),
+                    driver: row.driver.clone(),
+                };
+                self.answer_usage_access(&[(agent, allowed)]);
+                continue;
+            }
             if let (Some(key), RowAction::Text(value) | RowAction::Select(value)) =
                 (id.rsplit(':').next(), action)
             {

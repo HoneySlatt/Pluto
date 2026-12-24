@@ -2518,6 +2518,8 @@ impl App {
             if summary == crate::ui::usage_summary::summary_key(&window) {
                 self.send_request(summary.to_owned(), "server.getUsageSummary", window);
             }
+        } else if let Some(id) = key.strip_prefix("settings:providerInstances:") {
+            self.usage_access_saved(id, result.err());
         } else if key.starts_with("project-mutation:") {
             if let Err(error) = result {
                 self.notify(crate::ui::toasts::Kind::Error, error);

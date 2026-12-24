@@ -39,6 +39,10 @@ pub struct UsageState {
     /// `server.getUsageSummary` results by request key, and keys in flight.
     pub summaries: std::collections::HashMap<String, Result<Value, String>>,
     pub requested: std::collections::HashSet<String>,
+    /// The agents unticked in the question of `usage_access.rs`, and the answers being saved, each
+    /// with the instance's answer before it.
+    pub declined: std::collections::HashSet<String>,
+    pub answering: std::collections::HashMap<String, Value>,
     /// The breakdown table groups by period instead of model.
     pub by_time: bool,
     /// When limits were last refreshed (`refreshUsageLimits` waits 5 minutes
@@ -58,6 +62,8 @@ impl Default for UsageState {
             window: None,
             summaries: Default::default(),
             requested: Default::default(),
+            declined: Default::default(),
+            answering: Default::default(),
             by_time: false,
             limits_refreshed: None,
             segment_hover: None,
@@ -273,8 +279,9 @@ fn limit_pools(providers: &[Value], now: i64, environment: Option<&str>) -> Vec<
 
 /// `collectLimitNotices` for one environment: a line for each provider whose
 /// limits failed or reported nothing. Accounts that can never report (API
-/// keys, `unsupported`) are left out.
-fn limit_notices(providers: &[Value]) -> Vec<String> {
+/// keys, `unsupported`) are left out. One the owner refused says so
+/// (`settings`' `usageAccess`), and one just allowed is still being read.
+fn limit_notices(providers: &[Value], settings: &Value) -> Vec<String> {
     providers
         .iter()
         .filter(|p| {
@@ -287,7 +294,15 @@ fn limit_notices(providers: &[Value]) -> Vec<String> {
             let limits = provider["usageLimits"].as_object()?;
             let unavailable = &limits.get("unavailable").cloned().unwrap_or(Value::Null);
             let message = || unavailable["message"].as_str().map(str::to_owned);
+            let access = provider["instanceId"]
+                .as_str()
+                .map(|id| &settings["providerInstances"][id]["usageAccess"]);
+            let unread = provider["usageLimits"]["needsUsageAccess"] == true;
             let notice = match unavailable["reason"].as_str() {
+                _ if unread && access.is_some_and(|a| a == "denied") => {
+                    "Usage access is off. Settings → Providers turns it on.".into()
+                }
+                _ if unread => return None,
                 Some("unsupported") => return None,
                 Some("probeFailed") => message().unwrap_or_else(|| "Could not read limits.".into()),
                 _ if limits
@@ -347,7 +362,7 @@ fn paint_limit_notices(ui: &Ui, min: Pos2, notices: &[String]) -> f32 {
     height
 }
 
-fn driver_label(driver: &str) -> &str {
+pub(crate) fn driver_label(driver: &str) -> &str {
     match driver {
         "codex" => "Codex",
         "claudeAgent" => "Claude",
@@ -535,6 +550,32 @@ impl App {
         }
 
         let body = Rect::from_min_max(Pos2::new(rect.left(), theme::TOPBAR_HEIGHT), rect.max);
+        let summary = (self.usage.metric != 2)
+            .then(|| self.current_usage_summary())
+            .flatten();
+        let requests = crate::ui::usage_access::unanswered(
+            summary.as_ref(),
+            self.providers(),
+            &self.state.config["settings"],
+        );
+        if !requests.is_empty() {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
+            egui::ScrollArea::vertical()
+                .id_salt("usage-access")
+                .auto_shrink([false, false])
+                .show(&mut child, |ui| {
+                    let view = Rect::from_min_size(
+                        Pos2::new(body.left(), ui.max_rect().top()),
+                        body.size(),
+                    );
+                    let bottom = self.usage_access_question(ui, view, &requests);
+                    ui.allocate_rect(
+                        Rect::from_min_max(view.min, Pos2::new(view.right(), bottom + 24.0)),
+                        Sense::hover(),
+                    );
+                });
+            return;
+        }
         if self.usage.metric != 2 {
             self.usage_summary(ui, body);
             return;
@@ -544,7 +585,7 @@ impl App {
             .as_str()
             .map(str::to_owned);
         let pools = limit_pools(self.providers(), now, environment.as_deref());
-        let notices = limit_notices(self.providers());
+        let notices = limit_notices(self.providers(), &self.state.config["settings"]);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
         egui::ScrollArea::vertical()
             .id_salt("usage-limits")
@@ -1093,11 +1134,25 @@ mod tests {
             ),
         ];
         assert_eq!(
-            limit_notices(&providers),
+            limit_notices(&providers, &Value::Null),
             [
                 "Grok: No limits reported.",
                 "Z Code: Could not read limits."
             ]
+        );
+    }
+
+    #[test]
+    fn a_refused_agent_says_its_usage_access_is_off() {
+        let provider = |id: &str| {
+            json!({"instanceId": id, "driver": "claudeAgent", "enabled": true, "installed": true,
+                "displayName": id, "usageLimits": {"windows": [], "needsUsageAccess": true}})
+        };
+        let settings = json!({"providerInstances": {"Home": {"usageAccess": "denied"},
+            "Work": {"usageAccess": "allowed"}}});
+        assert_eq!(
+            limit_notices(&[provider("Home"), provider("Work")], &settings),
+            ["Home: Usage access is off. Settings → Providers turns it on."]
         );
     }
 
@@ -1109,7 +1164,7 @@ mod tests {
         assert!(limit_pools(std::slice::from_ref(&cursor), 0, None).is_empty());
         let failing = json!({"driver": "cursor", "enabled": true, "installed": true,
             "usageLimits": {"windows": [], "unavailable": {"reason": "probeFailed"}}});
-        assert!(limit_notices(&[cursor, failing]).is_empty());
+        assert!(limit_notices(&[cursor, failing], &Value::Null).is_empty());
     }
 
     #[test]

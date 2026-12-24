@@ -113,6 +113,7 @@ pub mod typing_guard;
 pub mod typography;
 pub mod undo;
 pub mod usage;
+pub mod usage_access;
 pub mod usage_prices;
 pub mod usage_summary;
 pub mod video;
