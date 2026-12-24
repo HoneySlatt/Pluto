@@ -6,7 +6,7 @@
 ## Context
 
 The owner dictates in French and in English, and changes from one message to the next. They wanted
-each provider to use its own dictation; no provider lets another program use it. T3 Code turns
+each provider to use its own dictation, but few open it to another program (below). T3 Code turns
 speech into text on its server, with a model of its catalogue, or through a cloud service with a
 key. It proposes the best model for the system's language: on a system in English, one that knows
 English alone and writes French as English.
@@ -26,7 +26,9 @@ English alone and writes French as English.
 
 ## Alternatives considered
 
-- **Each provider's own dictation**: none is open to other programs.
+- **Each provider's own dictation**: Claude Code and Codex keep theirs to themselves. Mistral Vibe
+  and OpenCode have a way in, undocumented for one and experimental for the other; Vibe's also
+  records on the server's machine. Two agents out of all would have made two ways to dictate.
 - **T3's choice of model**: simpler, and wrong for whoever speaks two languages.
 - **A sound library linked in the client**: a dependency, for a button that few press.
 - **A model inside the client**: the phone and a second computer would each need theirs.
@@ -41,4 +43,4 @@ English alone and writes French as English.
 
 Tests hold the choice of a model and the rule on where the sound goes. The quality in French and in
 English, and the time from the last word to the text, are judged with the owner's own voice.
-Reconsider if a provider opens its dictation to other programs.
+Reconsider if Claude Code or Codex opens its dictation to other programs.
