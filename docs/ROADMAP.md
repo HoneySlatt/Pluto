@@ -136,9 +136,9 @@ next update is a small job.
   4. threads and projects: groups and tags, the working section, moving a thread, a new or cloned
      project, pinned and archived projects, snooze times (2.5, 2.6, 2.16, 2.17, 3.7-3.9);
   5. repositories: several in one project (3.3);
-  6. the settings: secret sources, pairing, diagnostics (3.14-3.16);
-  7. workflows, issues and webhook tasks (3.1, 3.2, 3.6);
-  8. voice, mathematics, several environments, guest links, and the minor rows (the rest).
+  6. the settings: pairing and diagnostics, and pasted keys kept out of the conversation
+     (3.14-3.16);
+  7. voice, mathematics, several environments, guest links, and the minor rows (the rest).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
 **Exit.** The owner has not opened T3's client for two weeks.
@@ -148,6 +148,8 @@ next update is a small job.
 **Goal.** The client moves to uwui and the egui one is removed.
 
 - Built beside the egui client, on the same core and protocol.
+- It adds what waited for it: workflows, issues, and a webhook task's deliveries and signature
+  ([ADR-0091](adr/0091-workflows-issues-and-webhooks-wait-for-uwui.md)).
 - What the client asks of uwui is in [`uwui-needs.md`](uwui-needs.md).
 
 **Exit.** The client's budgets are met on the high tier and measured on the HP; the owner works in
