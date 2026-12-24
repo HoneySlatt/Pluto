@@ -560,6 +560,7 @@ impl App {
                 .galley(text_rect.min, galley, theme::muted_foreground());
         }
         if matches!(mode, Mode::Approval(..)) {
+            self.composer_focus.follow(ui, None);
             return;
         }
 
@@ -571,6 +572,8 @@ impl App {
             asked.map(|request| (request, self.question_index)),
         ));
         self.cite.editor_id = Some(editor_id);
+        self.composer_focus
+            .follow(ui, (!locked).then_some(editor_id));
         let focused = ui.memory(|m| m.has_focus(editor_id));
         if normal {
             self.typing_guard.focus(focused);

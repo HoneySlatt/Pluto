@@ -23,6 +23,10 @@ use crate::ui::widgets;
 
 mod targets;
 
+/// Why "Revert files too" is out of reach (`restores_files`); T3 leaves it unsaid.
+const FILES_STAY: &str = "The files stay as they are: they can go back only in a worktree of the \
+                          thread's own, to a turn whose files were recorded.";
+
 /// A rewind asked for, on its way, then taken by the server.
 pub(crate) enum Rewind {
     Confirm {
@@ -271,7 +275,10 @@ impl App {
                     } else {
                         Sense::hover()
                     };
-                    let response = ui.interact(rect, ui.id().with(("rewind", index)), sense);
+                    let mut response = ui.interact(rect, ui.id().with(("rewind", index)), sense);
+                    if !enabled {
+                        response = response.on_hover_text(FILES_STAY);
+                    }
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
                     });

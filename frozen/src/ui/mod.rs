@@ -16,6 +16,7 @@ pub mod citations;
 pub mod cite;
 pub mod command_menu;
 pub mod composer;
+pub mod composer_focus;
 pub mod composer_notices;
 pub use pluto_core::context as composer_context;
 pub mod connect;

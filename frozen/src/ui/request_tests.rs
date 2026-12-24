@@ -905,6 +905,20 @@ fn an_answer_stays_with_its_question() {
     assert_eq!(scene.app().composer, PROMPT);
 }
 
+/// What is typed right after an answer is the prompt's, without a click in its field.
+#[test]
+fn the_prompt_has_the_keyboard_again_after_a_question() {
+    let mut scene = Scene::new(json!([]), json!([]));
+    scene.app().composer = PROMPT.into();
+    scene.ask(json!([{"id": "a", "header": "A", "question": "First?", "options": []}]));
+    scene.write("one");
+    scene.click("Submit");
+    scene.end_question();
+    scene.harness.event(egui::Event::Text("!".into()));
+    scene.harness.run_steps(1);
+    assert!(scene.app().composer.contains('!'));
+}
+
 /// An approval has the front while it waits, over a question half answered.
 #[test]
 fn an_approval_in_between_keeps_the_answers() {
@@ -915,6 +929,8 @@ fn an_approval_in_between_keeps_the_answers() {
         {"id": "b", "header": "B", "question": "Second?", "options": []}]));
     scene.write("one");
     scene.click("Next");
+    // An approval waits for the end of the typing (`ui/typing_guard.rs`).
+    scene.app().typing_guard.idle();
     let mut approval = item(
         "approval_request",
         json!({"requestId": "r2", "requestKind": "command", "prompt": "make audit"}),

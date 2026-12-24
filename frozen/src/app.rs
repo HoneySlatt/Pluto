@@ -244,6 +244,8 @@ pub struct App {
     pub(crate) stash: crate::ui::stash::Stash,
     /// Holds a request back while the user types (`ui/typing_guard.rs`).
     pub(crate) typing_guard: crate::ui::typing_guard::TypingGuard,
+    /// Gives the keyboard to the composer's field (`ui/composer_focus.rs`).
+    pub(crate) composer_focus: crate::ui::composer_focus::ComposerFocus,
     /// The composer's prompt-length alert, once a send was refused.
     pub(crate) prompt_length_error: Option<String>,
     /// The provider status banner dismissed, by its key.
@@ -810,6 +812,7 @@ impl App {
             dismissed_provider_status: None,
             prompt_length_error: None,
             typing_guard: Default::default(),
+            composer_focus: Default::default(),
             stash: crate::ui::stash::load(options.client_settings_path.as_deref()),
             send_intent: None,
             secrets: Default::default(),
@@ -1483,6 +1486,7 @@ impl App {
         self.usage_open = false;
         self.pull_requests_open = false;
         self.design_home.open = false;
+        self.composer_focus.opened();
         if self.selected == id {
             return;
         }

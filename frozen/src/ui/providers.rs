@@ -822,7 +822,10 @@ impl App {
         } else {
             checked
                 .as_deref()
-                .map(|at| format!("Checked {} ago", widgets::relative_time(at, self.now)))
+                .map(|at| {
+                    let when = crate::ui::settings::relative_time_label(at, self.now);
+                    format!("Checked {when}")
+                })
                 .unwrap_or_else(|| "Not checked yet".into())
         };
         let label_width = widgets::text_width(ui, &label, font(12.0, Weight::Medium));
