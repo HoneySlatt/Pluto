@@ -1044,7 +1044,7 @@ pub(crate) fn footer_button(ui: &Ui, rect: Rect, label: &str, kind: Kind) -> boo
                     theme::primary()
                 },
             );
-            Color32::WHITE
+            theme::primary_foreground()
         }
         Kind::DestructiveFill => {
             ui.painter().rect_filled(

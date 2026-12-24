@@ -325,7 +325,7 @@ impl App {
                         Rect::from_min_max(Pos2::new(save.left() + 9.0, save.top()), save.max),
                         label,
                         font(14.0, Weight::Medium),
-                        egui::Color32::WHITE,
+                        theme::primary_foreground(),
                     );
                     if response.clicked() && !draft.trim().is_empty() {
                         let mut payload = json!({

@@ -1346,7 +1346,7 @@ impl App {
             Rect::from_min_max(Pos2::new(pill.left() + 12.0, pill.top()), pill.max),
             label,
             label_font,
-            theme::alpha(Color32::WHITE, opacity),
+            theme::alpha(theme::primary_foreground(), opacity),
         );
         if (response.clicked() || submit) && enabled {
             self.advance_question(input, thread_id);

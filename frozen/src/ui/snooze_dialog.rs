@@ -6,7 +6,7 @@
 //! input; the clock button's own picker is not ported.
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
 use eframe::egui::{
-    self, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use serde_json::json;
 
@@ -142,7 +142,7 @@ pub(crate) fn dialog_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, prim
         } else {
             theme::primary()
         };
-        (fill, fill, Color32::WHITE)
+        (fill, fill, theme::primary_foreground())
     } else {
         let fill = if response.hovered() {
             theme::overlay(0.06)
@@ -756,7 +756,7 @@ fn snooze_calendar(ui: &mut Ui, dialog: &mut SnoozeDialog, anchor: Rect, month: 
                         .rect_filled(cell, CornerRadius::same(10), theme::accent());
                 }
                 let color = if selected {
-                    Color32::WHITE
+                    theme::primary_foreground()
                 } else if disabled || outside {
                     theme::alpha(theme::muted_foreground(), 0.72)
                 } else {

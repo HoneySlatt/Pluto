@@ -1220,7 +1220,7 @@ pub fn primary_button(
         ),
         label,
         theme::font(12.0, theme::Weight::Medium),
-        Color32::WHITE,
+        theme::primary_foreground(),
     );
     response
 }

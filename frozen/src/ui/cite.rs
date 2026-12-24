@@ -1671,7 +1671,7 @@ impl App {
                     save_rect.shrink2(Vec2::new(8.0, 0.0)),
                     save_label,
                     font(12.0, Weight::Medium),
-                    Color32::WHITE,
+                    theme::primary_foreground(),
                 );
                 if cancel.hovered() || (save.hovered() && !too_long) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

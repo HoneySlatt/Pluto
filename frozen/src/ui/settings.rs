@@ -1370,7 +1370,7 @@ impl App {
                 Rect::from_min_max(Pos2::new(badge.left() + 4.0, badge.top()), badge.max),
                 "Default",
                 badge_font,
-                fade(Color32::WHITE),
+                fade(theme::primary_foreground()),
             );
             theme::paint_icon(
                 ui,

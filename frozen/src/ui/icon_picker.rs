@@ -619,7 +619,7 @@ fn footer_button(ui: &Ui, rect: Rect, label: &str, primary: bool, enabled: bool)
                 alpha,
             ),
         );
-        Color32::WHITE
+        theme::primary_foreground()
     } else {
         ui.painter().rect(
             rect,

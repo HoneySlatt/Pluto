@@ -122,7 +122,7 @@ impl App {
             Rect::from_min_max(button.min + Vec2::new(10.0, 0.0), button.max),
             label,
             button_font,
-            Color32::WHITE,
+            theme::primary_foreground(),
         );
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         if (response.clicked() || enter) && !self.connect.busy {

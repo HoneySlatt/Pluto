@@ -413,7 +413,7 @@ pub(crate) fn step_strip_with(
         let primary = theme::primary();
         if index < current {
             ui.painter().circle_filled(circle.center(), 10.0, primary);
-            theme::paint_icon(ui, "check", circle, 16.0, Color32::WHITE);
+            theme::paint_icon(ui, "check", circle, 16.0, theme::primary_foreground());
         } else {
             let (fill, ring, text) = if index == current {
                 (
@@ -537,7 +537,7 @@ fn driver_step(app: &App, ui: &mut Ui, dialog: &mut AddInstance, left: f32, righ
             );
             ui.painter()
                 .circle_filled(indicator.center(), 10.0, theme::primary());
-            theme::paint_icon(ui, "check", indicator, 14.0, Color32::WHITE);
+            theme::paint_icon(ui, "check", indicator, 14.0, theme::primary_foreground());
             x = indicator.left() - 12.0;
         }
         if let Some(badge) = badge {
@@ -973,7 +973,7 @@ pub(crate) fn dialog_button_enabled(
                     theme::primary()
                 },
             );
-            Color32::WHITE
+            theme::primary_foreground()
         }
         Kind::Outline => {
             ui.painter().rect(
