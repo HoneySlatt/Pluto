@@ -1,10 +1,17 @@
 //! Right-panel surfaces (`RightPanelTabs.tsx`): the "Open a surface" launcher
 //! an empty panel shows and the tab bar's "+" menu.
-use eframe::egui::{CornerRadius, Key, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::scroll_area::ScrollBarVisibility;
+use eframe::egui::{
+    CornerRadius, Key, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, WidgetType,
+};
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
+
+/// The room that the buttons at the right of the panel's tabs take (`diff_panel::panel_controls`
+/// and the thread's details).
+const CONTROLS: f32 = 13.0 + 4.0 * 32.0;
 
 struct Surface {
     label: &'static str,
@@ -15,7 +22,7 @@ struct Surface {
     hint: &'static str,
 }
 
-const SURFACES: [Surface; 6] = [
+const SURFACES: [Surface; 7] = [
     Surface {
         label: "Browser",
         icon: "earth",
@@ -51,6 +58,13 @@ const SURFACES: [Surface; 6] = [
         key: Key::L,
         hint: "No linked pull requests available.",
     },
+    Surface {
+        label: "Subagents",
+        icon: "bot",
+        shortcut: "A",
+        key: Key::A,
+        hint: "No subagents in this thread yet.",
+    },
     // Pluto: the thread's published pages (`crate::ui::design`).
     Surface {
         label: "Design",
@@ -80,6 +94,7 @@ impl App {
                 self.links_pull_requests() && self.linked_pull_request_count() > 0
             }
             "Diff" => self.workspace_is_repo(),
+            "Subagents" => self.subagents_available(),
             "Design" => !self.thread_pages().is_empty(),
             _ => true,
         }
@@ -129,6 +144,8 @@ impl App {
             }
         } else if label == "Linked pull requests" {
             self.show_linked_pull_requests();
+        } else if label == "Subagents" {
+            self.open_subagents();
         } else if label == "Design" {
             self.open_design(None);
         } else if label == "Files"
@@ -298,13 +315,45 @@ impl App {
     /// (`pl-1.5 pr-2`, a 12px glyph that turns into a close button while the
     /// tab is hovered) and the "+" surface menu.
     pub(crate) fn panel_tab_bar(&mut self, ui: &mut Ui, inner: Rect) {
+        // The tabs scroll before the "+" and the panel's own buttons.
+        let strip = Rect::from_min_max(
+            Pos2::new(inner.left() + 8.0, 14.0),
+            Pos2::new(inner.right() - CONTROLS - 28.0, 38.0),
+        );
+        let mut room = ui.new_child(UiBuilder::new().max_rect(strip));
+        // A wheel that only turns up and down scrolls them too.
+        room.style_mut().always_scroll_the_only_direction = true;
+        let shown = ScrollArea::horizontal()
+            .id_salt("panel-tabs")
+            .animated(false)
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+            .show(&mut room, |ui| self.panel_tabs(ui));
+        self.panel_tab_menu(ui);
+        let end = strip.left() + shown.content_size.x.min(strip.width());
+        let add = Rect::from_min_size(Pos2::new(end + 4.0, 14.0), Vec2::splat(24.0));
+        self.add_surface_button(ui, add);
+    }
+
+    fn panel_tabs(&mut self, ui: &mut Ui) {
         let panel = self.panel();
-        let mut x = inner.left() + 8.0;
+        let left = ui.max_rect().left();
+        let mut x = left;
         let mut select = None;
         let mut close = None;
         let mut menu = None;
+        let mut active_tab = Rect::NOTHING;
         for (index, tab) in panel.tabs.iter().enumerate() {
+            let mut activity = None;
             let (label, icon, tint) = match tab {
+                crate::app::PanelTab::Subagents => {
+                    activity = self.subagents_activity();
+                    ("Subagents".to_owned(), "bot", theme::foreground())
+                }
+                crate::app::PanelTab::Thread { id } => {
+                    let (title, icon, state) = self.thread_tab(id);
+                    activity = state;
+                    (title, icon, theme::foreground())
+                }
                 crate::app::PanelTab::Diff => ("Diff".to_owned(), "file-diff", theme::foreground()),
                 crate::app::PanelTab::PullRequests => {
                     ("Pull requests".to_owned(), "link-2", theme::foreground())
@@ -331,13 +380,20 @@ impl App {
                     (name, icon, tint)
                 }
             };
-            let text_width = widgets::text_width(ui, &label, font(12.0, Weight::Regular));
+            let mut text_width = widgets::text_width(ui, &label, font(12.0, Weight::Regular));
+            if matches!(tab, crate::app::PanelTab::Thread { .. }) {
+                // `max-w-36`: a thread's title can be a whole sentence.
+                text_width = text_width.min(144.0 - 32.0);
+            }
             let rect = Rect::from_min_size(
                 Pos2::new(x, 14.0),
                 Vec2::new((6.0 + 12.0 + 6.0 + text_width + 8.0).round(), 24.0),
             );
             x = rect.right() + 4.0;
             let active = index == panel.active.min(panel.tabs.len() - 1);
+            if active {
+                active_tab = rect;
+            }
             let response = ui.interact(rect, ui.id().with(("panel-tab", index)), Sense::click());
             if active || response.hovered() {
                 ui.painter()
@@ -366,9 +422,29 @@ impl App {
                 12.0,
                 if hovered { theme::foreground() } else { tint },
             );
+            if let Some(activity) = activity {
+                if !hovered {
+                    let dot = Pos2::new(glyph.center().x + 5.0, glyph.center().y - 5.0);
+                    ui.painter().circle_filled(dot, 3.0, activity.color());
+                }
+                response.widget_info(|| {
+                    let name = format!("{label}, {}", activity.word());
+                    eframe::egui::WidgetInfo::labeled(WidgetType::Button, true, name)
+                });
+            } else if matches!(
+                tab,
+                crate::app::PanelTab::Thread { .. } | crate::app::PanelTab::Subagents
+            ) {
+                response.widget_info(|| {
+                    eframe::egui::WidgetInfo::labeled(WidgetType::Button, true, &label)
+                });
+            }
             widgets::text_in(
                 ui,
-                Rect::from_min_max(rect.min + Vec2::new(24.0, 0.0), rect.max),
+                Rect::from_min_max(
+                    rect.min + Vec2::new(24.0, 0.0),
+                    Pos2::new(rect.left() + 24.0 + text_width + 1.0, rect.bottom()),
+                ),
                 &label,
                 font(12.0, Weight::Regular),
                 if active {
@@ -399,9 +475,16 @@ impl App {
             panel.active = index;
             self.focus_panel_terminal();
         }
-        self.panel_tab_menu(ui);
-        let add = Rect::from_min_size(Pos2::new(x, 14.0), Vec2::splat(24.0));
-        self.add_surface_button(ui, add);
+        let row = Rect::from_min_max(Pos2::new(left, 14.0), Pos2::new(x - 4.0, 38.0));
+        ui.allocate_rect(row, Sense::hover());
+        // The active tab comes into sight when it changes, and when the room does.
+        let known = ui.id().with("panel-tab-seen");
+        let room = ui.clip_rect().width();
+        let now = (panel.active, panel.tabs.len(), room, self.selected.clone());
+        if ui.data(|data| data.get_temp(known)) != Some(now.clone()) {
+            ui.data_mut(|data| data.insert_temp(known, now));
+            ui.scroll_to_rect(active_tab, None);
+        }
     }
 
     /// Closes tab `index`: a terminal's sessions end (asking first when
@@ -465,6 +548,12 @@ impl App {
             return;
         };
         let mut items = Vec::new();
+        if let crate::app::PanelTab::Thread { .. } = tab {
+            items.push(crate::ui::context_menu::Item::new(
+                "main-view",
+                "Open in main view",
+            ));
+        }
         if let crate::app::PanelTab::Files { file: Some(_) } = tab {
             items.push(crate::ui::context_menu::Item::new("copy-path", "Copy path"));
         }
@@ -491,6 +580,12 @@ impl App {
             "copy-path" => {
                 if let crate::app::PanelTab::Files { file: Some(path) } = tab {
                     ui.ctx().copy_text(path.clone());
+                }
+                return;
+            }
+            "main-view" => {
+                if let crate::app::PanelTab::Thread { id } = tab {
+                    self.move_to_main_view(id.clone());
                 }
                 return;
             }

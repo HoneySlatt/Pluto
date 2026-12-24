@@ -26,6 +26,7 @@ use serde_json::json;
 use crate::app::App;
 use crate::model::Thread;
 use crate::theme::{self, Weight, font};
+use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::widgets;
 
 /// `--chat-composer-drawer-inset`.
@@ -731,7 +732,7 @@ impl App {
         }
         // Actions from the right: dismiss, then the buttons.
         let mut right = row.right();
-        let mut clicked: Option<NoticeAction> = None;
+        let mut clicked: Option<(NoticeAction, OpenIntent)> = None;
         let mut dismissed = false;
         if notice.dismissable {
             let close =
@@ -790,8 +791,12 @@ impl App {
                 galley,
                 theme::foreground(),
             );
-            if response.clicked() {
-                clicked = Some(action.clone());
+            // The other buttons of the mouse are for what opens a thread.
+            let opens = matches!(action, NoticeAction::OpenThread(_));
+            if let Some(intent) = open_intent(ui, &response)
+                && (opens || response.clicked())
+            {
+                clicked = Some((action.clone(), intent));
             }
             right = button.left() - 2.0;
         }
@@ -852,8 +857,8 @@ impl App {
             }
             self.move_notice_dismissed(&notice.id);
         }
-        if let Some(action) = clicked {
-            self.notice_action(notice, action);
+        if let Some((action, intent)) = clicked {
+            self.notice_action(notice, action, intent);
         }
     }
 
@@ -883,7 +888,7 @@ impl App {
         }
     }
 
-    fn notice_action(&mut self, notice: &Notice, action: NoticeAction) {
+    fn notice_action(&mut self, notice: &Notice, action: NoticeAction, intent: OpenIntent) {
         let Some(thread) = self.current_thread() else {
             if let NoticeAction::ChangeServer = action {
                 self.change_server();
@@ -898,7 +903,7 @@ impl App {
             NoticeAction::ChangeServer => self.change_server(),
             NoticeAction::Reconnect => self.reconnect_now(),
             NoticeAction::Clone { project, action } => self.clone_action(&project, action),
-            NoticeAction::OpenThread(id) => self.select_thread(Some(id)),
+            NoticeAction::OpenThread(id) => self.open_related_thread(&id, Some(intent)),
             NoticeAction::Move(act) => self.move_act(&thread, act),
             NoticeAction::RestoreBranch(branch) => {
                 if self.restoring_branch.is_some() {

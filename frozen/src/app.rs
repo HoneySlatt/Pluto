@@ -10,8 +10,12 @@ use crate::protocol::{Action, Connection, Event, Route};
 use crate::theme;
 use crate::timeline::Expansion;
 
+mod panes;
 mod replies;
 pub(crate) use replies::not_done;
+
+/// How many times a thread whose subscription failed is subscribed to again.
+const THREAD_RETRIES: u8 = 3;
 
 /// A lost connection's way back (`WsTransport`'s reconnection): attempts
 /// one after another, from 1.5 s apart up to 15 s, until the server answers
@@ -39,6 +43,10 @@ fn server_host(server: &str) -> String {
 const NOT_CONNECTED: &str = "Not connected: message not sent. Reconnecting to the environment; try again once it is connected.";
 
 pub struct App {
+    /// The thread shown in the right panel beside the main one (`app/panes.rs`).
+    panes: panes::Panes,
+    /// The Subagents surface (`ui/subagents.rs`).
+    pub(crate) subagents: crate::ui::subagents::SubagentsPanel,
     pub(crate) screen: Screen,
     pub(crate) connect: ConnectForm,
     connection: Option<Connection>,
@@ -349,6 +357,9 @@ pub struct App {
     pub(crate) find: crate::ui::thread_find::ThreadFind,
     pub(crate) find_paint: Option<crate::ui::thread_find::FindPaint>,
     pub(crate) find_attempts: u32,
+    /// How many searches were sent, whichever thread they are in: each has a key of its own, and a
+    /// late answer to one meets no other.
+    pub(crate) find_keys: u64,
     /// Opened tool calls' fetched images, by item and revision.
     pub(crate) tool_outputs: std::collections::HashMap<String, crate::ui::tool_images::ToolOutput>,
     /// The Browser surface's preview browser (`ui::preview`).
@@ -522,6 +533,9 @@ pub(crate) struct Panel {
     /// Open surfaces, as tabs, and the active one.
     pub tabs: Vec<PanelTab>,
     pub active: usize,
+    /// Saved tabs of a kind this version does not know, with their place: not shown, and saved
+    /// again as they were.
+    unknown: Vec<(usize, Value)>,
 }
 
 /// One right-panel surface tab.
@@ -540,6 +554,12 @@ pub(crate) enum PanelTab {
     },
     /// The thread's published pages (`crate::ui::design`).
     Design,
+    /// The thread's subagents (`crate::ui::subagents`).
+    Subagents,
+    /// A subagent or a side chat, live (`crate::ui::thread_pane`).
+    Thread {
+        id: String,
+    },
     /// A terminal group (`terminalIds`), shown as "Terminal N": its first
     /// session, the sessions split beside it, the active one and whether
     /// the split stacks them (`splitDirection: "vertical"`).
@@ -563,7 +583,7 @@ pub(crate) fn panels_to_json(
     panels
         .iter()
         .map(|(thread, panel)| {
-            let tabs: Vec<serde_json::Value> = panel
+            let mut tabs: Vec<serde_json::Value> = panel
                 .tabs
                 .iter()
                 .filter_map(|tab| {
@@ -572,6 +592,8 @@ pub(crate) fn panels_to_json(
                         PanelTab::Files { file } => json!({"kind": "files", "file": file}),
                         PanelTab::PullRequests => json!({"kind": "pull-requests"}),
                         PanelTab::Design => json!({"kind": "design"}),
+                        PanelTab::Subagents => json!({"kind": "subagents"}),
+                        PanelTab::Thread { id } => json!({"kind": "thread", "threadId": id}),
                         PanelTab::Terminal { id, number, split, active, vertical } => json!({
                             "kind": "terminal", "id": id, "number": number, "split": split,
                             "active": active, "vertical": vertical,
@@ -588,10 +610,15 @@ pub(crate) fn panels_to_json(
                 PanelTab::Browser { id } => server.owns(*id),
                 _ => true,
             };
-            let active = panel
+            let mut active = panel
                 .active_tab()
                 .and_then(|a| panel.tabs.iter().filter(|t| kept(t)).position(|t| t == a))
                 .unwrap_or(0);
+            for (at, tab) in &panel.unknown {
+                let at = (*at).min(tabs.len());
+                tabs.insert(at, tab.clone());
+                active += usize::from(at <= active);
+            }
             (
                 thread.clone(),
                 json!({"open": panel.open, "maximized": panel.maximized, "tabs": tabs, "active": active}),
@@ -609,13 +636,23 @@ pub(crate) fn panels_from_json(
         .into_iter()
         .flatten()
         .map(|(thread, panel)| {
-            // A tab of a kind no longer known (an Agents tab) is dropped.
-            let parsed: Vec<Option<PanelTab>> = panel["tabs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|tab| {
+            // An Agents tab, which Pluto no longer has, is dropped, and a server's Browser tab comes
+            // back from the server's list. One that a newer Pluto saved is kept for it.
+            let mut unknown = Vec::new();
+            let saved = panel["tabs"].as_array().into_iter().flatten();
+            let parsed: Vec<Option<PanelTab>> = saved
+                .enumerate()
+                .map(|(at, tab)| {
                     Some(match tab["kind"].as_str()? {
+                        "subagents" => PanelTab::Subagents,
+                        // T3 saved a side chat's tab under its own kind once.
+                        "thread" | "side-chat" => PanelTab::Thread {
+                            id: tab["threadId"]
+                                .as_str()
+                                // A thread is not shown beside itself.
+                                .filter(|id| !id.is_empty() && id != thread)?
+                                .to_owned(),
+                        },
                         "diff" => PanelTab::Diff,
                         "files" => PanelTab::Files {
                             file: tab["file"].as_str().map(str::to_owned),
@@ -634,7 +671,11 @@ pub(crate) fn panels_from_json(
                             active: tab["active"].as_u64().unwrap_or(0) as usize,
                             vertical: tab["vertical"] == true,
                         },
-                        _ => return None,
+                        "agents" | "server-browser" => return None,
+                        _ => {
+                            unknown.push((at, tab.clone()));
+                            return None;
+                        }
                     })
                 })
                 .collect();
@@ -653,6 +694,7 @@ pub(crate) fn panels_from_json(
                     maximized: panel["maximized"] == true,
                     tabs,
                     active,
+                    unknown,
                 },
             )
         })
@@ -722,6 +764,8 @@ impl App {
         cc.egui_ctx
             .add_plugin(crate::ui::widgets::CopyCleanup::default());
         let mut app = Self {
+            panes: Default::default(),
+            subagents: Default::default(),
             screen: Screen::Connect,
             connect: ConnectForm {
                 server: options
@@ -913,6 +957,7 @@ impl App {
             find: Default::default(),
             find_paint: None,
             find_attempts: 0,
+            find_keys: 0,
             tool_outputs: Default::default(),
             preview: Default::default(),
             html_renders: Default::default(),
@@ -1112,6 +1157,7 @@ impl App {
                         if let Some(id) = followed {
                             let unfollowed = self.state.unfollow(id);
                             self.send(unfollowed);
+                            self.thread_gone(id);
                         }
                         let about = value["threadId"].as_str();
                         let about = about.or(value["thread"]["id"].as_str()).and_then(|id| {
@@ -1193,9 +1239,10 @@ impl App {
                     // subscription go out together, and the server can load
                     // the thread before it has created it: subscribe again
                     // once the shell lists it.
-                    if attempts < 3 {
-                        self.thread_retry.insert(id, (attempts + 1, true));
-                    } else {
+                    let retried = attempts < THREAD_RETRIES;
+                    self.thread_retry
+                        .insert(id, (attempts.saturating_add(1), retried));
+                    if !retried {
                         self.notify(crate::ui::toasts::Kind::Error, message);
                     }
                 }
@@ -1281,6 +1328,11 @@ impl App {
                 self.send(Action::Follow(id));
             }
         }
+    }
+
+    /// Subscribes again to the thread `id`, whose attempts all failed.
+    pub(crate) fn retry_thread(&mut self, id: &str) {
+        self.thread_retry.insert(id.to_owned(), (0, true));
     }
 
     /// The connection dropped: the next attempt is due shortly; the
@@ -1585,7 +1637,14 @@ impl App {
         self.vcs = Some((cwd, status));
     }
 
+    /// Shows `id` in the main view, or a new thread's draft. Asked by the panel's thread while it is
+    /// drawn, it waits for the main thread to be back: the composer and its draft are that one's.
     pub(crate) fn select_thread(&mut self, id: Option<String>) {
+        if self.in_panel() {
+            self.in_main_view(move |app| app.select_thread(id));
+            return;
+        }
+        self.activate_main();
         self.usage_open = false;
         self.pull_requests_open = false;
         self.design_home.open = false;
@@ -1616,6 +1675,16 @@ impl App {
         }
         self.thread_opened();
         self.send(selected);
+    }
+
+    /// The threads on screen are read, the panel's like the main one
+    /// (`SideThreadPane.tsx` shows a whole `ChatView`).
+    fn mark_threads_visited(&mut self) {
+        self.mark_open_thread_visited();
+        // One that the list does not have is not marked (`threadVisits.ts`).
+        if self.thread_beside().is_some() {
+            self.in_panel_pane(Self::mark_open_thread_visited);
+        }
     }
 
     /// Reading a thread clears its Done badge. A server that tracks visits
@@ -1788,6 +1857,10 @@ impl App {
     }
 
     pub(crate) fn start_draft(&mut self, project_id: Option<String>) {
+        if self.in_panel() {
+            self.in_main_view(move |app| app.start_draft(project_id));
+            return;
+        }
         let project_id = project_id
             .or_else(|| self.current_thread().map(|t| t.project_id.clone()))
             .or_else(|| self.draft_project().map(|p| p.id));
@@ -1939,6 +2012,11 @@ impl App {
         }
     }
 
+    /// The thread `id` as the list has it.
+    pub(crate) fn listed_thread(&self, id: &str) -> Option<&Arc<Thread>> {
+        self.state.threads.iter().find(|thread| thread.id == id)
+    }
+
     /// The open thread's shell row, or for a thread the shell does not
     /// list (an archived one) the row its projection gives.
     pub(crate) fn current_thread(&self) -> Option<Arc<Thread>> {
@@ -1957,8 +2035,7 @@ impl App {
 
     /// The open thread's projection, once its subscription has delivered it.
     pub(crate) fn current_detail(&self) -> Option<Arc<crate::model::Detail>> {
-        let selected = self.selected.as_deref()?;
-        self.state.detail.clone().filter(|d| d.id() == selected)
+        self.open_detail(self.selected.as_deref()?)
     }
 
     pub(crate) fn blocks_turn_starts(&self) -> bool {
@@ -2005,15 +2082,31 @@ impl App {
             .cloned()
     }
 
+    /// Where `thread` works: its worktree, else its project's folder.
+    fn cwd_of(&self, thread: &Thread) -> Option<String> {
+        if let Some(path) = &thread.worktree_path {
+            return Some(path.clone());
+        }
+        self.state
+            .project(&thread.project_id)
+            .map(|p| p.workspace_root.clone())
+    }
+
+    /// Whether the thread being drawn works in the folder that the panel's files and the
+    /// terminals are of: always, but for one in the panel with a folder of its own.
+    pub(crate) fn shares_main_folder(&self) -> bool {
+        if !self.in_panel() {
+            return true;
+        }
+        let main = self.main_thread_id();
+        let main = main.and_then(|main| self.listed_thread(main));
+        let main = main.and_then(|main| self.cwd_of(main));
+        main.is_some() && main == self.workspace_cwd()
+    }
+
     pub(crate) fn workspace_cwd(&self) -> Option<String> {
         if let Some(thread) = self.current_thread() {
-            if let Some(path) = &thread.worktree_path {
-                return Some(path.clone());
-            }
-            return self
-                .state
-                .project(&thread.project_id)
-                .map(|p| p.workspace_root.clone());
+            return self.cwd_of(&thread);
         }
         if let Some(path) = self.draft_workspace().and_then(|w| w.worktree.clone()) {
             return Some(path);
@@ -2053,6 +2146,8 @@ impl App {
         // What was being written stays in the composer, now a new thread's.
         self.composer_owner = self.draft_key.clone();
         self.forget_replies();
+        self.panes = Default::default();
+        self.subagents = Default::default();
         self.thread_retry.clear();
         self.streams.clear();
         self.vcs = None;
@@ -2200,7 +2295,6 @@ impl eframe::App for App {
         self.show_write_failures();
         self.save_drafts_when_idle(ui.ctx());
         self.watch_project_clones();
-        self.watch_worktree_setup();
         self.poll_prompt_links();
         crate::ui::video::sweep();
         self.poll_reconnect(ui.ctx());
@@ -2209,6 +2303,8 @@ impl eframe::App for App {
         self.flush_file_edits(ui.ctx());
         self.proactive_panels();
         self.sync_server_previews();
+        self.sync_panes(ui.ctx());
+        self.watch_worktree_setups();
         // The panels are saved when they change.
         let panels = panels_to_json(&self.panels, &self.server_browser).to_string();
         if self.saved_panels.as_deref() != Some(panels.as_str()) {
@@ -2249,7 +2345,7 @@ impl eframe::App for App {
             }
             Screen::Main => {
                 self.sync_vcs_watch();
-                self.mark_open_thread_visited();
+                self.mark_threads_visited();
                 // The image preview takes its keys before the rest of the
                 // window; its layer stays on top.
                 self.lightbox_dialog(ui, rect);
@@ -2274,11 +2370,7 @@ impl eframe::App for App {
                 if !self.design_home.open {
                     self.apply_studio();
                 }
-                let panel_open = !self.usage_open
-                    && !self.pull_requests_open
-                    && !self.design_home.open
-                    && self.panel_open()
-                    && self.current_thread().is_some();
+                let panel_open = self.panel_on_screen();
                 // A design project's thread keeps only a narrow chat.
                 let studio = panel_open && self.studio_active();
                 // A maximized panel leaves the chat column no width.
@@ -2313,6 +2405,14 @@ impl eframe::App for App {
                 } else {
                     workspace
                 };
+                // What lies under the panel is not there for the pointer either, whether a row
+                // asks for its clicks and the wheel or reads them itself.
+                let whole = ui.clip_rect();
+                if covering {
+                    let edge = rect.right() - self.panel_width;
+                    let in_sight = Rect::from_min_max(whole.min, Pos2::new(edge, whole.bottom()));
+                    ui.set_clip_rect(in_sight);
+                }
                 if self.usage_open {
                     self.usage_page(ui, main);
                 } else if self.pull_requests_open {
@@ -2336,6 +2436,7 @@ impl eframe::App for App {
                 } else {
                     self.main_area(ui, main);
                 }
+                ui.set_clip_rect(whole);
                 if panel_open {
                     let left = if covering {
                         rect.right() - self.panel_width
@@ -2343,6 +2444,7 @@ impl eframe::App for App {
                         main.right()
                     };
                     let panel = Rect::from_min_max(Pos2::new(left, rect.top()), rect.max);
+                    self.panel_drawn_at(panel);
                     if covering {
                         // Over the chat: a shadow on its edge.
                         let shadow = egui::epaint::Shadow {
@@ -2517,6 +2619,25 @@ impl App {
         self.state.thread(&selected, item)
     }
 
+    /// Opens the first thread whose title starts with `prefix` in the right panel, beside the
+    /// selected one, and gives its id (dev benches).
+    pub fn open_beside_titled(&mut self, prefix: &str) -> Option<String> {
+        let (id, ..) = self.thread_titled(prefix)?;
+        self.open_related_thread(&id, Some(crate::ui::thread_pane::OpenIntent::Primary));
+        Some(id)
+    }
+
+    /// The same as `loaded_messages`, of the thread in the right panel (dev benches).
+    pub fn loaded_beside(&mut self) -> usize {
+        self.in_panel_pane(|app| app.loaded_messages()).unwrap_or(0)
+    }
+
+    /// Applies a thread stream item for the thread in the right panel without a server.
+    pub fn load_offline_beside(&mut self, item: &Value) -> Result<(), String> {
+        self.in_panel_pane(|app| app.load_offline_thread(item))
+            .unwrap_or_else(|| Err("no thread in the panel".into()))
+    }
+
     pub fn selected_thread_id(&self) -> Option<&str> {
         self.selected.as_deref()
     }
@@ -2552,17 +2673,16 @@ impl App {
         }
     }
 
-    /// The open thread's right panel.
+    /// The main thread's right panel. What the thread in it opens goes there too.
     pub(crate) fn panel(&self) -> Panel {
-        self.selected
-            .as_ref()
+        self.main_thread_id()
             .and_then(|id| self.panels.get(id))
             .cloned()
             .unwrap_or_default()
     }
 
     pub(crate) fn panel_mut(&mut self) -> Option<&mut Panel> {
-        let id = self.selected.clone()?;
+        let id = self.main_thread_id()?.clone();
         Some(self.panels.entry(id).or_default())
     }
 

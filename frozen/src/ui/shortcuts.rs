@@ -114,6 +114,14 @@ pub(crate) fn effective_shortcut(
     None
 }
 
+/// Whether `command` acts on the composer, which is the main thread's.
+fn of_the_composer(command: &str) -> bool {
+    let queue = ["thread.steerQueuedMessage", "thread.editQueuedMessage"];
+    command.starts_with("composer.")
+        || command.starts_with("modelPicker.")
+        || queue.contains(&command)
+}
+
 impl App {
     /// Runs the command bound to a key pressed this frame, consuming it.
     pub(crate) fn run_shortcuts(&mut self, ui: &Ui) {
@@ -187,6 +195,12 @@ impl App {
                 continue;
             };
             let handled = match command.as_str() {
+                // The panel's thread is the active one: its search opens, and what is the main
+                // composer's is left alone. The rest is the window's.
+                "chat.find" if self.panel_thread_active() && !self.diff_has_focus(ui.ctx()) => self
+                    .in_panel_pane(|app| app.run_command("chat.find"))
+                    .unwrap_or(false),
+                command if self.panel_thread_active() && of_the_composer(command) => false,
                 "thread.steerQueuedMessage" => self.steer_next_queued(),
                 "thread.editQueuedMessage" => self.edit_latest_queued(ui.ctx()),
                 // Even where the server cannot search the thread: the diff is searched here.

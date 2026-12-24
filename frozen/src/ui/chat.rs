@@ -9,6 +9,7 @@ use crate::timeline::Message;
 use crate::timeline::{self, Row, WorkEntry};
 use crate::ui::markdown::Markdown;
 use crate::ui::thread_find::{self, FindPaint};
+use crate::ui::thread_pane::open_intent;
 use crate::ui::{attachments, project_icon, timeline_view, widgets};
 
 pub(crate) mod mcp_sign_in;
@@ -81,6 +82,15 @@ struct Split {
 }
 
 impl App {
+    /// `--chat-max-width` from the Chat width setting.
+    pub(crate) fn chat_max_width(&self) -> f32 {
+        match self.client_setting("chatWidth").as_str() {
+            Some("wide") => 1152.0, // 72rem
+            Some("full") => f32::INFINITY,
+            _ => theme::CHAT_WIDTH,
+        }
+    }
+
     pub(crate) fn main_area(&mut self, ui: &mut Ui, rect: Rect) {
         ui.painter().rect_filled(rect, 0.0, theme::background());
         let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), theme::TOPBAR_HEIGHT));
@@ -94,12 +104,7 @@ impl App {
             draft_project.as_ref(),
         );
 
-        // `--chat-max-width` from the Chat width setting.
-        let max_width = match self.client_setting("chatWidth").as_str() {
-            Some("wide") => 1152.0, // 72rem
-            Some("full") => f32::INFINITY,
-            _ => theme::CHAT_WIDTH,
-        };
+        let max_width = self.chat_max_width();
         let column = max_width.min(body.width() - 2.0 * theme::WORKSPACE_GUTTER);
         let column_left = (body.center().x - column / 2.0).round();
         if thread.is_some() {
@@ -757,7 +762,8 @@ impl App {
         }
     }
 
-    fn timeline(
+    /// The rows of the thread being drawn, in the main view or in the panel.
+    pub(crate) fn timeline(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
@@ -770,7 +776,7 @@ impl App {
         };
         // Until its projection arrives the thread shows no rows.
         let detail = self.current_detail().unwrap_or_default();
-        let revision = self.state.revision;
+        let revision = self.shown_revision(ui.ctx(), &thread.id, self.rows_revision());
         let images = if self.server_is_local() {
             crate::generated_images::images(&detail, thread.is_running(), &crate::repaint(ui.ctx()))
         } else {
@@ -902,7 +908,7 @@ impl App {
             .collect();
         // A subagent's thread opens on "Subagent of" its parent.
         let subagent_header = if thread.is_subagent() {
-            8.0 + 42.0
+            8.0 + self.subagent_header_height(&thread)
         } else {
             0.0
         };
@@ -954,7 +960,8 @@ impl App {
         }
         // `pageScrollController`: PageUp and PageDown page the timeline (from
         // the composer too), a page less 36px; Home and End go to its ends
-        // when nothing editable has the focus. A terminal's keys are its own.
+        // when nothing editable has the focus. A terminal's keys are its own,
+        // and of two threads on screen the active one's page.
         let composer_focused = self
             .cite
             .editor_id
@@ -962,7 +969,7 @@ impl App {
         let free = ui.memory(|m| m.focused().is_none());
         let page = (viewport_height - 36.0).max(40.0);
         let key = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        let paging = if (free || composer_focused) && !self.palette.open {
+        let paging = if (free || composer_focused) && !self.palette.open && self.pane_has_keys() {
             if key(egui::Key::PageUp) {
                 Some(-page)
             } else if key(egui::Key::PageDown) {
@@ -1161,12 +1168,12 @@ impl App {
                     Row::User(message) => items.push(crate::ui::minimap::Item {
                         top,
                         height,
-                        user: crate::ui::minimap::preview_text(&message.text),
+                        user: &message.text,
                         assistant: None,
                     }),
                     Row::Assistant { message, .. } => {
                         if let Some(last) = items.last_mut() {
-                            last.assistant = crate::ui::minimap::preview_text(&message.text);
+                            last.assistant = Some(&message.text);
                         }
                     }
                     _ => {}
@@ -1466,14 +1473,28 @@ impl App {
     /// panel when it is inside the workspace.
     pub(crate) fn open_markdown_file(&mut self, path: &str) {
         let root = self.workspace_cwd().unwrap_or_default();
-        let relative =
-            if let Some(rest) = path.strip_prefix(&format!("{}/", root.trim_end_matches('/'))) {
-                Some(rest.to_owned())
-            } else if path.starts_with('/') || path.starts_with('~') {
-                None
-            } else {
-                Some(path.trim_start_matches("./").to_owned())
-            };
+        let outside;
+        let mut path = path;
+        // The panel's files are the main thread's: another folder's open like
+        // those of the rest of the machine.
+        if !self.shares_main_folder() && !path.starts_with(['/', '~']) {
+            outside = format!(
+                "{}/{}",
+                root.trim_end_matches('/'),
+                path.trim_start_matches("./")
+            );
+            path = &outside;
+        }
+        let relative = if let Some(rest) = path
+            .strip_prefix(&format!("{}/", root.trim_end_matches('/')))
+            .filter(|_| self.shares_main_folder())
+        {
+            Some(rest.to_owned())
+        } else if path.starts_with('/') || path.starts_with('~') {
+            None
+        } else {
+            Some(path.trim_start_matches("./").to_owned())
+        };
         match relative {
             Some(relative) => self.open_file(relative),
             // Media outside the workspace opens in the expanded preview;
@@ -1647,7 +1668,7 @@ impl App {
                 MarkerTarget::Task => {
                     self.open_settings_page(crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE)
                 }
-                MarkerTarget::Thread(id) => self.select_thread(Some(id)),
+                MarkerTarget::Thread(id) => self.open_related_thread(&id, None),
             }
         }
         let bubble = Rect::from_min_size(
@@ -1798,7 +1819,7 @@ impl App {
                     .filter(|id| self.state.threads.iter().any(|t| t.id == *id))
                     .map(str::to_owned);
                 if let Some(thread) = thread {
-                    self.select_thread(Some(thread));
+                    self.open_thread_route(thread);
                 } else if let (Some(rect), Some(record)) =
                     (rect, record.filter(|r| r["kind"] == "terminal"))
                 {
@@ -1820,8 +1841,10 @@ impl App {
             Vec2::new(width - 4.0, 24.0),
         );
         let mut meta_right = self.model_switch_note(ui, message, meta);
-        // Pluto: a chat message's versions, and its Edit button.
-        if let Some((versions, at, original)) = self.message_versions(&message.id) {
+        // Pluto: a chat message's versions, and its Edit button. What puts a
+        // message back in the composer is for the main thread, whose it is.
+        let main = !self.in_panel();
+        if main && let Some((versions, at, original)) = self.message_versions(&message.id) {
             meta_right = self.version_switcher(
                 ui,
                 meta_right,
@@ -1832,7 +1855,7 @@ impl App {
             ) - 4.0;
         }
         if response.hovered() || ui.rect_contains_pointer(row_rect) {
-            if self.can_branch(&message.id) {
+            if main && self.can_branch(&message.id) {
                 let edit =
                     Rect::from_min_size(Pos2::new(meta_right - 24.0, meta_top), Vec2::splat(24.0));
                 if widgets::icon_button(
@@ -1891,7 +1914,7 @@ impl App {
                 time_right = button.left();
             }
             // `RevertUserMessageButton`: Edit from here.
-            if self.rewind_checkpoint(message).is_some() {
+            if main && self.rewind_checkpoint(message).is_some() {
                 let revert = Rect::from_min_size(
                     Pos2::new(time_right - 2.0 - 24.0, meta_top),
                     Vec2::splat(24.0),
@@ -1986,11 +2009,14 @@ impl App {
             let highlight = self.citation_highlight(ui.ctx(), &message.id);
             let workspace = self.workspace_cwd();
             let plugin = ui.ctx().plugin::<widgets::CopyCleanup>();
-            // The message's text can be cited (`data-assistant-citation-source`).
-            plugin.lock().source = Some(message.id.clone());
+            // The message's text can be cited (`data-assistant-citation-source`),
+            // in the composer of the main thread.
+            plugin.lock().source = (!self.in_panel()).then(|| message.id.clone());
             let marks = self.find_marks(&message.id);
             let word_wrap = self.client_setting("wordWrap") != false;
             let project = self.current_thread().map(|t| t.project_id.clone());
+            let can_run_shell =
+                !message.streaming && project.is_some() && self.shares_main_folder();
             let sources = self.answer_sources(message.run_id.as_deref());
             let mut markdown = Markdown::new(
                 &mut self.highlighter,
@@ -2002,7 +2028,8 @@ impl App {
             markdown.media_root = workspace;
             markdown.media_thread = self.selected.clone();
             markdown.word_wrap = word_wrap;
-            markdown.can_run_shell = !message.streaming && project.is_some();
+            // The terminals on screen are the main thread's.
+            markdown.can_run_shell = can_run_shell;
             markdown.streaming = message.streaming;
             markdown.show(ui, text, width - 8.0);
             let run_command = markdown.run_command.take();
@@ -2029,7 +2056,7 @@ impl App {
             if let Some(id) =
                 opened_thread.filter(|id| self.state.threads.iter().any(|t| &t.id == id))
             {
-                self.select_thread(Some(id));
+                self.open_thread_route(id);
             }
             // `runShellCommand`: the code block's command in the terminal.
             if let (Some(command), Some(project)) = (run_command, project) {
@@ -2094,7 +2121,9 @@ impl App {
                 );
                 // Pluto: a chat's last answer can be regenerated (`chat_versions`).
                 let mut after = copy.right();
-                if !message.streaming
+                let main = !self.in_panel();
+                if main
+                    && !message.streaming
                     && let Some((prompt, text)) = self.regenerable_prompt(&message.id)
                     && self.can_branch(&prompt)
                 {
@@ -2116,7 +2145,7 @@ impl App {
                     after = regenerate.right();
                 }
                 // `AssistantForkButton`: a new thread from this answer.
-                if let Some(run) = self.forkable_run(&message.id) {
+                if let Some(run) = self.forkable_run(&message.id).filter(|_| main) {
                     let fork =
                         Rect::from_min_size(Pos2::new(after + 4.0, meta.top()), Vec2::splat(24.0));
                     if widgets::icon_button(
@@ -2456,8 +2485,9 @@ impl App {
                     egui::Stroke::new(1.0, color),
                 );
             }
-            if action_response.clicked() && self.state.threads.iter().any(|t| &t.id == target) {
-                self.select_thread(Some(target.clone()));
+            if let Some(intent) = open_intent(ui, &action_response) {
+                // Only a subagent's says where: a created thread opens in the main view.
+                self.open_related_thread(target, (!primary).then_some(intent));
             }
             trailing = action_rect.left() - 8.0;
         }
@@ -2519,7 +2549,7 @@ impl App {
                     );
                 }
                 if response.clicked() {
-                    self.select_thread(Some(target));
+                    self.open_related_thread(&target, None);
                 }
                 let end = Rect::from_min_max(Pos2::new(link.right(), line.top()), line.max);
                 let close = widgets::text_in(ui, end, "\u{201d}", label_font, label_color);

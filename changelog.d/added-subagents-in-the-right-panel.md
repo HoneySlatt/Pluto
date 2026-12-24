@@ -1,0 +1,4 @@
+- Subagents and side chats open in the right panel beside their thread, live; Ctrl-click or middle-click opens them in the main view.
+- A Subagents surface lists a thread's subagents: state, model, time and current work, with Stop.
+- A subagent's approvals and questions can be answered in its tab.
+- The panel's tabs scroll when they no longer fit.

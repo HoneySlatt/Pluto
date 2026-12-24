@@ -755,10 +755,11 @@ impl App {
     /// them in (20 pages at most); a missing source or one that is not an
     /// answer ends the reveal with a warning.
     pub(crate) fn locate_citation_source(&mut self, detail: &crate::model::Detail) -> bool {
+        let synced = self.detail_synced();
         let Some(target) = &mut self.cite.target else {
             return false;
         };
-        if !self.state.detail_synced || detail.id() != target.thread_id {
+        if !synced || detail.id() != target.thread_id {
             return false;
         }
         let fail = |app: &mut App, title: &str, description: &str| {

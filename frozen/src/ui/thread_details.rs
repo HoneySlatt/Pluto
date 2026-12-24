@@ -27,8 +27,9 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::app::App;
-use crate::model::{Detail, Thread};
+use crate::model::{Detail, Subagent, Thread};
 use crate::theme::{self, Weight, font};
+use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::widgets;
 
 pub(crate) const MENU: &str = "thread-details";
@@ -73,7 +74,7 @@ struct Related {
 
 /// `canStop` and `canStopWorkflow`.
 #[derive(Clone, Debug, PartialEq)]
-enum Stop {
+pub(crate) enum Stop {
     /// A provider's own child (`subagent.stop`).
     Native {
         thread_id: String,
@@ -96,6 +97,15 @@ fn stop_of(detail: &Detail, child: &str, threads: &HashMap<&str, &Thread>) -> Op
         .subagents
         .iter()
         .find(|a| a.child_thread_id.as_deref() == Some(child))?;
+    stop_of_agent(detail, agent, threads.get(child).copied())
+}
+
+/// How `agent`, of the thread `detail`, stops; `shell` is its own thread's.
+pub(crate) fn stop_of_agent(
+    detail: &Detail,
+    agent: &Subagent,
+    shell: Option<&Thread>,
+) -> Option<Stop> {
     if agent.workflow.is_some() {
         let running = agent
             .workflow
@@ -108,7 +118,6 @@ fn stop_of(detail: &Detail, child: &str, threads: &HashMap<&str, &Thread>) -> Op
             });
     }
     // The child's own thread tells whether newer work runs there.
-    let shell = threads.get(child);
     let status = shell
         .and_then(|t| t.activity_run_status.clone().flatten())
         .unwrap_or_else(|| agent.status.clone());
@@ -136,7 +145,7 @@ fn stop_of(detail: &Detail, child: &str, threads: &HashMap<&str, &Thread>) -> Op
     }
 }
 
-fn shell_status(thread: &Thread) -> String {
+pub(crate) fn shell_status(thread: &Thread) -> String {
     thread
         .activity_run_status
         .clone()
@@ -273,7 +282,7 @@ fn row_status(threads: &[std::sync::Arc<Thread>], row: &Related) -> Option<Strin
 }
 
 /// `threadRelationshipStatusLabel`.
-fn status_label(status: Option<&str>) -> &'static str {
+pub(crate) fn status_label(status: Option<&str>) -> &'static str {
     match status {
         Some("preparing" | "starting") => "Starting",
         Some("running" | "in_progress") => "Running",
@@ -368,7 +377,7 @@ pub(crate) struct DetailsState {
 
 /// One drawn lineage row's action.
 enum Pick {
-    Open(String),
+    Open(String, OpenIntent),
     ManageTasks,
     EditTask(String),
     RunTask(String),
@@ -720,9 +729,12 @@ impl App {
         }
         self.open_menu = open;
         match pick {
-            Some(Pick::Open(id)) => {
+            Some(Pick::Open(id, intent)) => {
                 self.open_menu = None;
-                self.select_thread(Some(id));
+                // A subagent or a side chat goes where the click asked; the others take the
+                // place of the thread.
+                let aside = self.is_side_thread(&id);
+                self.open_related_thread(&id, aside.then_some(intent));
             }
             Some(Pick::Merge(target)) => {
                 if let Some(run) = merge_run {
@@ -739,31 +751,9 @@ impl App {
                     self.select_thread(Some(target));
                 }
             }
-            Some(Pick::Stop(child, stop)) => match stop {
-                Stop::Native {
-                    thread_id,
-                    run_id,
-                    subagent_id,
-                } => {
-                    let mut command = crate::model::command("subagent.stop", &thread_id);
-                    command["runId"] = json!(run_id);
-                    command["subagentId"] = json!(subagent_id);
-                    self.dispatch(command);
-                }
-                Stop::Thread { run_id } => {
-                    let mut command = crate::model::command("run.interrupt", &child);
-                    command["runId"] = json!(run_id);
-                    command["holdQueue"] = json!(true);
-                    self.dispatch(command);
-                }
-                Stop::Workflow { subagent_id } => {
-                    self.send_request(
-                        format!("stop-workflow:{subagent_id}"),
-                        "orchestration.stopWorkflow",
-                        json!({"threadId": current, "subagentId": subagent_id}),
-                    );
-                }
-            },
+            Some(Pick::Stop(child, stop)) => {
+                self.stop_subagent(&current, &child, stop);
+            }
             Some(Pick::ManageTasks) => {
                 self.open_menu = None;
                 self.open_settings();
@@ -793,6 +783,45 @@ impl App {
                 self.thread_details.previous_open = !self.thread_details.previous_open;
             }
             None => {}
+        }
+    }
+}
+
+impl App {
+    /// Stops the thread `child`, a subagent of `parent`, the way `stop` says. Gives what the reply
+    /// to it answers (`App::awaits_reply`).
+    pub(crate) fn stop_subagent(&mut self, parent: &str, child: &str, stop: Stop) -> String {
+        const FAILURE: &str = "Could not stop subagent";
+        match stop {
+            Stop::Native {
+                thread_id,
+                run_id,
+                subagent_id,
+            } => {
+                let mut command = crate::model::command("subagent.stop", &thread_id);
+                command["runId"] = json!(run_id);
+                command["subagentId"] = json!(subagent_id);
+                let key = command["commandId"].as_str().unwrap_or_default().to_owned();
+                self.dispatch_titled(command, FAILURE);
+                key
+            }
+            Stop::Thread { run_id } => {
+                let mut command = crate::model::command("run.interrupt", child);
+                command["runId"] = json!(run_id);
+                command["holdQueue"] = json!(true);
+                let key = command["commandId"].as_str().unwrap_or_default().to_owned();
+                self.dispatch_titled(command, FAILURE);
+                key
+            }
+            Stop::Workflow { subagent_id } => {
+                let key = format!("stop-workflow:{subagent_id}");
+                self.send_request(
+                    key.clone(),
+                    "orchestration.stopWorkflow",
+                    json!({"threadId": parent, "subagentId": subagent_id}),
+                );
+                key
+            }
         }
     }
 }
@@ -1091,16 +1120,15 @@ fn lineage_row(
     } else {
         format!("Open {relationship} in this chat")
     };
-    let clicked = response
+    let response = response
         .on_hover_cursor(if missing {
             CursorIcon::Default
         } else {
             CursorIcon::PointingHand
         })
-        .on_hover_text(hint)
-        .clicked();
-    if clicked && !missing {
-        return Some(Pick::Open(row.thread_id.clone()));
+        .on_hover_text(hint);
+    if let Some(intent) = open_intent(ui, &response).filter(|_| !missing) {
+        return Some(Pick::Open(row.thread_id.clone(), intent));
     }
     if let Some(can_merge) = merge {
         // `THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS`, then the merge button.

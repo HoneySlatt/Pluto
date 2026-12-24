@@ -402,6 +402,16 @@ impl App {
             self.linked_pull_requests_panel(ui, body);
             return;
         }
+        if active == crate::app::PanelTab::Subagents {
+            let body = Rect::from_min_max(Pos2::new(inner.left(), HEADER), inner.max);
+            self.subagents_surface(ui, body);
+            return;
+        }
+        if let crate::app::PanelTab::Thread { id } = &active {
+            let body = Rect::from_min_max(Pos2::new(inner.left(), HEADER), inner.max);
+            self.thread_surface(ui, body, id);
+            return;
+        }
         if let crate::app::PanelTab::Files { file } = active {
             let body = Rect::from_min_max(Pos2::new(inner.left(), HEADER), inner.max);
             self.files_surface(ui, body, file);

@@ -11,7 +11,10 @@ use super::{App, Options};
 use crate::protocol::{Action, Connection, Event, Route};
 use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 
+mod outside_the_draw;
 mod refusals;
+mod side_by_side;
+mod subagents_page;
 mod terminal_keys;
 
 const AT: &str = "2026-12-24T10:00:00.000Z";
@@ -111,10 +114,14 @@ impl Desk {
     }
 
     fn update(&mut self, kind: &str, payload: Value) {
+        self.update_of("a", kind, payload);
+    }
+
+    fn update_of(&mut self, thread: &str, kind: &str, payload: Value) {
         self.sequence += 1;
         let event = json!({"kind": "event", "sequence": self.sequence,
-            "event": {"type": kind, "threadId": "a", "occurredAt": AT, "payload": payload}});
-        self.receive(Event::Data(Route::Thread("a".into()), event));
+            "event": {"type": kind, "threadId": thread, "occurredAt": AT, "payload": payload}});
+        self.receive(Event::Data(Route::Thread(thread.into()), event));
     }
 
     /// An agent asks `question` in the thread `a`.
@@ -969,8 +976,10 @@ fn the_composer_knows_its_thread_however_it_was_opened() {
 #[test]
 fn a_followed_thread_is_subscribed_again_on_its_own() {
     let mut desk = Desk::new();
-    let followed = desk.app().state.follow("b");
-    desk.app().send(followed);
+    // The panel's tab follows it.
+    desk.app()
+        .open_related_thread("b", Some(crate::ui::thread_pane::OpenIntent::Primary));
+    desk.steps(2);
     assert_eq!(desk.subscriptions(), ["follow b"]);
     let failed = |id: &str| Event::Failed(Route::Thread(id.into()), "Not loaded.".into());
     desk.receive(failed("b"));

@@ -304,9 +304,15 @@ impl App {
     /// `runProjectScript`: remember it, open the drawer, and type the command
     /// into the active terminal.
     pub(crate) fn run_project_script(&mut self, project_id: &str, script: &Value) {
-        let Some(thread) = self.selected.clone() else {
+        // The drawer under the main thread, out from under a maximized panel.
+        let Some(thread) = self.main_thread_id().cloned() else {
             return;
         };
+        if self.in_panel()
+            && let Some(panel) = self.panel_mut()
+        {
+            panel.maximized = false;
+        }
         // A chat code block's command is not remembered as the last script.
         if let Some(id) = script["id"].as_str().filter(|id| *id != "chat-code-block") {
             self.last_script

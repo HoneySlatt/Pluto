@@ -29,7 +29,7 @@ const GAP: f32 = 16.0;
 pub(crate) struct AgentRequests {
     /// The cards' height as last drawn: the timeline places its end from it
     /// before drawing them again.
-    height: f32,
+    pub(crate) cards_height: f32,
     errors: HashMap<String, String>,
     busy: HashSet<String>,
     /// Reports whose outline is unfolded.
@@ -40,7 +40,11 @@ pub(crate) struct AgentRequests {
 
 impl AgentRequests {
     pub(crate) fn height(&self, waiting: &[Arc<TurnItem>]) -> f32 {
-        if waiting.is_empty() { 0.0 } else { self.height }
+        if waiting.is_empty() {
+            0.0
+        } else {
+            self.cards_height
+        }
     }
 
     /// The connection dropped: no answer on its way gets a receipt.
@@ -74,7 +78,7 @@ impl App {
             }
             ui.add_space(GAP);
         }
-        self.agent_requests.height = ui.cursor().top() - top;
+        self.agent_requests.cards_height = ui.cursor().top() - top;
     }
 
     /// Who asks: the thread's agent, by the name its settings give it.

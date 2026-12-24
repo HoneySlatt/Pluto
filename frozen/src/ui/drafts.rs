@@ -624,7 +624,8 @@ impl App {
     }
 
     fn put_back(&mut self, composer: &str, draft: ComposerDraft) {
-        let open = self.composer_key(false) == composer;
+        // The composer is the main thread's: what comes back to the panel's waits in its draft.
+        let open = !self.in_panel() && self.composer_key(false) == composer;
         if open && let Some(edit) = self.queue.editing.as_mut() {
             // A queued message holds the composer: the thread's own draft waits in the edit,
             // and the composer takes it back when the edit ends.

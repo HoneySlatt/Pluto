@@ -51,8 +51,10 @@ const IDLE_CLOSE: f64 = 120.0;
 pub(crate) struct McpApps {
     apps: HashMap<String, AppState>,
     /// Requests on their way to the environment, by RPC key: the app, its
-    /// JSON-RPC id, and what the answer is for.
-    pending: HashMap<String, (String, Value, Op)>,
+    /// JSON-RPC id, and what the answer is for. The answer comes between two
+    /// frames, when the app's thread may not be the open one: nothing of it
+    /// is looked for then.
+    pending: HashMap<String, (McpAppEntry, Value, Op)>,
     next: u64,
 }
 
@@ -260,6 +262,7 @@ impl App {
                 self.answer_mcp_approval(entry, false);
             }
         }
+        let in_panel = self.in_panel();
         let state = self.mcp_apps.apps.entry(id.clone()).or_default();
         let height = state.height;
         let failed = state.url == Url::Failed;
@@ -271,6 +274,9 @@ impl App {
         if !ui.is_rect_visible(area) {
             return;
         }
+        // A side chat and its source on screen together show one app: it keeps
+        // the main view's size.
+        let drawn_in_main = in_panel && state.drawn;
         state.drawn = true;
         state.last_drawn = now;
         let tab = state.tab;
@@ -295,7 +301,9 @@ impl App {
         let mut shown = false;
         if let (Some(tab), Some(tab_state)) = (tab, &tab_state) {
             let ppp = ui.ctx().pixels_per_point();
-            if let Some(engine) = &self.preview.engine {
+            if let Some(engine) = &self.preview.engine
+                && !drawn_in_main
+            {
                 engine.resize(
                     tab,
                     area.width().floor().max(1.0) as u32,
@@ -769,7 +777,7 @@ impl App {
         let key = format!("mcp-app-rpc:{}", self.mcp_apps.next);
         self.mcp_apps
             .pending
-            .insert(key.clone(), (entry.id.clone(), id, op));
+            .insert(key.clone(), (entry.clone(), id, op));
         self.send_request(key, method, input);
     }
 
@@ -789,15 +797,11 @@ impl App {
         if !key.starts_with("mcp-app-rpc:") {
             return false;
         }
-        let Some((app_id, id, op)) = self.mcp_apps.pending.remove(key) else {
-            return true;
-        };
-        // The entry the row draws, rebuilt from the stored ids for posting.
-        let Some(entry) = self.mcp_app_entry(&app_id) else {
+        let Some((entry, id, op)) = self.mcp_apps.pending.remove(key) else {
             return true;
         };
         if matches!(op, Op::Call | Op::Read | Op::ModelContext)
-            && let Some(state) = self.mcp_apps.apps.get_mut(&app_id)
+            && let Some(state) = self.mcp_apps.apps.get_mut(&entry.id)
         {
             state.in_flight = state.in_flight.saturating_sub(1);
         }
@@ -810,7 +814,7 @@ impl App {
         };
         match (op, result) {
             (Op::Definition, Ok(info)) => {
-                if let Some(state) = self.mcp_apps.apps.get_mut(&app_id)
+                if let Some(state) = self.mcp_apps.apps.get_mut(&entry.id)
                     && !info["tool"].is_null()
                 {
                     state.definition = Some(info["tool"].clone());
@@ -841,20 +845,6 @@ impl App {
             (_, Err(e)) => self.fail_mcp(&entry, id, -32000, &error(e)),
         }
         true
-    }
-
-    /// The timeline entry of an app, from the open thread's rows.
-    fn mcp_app_entry(&self, id: &str) -> Option<McpAppEntry> {
-        let detail = self.current_detail()?;
-        let row = detail.visible.iter().find(|row| row.item.id == id)?;
-        Some(McpAppEntry {
-            id: row.item.id.clone(),
-            run_id: row.item.run_id.clone(),
-            created_at: String::new(),
-            source_thread_id: row.source_thread_id.clone(),
-            item: row.item.clone(),
-            app: mcp_app::from_tool_item(&row.item)?,
-        })
     }
 
     /// Pauses apps scrolled out of view and closes those unseen for a

@@ -39,7 +39,9 @@ impl App {
     /// status, then the thread's error.
     pub(crate) fn thread_error_banner(&mut self, ui: &mut Ui, body: Rect) {
         let mut top = body.top() + 12.0;
-        if let Some((key, banner)) = self.provider_status_banner() {
+        // The provider's state is the composer's, which is the main thread's.
+        let provider = (!self.in_panel()).then(|| self.provider_status_banner());
+        if let Some((key, banner)) = provider.flatten() {
             let (height, dismissed, link) = alert(ui, body, top, &banner, "provider-status");
             if dismissed {
                 self.dismissed_provider_status = Some(key);

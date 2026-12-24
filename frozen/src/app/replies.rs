@@ -50,6 +50,11 @@ impl App {
         }
     }
 
+    /// Whether the server still owes the reply to `key`, a command's id or a request's key.
+    pub(crate) fn awaits_reply(&self, key: &str) -> bool {
+        self.replies.asked.contains_key(key)
+    }
+
     /// Handles the reply to `key` with `act`, on behalf of the composer that asked.
     pub(super) fn answer_for(&mut self, key: &str, act: impl FnOnce(&mut Self)) {
         let composer = self.replies.asked.remove(key);

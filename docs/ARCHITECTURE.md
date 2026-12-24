@@ -118,6 +118,13 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **The keyboard.** egui's focus is its only owner: the composer (`composer_focus.rs`), a field, or a
   terminal (`terminal_surface/focus.rs`). A key that acts on the thread first asks that no one holds
   it.
+- **Two threads on screen.** A tab of the right panel may show a subagent or another thread beside
+  the main one (`frozen/src/app/panes.rs`). `App` has one set of fields for the thread it draws; the
+  panel's wait aside and are exchanged with them for the time it is drawn, so both threads share the
+  same code. What runs outside that time (an answer of the server, a dialog, a menu) names its
+  thread, and never reads the open one's fields for it. The last thread pressed alone reads the keys.
+  When both change at once, one lays out its answer in this frame and the other in the next. The
+  panel's thread is followed only while its tab is shown.
 - **Each frame.** `App::ui` drains the connection's channel (`poll_events`), applies the events,
   then draws. egui redraws only when an input or a `request_repaint` asks it to.
 - **Work off the interface's thread.** Network, disk and slow work run on threads that send their
@@ -169,7 +176,7 @@ The screens of `frozen/src/ui/`, by group:
 | Navigation | `sidebar*`, `palette`, `command_menu`, `content_search`, `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests`, `linked_pull_requests`, `worktree_setup`, `publish` |
-| Panels | `surfaces` (the right panel's launcher), `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
+| Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
 | Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Chats | `chat_mode`, `chat_projects`, `chat_research`, `chat_image`, `chat_versions` |
 | Shared widgets | `widgets`, `typography`, `design*`, `lucide`, `emoji`, `icon_picker`, `accent_picker`, `backdrop`, `logo` |

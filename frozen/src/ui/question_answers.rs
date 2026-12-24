@@ -62,7 +62,7 @@ impl Answers {
 #[derive(Default)]
 pub(crate) struct Questions {
     /// The request shown: its thread (`App::draft_scope`) and its id.
-    shown: Option<(String, String)>,
+    pub(crate) shown: Option<(String, String)>,
     /// By thread, then request.
     answers: BTreeMap<String, BTreeMap<String, Answers>>,
     /// Bumped by every change to save.
@@ -236,8 +236,13 @@ impl App {
             let typed = (question.id.clone(), typed.trim().to_owned());
             self.drafts.questions.change().set_aside.push(typed);
             self.toasts.add(
-                Toast::new(Kind::Info, "Your typed text was set aside")
-                    .description("It will be back in the composer once the question is answered."),
+                Toast::new(Kind::Info, "Your typed text was set aside").description(
+                    if self.in_panel() {
+                        "It will be in this thread's draft once the question is answered."
+                    } else {
+                        "It will be back in the composer once the question is answered."
+                    },
+                ),
             );
         }
         requests::toggle_option(question, &mut draft, value);
@@ -260,6 +265,11 @@ impl App {
         };
         let text = std::mem::take(&mut self.composer);
         self.put_composer(prompt);
+        self.type_question(question, text);
+    }
+
+    /// `text` is what the field now holds for `question`.
+    pub(crate) fn type_question(&mut self, question: &Question, text: String) {
         let mut draft = self.question_draft(question);
         if draft.custom == text {
             return;
@@ -367,14 +377,23 @@ impl App {
         if unsent {
             self.toasts.add(
                 Toast::new(Kind::Info, "The question ended before your answer was sent")
-                    .description("What you typed is in the composer."),
+                    .description(if self.in_panel() {
+                        "What you typed is in that thread's draft."
+                    } else {
+                        "What you typed is in the composer."
+                    }),
             );
         }
         if unconfirmed {
             self.toasts.add(
                 Toast::new(Kind::Warning, "Your answer may have reached the agent").description(
-                    "The question ended without a receipt for it. What you typed is in the \
-                     composer: check the thread before sending it again.",
+                    if self.in_panel() {
+                        "The question ended without a receipt for it. What you typed is in that \
+                         thread's draft: check the thread before sending it again."
+                    } else {
+                        "The question ended without a receipt for it. What you typed is in the \
+                         composer: check the thread before sending it again."
+                    },
                 ),
             );
         }

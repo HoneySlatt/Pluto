@@ -80,16 +80,19 @@ impl Source {
 /// `mediaFileReference`: the path, and its workspace-relative form when it
 /// lies inside the workspace (compared lexically).
 pub(crate) fn file_reference(path: &str, workspace_root: Option<&str>) -> Reference {
-    let relative = segments(path)
+    Reference::File {
+        path: path.to_owned(),
+        relative: relative_to(path, workspace_root),
+    }
+}
+
+fn relative_to(path: &str, workspace_root: Option<&str>) -> Option<String> {
+    segments(path)
         .zip(workspace_root.and_then(segments))
         .filter(|(target, workspace)| {
             target.len() > workspace.len() && target.starts_with(workspace)
         })
-        .map(|(target, workspace)| target[workspace.len()..].join("/"));
-    Reference::File {
-        path: path.to_owned(),
-        relative,
-    }
+        .map(|(target, workspace)| target[workspace.len()..].join("/"))
 }
 
 /// `mediaUrlReference`: http(s) URLs only.
@@ -217,7 +220,8 @@ impl App {
         };
         let detail = self.current_detail();
         let thread = detail.as_ref().map(|detail| detail.id().to_owned());
-        if (self.answer_sources.0, &self.answer_sources.1) != (self.state.revision, &thread) {
+        let revision = self.rows_revision();
+        if (self.answer_sources.0, &self.answer_sources.1) != (revision, &thread) {
             let runs = detail.map_or_else(HashMap::new, |detail| {
                 pluto_core::media::source_hosts_by_run(
                     detail.turn_items.iter().map(|item| item.as_ref()),
@@ -227,7 +231,7 @@ impl App {
                 .into_iter()
                 .map(|(run, hosts)| (run, Arc::new(hosts)))
                 .collect();
-            self.answer_sources = (self.state.revision, thread, runs);
+            self.answer_sources = (revision, thread, runs);
         }
         self.answer_sources
             .2
@@ -325,8 +329,14 @@ impl App {
             Some(Reference::Url(_)) => items.push(Item::new("copy-url", "Copy URL")),
             None => {}
         }
-        let can_open = relative.is_some() && self.selected.is_some();
-        if can_open {
+        // The panel's files are those of the main thread's folder, which the
+        // image's own thread may not share.
+        let folder = self.selected.as_ref().and_then(|_| self.workspace_cwd());
+        let viewable = match &source.reference {
+            Some(Reference::File { path, .. }) => relative_to(path, folder.as_deref()),
+            _ => None,
+        };
+        if viewable.is_some() {
             items.push(Item::new("open-file", "Open in file viewer"));
         }
         let mut save = Item::new("save", "Save image");
@@ -362,9 +372,9 @@ impl App {
                 }
             }
             Some("open-file") => {
-                if let Some(relative) = relative {
+                if let Some(path) = viewable {
                     self.lightbox = None;
-                    self.open_file(relative);
+                    self.open_file(path);
                 }
             }
             Some("save") => {

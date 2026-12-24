@@ -13,9 +13,9 @@ use crate::model::{ModelSelection, RETIRED_DRIVER, is_retired};
 use crate::requests::{PendingApproval, PendingUserInput};
 use crate::theme::{self, Weight, font};
 use crate::ui::requests_panel::OVERLAP;
-use crate::ui::{cite, composer_focus, widgets};
+use crate::ui::{cite, widgets};
 
-const MIN_TEXT_HEIGHT: f32 = 70.0;
+pub(crate) const MIN_TEXT_HEIGHT: f32 = 70.0;
 /// An icon-only picker: padding, 16px icon, 4px gap, chevron, padding.
 const ICON_PICKER: f32 = 11.0 + 16.0 + 4.0 + 14.0 + 9.0;
 /// The icon-only Build/Plan toggle.
@@ -24,12 +24,12 @@ const ICON_TOGGLE: f32 = 10.0 + 16.0 + 10.0;
 const OVERFLOW_TRIGGER: f32 = 11.0 + 16.0 + 9.0;
 /// The model picker's narrowest form (icon and a few letters), with its gap.
 const MODEL_MIN: f32 = 11.0 + 22.0 + 32.0 + 4.0 + 14.0 + 9.0 + 6.0;
-const MAX_TEXT_HEIGHT: f32 = 200.0;
+pub(crate) const MAX_TEXT_HEIGHT: f32 = 200.0;
 /// The composer card (gray 16 on the stock palette).
-fn card_surface() -> Color32 {
+pub(crate) fn card_surface() -> Color32 {
     theme::shade(16)
 }
-fn outline() -> Color32 {
+pub(crate) fn outline() -> Color32 {
     theme::shade(28)
 }
 const DESTRUCTIVE: Color32 = Color32::from_rgb(251, 65, 74); // --destructive
@@ -86,7 +86,7 @@ fn title_seed(
 }
 
 /// The empty prompt's text, in the prompt's own type.
-fn placeholder_galley(ui: &Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
+pub(crate) fn placeholder_galley(ui: &Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
     let color = theme::alpha(theme::muted_foreground(), 0.75);
     let line = theme::composer_line();
     widgets::galley(ui, text, theme::composer_font(), color, line, wrap)
@@ -208,12 +208,7 @@ impl App {
         if draft {
             return Mode::Normal;
         }
-        let Some(detail) = self
-            .state
-            .detail
-            .clone()
-            .filter(|d| Some(d.id()) == self.selected.as_deref())
-        else {
+        let Some(detail) = self.current_detail() else {
             return Mode::Normal;
         };
         let Some(thread) = self.current_thread() else {
@@ -571,14 +566,16 @@ impl App {
         ));
         self.cite.editor_id = Some(editor_id);
         self.cite.holds_answer = waiting.is_some();
-        if composer_focus::typed_to_nobody(ui)
-            && !self.thread_covered(ui)
-            && !self.launcher_takes_key(ui)
-        {
+        if self.typed_here(ui) && !self.launcher_takes_key(ui) {
             self.composer_focus.opened();
         }
-        self.composer_focus
-            .follow(ui, (!locked).then_some(editor_id));
+        if self.pane_has_keys() {
+            self.composer_focus
+                .follow(ui, (!locked).then_some(editor_id));
+        } else {
+            // The panel's thread has the keyboard: a field that changes here does not take it.
+            self.composer_focus.rest(ui);
+        }
         let focused = ui.memory(|m| m.has_focus(editor_id));
         if focused {
             self.composer_has_keyboard();
@@ -1351,7 +1348,7 @@ impl App {
 
     /// Stop (while a turn runs), Previous, Next / Submit for a pending
     /// question. Returns the left edge.
-    fn question_actions(
+    pub(crate) fn question_actions(
         &mut self,
         ui: &mut Ui,
         right: f32,
@@ -1449,11 +1446,8 @@ impl App {
             return;
         }
         let run = self
-            .state
-            .detail
-            .as_ref()
-            .filter(|d| d.id() == thread.id)
-            .and_then(|d| crate::ui::queue::active_run(d).map(|r| r.id.clone()))
+            .current_detail()
+            .and_then(|d| crate::ui::queue::active_run(&d).map(|r| r.id.clone()))
             .or_else(|| {
                 thread
                     .runtime

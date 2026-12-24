@@ -55,6 +55,12 @@ impl ComposerFocus {
                 ui.ctx().request_repaint();
             }
         }
+        self.rest(ui);
+    }
+
+    /// The text cursor of the field about to be drawn stays still once nothing was typed for a
+    /// while.
+    pub(crate) fn rest(&mut self, ui: &mut Ui) {
         let (now, input) = ui.input(|i| (i.time, !i.raw.events.is_empty()));
         if input {
             self.last_input = now;

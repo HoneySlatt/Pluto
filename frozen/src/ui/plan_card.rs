@@ -135,7 +135,7 @@ fn export_contents(plan: &str) -> String {
 #[derive(Default)]
 pub(crate) struct PlanState {
     expanded: HashSet<String>,
-    menu: Option<(Box<ProposedPlan>, context_menu::State)>,
+    menu: Option<(Card, context_menu::State)>,
     save: Option<SaveDialog>,
     /// The plan last copied and when (`useCopyToClipboard`'s 2s "Copied!").
     copied: Option<(String, f64)>,
@@ -143,8 +143,16 @@ pub(crate) struct PlanState {
     implement_menu: Option<context_menu::State>,
 }
 
-struct SaveDialog {
+/// The card that the menu and the dialog came from. They are drawn after the threads, when another
+/// one may be the open one: they keep the plan and the folder its thread works in.
+#[derive(Clone)]
+struct Card {
     plan: Box<ProposedPlan>,
+    folder: Option<String>,
+}
+
+struct SaveDialog {
+    card: Card,
     path: String,
     saving: bool,
     focus: bool,
@@ -238,9 +246,12 @@ impl App {
         let response = response.on_hover_text("Plan actions");
         if response.clicked() {
             self.plans.menu = match self.plans.menu.take() {
-                Some((open, _)) if open.id == plan.id => None,
+                Some((open, _)) if open.plan.id == plan.id => None,
                 _ => Some((
-                    Box::new(plan.clone()),
+                    Card {
+                        plan: Box::new(plan.clone()),
+                        folder: self.workspace_cwd(),
+                    },
                     context_menu::State::dropdown(actions.right_bottom() + Vec2::new(0.0, 4.0))
                         .aligned_end(),
                 )),
@@ -395,18 +406,18 @@ impl App {
 
     /// The card's actions menu.
     pub(crate) fn plan_menu(&mut self, ui: &mut Ui) {
-        let Some((plan, state)) = self.plans.menu.take() else {
+        let Some((card, state)) = self.plans.menu.take() else {
             return;
         };
+        let plan = &card.plan;
         let now = ui.input(|i| i.time);
         let copied = self
             .plans
             .copied
             .as_ref()
             .is_some_and(|(id, at)| *id == plan.id && now - at < 2.0);
-        let workspace = self.workspace_cwd();
         let mut save = Item::new("save", "Save to workspace");
-        save.disabled = workspace.is_none() || self.plans.save.as_ref().is_some_and(|s| s.saving);
+        save.disabled = card.folder.is_none() || self.plans.save.as_ref().is_some_and(|s| s.saving);
         let items = [
             Item::new(
                 "copy",
@@ -422,7 +433,7 @@ impl App {
         let mut open = Some(state);
         let clicked = context_menu::show(ui, &mut open, &items);
         if let Some(state) = open {
-            self.plans.menu = Some((plan.clone(), state));
+            self.plans.menu = Some((card.clone(), state));
         }
         let contents = export_contents(&plan.plan_markdown);
         match clicked.as_deref() {
@@ -435,7 +446,7 @@ impl App {
                 crate::ui::media::save_text_file(filename, contents, ui.ctx());
             }
             Some("save") => {
-                if workspace.is_none() {
+                if card.folder.is_none() {
                     self.toasts.add(
                         Toast::new(Kind::Error, "Workspace path is unavailable").description(
                             "This thread does not have a workspace path to save into.",
@@ -449,7 +460,7 @@ impl App {
                     _ => path,
                 };
                 self.plans.save = Some(SaveDialog {
-                    plan,
+                    card,
                     path,
                     saving: false,
                     focus: true,
@@ -464,7 +475,6 @@ impl App {
         let Some(mut dialog) = self.plans.save.take() else {
             return;
         };
-        let workspace = self.workspace_cwd();
         let mut decision = None;
         let width = 576.0;
         let left_pad = 25.0;
@@ -477,7 +487,7 @@ impl App {
             widgets::format(font(14.0, Weight::Regular), muted, 20.0),
         );
         job.append(
-            workspace.as_deref().unwrap_or("the workspace"),
+            dialog.card.folder.as_deref().unwrap_or("the workspace"),
             0.0,
             widgets::format(theme::code_font(), muted, 20.0),
         );
@@ -543,7 +553,7 @@ impl App {
                 );
                 y += 16.0 + 6.0;
                 let field = Rect::from_min_size(Pos2::new(left, y), Vec2::new(inner, 32.0));
-                let placeholder = markdown_filename(&dialog.plan.plan_markdown);
+                let placeholder = markdown_filename(&dialog.card.plan.plan_markdown);
                 let edit = ui
                     .add_enabled_ui(!dialog.saving, |ui| {
                         crate::ui::action_editor::input(
@@ -612,7 +622,7 @@ impl App {
             Some(false) => {}
             Some(true) => {
                 let relative = dialog.path.trim().to_owned();
-                let Some(cwd) = workspace else {
+                let Some(cwd) = &dialog.card.folder else {
                     return;
                 };
                 if relative.is_empty() {
@@ -628,7 +638,7 @@ impl App {
                     json!({
                         "cwd": cwd,
                         "relativePath": relative,
-                        "contents": export_contents(&dialog.plan.plan_markdown),
+                        "contents": export_contents(&dialog.card.plan.plan_markdown),
                     }),
                 );
                 self.plans.save = Some(dialog);

@@ -874,11 +874,29 @@ impl App {
         }
     }
 
-    /// Whether a dialog, a menu or the large video is over the thread: the keys are for it.
+    /// Whether something was typed for the field of the thread being drawn: nothing has the
+    /// keyboard, and the keys are this thread's.
+    ///
+    /// Of two threads on screen, the active one alone is typed to. A subagent that asks for no text
+    /// has no field: what is typed there is dropped, never kept for the main thread, whose next
+    /// message or answer it would slip into.
+    pub(crate) fn typed_here(&self, ui: &Ui) -> bool {
+        crate::ui::composer_focus::typed_to_nobody(ui) && !self.thread_covered(ui)
+    }
+
+    /// Whether the keys are not for the thread being drawn: a dialog, a menu or the large video is
+    /// over it, or the other thread is the active one.
     pub(crate) fn thread_covered(&self, ui: &Ui) -> bool {
+        if !self.pane_has_keys() {
+            return true;
+        }
         // These float over the thread and leave the keys alone until a field
         // of theirs has the focus.
-        let passive = ["thread-find-bar", "cite-toolbar"].map(egui::Id::new);
+        let passive = [
+            egui::Id::new(("thread-find-bar", false)),
+            egui::Id::new(("thread-find-bar", true)),
+            egui::Id::new("cite-toolbar"),
+        ];
         let covered = ui.memory(|memory| {
             let layers = memory.areas().visible_layer_ids();
             layers

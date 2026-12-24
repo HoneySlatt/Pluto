@@ -54,13 +54,13 @@ fn unresponsive_run(detail: &Detail) -> Option<&Run> {
 }
 
 impl App {
-    /// The open thread and its run to force stop: one that ignored Stop, on
-    /// a server that can.
-    fn force_stop_target(&self) -> Option<(String, String)> {
+    /// `thread`, one on screen, and its run to force stop: one that ignored
+    /// Stop, on a server that can.
+    fn force_stop_target(&self, thread: Option<&str>) -> Option<(String, String)> {
         if !self.capability("threadForceStop") {
             return None;
         }
-        let detail = self.current_detail()?;
+        let detail = self.open_detail(thread?)?;
         let run = unresponsive_run(&detail)?;
         Some((detail.id().to_owned(), run.id.clone()))
     }
@@ -68,7 +68,7 @@ impl App {
     /// Names a Stop button of the composer after what it does now, in its
     /// tooltip and to a screen reader. Worked out only when one of them asks.
     pub(crate) fn describe_stop(&self, button: Response) -> Response {
-        let forces = || self.force_stop_target().is_some();
+        let forces = || self.force_stop_target(self.selected.as_deref()).is_some();
         button.widget_info(|| {
             let name = if forces() {
                 "Force stop"
@@ -84,7 +84,7 @@ impl App {
 
     /// Asks before a Force stop; false when a plain Stop is the one to send.
     pub(crate) fn ask_force_stop(&mut self) -> bool {
-        let Some((thread, run)) = self.force_stop_target() else {
+        let Some((thread, run)) = self.force_stop_target(self.selected.as_deref()) else {
             return false;
         };
         self.confirm = Some(Confirm {
@@ -97,10 +97,10 @@ impl App {
         true
     }
 
-    /// Whether the run that `command` stops still ignores Stop, in the open
-    /// thread.
+    /// Whether the run that `command` stops still ignores Stop, in a thread on
+    /// screen.
     fn force_stop_stands(&self, command: &Value) -> bool {
-        self.force_stop_target()
+        self.force_stop_target(command["threadId"].as_str())
             .is_some_and(|(thread, run)| command["threadId"] == thread && command["runId"] == run)
     }
 

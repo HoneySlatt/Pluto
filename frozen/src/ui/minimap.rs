@@ -11,12 +11,12 @@ use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
 /// A user message's row: its top and height in the timeline's content, and
-/// the turn's texts.
-pub(crate) struct Item {
+/// the turn's texts, whole: only those of the marker under the pointer are read.
+pub(crate) struct Item<'a> {
     pub top: f32,
     pub height: f32,
-    pub user: Option<String>,
-    pub assistant: Option<String>,
+    pub user: &'a str,
+    pub assistant: Option<&'a str>,
 }
 
 /// `TIMELINE_MINIMAP_PERSISTENT_GUTTER`: from this gutter it always shows.
@@ -24,7 +24,7 @@ const PERSISTENT_GUTTER: f32 = 48.0;
 const SPACING: f32 = 8.0;
 
 /// Whitespace collapsed, `None` when empty (`timelineMinimapItems.ts`).
-pub(crate) fn preview_text(text: &str) -> Option<String> {
+fn preview_text(text: &str) -> Option<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!text.is_empty()).then_some(text)
 }
@@ -64,7 +64,7 @@ pub(crate) fn show(
         Pos2::new(left, top - 6.0),
         Pos2::new(left + strip_width, top + height + 6.0),
     );
-    let open_id = egui::Id::new("timeline-minimap-open");
+    let open_id = ui.id().with("timeline-minimap-open");
     let was_open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
     // While the preview shows, the strip widens to reach it (`22rem`).
     let reach = if was_open {
@@ -88,7 +88,7 @@ pub(crate) fn show(
     });
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new("timeline-minimap"),
+        ui.id().with("timeline-minimap"),
     ));
     // The rail.
     painter.rect_filled(
@@ -117,7 +117,7 @@ pub(crate) fn show(
             );
         }
     }
-    let response = ui.interact(hit, egui::Id::new("timeline-minimap-strip"), Sense::click());
+    let response = ui.interact(hit, ui.id().with("timeline-minimap-strip"), Sense::click());
     let response = if active.is_some() {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -126,7 +126,7 @@ pub(crate) fn show(
     // The active turn's preview, beside its marker.
     if let Some(index) = active {
         let item = &items[index];
-        let user = item.user.clone().unwrap_or_else(|| "User message".into());
+        let user = preview_text(item.user).unwrap_or_else(|| "User message".into());
         let inner = 320.0 - 24.0;
         let user_galley = widgets::galley_truncated(
             ui,
@@ -136,9 +136,9 @@ pub(crate) fn show(
             20.0,
             inner,
         );
-        let answer = item.assistant.as_ref().map(|text| {
+        let answer = item.assistant.and_then(preview_text).map(|text| {
             let mut job = egui::text::LayoutJob::single_section(
-                text.clone(),
+                text,
                 widgets::format(font(14.0, Weight::Regular), theme::muted_foreground(), 20.0),
             );
             job.wrap.max_width = inner;

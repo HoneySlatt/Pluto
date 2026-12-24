@@ -92,9 +92,6 @@ pub(crate) struct ThreadFind {
     edited_at: f64,
     /// The request in flight or last answered, and its RPC key.
     sent: Option<(String, Request)>,
-    /// Never starts again: a late answer to another thread's search has no
-    /// request here.
-    next_key: u64,
     answer: Option<Answer>,
     /// The request has not finished (a streamed one may have answered).
     pending: bool,
@@ -192,7 +189,7 @@ impl ThreadFind {
             .filter(|a| !self.error && a.query == self.trimmed())
     }
 
-    fn total(&self) -> usize {
+    pub(crate) fn total(&self) -> usize {
         self.current()
             .and_then(|a| a.value["totalMatches"].as_u64())
             .unwrap_or(0) as usize
@@ -399,6 +396,31 @@ impl ThreadFind {
         }
     }
 
+    /// What the server says of the request `key`; one that is not the last sent changes nothing.
+    fn answered(&mut self, key: &str, result: &Result<Value, String>) {
+        let Some((_, request)) = self.sent.as_ref().filter(|(sent, _)| sent == key) else {
+            return;
+        };
+        match result {
+            // A stream's end.
+            Ok(Value::Null) => self.pending = false,
+            Ok(value) => {
+                let serial = self.answer.as_ref().map_or(1, |a| a.serial + 1);
+                self.pending = value["complete"] == Value::Bool(false);
+                self.answer = Some(Answer {
+                    value: value.clone(),
+                    query: request.query.clone(),
+                    navigation_id: request.request_id,
+                    serial,
+                });
+            }
+            Err(_) => {
+                self.pending = false;
+                self.error = true;
+            }
+        }
+    }
+
     /// Whether the timeline should page older turns in for the selection:
     /// once per cursor for each navigation.
     pub(crate) fn page_for(&mut self, navigation_id: u64, cursor: &str) -> bool {
@@ -444,7 +466,6 @@ impl App {
             self.find = ThreadFind {
                 thread_id: Some(thread.id.clone()),
                 revision: self.find_content(),
-                next_key: self.find.next_key,
                 ..Default::default()
             };
         } else if !self.find.trimmed().is_empty() {
@@ -459,10 +480,7 @@ impl App {
         if let Some((key, _)) = self.find.sent.take() {
             self.send(Action::StopStream(key));
         }
-        self.find = ThreadFind {
-            next_key: self.find.next_key,
-            ..Default::default()
-        };
+        self.find = ThreadFind::default();
     }
 
     /// The first searchable entry in view (`readThreadFindPosition`).
@@ -537,8 +555,8 @@ impl App {
         if let Some((key, _)) = self.find.sent.take() {
             self.send(Action::StopStream(key));
         }
-        self.find.next_key += 1;
-        let key = format!("thread-find:{}", self.find.next_key);
+        self.find_keys += 1;
+        let key = format!("thread-find:{}", self.find_keys);
         let mut payload = json!({"threadId": thread_id, "query": query});
         if let Some(start) = &request.start {
             payload["start"] = json!({"entryId": start.entry_id, "occurrence": start.occurrence});
@@ -568,30 +586,9 @@ impl App {
         if !key.starts_with("thread-find:") {
             return false;
         }
-        let Some((sent_key, request)) = &self.find.sent else {
-            return true;
-        };
-        if sent_key != key {
-            return true;
-        }
-        match result {
-            // A stream's end.
-            Ok(Value::Null) => self.find.pending = false,
-            Ok(value) => {
-                let serial = self.find.answer.as_ref().map_or(1, |a| a.serial + 1);
-                self.find.pending = value["complete"] == Value::Bool(false);
-                self.find.answer = Some(Answer {
-                    value: value.clone(),
-                    query: request.query.clone(),
-                    navigation_id: request.request_id,
-                    serial,
-                });
-            }
-            Err(_) => {
-                self.find.pending = false;
-                self.find.error = true;
-            }
-        }
+        // Only the search that it answers takes it, in whichever thread that is.
+        self.find.answered(key, result);
+        self.in_panel_pane(|app| app.find.answered(key, result));
         true
     }
 
@@ -620,7 +617,8 @@ impl App {
             .open_menu
             .as_deref()
             .is_some_and(|menu| menu.contains("model"));
-        if !self.palette.open
+        if self.pane_has_keys()
+            && !self.palette.open
             && !self.terminal_focused()
             && !model_picker
             && !self.diff_takes_escape(ui.ctx())
@@ -635,10 +633,15 @@ impl App {
             Vec2::new(width, BAR_HEIGHT),
         );
         // Over the timeline (`z-40`).
-        egui::Area::new(egui::Id::new("thread-find-bar"))
+        egui::Area::new(self.find_bar_id())
             .order(egui::Order::Foreground)
             .fixed_pos(bar.min)
             .show(ui.ctx(), |ui| self.thread_find_field(ui, bar, now));
+    }
+
+    /// The layer of the search over the thread being drawn: both threads can have one open.
+    pub(crate) fn find_bar_id(&self) -> egui::Id {
+        egui::Id::new(("thread-find-bar", self.in_panel()))
     }
 
     fn thread_find_field(&mut self, ui: &mut Ui, bar: Rect, now: f64) {

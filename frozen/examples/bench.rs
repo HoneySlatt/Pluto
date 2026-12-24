@@ -1,7 +1,7 @@
 //! Measures the client's per-frame CPU cost (UI pass and tessellation)
 //! against a server, over scripted scenarios: idle, hover, scrolling a long
 //! thread, switching threads, opening settings, the 5,000-message thread
-//! loaded whole, and 15 threads streaming at once. It never starts a
+//! loaded whole, 15 threads streaming at once, and two side by side. It never starts a
 //! provider turn: the streams are replayed into the client, not run.
 //! usage: cargo run --release --example bench -- <server> <token-file> [thread-title-prefix] [other-thread-prefix]
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ struct Bench {
     /// on screen.
     watch_stream: bool,
     stream_drawn: bool,
+    /// The same for `BESIDE_LINE`, in the right panel.
+    beside_drawn: bool,
 }
 
 #[derive(Default)]
@@ -60,7 +62,9 @@ impl Bench {
         });
         let ui = started.elapsed().as_secs_f64();
         if self.watch_stream {
-            self.stream_drawn = output.shapes.iter().any(|s| draws(&s.shape, STREAMED_LINE));
+            let shows = |line| output.shapes.iter().any(|s| draws(&s.shape, line));
+            self.stream_drawn = shows(STREAMED_LINE);
+            self.beside_drawn = shows(BESIDE_LINE);
         }
         let started = Instant::now();
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -138,6 +142,7 @@ fn main() {
         sequence: 1 << 40,
         watch_stream: false,
         stream_drawn: false,
+        beside_drawn: false,
     };
     let mut first = Samples::default();
     bench.step(&mut first);
@@ -406,6 +411,9 @@ fn main() {
     }
     long_thread(&mut bench);
     streams(&mut bench);
+    if bench.app.thread_titled("Fil de 5 000").is_some() {
+        beside(&mut bench);
+    }
 
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     for line in status
@@ -418,9 +426,13 @@ fn main() {
 
 /// Pushes the wheel by `dy` points over the chat.
 fn wheel(bench: &mut Bench, dy: f32) {
+    wheel_at(bench, 700.0, dy);
+}
+
+fn wheel_at(bench: &mut Bench, x: f32, dy: f32) {
     bench
         .events
-        .push(egui::Event::PointerMoved(egui::pos2(700.0, 450.0)));
+        .push(egui::Event::PointerMoved(egui::pos2(x, 450.0)));
     bench.events.push(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, dy),
@@ -480,24 +492,7 @@ fn streams(bench: &mut Bench) {
             .selected_thread_id()
             .unwrap_or_default()
             .to_owned();
-        let run = format!("bench-run-{}", bench.sequence);
-        let started_at = now();
-        let created = thread_event(
-            bench.next_sequence(),
-            &thread,
-            "run.created",
-            serde_json::json!({"id": run, "threadId": thread, "ordinal": 1_000_000,
-                "providerInstanceId": "codex",
-                "modelSelection": {"instanceId": "codex", "model": "gpt-6-astra"},
-                "providerThreadId": null, "userMessageId": "bench-prompt", "rootNodeId": null,
-                "activeAttemptId": null, "status": "running", "requestedAt": started_at,
-                "startedAt": started_at, "completedAt": null, "checkpointId": null,
-                "contextHandoffId": null}),
-        );
-        bench
-            .app
-            .load_offline_thread(&created)
-            .expect("run.created");
+        let (run, started_at) = start_run(bench, &thread, App::load_offline_thread);
         let mut rows = others.clone();
         rows.extend(bench.app.thread_titled(open));
         let before = bench.app.loaded_messages();
@@ -509,19 +504,7 @@ fn streams(bench: &mut Bench) {
             for frame in 0..600 {
                 if frame % 6 == 0 {
                     text.push_str(STREAMED_LINE);
-                    let sequence = bench.next_sequence();
-                    let item = thread_event(
-                        sequence,
-                        &thread,
-                        "turn-item.updated",
-                        serde_json::json!({"id": format!("{run}-answer"), "threadId": thread,
-                            "runId": run, "nodeId": null, "providerThreadId": null,
-                            "providerTurnId": null, "nativeItemRef": null, "parentItemId": null,
-                            "ordinal": 1_000_000, "status": "running", "title": null,
-                            "startedAt": started_at, "completedAt": null, "updatedAt": now(),
-                            "type": "assistant_message", "messageId": format!("{run}-answer"),
-                            "text": text, "streaming": true}),
-                    );
+                    let item = answer(bench, &thread, &run, &started_at, &text);
                     bench
                         .app
                         .load_offline_thread(&item)
@@ -563,6 +546,124 @@ fn streams(bench: &mut Bench) {
     }
 }
 
+/// Two threads side by side, the second in the right panel, each receiving its answer ten times a
+/// second, both in the same frame: their worst case. Then with the wheel over one, then the other.
+///
+/// In the first two cases each answer is one paragraph that never ends, twice as long under the
+/// wheel. In the last, written like an agent's, a paragraph ends every four sentences, and the
+/// answers start over under the wheel: the two parts differ by the wheel alone.
+fn beside(bench: &mut Bench) {
+    let cases = [
+        ("Flux 02", "beside", false),
+        ("Fil de 5 000", "beside (long)", false),
+        ("Flux 03", "beside (paragraphs)", true),
+    ];
+    for (title, name, paragraphs) in cases {
+        assert!(bench.app.open_thread_titled("Flux 01"), "no thread");
+        bench.settle(Duration::from_secs(15), |app| app.is_loaded());
+        let main = bench.app.selected_thread_id().unwrap_or_default();
+        let main = main.to_owned();
+        let second = bench.app.open_beside_titled(title);
+        let second = second.unwrap_or_else(|| panic!("no thread {title:?}"));
+        // The frame that shows its tab asks for it; the one before it may still be there.
+        bench.settle(Duration::from_millis(100), |_| false);
+        let started = Instant::now();
+        while bench.app.loaded_beside() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(15), "not loaded");
+            bench.settle(Duration::from_millis(20), |_| false);
+        }
+        bench.settle(Duration::from_secs(1), |_| false);
+        println!(
+            "{name:<18} {} messages loaded in the main view, {} in the panel",
+            bench.app.loaded_messages(),
+            bench.app.loaded_beside()
+        );
+        let (main_run, main_at) = start_run(bench, &main, App::load_offline_thread);
+        let (second_run, second_at) = start_run(bench, &second, App::load_offline_beside);
+        let (mut text, mut second_text) = (String::new(), String::new());
+        bench.watch_stream = true;
+        for (part, scrolling) in [(name.to_owned(), false), (format!("{name} + scroll"), true)] {
+            let mut samples = Samples::default();
+            let mut drawn = 0;
+            if paragraphs {
+                text.clear();
+                second_text.clear();
+            }
+            for frame in 0..600 {
+                if frame % 6 == 0 {
+                    text.push_str(STREAMED_LINE);
+                    second_text.push_str(BESIDE_LINE);
+                    if paragraphs && frame % 24 == 18 {
+                        text.push_str("\n\n");
+                        second_text.push_str("\n\n");
+                    }
+                    let item = answer(bench, &main, &main_run, &main_at, &text);
+                    let applied = bench.app.load_offline_thread(&item);
+                    applied.expect("turn-item.updated");
+                    let item = answer(bench, &second, &second_run, &second_at, &second_text);
+                    let applied = bench.app.load_offline_beside(&item);
+                    applied.expect("turn-item.updated");
+                }
+                if scrolling {
+                    let x = if frame < 300 { 500.0 } else { 1200.0 };
+                    wheel_at(bench, x, if frame % 300 < 150 { 60.0 } else { -60.0 });
+                }
+                bench.step(&mut samples);
+                drawn += usize::from(bench.stream_drawn && bench.beside_drawn);
+            }
+            report(&part, &samples);
+            println!("{:<18} both answers on screen in {drawn} of 600 frames", "");
+        }
+        bench.watch_stream = false;
+    }
+}
+
+/// Starts a run in `thread` through `load`; gives its id and when it started.
+fn start_run(
+    bench: &mut Bench,
+    thread: &str,
+    load: fn(&mut App, &serde_json::Value) -> Result<(), String>,
+) -> (String, String) {
+    let run = format!("bench-run-{}", bench.sequence);
+    let started_at = now();
+    let created = thread_event(
+        bench.next_sequence(),
+        thread,
+        "run.created",
+        serde_json::json!({"id": run, "threadId": thread, "ordinal": 1_000_000,
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "gpt-6-astra"},
+            "providerThreadId": null, "userMessageId": "bench-prompt", "rootNodeId": null,
+            "activeAttemptId": null, "status": "running", "requestedAt": started_at,
+            "startedAt": started_at, "completedAt": null, "checkpointId": null,
+            "contextHandoffId": null}),
+    );
+    load(&mut bench.app, &created).expect("run.created");
+    (run, started_at)
+}
+
+/// The answer of `run`, grown to `text`.
+fn answer(
+    bench: &mut Bench,
+    thread: &str,
+    run: &str,
+    started_at: &str,
+    text: &str,
+) -> serde_json::Value {
+    thread_event(
+        bench.next_sequence(),
+        thread,
+        "turn-item.updated",
+        serde_json::json!({"id": format!("{run}-answer"), "threadId": thread,
+            "runId": run, "nodeId": null, "providerThreadId": null,
+            "providerTurnId": null, "nativeItemRef": null, "parentItemId": null,
+            "ordinal": 1_000_000, "status": "running", "title": null,
+            "startedAt": started_at, "completedAt": null, "updatedAt": now(),
+            "type": "assistant_message", "messageId": format!("{run}-answer"),
+            "text": text, "streaming": true}),
+    )
+}
+
 /// Whether `shape` draws text containing `needle`.
 fn draws(shape: &egui::Shape, needle: &str) -> bool {
     match shape {
@@ -576,6 +677,10 @@ fn draws(shape: &egui::Shape, needle: &str) -> bool {
 /// found whole in a drawn paragraph, and nowhere in the fixture.
 const STREAMED_LINE: &str =
     "Le flux rejoué ajoute cette phrase à la réponse, comme un agent qui écrit. ";
+
+/// The same, in the thread beside.
+const BESIDE_LINE: &str =
+    "Le second flux écrit à côté du premier, dans le panneau de droite, sans le ralentir. ";
 
 fn thread_event(
     sequence: u64,

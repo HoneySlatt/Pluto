@@ -187,7 +187,9 @@ impl App {
             .and_then(|t| self.state.projects.iter().find(|p| p.id == t.project_id))
             .map_or("Project folder", |p| p.title.as_str());
         let rows = card_rows(changes, project, all_expanded, &self.expansion.groups);
-        let unlisted = changes.unlisted();
+        // The panel's diff is the main thread's: another thread offers none.
+        let offers_diff = !self.in_panel();
+        let unlisted = if offers_diff { changes.unlisted() } else { 0 };
         let footer = if unlisted > 0 { 32.0 } else { 0.0 };
         let height = 40.0 + 8.0 + rows.len() as f32 * 28.0 + 8.0 + footer;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
@@ -200,7 +202,9 @@ impl App {
         let count = totals.count;
         let label = format!("{count} changed file{}", if count == 1 { "" } else { "s" });
         // "Open diff" keeps its label from 24rem of card (`@[24rem]/changed-files`).
-        let open_width = if width >= 384.0 {
+        let open_width = if !offers_diff {
+            0.0
+        } else if width >= 384.0 {
             20.0 + widgets::text_width(ui, "Open diff", font(12.0, Weight::Medium)) + 7.0
         } else {
             24.0
@@ -239,25 +243,27 @@ impl App {
                 theme::diff_deletion(),
             );
         }
-        let (response, color) = ghost_button(ui, open, ("open-diff", turn_id), "Open diff");
-        theme::paint_icon(
-            ui,
-            "file-diff",
-            Rect::from_min_size(open.min + Vec2::new(6.0, 0.0), Vec2::new(12.0, 24.0)),
-            12.0,
-            color,
-        );
-        if open_width > 24.0 {
-            widgets::text_in(
+        if offers_diff {
+            let (response, color) = ghost_button(ui, open, ("open-diff", turn_id), "Open diff");
+            theme::paint_icon(
                 ui,
-                Rect::from_min_max(open.min + Vec2::new(20.0, 0.0), open.max),
-                "Open diff",
-                font(12.0, Weight::Medium),
+                "file-diff",
+                Rect::from_min_size(open.min + Vec2::new(6.0, 0.0), Vec2::new(12.0, 24.0)),
+                12.0,
                 color,
             );
-        }
-        if response.on_hover_text("Open diff").clicked() {
-            self.open_whole_diff(changes);
+            if open_width > 24.0 {
+                widgets::text_in(
+                    ui,
+                    Rect::from_min_max(open.min + Vec2::new(20.0, 0.0), open.max),
+                    "Open diff",
+                    font(12.0, Weight::Medium),
+                    color,
+                );
+            }
+            if response.on_hover_text("Open diff").clicked() {
+                self.open_whole_diff(changes);
+            }
         }
         if has_dirs {
             let toggle = Rect::from_min_size(
@@ -431,8 +437,10 @@ impl App {
                 );
             }
             if response.clicked() {
-                if row.kind == RowKind::File {
+                if row.kind == RowKind::File && offers_diff {
                     self.open_run_diff(changes, row.diff_path);
+                } else if row.kind == RowKind::File {
+                    self.open_markdown_file(row.diff_path.as_deref().unwrap_or(&row.name));
                 } else {
                     if !self.expansion.groups.remove(&row.key) {
                         self.expansion.groups.insert(row.key);

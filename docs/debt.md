@@ -70,6 +70,9 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal` target runs
   some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI, and
   `scripts/check.sh` never builds `frozen/fuzz/`.
+- Two long answers growing at once, one in each thread on screen, while scrolling: the frame bench
+  gave 5.5 ms at p99 for a budget of 4.17. The two threads now take turns, which halves the most
+  that one frame lays out; the bench has not run again on a quiet machine.
 - Context menus (`frozen/src/ui/context_menu.rs`) open from the keyboard but take no arrow keys: an
   entry is chosen with the pointer.
 - The Content-Security-Policy of agents' pages and MCP apps (M1.7) cannot stop a page from

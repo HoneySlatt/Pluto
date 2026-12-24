@@ -126,8 +126,8 @@ next update is a small job.
 
 - Every row of groups 2, 3 and 4 of the [inventory](parity/t3-v0.1.17.md), in lots. Lots that touch
   different parts of the client are built side by side:
-  1. side chats, and threads and subagents in the right panel, which share their base, two threads
-     live at once (2.1, 2.2);
+  1. threads and subagents in the right panel, two threads live at once (done), then side chats,
+     which stand on them (2.1);
   2. the day's work in a thread: a command's live output, how much tool activity shows, local
      servers, `/clear` and the other commands, the suggested prompt, files in answers, the fallback
      model, the switch between recent threads (2.3, 2.7, 2.8, 2.12-2.15, 2.18-2.21);

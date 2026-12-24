@@ -83,6 +83,12 @@ impl TimelineView {
         rows
     }
 
+    /// The revision of the rows made last, if they are those of the thread `id`.
+    pub fn rows_revision(&self, id: &str) -> Option<u64> {
+        let last = self.rows.as_ref().filter(|last| last.thread_id == id);
+        last.map(|last| last.revision)
+    }
+
     pub fn first_visible_entry(&self) -> Option<String> {
         self.first_entry.clone()
     }

@@ -362,6 +362,55 @@ impl Preview {
     }
 }
 
+/// A preview without a browser: a test writes what its pages show, and reads what was asked of them.
+#[cfg(test)]
+pub(crate) struct FakeBrowser {
+    inbox: mpsc::Receiver<Input>,
+    tabs: Arc<Mutex<HashMap<u64, TabState>>>,
+}
+
+#[cfg(test)]
+impl FakeBrowser {
+    pub(crate) fn new() -> (Preview, Self) {
+        let (commands, inbox) = mpsc::channel();
+        let tabs = Arc::default();
+        let browser = Self {
+            inbox,
+            tabs: Arc::clone(&tabs),
+        };
+        let preview = Preview {
+            commands,
+            tabs,
+            failure: Arc::default(),
+            engine: None,
+        };
+        (preview, browser)
+    }
+
+    /// The MCP app in the tab `tab` posts `message` to its host.
+    pub(crate) fn post(&self, tab: u64, message: Value) {
+        let mut tabs = self.tabs.lock().expect("the tabs");
+        tabs.entry(tab).or_default().app_messages.push(message);
+    }
+
+    /// The sizes asked for and the scripts run since the last call, in order.
+    pub(crate) fn asked(&self) -> (Vec<(u32, u32)>, Vec<String>) {
+        let (mut sizes, mut scripts) = (Vec::new(), Vec::new());
+        for input in self.inbox.try_iter() {
+            match input {
+                Input::Panel(Request::Resize { width, height, .. }) => sizes.push((width, height)),
+                Input::Panel(Request::Evaluate { expression, .. }) => scripts.push(expression),
+                Input::Panel(Request::OpenApp { tab, .. }) => {
+                    let mut tabs = self.tabs.lock().expect("the tabs");
+                    tabs.entry(tab).or_default();
+                }
+                _ => {}
+            }
+        }
+        (sizes, scripts)
+    }
+}
+
 impl Drop for Preview {
     fn drop(&mut self) {
         self.send(Request::Shutdown);

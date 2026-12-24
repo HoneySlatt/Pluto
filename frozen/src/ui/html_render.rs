@@ -128,7 +128,10 @@ impl App {
         if !ui.is_rect_visible(area) {
             return;
         }
+        let in_panel = self.in_panel();
         let page = self.html_renders.pages.entry(id.clone()).or_default();
+        // A fork and its source on screen together show one page: it keeps the main view's size.
+        let drawn_in_main = in_panel && page.drawn;
         page.drawn = true;
         page.last_drawn = now;
         let failed = page.url == Url::Failed
@@ -154,7 +157,9 @@ impl App {
         let mut shown = false;
         if let (Some(tab), Some(state)) = (self.html_renders.pages[&id].tab, &state) {
             let ppp = ui.ctx().pixels_per_point();
-            if let Some(engine) = &self.preview.engine {
+            if let Some(engine) = &self.preview.engine
+                && !drawn_in_main
+            {
                 engine.resize(
                     tab,
                     area.width().floor().max(1.0) as u32,
@@ -198,6 +203,10 @@ impl App {
                 ("external-link", "Open in browser"),
                 ("palette", "Open in Design"),
             ] {
+                // The Design surface shows the main thread's pages.
+                if icon == "palette" && in_panel {
+                    continue;
+                }
                 let button = Rect::from_min_size(
                     Pos2::new(right - 24.0, area.top() + 8.0),
                     Vec2::splat(24.0),

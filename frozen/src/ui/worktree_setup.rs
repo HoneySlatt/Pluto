@@ -88,12 +88,17 @@ fn elapsed(
 }
 
 impl App {
-    /// `subscribeWorktreeSetup` for the open thread when it works in a
-    /// worktree or prepares one.
-    pub(crate) fn watch_worktree_setup(&mut self) {
-        let Some(thread) = self.current_thread() else {
-            return;
-        };
+    /// `subscribeWorktreeSetup` for each thread on screen, the main one and
+    /// the panel's, when it works in a worktree or prepares one.
+    pub(crate) fn watch_worktree_setups(&mut self) {
+        let main = self.current_thread();
+        let beside = self.thread_beside();
+        for thread in main.into_iter().chain(beside) {
+            self.watch_worktree_setup(&thread);
+        }
+    }
+
+    fn watch_worktree_setup(&mut self, thread: &Thread) {
         if !self.connected() || self.worktree_streams.contains(&thread.id) {
             return;
         }
@@ -504,7 +509,8 @@ impl App {
             .stages
             .iter()
             .any(|s| s.id == "setup-script" && s.status != "pending");
-        if let Some(terminal) = terminal.filter(|_| script_started)
+        // The terminals are in the drawer of the main view's thread: a thread beside it has none.
+        if let Some(terminal) = terminal.filter(|_| script_started && !self.in_panel())
             && self.selected.as_deref() == Some(setup.thread_id.as_str())
             && button(ui, "terminal", "terminal", "Open terminal")
         {

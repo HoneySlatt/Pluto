@@ -21,6 +21,7 @@ use crate::app::App;
 use crate::model::{Detail, Subagent, TurnItem};
 use crate::theme::{self, Weight, font};
 use crate::timeline::WorkEntry;
+use crate::ui::thread_pane::open_intent;
 use crate::ui::widgets;
 
 const DESTRUCTIVE: Color32 = Color32::from_rgb(251, 65, 74); // --destructive
@@ -68,10 +69,14 @@ fn paint_pieces(ui: &Ui, mut x: f32, center: f32, pieces: &[Piece]) {
     }
 }
 
+fn divider_height(action: bool) -> f32 {
+    if action { 42.0 } else { 40.0 }
+}
+
 /// `TimelineSystemDivider`: a centered pill between two hairlines, a button
 /// when it has an action. Returns the pill's response.
 fn divider(ui: &mut Ui, width: f32, pieces: &[Piece], action: Option<&str>) -> egui::Response {
-    let height = if action.is_some() { 42.0 } else { 40.0 };
+    let height = divider_height(action.is_some());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let content: f32 = pieces.iter().map(|p| piece_width(ui, p)).sum();
     let pad = if action.is_some() { 11.0 } else { 8.0 };
@@ -129,7 +134,7 @@ fn divider(ui: &mut Ui, width: f32, pieces: &[Piece], action: Option<&str>) -> e
 }
 
 /// `STATUS_VISUALS`: the dot and the word for a subagent's status.
-fn status_visual(status: &str) -> (Color32, &'static str) {
+pub(crate) fn status_visual(status: &str) -> (Color32, &'static str) {
     let muted = theme::muted_foreground();
     match status {
         "pending" => (theme::BLUE_500, "Queued"),
@@ -142,12 +147,12 @@ fn status_visual(status: &str) -> (Color32, &'static str) {
     }
 }
 
-fn active(status: &str) -> bool {
+pub(crate) fn active(status: &str) -> bool {
     matches!(status, "pending" | "running" | "waiting")
 }
 
 /// `plainDetail`: one line of a markdown result.
-fn plain_detail(text: &str) -> String {
+pub(crate) fn plain_detail(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     // `[label](target)` reads as its label.
@@ -205,7 +210,7 @@ struct Agent {
 }
 
 /// `subagentDetailPreview`: whitespace collapsed, cut at 280 characters.
-fn detail_preview(raw: Option<&str>) -> Option<String> {
+pub(crate) fn detail_preview(raw: Option<&str>) -> Option<String> {
     let compact = raw?.split_whitespace().collect::<Vec<_>>().join(" ");
     if compact.is_empty() {
         return None;
@@ -311,26 +316,35 @@ fn agent(item: &TurnItem, detail: &Detail) -> Agent {
 }
 
 /// `formatElapsedSeconds` of `deriveSubagentElapsedMs`.
-fn elapsed(status: &str, started_at: Option<&str>, completed_at: Option<&str>) -> Option<String> {
+pub(crate) fn elapsed(
+    status: &str,
+    started_at: Option<&str>,
+    completed_at: Option<&str>,
+) -> Option<String> {
     let start = crate::timeline::parse_time(started_at?)?;
     let end = if active(status) {
         chrono::Utc::now()
     } else {
         crate::timeline::parse_time(completed_at?)?
     };
-    let seconds = (end - start).num_seconds().max(0);
+    Some(elapsed_label((end - start).num_seconds()))
+}
+
+/// `formatElapsedSeconds`.
+pub(crate) fn elapsed_label(seconds: i64) -> String {
+    let seconds = seconds.max(0);
     let minutes = seconds / 60;
-    Some(if minutes == 0 {
+    if minutes == 0 {
         format!("{seconds}s")
     } else if minutes < 60 {
         format!("{minutes}m {:02}s", seconds % 60)
     } else {
         format!("{}h {:02}m", minutes / 60, minutes % 60)
-    })
+    }
 }
 
 /// `summarizeSubagentStatuses`.
-fn summarize(statuses: &[&str]) -> String {
+pub(crate) fn summarize(statuses: &[&str]) -> String {
     let mut counts = [0usize; 5];
     for status in statuses {
         let slot = match *status {
@@ -353,7 +367,12 @@ fn summarize(statuses: &[&str]) -> String {
 
 /// `SubagentAvatar`: the provider's mark in a round tile, the status dot at
 /// its corner.
-fn avatar(ui: &Ui, center: Pos2, mark: Option<(&'static str, Color32)>, status: Option<&str>) {
+pub(crate) fn avatar(
+    ui: &Ui,
+    center: Pos2,
+    mark: Option<(&'static str, Color32)>,
+    status: Option<&str>,
+) {
     let painter = ui.painter();
     painter.circle_filled(center, 14.0, theme::background());
     painter.circle(
@@ -477,9 +496,9 @@ impl App {
             item.title.as_deref().unwrap_or("created thread")
         ));
         if response.clicked()
-            && let Some(target) = target.filter(|t| self.state.threads.iter().any(|x| &x.id == t))
+            && let Some(target) = target
         {
-            self.select_thread(Some(target));
+            self.open_related_thread(&target, None);
         }
     }
 
@@ -510,7 +529,7 @@ impl App {
         if divider(ui, width, &pieces, Some(action)).clicked()
             && let Some(thread) = related
         {
-            self.select_thread(Some(thread));
+            self.open_related_thread(&thread, None);
         }
     }
 
@@ -842,10 +861,10 @@ impl App {
             response
         };
         self.subagent_hover(ui, rect, response.hovered(), id, &agent, shown_status);
-        if response.clicked()
+        if let Some(intent) = open_intent(ui, &response)
             && let Some(thread) = agent.child_thread_id
         {
-            self.select_thread(Some(thread));
+            self.open_related_thread(&thread, Some(intent));
         }
     }
 
@@ -861,7 +880,7 @@ impl App {
         agent: &Agent,
         status: Option<&str>,
     ) {
-        let key = egui::Id::new(("subagent-hover", id));
+        let key = ui.id().with(("subagent-hover", id));
         let now = ui.input(|i| i.time);
         if !hovered || ui.ctx().dragged_id().is_some() {
             ui.data_mut(|d| d.remove::<f64>(key));
@@ -1239,6 +1258,20 @@ impl App {
 }
 
 impl App {
+    /// The parent that `subagent_header` opens: none beside its parent.
+    fn parent_to_open(&self, thread: &crate::model::Thread) -> Option<String> {
+        let parent = thread.lineage.parent_thread_id.as_ref();
+        parent
+            .filter(|parent| self.main_thread_id() != Some(parent))
+            .cloned()
+    }
+
+    /// The height of `subagent_header`: the timeline counts it before it draws it, and one that
+    /// differs would have every frame laid out twice.
+    pub(crate) fn subagent_header_height(&self, thread: &crate::model::Thread) -> f32 {
+        divider_height(self.parent_to_open(thread).is_some())
+    }
+
     /// "Subagent of · <parent>", opening the parent (`MessagesTimeline`'s
     /// list header for a subagent thread).
     pub(crate) fn subagent_header(
@@ -1247,10 +1280,11 @@ impl App {
         thread: &crate::model::Thread,
         width: f32,
     ) {
-        let parent = thread.lineage.parent_thread_id.clone();
-        let title = parent
+        let title = thread
+            .lineage
+            .parent_thread_id
             .as_deref()
-            .and_then(|id| self.state.threads.iter().find(|t| t.id == id))
+            .and_then(|id| self.listed_thread(id))
             .map_or_else(|| "Parent thread".to_owned(), |t| t.title.clone());
         let muted = theme::muted_foreground();
         let pieces = [
@@ -1270,14 +1304,13 @@ impl App {
                 320.0,
             ),
         ];
-        let response = divider(
-            ui,
-            width,
-            &pieces,
-            parent.as_ref().map(|_| "Open parent thread"),
-        );
-        if response.clicked() && parent.is_some() {
-            self.select_thread(parent);
+        let parent = self.parent_to_open(thread);
+        let action = parent.as_ref().map(|_| "Open parent thread");
+        let response = divider(ui, width, &pieces, action);
+        if response.clicked()
+            && let Some(parent) = parent
+        {
+            self.open_thread_route(parent);
         }
     }
 
@@ -1340,7 +1373,7 @@ impl App {
                 theme::muted_foreground(),
             );
         }
-        let detail = self.state.detail.clone().filter(|d| d.id() == thread.id);
+        let detail = self.current_detail();
         let (status, active) = detail
             .as_deref()
             .map_or(("Starting".to_owned(), true), |d| {
@@ -1393,7 +1426,7 @@ impl App {
                 20.0,
             );
             if response.clicked() {
-                self.select_thread(Some(parent));
+                self.open_thread_route(parent);
             }
             right = button.left() - 12.0;
         }

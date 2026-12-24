@@ -247,12 +247,12 @@ impl App {
     /// client, or whose thread is gone. Called when the server says something
     /// new of the threads, whatever is on screen.
     pub(crate) fn forget_ended_secrets(&mut self) {
-        let open = self.state.detail.as_deref();
-        let open = open.filter(|detail| Some(detail.id()) == self.selected.as_deref());
-        let threads = &self.state.threads;
-        self.secrets
-            .values
-            .retain(|id, typed| requests::may_wait(open, threads, &typed.thread_id, id));
+        let mut values = std::mem::take(&mut self.secrets.values);
+        values.retain(|id, typed| {
+            let open = self.open_detail(&typed.thread_id);
+            requests::may_wait(open.as_deref(), &self.state.threads, &typed.thread_id, id)
+        });
+        self.secrets.values = values;
     }
 }
 
