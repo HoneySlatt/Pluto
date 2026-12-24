@@ -1,0 +1,1 @@
+- Tag threads, and hide those with a tag you choose.

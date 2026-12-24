@@ -627,7 +627,7 @@ impl App {
     }
 
     /// The items for a trigger, and whether they are still loading.
-    fn menu_items(&mut self, trigger: &Trigger, draft: bool) -> (Vec<Item>, bool) {
+    pub(super) fn menu_items(&mut self, trigger: &Trigger, draft: bool) -> (Vec<Item>, bool) {
         match trigger.kind {
             TriggerKind::PullRequest => self.pull_request_items(trigger, draft),
             TriggerKind::Path => {
@@ -635,11 +635,17 @@ impl App {
                 // Threads whose title has the query, newest first, before
                 // the files; a bare `@` stays a file picker.
                 let lower = query.to_lowercase();
+                let hidden = if query.is_empty() {
+                    Default::default()
+                } else {
+                    self.tag_hidden_threads()
+                };
                 let mut threads: Vec<_> = self
                     .state
                     .threads
                     .iter()
                     .filter(|_| !query.is_empty())
+                    .filter(|t| !hidden.contains(t.id.as_str()))
                     .filter(|t| t.archived_at.is_none() && t.deleted_at.is_none())
                     .filter(|t| self.selected.as_deref() != Some(t.id.as_str()))
                     // The open thread's own side chats too, once written in.

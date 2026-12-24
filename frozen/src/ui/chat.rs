@@ -3059,14 +3059,9 @@ impl App {
     /// Snoozed, settled, or just woke (`ChatView`'s `threadStatusLine`).
     fn thread_status_line(&self, thread: &crate::model::Thread) -> Option<StatusLine> {
         if crate::snooze::effective_snoozed(thread, self.now) {
-            let left = thread
-                .snoozed_until
-                .as_deref()
-                .map(|until| until_label(until, self.now))
-                .filter(|l| !l.is_empty());
             return Some(StatusLine {
                 icon: "alarm-clock",
-                label: left.map_or("Snoozed".into(), |l| format!("Snoozed, {l}")),
+                label: crate::snooze::status_label(thread.snoozed_until.as_deref(), self.now),
                 action: "Wake now",
                 kind: StatusAction::Wake,
             });
@@ -3184,22 +3179,6 @@ impl App {
             }
             StatusAction::Dismiss(at) => self.acknowledge_woke(thread_id, at),
         }
-    }
-}
-
-/// `formatRelativeTimeUntilLabel`: "3h left", "Soon", "Expired".
-fn until_label(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
-    let Some(at) = crate::timeline::parse_time(iso) else {
-        return String::new();
-    };
-    let seconds = (at - now).num_seconds();
-    match seconds {
-        ..=0 => "Expired".into(),
-        1..5 => "Soon".into(),
-        5..60 => format!("{seconds}s left"),
-        60..3600 => format!("{}m left", seconds / 60),
-        3600..86_400 => format!("{}h left", seconds / 3600),
-        _ => format!("{}d left", seconds / 86_400),
     }
 }
 

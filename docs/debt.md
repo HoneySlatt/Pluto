@@ -70,6 +70,8 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   decoding of the server's JSON into the model (`pluto-core`'s `model`). The `terminal` target runs
   some 40 inputs a second, a new Alacritty terminal each. No fuzzing runs in CI, and
   `scripts/check.sh` never builds `frozen/fuzz/`.
+- Context menus (`frozen/src/ui/context_menu.rs`) open from the keyboard but take no arrow keys: an
+  entry is chosen with the pointer.
 - The Content-Security-Policy of agents' pages and MCP apps (M1.7) cannot stop a page from
   navigating itself or opening a window to a URL that carries data out: CSP has no rule for
   navigation. The client does not warn when an app declares external origins, which the MCP Apps

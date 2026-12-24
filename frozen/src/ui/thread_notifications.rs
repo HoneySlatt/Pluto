@@ -102,10 +102,14 @@ impl App {
             return;
         }
         self.thread_notifications.revision = Some(revision);
-        let events = self.thread_notifications.scanner.scan(&self.state.threads);
+        // The scan sees every thread: one whose tag is shown again tells what it does from then on,
+        // not what it did meanwhile.
+        let mut events = self.thread_notifications.scanner.scan(&self.state.threads);
         if events.is_empty() {
             return;
         }
+        let hidden = self.tag_hidden_threads();
+        events.retain(|event| !hidden.contains(event.thread_id.as_str()));
         let mode = self.client_setting("notificationMode");
         let desktop = matches!(
             mode.as_str(),

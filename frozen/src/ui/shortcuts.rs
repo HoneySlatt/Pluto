@@ -478,33 +478,6 @@ impl App {
             Some(menu.to_owned())
         };
     }
-
-    /// `orderedThreads`: pinned, active, then the shelves as rendered.
-    pub(crate) fn ordered_sidebar_threads(&self) -> Vec<String> {
-        let scope = self.scoped_project().map(|p| p.id.clone());
-        let threads: Vec<std::sync::Arc<crate::model::Thread>> = self
-            .state
-            .threads
-            .iter()
-            .filter(|t| scope.as_ref().is_none_or(|id| &t.project_id == id))
-            .cloned()
-            .collect();
-        let sections =
-            crate::ui::sidebar::sections(threads.iter().map(std::sync::Arc::as_ref), self.now);
-        let snoozed = sections
-            .snoozed
-            .iter()
-            .filter(|t| self.snoozed_expanded || self.selected.as_deref() == Some(t.id.as_str()));
-        let settled = sections.settled.iter().filter(|_| self.settled_expanded);
-        sections
-            .pinned
-            .iter()
-            .chain(sections.active.iter())
-            .chain(snoozed)
-            .chain(settled)
-            .map(|t| t.id.clone())
-            .collect()
-    }
 }
 
 #[cfg(test)]

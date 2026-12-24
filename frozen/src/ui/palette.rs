@@ -265,11 +265,13 @@ impl App {
     }
 
     fn thread_items(&self, limit: Option<usize>) -> Vec<Item> {
+        let hidden = self.tag_hidden_threads();
         let mut threads: Vec<&Thread> = self
             .state
             .threads
             .iter()
             .filter(|t| t.archived_at.is_none() && t.is_listed() && self.in_mode(t))
+            .filter(|t| !hidden.contains(t.id.as_str()))
             .map(std::sync::Arc::as_ref)
             .collect();
         threads.sort_by(|a, b| {

@@ -1,15 +1,21 @@
 //! Per-thread actions (`threadActionMenu.logic.ts`, `useThreadActions.ts`):
 //! the sidebar context menu, inline rename and the delete confirmation.
 //! Project settings are not ported yet.
+use std::sync::Arc;
+
 use eframe::egui::{
-    self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::thread_groups::{self, ThreadGroup};
+use pluto_core::{snooze_presets, thread_tags};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::model::{Thread, command};
+use crate::model::{Project, Thread, command};
+use crate::snooze::Preset;
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
+use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
 /// A pending destructive confirmation (`dialogs.confirm`).
@@ -22,10 +28,36 @@ pub struct Confirm {
     pub more: Vec<Value>,
 }
 
+/// An item with an icon of the whole Lucide set, painted as a project's icon is: the interface's
+/// own set lacks those of groups and tags.
+pub(crate) fn lucide_item(id: &str, label: impl Into<String>, icon: &str) -> Item {
+    Item::new(id, label).project(Project {
+        project_icon: Some(json!({"kind": "lucide", "name": icon, "color": "gray"})),
+        ..Project::default()
+    })
+}
+
+/// A snooze menu's rows: the options, then the dialog for another time.
+pub(crate) fn snooze_items(presets: &[Preset]) -> Vec<Item> {
+    let mut items: Vec<Item> = presets
+        .iter()
+        .map(|preset| {
+            let label = match preset.when.as_str() {
+                "" => preset.label.clone(),
+                when => format!("{} ({when})", preset.label),
+            };
+            Item::new(format!("snooze:{}", preset.id), label)
+        })
+        .collect();
+    items.push(Item::new("snooze:custom", "Custom…").separated());
+    items
+}
+
 impl App {
     /// Opens the context menu for `thread` at the pointer.
     pub(crate) fn open_thread_menu(&mut self, thread_id: &str, at: Pos2) {
         self.open_menu = None;
+        self.open_snooze_menu();
         self.thread_menu = Some((thread_id.to_owned(), context_menu::State::new(at)));
     }
 
@@ -39,9 +71,93 @@ impl App {
         self.state.config["environment"]["capabilities"][name] == true
     }
 
+    /// Works out this server's snooze options for the menu that opens. They stay as they are until
+    /// another one does: what is chosen is what was read.
+    pub(crate) fn open_snooze_menu(&mut self) {
+        let now = self.now.with_timezone(&chrono::Local);
+        self.organize.snooze_menu = crate::snooze::presets(&self.state.config, now);
+    }
+
+    /// Whether `thread` can be snoozed on this server now. One with snooze options also takes a
+    /// thread whose question waits; one from before them refuses it.
+    pub(crate) fn can_snooze(&self, thread: &Thread) -> bool {
+        self.capability("threadSnooze")
+            && crate::snooze::can_snooze(thread, self.now)
+            && (!thread.has_pending_user_input || snooze_presets::supported(&self.state.config))
+    }
+
+    /// `buildGroupMenuItems` and, since T3 has no way to tag a thread, Pluto's own Tags…: for one
+    /// thread's menu, or for the selection's.
+    pub(crate) fn organize_items(&self, threads: &[Arc<Thread>]) -> Vec<Item> {
+        let mut items = Vec::new();
+        if thread_groups::enabled(&self.state.config) {
+            let grouped = threads.iter().any(|thread| thread.group.is_some());
+            let verb = if grouped {
+                "Move to group"
+            } else {
+                "Add to group"
+            };
+            let groups = self.joinable_groups(threads);
+            items.push(if groups.is_empty() {
+                lucide_item("group", format!("{verb}…"), "list-tree")
+            } else {
+                let mut children: Vec<Item> = groups
+                    .iter()
+                    .map(|group| Item::new(format!("group:{}", group.id), &group.name))
+                    .collect();
+                children.push(Item::new("group", "New group…").separated());
+                Item {
+                    children,
+                    ..lucide_item("groups", verb, "list-tree")
+                }
+            });
+            if grouped {
+                items.push(lucide_item("ungroup", "Remove from group", "ungroup"));
+            }
+        }
+        if thread_tags::supported(&self.state.config) {
+            items.push(lucide_item("tags", "Tags…", "tag"));
+        }
+        items
+    }
+
+    /// The groups that `threads` can join: those that do not hold them all already.
+    pub(crate) fn joinable_groups(&self, threads: &[Arc<Thread>]) -> Vec<ThreadGroup> {
+        let holds_all = |group: &ThreadGroup| {
+            let of = |thread: &Arc<Thread>| thread.group.as_ref().map(|group| group.id.clone());
+            threads
+                .iter()
+                .all(|thread| of(thread).as_ref() == Some(&group.id))
+        };
+        let mut groups = thread_groups::joinable(self.state.threads.iter().map(Arc::as_ref));
+        groups.retain(|group| !holds_all(group));
+        groups
+    }
+
+    /// Runs one of [`Self::organize_items`] on `threads`; false for another menu item.
+    pub(crate) fn organize_clicked(&mut self, clicked: &str, threads: &[Arc<Thread>]) -> bool {
+        if let Some(id) = clicked.strip_prefix("group:") {
+            // Read again: a group can change while the menu is open.
+            let groups = self.joinable_groups(threads);
+            if let Some(group) = groups.iter().find(|group| group.id == id) {
+                self.set_thread_groups(threads, Some(group), false);
+            }
+            return true;
+        }
+        match clicked {
+            "group" => self.open_group_dialog(threads.to_vec()),
+            "ungroup" => {
+                let grouped = threads.iter().filter(|thread| thread.group.is_some());
+                self.set_thread_groups(&grouped.cloned().collect::<Vec<_>>(), None, false);
+            }
+            "tags" => self.open_tags_dialog(threads),
+            _ => return false,
+        }
+        true
+    }
+
     /// `buildThreadActionMenuItems` for a sidebar row.
-    fn thread_menu_items(&self, thread: &Thread) -> Vec<Item> {
-        let now = self.now;
+    fn thread_menu_items(&self, thread: &Arc<Thread>) -> Vec<Item> {
         // Pluto: a chat is pinned when any of its versions is.
         let pinned = if self.is_chat_thread(thread) {
             self.chat_pinned(&thread.id)
@@ -49,7 +165,7 @@ impl App {
             thread.pinned_at.is_some()
         };
         let settled = thread.settled_override.as_deref() == Some("settled");
-        let snoozed = crate::snooze::effective_snoozed(thread, now);
+        let snoozed = crate::snooze::effective_snoozed(thread, self.now);
         let mut items = Vec::new();
         if let Some(branch) = &thread.branch {
             items.push(
@@ -79,23 +195,16 @@ impl App {
             items.push(if snoozed {
                 Item::new("unsnooze", "Wake thread").icon("clock")
             } else {
-                let mut children: Vec<Item> =
-                    crate::snooze::presets(now.with_timezone(&chrono::Local))
-                        .iter()
-                        .map(|preset| {
-                            Item::new(
-                                format!("snooze:{}", preset.id),
-                                format!("{} ({})", preset.label, preset.when),
-                            )
-                        })
-                        .collect();
-                children.push(Item::new("snooze:custom", "Custom…").separated());
                 Item {
-                    disabled: !crate::snooze::can_snooze(thread, now),
-                    children,
+                    disabled: !self.can_snooze(thread),
+                    children: snooze_items(&self.organize.snooze_menu),
                     ..Item::new("snooze", "Snooze").icon("clock")
                 }
             });
+        }
+        // The chats have a list of their own, without groups or tags.
+        if !self.is_chat_thread(thread) {
+            items.extend(self.organize_items(std::slice::from_ref(thread)));
         }
         items.push(
             Item::new("rename", "Rename thread")
@@ -189,6 +298,7 @@ impl App {
     }
 
     pub(crate) fn thread_menu(&mut self, ui: &mut Ui) {
+        self.organize_overlays(ui);
         let Some((thread_id, state)) = self.thread_menu.take() else {
             return;
         };
@@ -211,16 +321,11 @@ impl App {
             return;
         };
         let id = thread.id.as_str();
-        if let Some(preset) = clicked.strip_prefix("snooze:") {
-            let now = self.now.with_timezone(&chrono::Local);
-            match crate::snooze::presets(now).iter().find(|p| p.id == preset) {
-                Some(preset) => {
-                    let mut cmd = command("thread.snooze", id);
-                    cmd["snoozedUntil"] = json!(crate::snooze::until_iso(preset));
-                    self.park(id, cmd, crate::ui::park::Park::Snooze, &[]);
-                }
-                None => self.request_custom_snooze(vec![thread.id.clone()]),
-            }
+        if let Some(option) = clicked.strip_prefix("snooze:") {
+            self.snooze_threads(option, vec![thread.id.clone()]);
+            return;
+        }
+        if self.organize_clicked(&clicked, std::slice::from_ref(&thread)) {
             return;
         }
         match clicked.as_str() {
@@ -285,11 +390,8 @@ impl App {
             "turn-into-project" => self.become_project(&thread),
             "filter-by-project" => {
                 // Picking the scoped project again goes back to all projects.
-                self.project_scope = if self.project_scope.as_deref() == Some(&thread.project_id) {
-                    None
-                } else {
-                    Some(thread.project_id.clone())
-                };
+                let scoped = self.project_scope.as_deref() == Some(&thread.project_id);
+                self.filter_by_project((!scoped).then(|| thread.project_id.clone()));
             }
             "copy-path" => {
                 let path = thread
@@ -351,6 +453,27 @@ impl App {
         }
     }
 
+    /// Snoozes `threads` by the option picked in the open menu of [`snooze_items`]. False for one
+    /// whose time came while the menu was open: nothing is snoozed.
+    pub(crate) fn snooze_threads(&mut self, option: &str, threads: Vec<String>) -> bool {
+        if option == "custom" {
+            self.request_custom_snooze(threads);
+            return true;
+        }
+        let Some(until) = crate::snooze::pick(&self.organize.snooze_menu, option, self.now) else {
+            let toast = Toast::new(Kind::Warning, "Could not snooze thread");
+            let why = "That snooze time has passed. Choose another time.";
+            self.toasts.add(toast.description(why));
+            return false;
+        };
+        for thread in &threads {
+            let mut snooze = command("thread.snooze", thread);
+            snooze["snoozedUntil"] = json!(until);
+            self.park(thread, snooze, crate::ui::park::Park::Snooze, &threads);
+        }
+        true
+    }
+
     /// Inline title editor for a thread being renamed. Returns true while active.
     pub(crate) fn rename_editor(&mut self, ui: &mut Ui, thread_id: &str, rect: Rect) -> bool {
         let Some((renaming_id, mut title)) = self.renaming.clone() else {
@@ -389,7 +512,8 @@ impl App {
             }
             self.rename_focus = false;
         }
-        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        // Taken: behind it, the key would clear the selection or close the sidebar's sheet.
+        let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if escape {
             self.renaming = None;

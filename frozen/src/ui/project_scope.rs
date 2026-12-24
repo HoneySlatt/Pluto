@@ -89,6 +89,13 @@ fn row_button(
 }
 
 impl App {
+    /// Lists the threads of one project, or of all. The selection goes with the list it was made
+    /// in.
+    pub(crate) fn filter_by_project(&mut self, project: Option<String>) {
+        self.project_scope = project;
+        self.clear_selection();
+    }
+
     /// The scoped project, while it exists and is not archived
     /// (`resolveSidebarProjectScope`).
     pub(crate) fn scoped_project(&self) -> Option<&Project> {
@@ -328,7 +335,7 @@ impl App {
             self.open_project_settings(&id);
         } else if let Some(scope) = chosen {
             self.open_menu = None;
-            self.project_scope = scope;
+            self.filter_by_project(scope);
         }
     }
 }

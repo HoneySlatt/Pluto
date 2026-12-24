@@ -16,6 +16,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 mod open_thread;
+use crate::thread_groups::ThreadGroup;
 pub use open_thread::OpenThread;
 use open_thread::Selected;
 
@@ -159,6 +160,13 @@ fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Opti
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// The same for a list, which is then empty.
+fn readable_or_empty<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    readable(d).map(Option::unwrap_or_default)
+}
+
 /// A shell thread (`EnvironmentThreadShell`), presented from the server's
 /// `OrchestrationV2ThreadShell` by [`Thread::from_shell`].
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -212,6 +220,16 @@ pub struct Thread {
     pub auto_settle_disabled_at: Option<String>,
     pub pin_order_key: Option<String>,
     pub active_order_key: Option<String>,
+    /// When `active_order_key` was last given; `None` for a key older than that record.
+    #[serde(deserialize_with = "readable")]
+    pub active_order_at: Option<String>,
+    #[serde(deserialize_with = "readable")]
+    pub group: Option<ThreadGroup>,
+    #[serde(deserialize_with = "readable_or_empty")]
+    pub tags: Vec<String>,
+    /// The thread whose agent started this one (`OrchestrationV2DelegatedFrom`), as sent.
+    #[serde(deserialize_with = "readable")]
+    pub delegated_from: Option<Value>,
     /// `ThreadPullRequestLink`s (`threadPullRequestsOf`).
     pub pull_requests: Vec<Value>,
     /// `ThreadLinkedPullRequest` the user linked, and the one the server

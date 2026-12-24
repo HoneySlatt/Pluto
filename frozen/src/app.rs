@@ -251,6 +251,8 @@ pub struct App {
     pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
     /// Settings → Tools: the MCP servers (`ui/tools_settings.rs`).
     pub(crate) tools: crate::ui::tools_settings::ToolsSettings,
+    /// Groups, tags and snooze options, and the sidebar's rows (`ui/organize.rs`).
+    pub(crate) organize: crate::ui::organize::Organize,
     /// Adding projects and moving threads between them (`ui/project_requests.rs`).
     pub(crate) projects: crate::ui::project_requests::ProjectRequests,
     /// Settings → Connections: who may use the server (`ui/access_settings.rs`).
@@ -852,6 +854,7 @@ impl App {
             agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
             tools: Default::default(),
+            organize: Default::default(),
             projects: Default::default(),
             access: Default::default(),
             diagnostics: Default::default(),
@@ -1136,6 +1139,7 @@ impl App {
                     Route::Lifecycle => self.lifecycle_event(&value),
                     Route::Command(id) => self.answer_for(&id, |app| {
                         app.link_pull_request_settled(&id, None);
+                        app.organize_settled(&id, None);
                         app.command_settled(&id, None);
                         app.finish_reply(&id, None);
                         app.rewind_done(&id, None);
@@ -1205,6 +1209,7 @@ impl App {
             self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
             self.tools_connection_lost();
+            self.organize_connection_lost();
             self.projects_connection_lost();
             self.diagnostics.connection_lost();
             self.text_generators_lost();
@@ -1230,6 +1235,7 @@ impl App {
 
     fn command_refused(&mut self, id: &str, message: String) {
         if self.link_pull_request_settled(id, Some(&message))
+            || self.organize_settled(id, Some(&message))
             || self.command_settled(id, Some(&message))
         {
             return;
@@ -2040,6 +2046,7 @@ impl App {
         self.discovery_stream = false;
         self.mcp_sign_ins.forget_server();
         self.tools.forget_server();
+        self.organize = Default::default();
         self.forget_projects();
         self.access.forget_server();
         self.diagnostics.forget_server();
@@ -2587,6 +2594,7 @@ impl App {
             || self.agent_request_result(&key, &result)
             || self.mcp_sign_in_result(&key, &result)
             || self.tools_result(&key, &result)
+            || self.organize_settings_result(&key, &result)
             || self.access_result(&key, &result)
             || self.diagnostics_result(&key, &result)
             || self.text_generators_result(&key, &result)

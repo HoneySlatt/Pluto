@@ -1,0 +1,1 @@
+- The sidebar stays light with a thousand threads, even with Settled open.

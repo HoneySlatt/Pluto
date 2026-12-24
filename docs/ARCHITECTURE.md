@@ -149,13 +149,19 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   profile. A pasted image stays in memory.
 - **One model outside `frozen/src/ui/`.** `frozen/src/snooze.rs` holds the rules of snoozed threads.
 
+- **The sidebar's rows are worked out once.** `sidebar_layout.rs` turns the threads, their groups,
+  the filters and what is folded into a list of rows with their places, kept until one of them
+  changes; a frame draws only the rows in view, so a thousand threads cost what fifteen do. Dragging,
+  sweeping, selecting and the keyboard read that same list: an action never reaches a thread that
+  the list does not show.
+
 The screens of `frozen/src/ui/`, by group:
 
 | Group | Files |
 |---|---|
 | Connection | `connect` (the connection screen), `requests_panel` (approvals and questions above the composer), `secret_request`, `prompt_links` (`pluto://` links), `quit_hold`, `mod` (the modules and shared helpers) |
 | The conversation | `chat`, `chat_export`, `composer*`, `drafts`, `attachments`, `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `cite*`, `citations`, `plan_card`, `queue`, `rewind`, `inspector`, `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
-| Navigation | `sidebar*`, `palette`, `command_menu`, `content_search`, `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `snooze_dialog`, `context_menu`, `text_menu` |
+| Navigation | `sidebar*`, `palette`, `command_menu`, `content_search`, `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests`, `linked_pull_requests`, `worktree_setup`, `publish` |
 | Panels | `surfaces` (the right panel's launcher), `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
@@ -175,6 +181,7 @@ The screens of `frozen/src/ui/`, by group:
 | `diff.rs` | A unified diff parser, with word-level emphasis |
 | `context.rs`, `requests.rs`, `commands.rs`, `chat_requests.rs` | The composer's context records, pending approvals and questions, the commands sent |
 | `spaces.rs` | The split between code projects and the chat space |
+| `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
 | `notifications.rs` | Which events of a thread deserve a notification |
 | `change_request.rs`, `worktree_setup.rs`, `html_render.rs`, `mcp_app.rs`, `generated_images.rs`, `media.rs` | Smaller pieces each one screen needs: pull request links, worktree setup, published pages, MCP apps, Codex's generated images, image sources |
 

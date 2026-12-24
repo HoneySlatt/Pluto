@@ -8,17 +8,18 @@
 //! docked width rather than upstream's near full width, since this sidebar's
 //! layout is fixed to 16rem.
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use pluto_core::order_keys;
+use pluto_core::thread_groups::Section;
 
 use crate::app::App;
 use crate::model::Thread;
 use crate::theme::{self, Weight, font};
 use crate::timeline::parse_time;
+use crate::ui::sidebar_drag::Dragged;
+use crate::ui::sidebar_layout::{CARD_SLOT, LIST_GAP, Layout, Row, is_shelf};
 use crate::ui::{project_icon, project_scope, widgets};
 
 const CARD_HEIGHT: f32 = 78.0; // h-[4.875rem]
-const CARD_SLOT: f32 = 83.0; // card + py-0.5, measured
-const SLIM_HEIGHT: f32 = 36.0; // h-9
-const LIST_GAP: f32 = 1.0; // gap-px between list items
 // Pluto: header (52), Code | Chat (36 + 12), New (34) and, in chat mode, its
 // search (34); then the project scope row (28 + 8).
 pub(crate) const NEW_TOP: f32 = 100.0;
@@ -90,62 +91,6 @@ pub fn sort_active(threads: &mut [&Thread]) {
     });
 }
 
-/// `sortPinnedThreadsByOrderKey`: keyed threads by key, then keyless by creation time.
-pub fn sort_pinned(threads: &mut [&Thread]) {
-    threads.sort_by_cached_key(|&t| {
-        let created = match t.pin_order_key {
-            Some(_) => 0,
-            None => timestamp_ms(Some(&t.created_at)),
-        };
-        (
-            t.pin_order_key.is_none(),
-            t.pin_order_key.as_deref(),
-            std::cmp::Reverse(created),
-            t.id.as_str(),
-        )
-    });
-}
-
-// Pinned order keys (`threadSort.ts`): base-26 fractions in (0, 1), compared
-// as plain strings; a key never ends with the minimum digit.
-const PIN_DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
-
-fn valid_pin_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|b| PIN_DIGITS.contains(&b)) && !key.ends_with('a')
-}
-
-/// `pinOrderMidpoint`: a key strictly between `a` and `b` ("" is open).
-fn pin_midpoint(a: &str, b: &str) -> String {
-    let digit = |s: &str, i: usize| s.as_bytes().get(i).copied();
-    if !b.is_empty() {
-        let mut n = 0;
-        while digit(a, n).unwrap_or(b'a') == digit(b, n).unwrap_or(0) {
-            n += 1;
-        }
-        if n > 0 {
-            return format!(
-                "{}{}",
-                &b[..n],
-                pin_midpoint(a.get(n..).unwrap_or(""), &b[n..])
-            );
-        }
-    }
-    let index = |c: u8| PIN_DIGITS.iter().position(|&d| d == c).unwrap_or(0);
-    let low = digit(a, 0).map_or(0, index);
-    let high = digit(b, 0).map_or(PIN_DIGITS.len(), index);
-    if high - low > 1 {
-        return (PIN_DIGITS[(low + high).div_ceil(2).min(25)] as char).to_string();
-    }
-    if b.len() > 1 {
-        return b[..1].to_owned();
-    }
-    format!(
-        "{}{}",
-        PIN_DIGITS[low] as char,
-        pin_midpoint(a.get(1..).unwrap_or(""), "")
-    )
-}
-
 /// `topOfPinnedRunOrderKey`: a key before every keyed pinned thread, so a
 /// new pin lands at the top; `None` when the keys are corrupt.
 pub(crate) fn top_pin_key(threads: &[std::sync::Arc<Thread>]) -> Option<String> {
@@ -154,16 +99,12 @@ pub(crate) fn top_pin_key(threads: &[std::sync::Arc<Thread>]) -> Option<String> 
         .filter(|t| t.pinned_at.is_some())
         .filter_map(|t| t.pin_order_key.as_deref())
         .min();
-    match first {
-        Some(first) if !valid_pin_key(first) => None,
-        Some(first) => Some(pin_midpoint("", first)),
-        None => Some(pin_midpoint("", "")),
-    }
+    order_keys::between(None, first)
 }
 
 impl App {
     /// The pen of a thread with an unsent draft (`text-warning-foreground`).
-    fn draft_pen(&self, ui: &Ui, at: Pos2, thread_id: &str) {
+    pub(crate) fn draft_pen(&self, ui: &Ui, at: Pos2, thread_id: &str) {
         let rect = Rect::from_min_size(at, Vec2::splat(12.0));
         theme::paint_icon(ui, "square-pen", rect, 12.0, theme::warning_foreground());
         ui.interact(rect, ui.id().with(("draft-pen", thread_id)), Sense::hover())
@@ -172,7 +113,7 @@ impl App {
 
     /// A pinned thread's pin; it unpins on a click where pinning is offered,
     /// showing pin-off on hover.
-    fn pin_glyph(&mut self, ui: &Ui, at: Pos2, thread: &Thread) {
+    pub(crate) fn pin_glyph(&mut self, ui: &Ui, at: Pos2, thread: &Thread) {
         let rect = Rect::from_min_size(at, Vec2::splat(12.0));
         let muted = theme::alpha(theme::muted_foreground(), 0.65);
         if !self.capability("threadPinning") {
@@ -269,22 +210,98 @@ pub fn sections<'a>(
             sections.active.push(thread);
         }
     }
-    sort_pinned(&mut sections.pinned);
+    // Pinned goes by its keys (`pluto_core::thread_groups::order::arrange`), and Settled, most of
+    // a long list, is put in order only while it shows (`sort_settled`).
     sort_active(&mut sections.active);
     // Soonest wake first.
     sections
         .snoozed
         .sort_by_cached_key(|t| timestamp_ms(t.snoozed_until.as_deref()));
-    sections.settled.sort_by_cached_key(|&t| {
+    sections
+}
+
+/// The last settled first.
+pub(crate) fn sort_settled(threads: &mut [&Thread]) {
+    threads.sort_by_cached_key(|&t| {
         (
             std::cmp::Reverse(timestamp_ms(settled_timestamp(t))),
             t.id.as_str(),
         )
     });
-    sections
 }
 
 pub(crate) use pluto_core::notifications::{Status, status};
+
+/// `App::open_menu` while a row's snooze menu is open, before its thread's id.
+const CARD_SNOOZE: &str = "card-snooze:";
+
+/// What a row shows of its thread this frame.
+pub(crate) struct RowState {
+    pub active: bool,
+    pub status: Status,
+    pub recede: bool,
+    pub unread: bool,
+    pub woke: Option<String>,
+    pub hovered: bool,
+}
+
+impl RowState {
+    /// The status it shows ([`status_look`]).
+    pub(crate) fn look(&self, thread: &Thread) -> Option<(&'static str, &'static str, Color32)> {
+        status_look(thread, self.status, self.woke.is_some(), self.unread)
+    }
+
+    pub(crate) fn title_color(&self, thread: &Thread) -> Color32 {
+        let foreground = theme::sidebar_foreground();
+        let color = if self.recede {
+            theme::secondary_label()
+        } else if self.unread || self.woke.is_some() || self.status == Status::Input {
+            foreground
+        } else if matches!(self.status, Status::Failed | Status::Limited) {
+            theme::alpha(foreground, 0.95)
+        } else {
+            theme::alpha(foreground, 0.9)
+        };
+        // A title the server rewrites dims meanwhile.
+        match thread.title_regeneration {
+            Some(_) => theme::alpha(color, 0.55),
+            None => color,
+        }
+    }
+}
+
+/// `resolveThreadStatusPresentation`: a status's name, icon and color; none for a thread at rest.
+pub(crate) fn status_look(
+    thread: &Thread,
+    status: Status,
+    woke: bool,
+    unread: bool,
+) -> Option<(&'static str, &'static str, Color32)> {
+    match status {
+        Status::Approval => Some((
+            "Approval",
+            "shield-question-mark",
+            theme::warning_foreground(),
+        )),
+        Status::Input => Some(("Input", "message-circle-question-mark", theme::INDIGO_300)),
+        // A native /goal keeps the agent going across turns.
+        Status::Working
+            if thread
+                .goal
+                .as_ref()
+                .is_some_and(|g| g["status"] == "active") =>
+        {
+            Some(("Goal", "circle-dashed", theme::BLUE_500))
+        }
+        Status::Working => Some(("Working", "circle-dashed", theme::BLUE_500)),
+        Status::Waiting => Some(("Waiting", "circle-dot-dashed", theme::muted_foreground())),
+        Status::Limited => Some(("Limited", "circle-alert", theme::warning())),
+        Status::Failed => Some(("Failed", "circle-alert", theme::error())),
+        Status::Ready if woke => Some(("Woke", "alarm-clock", theme::warning())),
+        Status::Ready if unread => Some(("Done", "circle-check", theme::EMERALD_500)),
+        Status::Ready => None,
+    }
+}
 
 impl App {
     /// The sidebar surface, its right border and the toggle + wordmark header,
@@ -491,8 +508,10 @@ impl App {
         let before = destination(self);
         // The sheet sits over the backdrop, so it takes the pointer first.
         ui.interact(rect, ui.id().with("sidebar-sheet"), Sense::click());
+        // Asked first: a menu that this Escape closes in the sheet is gone once it is drawn.
+        let covered = self.list_is_covered(ui);
         self.sidebar(ui, rect);
-        let escape = self.open_menu.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape = !covered && ui.input(|i| i.key_pressed(egui::Key::Escape));
         if backdrop.clicked() || escape || destination(self) != before {
             self.sidebar_sheet_open = false;
         }
@@ -744,46 +763,29 @@ impl App {
 
     fn thread_list(&mut self, ui: &mut Ui, rect: Rect) {
         let scope = self.scoped_project().map(|p| p.id.clone());
-        let threads: Vec<std::sync::Arc<Thread>> = self
-            .state
-            .threads
-            .iter()
-            .filter(|t| scope.as_ref().is_none_or(|id| &t.project_id == id))
-            .filter(|t| !self.is_chat_thread(t))
-            .cloned()
-            .collect();
-        let sections = sections(threads.iter().map(std::sync::Arc::as_ref), self.now);
-        let cards: Vec<&Thread> = sections
-            .pinned
-            .iter()
-            .chain(sections.active.iter())
-            .copied()
-            .collect();
-        let settled = sections.settled.clone();
-        let snoozed_count = sections.snoozed.len();
-        // A collapsed shelf still shows the open thread's row.
-        let snoozed: Vec<&Thread> = sections
-            .snoozed
-            .iter()
-            .filter(|t| self.snoozed_expanded || self.selected.as_deref() == Some(t.id.as_str()))
-            .copied()
-            .collect();
-        let settled_rows = if self.settled_expanded {
-            settled.len()
-        } else {
-            0
-        };
+        let layout = self.sidebar_layout();
+        let [pinned, active, snoozed, settled] = &layout.blocks;
         // Shelf headers and rows, 1px apart (`gap-px`).
-        let snoozed_block = if snoozed_count > 0 {
-            32.0 + snoozed.len() as f32 * (SLIM_HEIGHT + LIST_GAP) + LIST_GAP
+        let snoozed_block = if snoozed.threads > 0 {
+            32.0 + LIST_GAP + snoozed.height
         } else {
             0.0
         };
-        let tail_height = snoozed_block + 32.0 + settled_rows as f32 * (LIST_GAP + SLIM_HEIGHT);
+        let tail_height = snoozed_block + 32.0 + settled.height;
         // Unsent drafts lead the list.
         let draft_rows = self.draft_rows(scope.as_deref());
         let drafts_height = Self::draft_block_height(&draft_rows);
-        let content_height = drafts_height + cards.len() as f32 * CARD_SLOT + tail_height + 4.0;
+        // While a thread is dragged and Pinned is empty, it opens over a group that heads Active,
+        // whose heading the drop would otherwise miss.
+        let opens_pinned = pinned.entries.is_empty()
+            && matches!(active.entries.first(), Some(first) if first.thread().is_none())
+            && matches!(&self.sidebar_drag, Some(drag) if matches!(drag.dragged, Dragged::Thread(_)));
+        let pinned_height = if opens_pinned {
+            CARD_SLOT * 0.5
+        } else {
+            pinned.height
+        };
+        let content_height = drafts_height + pinned_height + active.height + tail_height + 4.0;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         egui::ScrollArea::vertical()
             .id_salt("sidebar-threads")
@@ -814,49 +816,33 @@ impl App {
                 let (area, _) =
                     ui.allocate_exact_size(Vec2::new(rect.width(), height), Sense::hover());
                 let mut y = area.top();
-                if draft_rows.is_empty()
-                    && cards.is_empty()
-                    && settled.is_empty()
-                    && snoozed_count == 0
-                {
-                    self.empty_list(ui, area);
+                if draft_rows.is_empty() && layout.blocks.iter().all(|block| block.threads == 0) {
+                    self.empty_list(ui, area, layout.tag_hidden);
                     return;
                 }
                 y = self.draft_block(ui, area, y, &draft_rows);
                 // The sections a dragged row can land on.
-                use crate::ui::sidebar_drag::Zone;
-                let pinned_count = cards.iter().filter(|t| t.pinned_at.is_some()).count();
                 let pinned_top = y;
-                let pinned_bottom = y
-                    + (pinned_count.max(1) as f32)
-                        * CARD_SLOT
-                        * if pinned_count == 0 { 0.5 } else { 1.0 };
+                let active_top = if pinned.entries.is_empty() {
+                    pinned_top + CARD_SLOT * 0.5
+                } else {
+                    pinned_top + pinned.height
+                };
                 self.sidebar_zones.clear();
                 self.sidebar_rows.clear();
                 self.sidebar_zones.push((
-                    Zone::Pinned,
+                    Section::Pinned,
                     Rect::from_min_max(
                         Pos2::new(area.left() + 4.0, pinned_top),
-                        Pos2::new(area.right() - 4.0, pinned_bottom),
+                        Pos2::new(area.right() - 4.0, active_top),
                     ),
                 ));
-                for thread in &cards {
-                    let card = Rect::from_min_size(
-                        Pos2::new(area.left() + 8.0, y + 2.0),
-                        Vec2::new(area.width() - 16.0, CARD_HEIGHT),
-                    );
-                    if ui.is_rect_visible(card) {
-                        self.thread_card(ui, card, thread);
-                    }
-                    y += CARD_SLOT;
-                }
-                let active_top = if pinned_count > 0 {
-                    pinned_bottom
-                } else {
-                    pinned_top + CARD_SLOT * 0.5
-                };
+                self.section_rows(ui, area, y, &layout, Section::Pinned);
+                y += pinned_height;
+                self.section_rows(ui, area, y, &layout, Section::Active);
+                y += active.height;
                 self.sidebar_zones.push((
-                    Zone::Active,
+                    Section::Active,
                     Rect::from_min_max(
                         Pos2::new(area.left() + 4.0, active_top),
                         Pos2::new(
@@ -867,11 +853,11 @@ impl App {
                 ));
                 // The shelves sink to the bottom (`mt-auto`).
                 let mut header_top = y.max(area.bottom() - tail_height);
-                if snoozed_count > 0 {
+                if snoozed.threads > 0 {
                     let label = if self.snoozed_expanded {
                         "Snoozed".to_owned()
                     } else {
-                        format!("Snoozed ({snoozed_count})")
+                        format!("Snoozed ({})", snoozed.threads)
                     };
                     let header = Rect::from_min_size(
                         Pos2::new(area.left() + 10.0, header_top),
@@ -884,26 +870,20 @@ impl App {
                         self.snoozed_expanded = !self.snoozed_expanded;
                     }
                     header_top = header.bottom() + LIST_GAP;
-                    for thread in &snoozed {
-                        let row = Rect::from_min_size(
-                            Pos2::new(area.left() + 8.0, header_top),
-                            Vec2::new(area.width() - 16.0, SLIM_HEIGHT),
-                        );
-                        self.slim_row(ui, row, thread, true);
-                        header_top += SLIM_HEIGHT + LIST_GAP;
-                    }
+                    self.section_rows(ui, area, header_top, &layout, Section::Snoozed);
+                    header_top += snoozed.height;
                 }
                 let label = if self.settled_expanded {
                     "Settled".to_owned()
                 } else {
-                    format!("Settled ({})", settled.len())
+                    format!("Settled ({})", settled.threads)
                 };
                 let header = Rect::from_min_size(
                     Pos2::new(area.left() + 10.0, header_top),
                     Vec2::new(area.width() - 20.0, 32.0),
                 );
                 self.sidebar_zones.push((
-                    Zone::Settled,
+                    Section::Settled,
                     Rect::from_min_max(
                         Pos2::new(area.left() + 4.0, header.top()),
                         Pos2::new(area.right() - 4.0, area.bottom()),
@@ -915,21 +895,62 @@ impl App {
                 {
                     self.settled_expanded = !self.settled_expanded;
                 }
-                let mut y = header.bottom() + LIST_GAP;
-                if self.settled_expanded {
-                    for thread in &settled {
-                        let row = Rect::from_min_size(
-                            Pos2::new(area.left() + 8.0, y),
-                            Vec2::new(area.width() - 16.0, SLIM_HEIGHT),
-                        );
-                        self.slim_row(ui, row, thread, false);
-                        y += SLIM_HEIGHT + LIST_GAP;
-                    }
-                }
+                let rows = header.bottom() + LIST_GAP;
+                self.section_rows(ui, area, rows, &layout, Section::Settled);
             });
     }
 
-    fn empty_list(&mut self, ui: &mut Ui, area: Rect) {
+    /// The rows of `section` that show, its first one at `top`.
+    fn section_rows(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        top: f32,
+        layout: &Layout,
+        section: Section,
+    ) {
+        let block = layout.block(section);
+        self.organize.tops[section as usize] = top;
+        let slot = |entry: &crate::ui::sidebar_layout::Entry| {
+            Rect::from_min_size(
+                Pos2::new(area.left() + 8.0, top + entry.top),
+                Vec2::new(area.width() - 16.0, entry.height),
+            )
+        };
+        // A sweep reaches rows out of sight.
+        if matches!(&self.sidebar_sweep, Some(sweep) if sweep.zone == section) {
+            let threads = block.entries.iter().filter_map(|entry| {
+                let thread = entry.thread()?;
+                Some((thread.id.clone(), section, slot(entry)))
+            });
+            self.sidebar_rows.extend(threads);
+        }
+        let sight = ui.clip_rect();
+        for entry in &block.entries[block.between(sight.top() - top, sight.bottom() - top)] {
+            let slot = slot(entry);
+            match &entry.row {
+                Row::Heading(heading) => self.group_heading(ui, slot, &layout.headings[*heading]),
+                Row::Member {
+                    thread,
+                    heading,
+                    last,
+                } => self.group_member(ui, slot, thread, &layout.headings[*heading], *last),
+                Row::Thread(thread) if is_shelf(section) => {
+                    self.slim_row(ui, slot, thread, section, true);
+                }
+                Row::Thread(thread) => {
+                    let card = Rect::from_min_size(
+                        slot.min + Vec2::new(0.0, 2.0),
+                        Vec2::new(slot.width(), CARD_HEIGHT),
+                    );
+                    self.thread_card(ui, card, thread, section);
+                }
+            }
+        }
+    }
+
+    /// What the list says when it holds nothing, the tag filter leaving out `tag_hidden` threads.
+    fn empty_list(&mut self, ui: &mut Ui, area: Rect, tag_hidden: usize) {
         let muted = theme::alpha(theme::muted_foreground(), 0.6);
         let center = area.center().x;
         let small = font(12.0, Weight::Regular);
@@ -980,6 +1001,7 @@ impl App {
             }
         } else {
             let label = match self.scoped_project() {
+                _ if tag_hidden > 0 => "Every thread is hidden by its tags".to_owned(),
                 Some(project) => format!("No threads in {} yet", project.title),
                 None => "No threads yet".to_owned(),
             };
@@ -1061,37 +1083,88 @@ impl App {
         response
     }
 
-    fn thread_card(&mut self, ui: &mut Ui, rect: Rect, thread: &Thread) {
+    /// What a row shows of `thread`, by the row's `response`.
+    pub(crate) fn row_state(&self, response: &egui::Response, thread: &Thread) -> RowState {
+        let active = self.selected.as_deref() == Some(thread.id.as_str());
+        RowState {
+            active,
+            status: status(thread),
+            recede: self.recedes(thread, active),
+            unread: self.is_unread(thread),
+            woke: self.woke_at(thread),
+            // `group-hover`: the row stays hovered while the pointer is over its
+            // own buttons (egui's `hovered()` only reports the topmost widget).
+            // A sweep takes the hovers.
+            hovered: response.contains_pointer() && self.sidebar_sweep.is_none(),
+        }
+    }
+
+    /// The row's surface: open, selected or swept, else hovered.
+    pub(crate) fn row_surface(&self, ui: &Ui, rect: Rect, thread: &Thread, row: &RowState) {
+        let fill = if row.active {
+            theme::row_active()
+        } else if self.selection.contains(&thread.id) || self.swept(&thread.id) {
+            // `bg-sidebar-row-selected`.
+            theme::muted()
+        } else if row.hovered {
+            theme::accent()
+        } else {
+            return;
+        };
+        ui.painter().rect_filled(rect, widgets::radius(8.0), fill);
+    }
+
+    /// What every row does once drawn: the sweep's badge, the hover card, files dropped on it,
+    /// clicks and its menu.
+    pub(crate) fn row_end(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        response: &egui::Response,
+        thread: &Thread,
+        hovered: bool,
+    ) {
+        if self.swept(&thread.id) {
+            self.sweep_badge(ui, rect);
+        }
+        self.thread_hover_card(ui, rect, hovered, thread);
+        self.row_file_drop(ui, rect, thread);
+        if response.clicked() {
+            self.sidebar_row_clicked(ui, thread);
+        }
+        if response.secondary_clicked()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            // A selected row opens the selection's menu, another its own.
+            if self.selection.contains(&thread.id) {
+                self.open_menu = None;
+                self.open_snooze_menu();
+                self.selection_menu = Some(crate::ui::context_menu::State::new(at));
+            } else {
+                self.open_thread_menu(&thread.id, at);
+            }
+        }
+    }
+
+    fn thread_card(&mut self, ui: &mut Ui, rect: Rect, thread: &Thread, section: Section) {
         let response = ui.interact(
             rect,
             ui.id().with(("thread-card", &thread.id)),
             Sense::click_and_drag(),
         );
-        self.sidebar_row_drag(&response, thread);
-        self.sidebar_rows.push((
-            thread.id.clone(),
-            crate::ui::sidebar_drag::zone_of(thread, self.now),
-            rect,
-        ));
-        let active = self.selected.as_deref() == Some(thread.id.as_str());
-        let status = status(thread);
-        let recede = self.recedes(thread, active);
-        let unread = self.is_unread(thread);
-        let woke = self.woke_at(thread);
-        let swept = self.swept(&thread.id);
-        // `group-hover`: the row stays hovered while the pointer is over its
-        // own buttons (egui's `hovered()` only reports the topmost widget).
-        // A sweep takes the hovers.
-        let hovered = response.contains_pointer() && self.sidebar_sweep.is_none();
-        let painter = ui.painter().clone();
-        if active {
-            painter.rect_filled(rect, widgets::radius(8.0), theme::row_active());
-        } else if self.selection.contains(&thread.id) || swept {
-            // `bg-sidebar-row-selected`.
-            painter.rect_filled(rect, widgets::radius(8.0), theme::muted());
-        } else if hovered {
-            painter.rect_filled(rect, widgets::radius(8.0), theme::accent());
-        }
+        self.sidebar_row_drag(&response, thread, section);
+        let row = self.row_state(&response, thread);
+        self.row_surface(ui, rect, thread, &row);
+        let status_label = row.look(thread);
+        let title_color = row.title_color(thread);
+        let RowState {
+            active,
+            status,
+            recede,
+            woke,
+            hovered,
+            ..
+        } = row;
         let x = rect.left() + 10.0;
         let right = rect.right() - 10.0;
         let top = rect.top() + 8.0;
@@ -1110,36 +1183,10 @@ impl App {
                 project,
             );
         }
-        let status_label = match status {
-            Status::Approval => Some((
-                "Approval",
-                "shield-question-mark",
-                theme::warning_foreground(),
-            )),
-            Status::Input => Some(("Input", "message-circle-question-mark", theme::INDIGO_300)),
-            // A native /goal keeps the agent going across turns.
-            Status::Working
-                if thread
-                    .goal
-                    .as_ref()
-                    .is_some_and(|g| g["status"] == "active") =>
-            {
-                Some(("Goal", "circle-dashed", theme::BLUE_500))
-            }
-            Status::Working => Some(("Working", "circle-dashed", theme::BLUE_500)),
-            Status::Waiting => Some(("Waiting", "circle-dot-dashed", theme::muted_foreground())),
-            Status::Limited => Some(("Limited", "circle-alert", theme::warning())),
-            Status::Failed => Some(("Failed", "circle-alert", theme::error())),
-            Status::Ready if woke.is_some() => Some(("Woke", "alarm-clock", theme::warning())),
-            Status::Ready if unread => Some(("Done", "circle-check", theme::EMERALD_500)),
-            Status::Ready => None,
-        };
         let is_woke_status = status_label.is_some_and(|(label, _, _)| label == "Woke");
         let row1 = Rect::from_min_max(Pos2::new(x, top), Pos2::new(right, top + 20.0));
-        let snooze_menu = format!("card-snooze:{}", thread.id);
-        let snooze_open = self.open_menu.as_deref() == Some(snooze_menu.as_str());
-        let show_snooze =
-            self.capability("threadSnooze") && crate::snooze::can_snooze(thread, self.now);
+        let snooze_open = self.card_snooze_open(thread);
+        let show_snooze = self.can_snooze(thread);
         // The visible state owns the slot: actions on hover (or while the
         // snooze menu is open), the status at rest. Woke stays beside them.
         let mut slot_right = right;
@@ -1152,7 +1199,7 @@ impl App {
                 Sense::click_and_drag(),
             );
             if self.capability("threadSettlement") {
-                self.sweep_button(&settle_response, thread, "settle");
+                self.sweep_button(&settle_response, thread, "settle", section);
             }
             let color = if settle_response.hovered() {
                 theme::foreground()
@@ -1183,28 +1230,7 @@ impl App {
                     Pos2::new(settle.left() - 24.0, top),
                     Vec2::new(24.0, 20.0),
                 );
-                let clock_response = ui
-                    .interact(clock, ui.id().with(("snooze", &thread.id)), Sense::click())
-                    .on_hover_text("Snooze thread");
-                theme::paint_icon(
-                    ui,
-                    "clock",
-                    clock,
-                    12.0,
-                    if clock_response.hovered() || snooze_open {
-                        theme::foreground()
-                    } else {
-                        theme::sidebar_muted()
-                    },
-                );
-                if clock_response.clicked() {
-                    self.open_menu = if snooze_open {
-                        None
-                    } else {
-                        Some(snooze_menu.clone())
-                    };
-                }
-                self.card_snooze_menu(ui, clock, thread, &snooze_menu);
+                self.card_snooze_button(ui, clock, thread);
                 slot_right = clock.left();
             }
             status_width = right - slot_right + 4.0;
@@ -1322,21 +1348,6 @@ impl App {
         }
 
         // Row 2: title.
-        let title_color = if recede {
-            theme::secondary_label()
-        } else if unread || woke.is_some() || status == Status::Input {
-            theme::sidebar_foreground()
-        } else if matches!(status, Status::Failed | Status::Limited) {
-            theme::alpha(theme::sidebar_foreground(), 0.95)
-        } else {
-            theme::alpha(theme::sidebar_foreground(), 0.9)
-        };
-        // A title the server rewrites dims meanwhile.
-        let title_color = if thread.title_regeneration.is_some() {
-            theme::alpha(title_color, 0.55)
-        } else {
-            title_color
-        };
         let title_rect = Rect::from_min_max(Pos2::new(x, top + 24.0), Pos2::new(right, top + 44.0));
         if !self.rename_editor(ui, &thread.id, title_rect) {
             widgets::text_in(
@@ -1355,12 +1366,17 @@ impl App {
             );
         }
 
-        // Row 3: worktree, branch, running terminals, pull request; at the
-        // right the providers it ran on (`SidebarProviderStack`).
         let row3 = Rect::from_min_max(Pos2::new(x, top + 46.0), Pos2::new(right, top + 62.0));
+        self.row_details(ui, row3, thread);
+        self.row_end(ui, rect, &response, thread, hovered);
+    }
+
+    /// A row's last line: worktree, branch, running terminals, pull request; at the
+    /// right the providers it ran on (`SidebarProviderStack`).
+    pub(crate) fn row_details(&mut self, ui: &mut Ui, row3: Rect, thread: &Thread) {
         let center = row3.center().y;
         // From the right: the current provider, then up to two before it.
-        let mut stack_left = right;
+        let mut stack_left = row3.right();
         let current = thread.model_selection.instance_id.clone();
         if let Some((icon, tint)) = self
             .provider_driver(&current)
@@ -1531,60 +1547,51 @@ impl App {
                 widgets::open_external(url);
             }
         }
-
-        if swept {
-            self.sweep_badge(ui, rect);
-        }
-        self.thread_hover_card(
-            ui,
-            rect,
-            response.contains_pointer() && self.sidebar_sweep.is_none(),
-            thread,
-        );
-        self.row_file_drop(ui, rect, thread);
-        if response.clicked() {
-            self.sidebar_row_clicked(ui, thread);
-        }
-        if response.secondary_clicked()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            // A selected row opens the selection's menu, another its own.
-            if self.selection.contains(&thread.id) {
-                self.open_menu = None;
-                self.selection_menu = Some(crate::ui::context_menu::State::new(at));
-            } else {
-                self.open_thread_menu(&thread.id, at);
-            }
-        }
     }
 
-    /// `SnoozeMenuButton`'s popup: presets resolved at open time, then Custom….
-    fn card_snooze_menu(&mut self, ui: &mut Ui, anchor: Rect, thread: &Thread, id: &str) {
-        if self.open_menu.as_deref() != Some(id) {
+    pub(crate) fn card_snooze_open(&self, thread: &Thread) -> bool {
+        let open = self.open_menu.as_deref();
+        open.and_then(|menu| menu.strip_prefix(CARD_SNOOZE)) == Some(thread.id.as_str())
+    }
+
+    /// `SnoozeMenuButton`: a clock on the hovered row, and its popup of options, then Custom….
+    pub(crate) fn card_snooze_button(&mut self, ui: &mut Ui, clock: Rect, thread: &Thread) {
+        let open = self.card_snooze_open(thread);
+        let id = format!("{CARD_SNOOZE}{}", thread.id);
+        let response = ui
+            .interact(clock, ui.id().with(("snooze", &thread.id)), Sense::click())
+            .on_hover_text("Snooze thread");
+        let color = if response.hovered() || open {
+            theme::foreground()
+        } else {
+            theme::sidebar_muted()
+        };
+        theme::paint_icon(ui, "clock", clock, 12.0, color);
+        if response.clicked() {
+            self.open_menu = (!open).then(|| id.clone());
+            self.open_snooze_menu();
+        }
+        if !self.card_snooze_open(thread) {
             return;
         }
-        let presets = crate::snooze::presets(self.now.with_timezone(&chrono::Local));
+        let presets = &self.organize.snooze_menu;
         let mut entries: Vec<widgets::MenuEntry> = presets
             .iter()
             .map(|preset| {
                 widgets::MenuEntry::Item(widgets::MenuItem {
-                    shortcut: Some(&preset.when),
-                    ..widgets::MenuItem::new(preset.label)
+                    shortcut: Some(preset.when.as_str()).filter(|when| !when.is_empty()),
+                    ..widgets::MenuItem::new(&preset.label)
                 })
             })
             .collect();
         entries.push(widgets::MenuEntry::Separator);
         entries.push(widgets::MenuEntry::Item(widgets::MenuItem::new("Custom…")));
         let chosen =
-            widgets::menu_aligned(ui, &mut self.open_menu, id, anchor, false, true, &entries);
-        match chosen {
-            Some(index) if index < presets.len() => {
-                let mut cmd = crate::model::command("thread.snooze", &thread.id);
-                cmd["snoozedUntil"] = serde_json::json!(crate::snooze::until_iso(&presets[index]));
-                self.park(&thread.id, cmd, crate::ui::park::Park::Snooze, &[]);
-            }
-            Some(_) => self.request_custom_snooze(vec![thread.id.clone()]),
-            None => {}
+            widgets::menu_aligned(ui, &mut self.open_menu, &id, clock, false, true, &entries);
+        if let Some(index) = chosen {
+            let option = presets.get(index).map(|preset| preset.id.clone());
+            let option = option.as_deref().unwrap_or("custom");
+            self.snooze_threads(option, vec![thread.id.clone()]);
         }
     }
 
@@ -1604,33 +1611,31 @@ impl App {
 
     /// Settled and snoozed rows (`variant="slim"`): favicon, title and the
     /// settled age or the wake countdown; hover offers un-settle or wake.
-    fn slim_row(&mut self, ui: &mut Ui, rect: Rect, thread: &Thread, snoozed: bool) {
+    /// `tells_wake` is false under a heading that shows when all of its group wakes.
+    pub(crate) fn slim_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        thread: &Thread,
+        section: Section,
+        tells_wake: bool,
+    ) {
+        let snoozed = section == Section::Snoozed;
         let response = ui.interact(
             rect,
             ui.id().with(("thread-slim", &thread.id)),
             Sense::click_and_drag(),
         );
-        self.sidebar_row_drag(&response, thread);
-        self.sidebar_rows.push((
-            thread.id.clone(),
-            crate::ui::sidebar_drag::zone_of(thread, self.now),
-            rect,
-        ));
-        let active = self.selected.as_deref() == Some(thread.id.as_str());
-        let swept = self.swept(&thread.id);
-        // `group-hover`, kept while the pointer is over the row's buttons; a
-        // sweep takes the hovers.
-        let hovered = response.contains_pointer() && self.sidebar_sweep.is_none();
-        if active {
-            ui.painter()
-                .rect_filled(rect, widgets::radius(8.0), theme::row_active());
-        } else if self.selection.contains(&thread.id) || swept {
-            ui.painter()
-                .rect_filled(rect, widgets::radius(8.0), theme::muted());
-        } else if hovered {
-            ui.painter()
-                .rect_filled(rect, widgets::radius(8.0), theme::accent());
-        }
+        self.sidebar_row_drag(&response, thread, section);
+        let row = self.row_state(&response, thread);
+        self.row_surface(ui, rect, thread, &row);
+        let RowState {
+            active,
+            recede,
+            woke,
+            hovered,
+            ..
+        } = row;
         let x = rect.left() + 10.0;
         if let Some(project) = self.state.project(&thread.project_id).cloned() {
             let icon_rect =
@@ -1642,14 +1647,15 @@ impl App {
                 project_icon::paint(ui, icon_rect, &project);
             }
         }
-        let woke = self.woke_at(thread);
-        let recede = self.recedes(thread, active);
         let small = font(12.0, Weight::Regular);
         // Right slot: wake countdown, Woke badge or settled age.
         let (label, label_font, label_color) =
             if let (true, Some(until)) = (snoozed, thread.snoozed_until.as_deref()) {
                 (
-                    crate::snooze::wake_label(until, self.now),
+                    match tells_wake {
+                        true => crate::snooze::wake_label(until, self.now),
+                        false => String::new(),
+                    },
                     small.clone(),
                     theme::BLUE_400,
                 )
@@ -1801,6 +1807,7 @@ impl App {
                     &button_response,
                     thread,
                     if snoozed { "unsnooze" } else { "unsettle" },
+                    section,
                 );
             }
             theme::paint_icon(
@@ -1830,30 +1837,7 @@ impl App {
                 self.dispatch_titled(cmd, failure);
             }
         }
-        if swept {
-            self.sweep_badge(ui, rect);
-        }
-        self.thread_hover_card(
-            ui,
-            rect,
-            response.contains_pointer() && self.sidebar_sweep.is_none(),
-            thread,
-        );
-        self.row_file_drop(ui, rect, thread);
-        if response.clicked() {
-            self.sidebar_row_clicked(ui, thread);
-        }
-        if response.secondary_clicked()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            // A selected row opens the selection's menu, another its own.
-            if self.selection.contains(&thread.id) {
-                self.open_menu = None;
-                self.selection_menu = Some(crate::ui::context_menu::State::new(at));
-            } else {
-                self.open_thread_menu(&thread.id, at);
-            }
-        }
+        self.row_end(ui, rect, &response, thread, hovered);
     }
 }
 
@@ -1896,16 +1880,17 @@ impl App {
                 self.selection_anchor = Some(thread.id.clone());
             }
         } else if modifiers.shift {
-            let ordered = self.ordered_sidebar_threads();
+            // Among the rows shown: a menu on the selection must not reach what the user cannot see.
+            let layout = self.sidebar_layout();
+            let ordered: Vec<&String> = layout.threads().map(|thread| &thread.id).collect();
             let anchor = self
                 .selection_anchor
                 .as_ref()
-                .and_then(|a| ordered.iter().position(|id| id == a));
-            match (anchor, ordered.iter().position(|id| *id == thread.id)) {
+                .and_then(|a| ordered.iter().position(|id| *id == a));
+            match (anchor, ordered.iter().position(|id| **id == thread.id)) {
                 (Some(a), Some(t)) => {
-                    for id in &ordered[a.min(t)..=a.max(t)] {
-                        self.selection.insert(id.clone());
-                    }
+                    let range = &ordered[a.min(t)..=a.max(t)];
+                    self.selection.extend(range.iter().map(|id| (*id).clone()));
                 }
                 _ => {
                     self.selection.insert(thread.id.clone());
@@ -1919,29 +1904,49 @@ impl App {
         }
     }
 
+    pub(crate) fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.selection_anchor = None;
+    }
+
+    /// The selected threads that the list holds, in a folded group or shelf included. One that
+    /// left it, or that a filter hides, is not acted on: nobody sees that it is selected.
+    fn selected_threads(&mut self) -> Vec<std::sync::Arc<Thread>> {
+        let layout = self.sidebar_layout();
+        let listed = layout.listed.iter();
+        listed
+            .filter(|thread| self.selection.contains(&thread.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether a menu or a dialog is over the list. It is drawn after the list, which would
+    /// otherwise answer first to an Escape meant for it. The popups of `open_menu` are drawn
+    /// before, and take theirs.
+    fn list_is_covered(&self, ui: &Ui) -> bool {
+        self.thread_menu.is_some()
+            || self.selection_menu.is_some()
+            || self.draft_menu.is_some()
+            || self.organize.heading_menu.is_some()
+            || ui.memory(|memory| memory.top_modal_layer().is_some())
+    }
+
     /// The selection's menu (`Sidebar.tsx`'s multi-select menu): Unpin,
     /// Settle, Snooze, Regenerate titles, Mark unread, Delete.
     pub(crate) fn sidebar_selection_menu(&mut self, ui: &mut Ui) {
         use crate::ui::context_menu::{self, Item};
         // Escape clears the selection.
         if !self.selection.is_empty()
-            && self.selection_menu.is_none()
+            && !self.list_is_covered(ui)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.selection.clear();
-            self.selection_anchor = None;
+            self.clear_selection();
             return;
         }
         let Some(state) = self.selection_menu.take() else {
             return;
         };
-        let threads: Vec<std::sync::Arc<Thread>> = self
-            .state
-            .threads
-            .iter()
-            .filter(|t| self.selection.contains(&t.id))
-            .cloned()
-            .collect();
+        let threads = self.selected_threads();
         let count = threads.len();
         if count == 0 {
             return;
@@ -1951,16 +1956,11 @@ impl App {
             .iter()
             .filter(|t| t.settled_override.as_deref() != Some("settled"))
             .count();
-        let snoozable = self.capability("threadSnooze")
-            && threads
-                .iter()
-                .all(|t| crate::snooze::can_snooze(t, self.now));
+        let snoozable = threads.iter().all(|thread| self.can_snooze(thread));
         let regenerating = threads
             .iter()
             .filter(|t| t.title_regeneration.is_some())
             .count();
-        let now = self.now.with_timezone(&chrono::Local);
-        let presets = crate::snooze::presets(now);
         let mut items = Vec::new();
         if pinned > 0 && self.capability("threadPinning") {
             items.push(Item::new("unpin", format!("Unpin ({pinned})")));
@@ -1970,24 +1970,16 @@ impl App {
             ..Item::new("settle", format!("Settle ({count})"))
         });
         if snoozable {
-            let mut children: Vec<Item> = presets
-                .iter()
-                .map(|p| {
-                    Item::new(
-                        format!("snooze:{}", p.id),
-                        format!("{} ({})", p.label, p.when),
-                    )
-                })
-                .collect();
-            children.push(Item {
-                separator_before: true,
-                ..Item::new("snooze:custom", "Custom…")
-            });
             items.push(Item {
-                children,
+                children: crate::ui::thread_menu::snooze_items(&self.organize.snooze_menu),
                 ..Item::new("snooze", format!("Snooze ({count})"))
             });
         }
+        // This menu's rows have no icons.
+        items.extend(self.organize_items(&threads).into_iter().map(|item| Item {
+            project: None,
+            ..item
+        }));
         if self.capability("threadTitleRegeneration") {
             items.push(if regenerating == count {
                 Item {
@@ -2013,16 +2005,12 @@ impl App {
             return;
         };
         let ids: Vec<String> = threads.iter().map(|t| t.id.clone()).collect();
-        let clear = |app: &mut App| {
-            app.selection.clear();
-            app.selection_anchor = None;
-        };
         match clicked.as_str() {
             "unpin" => {
                 for thread in threads.iter().filter(|t| t.pinned_at.is_some()) {
                     self.unpin(thread);
                 }
-                clear(self);
+                self.clear_selection();
             }
             "settle" => {
                 for thread in threads
@@ -2032,22 +2020,12 @@ impl App {
                     let settle = crate::model::command("thread.settle", &thread.id);
                     self.park(&thread.id, settle, crate::ui::park::Park::Settle, &ids);
                 }
-                clear(self);
-            }
-            "snooze:custom" => {
-                clear(self);
-                self.request_custom_snooze(ids);
+                self.clear_selection();
             }
             id if id.starts_with("snooze:") => {
-                if let Some(preset) = presets.iter().find(|p| format!("snooze:{}", p.id) == id) {
-                    let until = crate::snooze::until_iso(preset);
-                    for thread in &ids {
-                        let mut command = crate::model::command("thread.snooze", thread);
-                        command["snoozedUntil"] = serde_json::json!(until);
-                        self.park(thread, command, crate::ui::park::Park::Snooze, &ids);
-                    }
+                if self.snooze_threads(id.trim_start_matches("snooze:"), ids) {
+                    self.clear_selection();
                 }
-                clear(self);
             }
             "regenerate" => {
                 for thread in threads.iter().filter(|t| t.title_regeneration.is_none()) {
@@ -2055,13 +2033,13 @@ impl App {
                     command["regenerateTitle"] = serde_json::json!(true);
                     self.dispatch_titled(command, "Failed to regenerate thread titles");
                 }
-                clear(self);
+                self.clear_selection();
             }
             "mark-unread" => {
                 for thread in &threads {
                     self.mark_unread(thread);
                 }
-                clear(self);
+                self.clear_selection();
             }
             "delete" => {
                 let mut list: Vec<serde_json::Value> = ids
@@ -2088,9 +2066,13 @@ impl App {
                         self.start_draft(None);
                     }
                 }
-                clear(self);
+                self.clear_selection();
             }
-            _ => {}
+            id => {
+                if self.organize_clicked(id, &threads) {
+                    self.clear_selection();
+                }
+            }
         }
     }
 
@@ -2114,10 +2096,10 @@ impl App {
 /// `top_pin_key` makes it, strictly before it and itself valid.
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn fuzz(key: &str) {
-    if valid_pin_key(key) {
-        let before = pin_midpoint("", key);
+    if order_keys::valid(key) {
+        let before = order_keys::between(None, Some(key)).expect("a valid key has room above");
         assert!(
-            valid_pin_key(&before) && before.as_str() < key,
+            order_keys::valid(&before) && before.as_str() < key,
             "{before:?} for {key:?}"
         );
     }
@@ -2209,11 +2191,17 @@ mod tests {
 
     #[test]
     fn new_pins_go_first_and_durations_compact() {
-        assert_eq!(pin_midpoint("", ""), "n");
-        assert_eq!(pin_midpoint("", "n"), "h");
-        assert_eq!(pin_midpoint("", "b"), "an");
-        assert!(pin_midpoint("", "ab").as_str() < "ab");
-        assert!(!valid_pin_key("ba"));
+        let above = |key: Option<&str>| {
+            let mut pinned = thread("pinned", "2026-01-01T00:00:00.000Z");
+            pinned.pinned_at = Some("2026-01-02T00:00:00.000Z".into());
+            pinned.pin_order_key = key.map(str::to_owned);
+            top_pin_key(&[std::sync::Arc::new(pinned)])
+        };
+        assert_eq!(above(None).as_deref(), Some("n"));
+        assert_eq!(above(Some("n")).as_deref(), Some("h"));
+        assert_eq!(above(Some("b")).as_deref(), Some("an"));
+        assert!(above(Some("ab")).is_some_and(|key| key.as_str() < "ab"));
+        assert_eq!(above(Some("ba")), None, "a corrupt key");
         assert_eq!(working_duration(-3), "0s");
         assert_eq!(working_duration(42), "42s");
         assert_eq!(working_duration(300), "5m");

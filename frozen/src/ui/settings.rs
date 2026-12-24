@@ -11,6 +11,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::snooze_presets::{self, SnoozePreset};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -72,6 +73,7 @@ pub fn default_client_settings() -> Value {
         "contextWindowMeterEnabled": true,
         "favorites": [],
         "providerModelPreferences": {},
+        "sidebarThreadGroupTint": false,
         // Typography (Settings → Appearance).
         "fontFamilySans": "",
         "fontSizeInterface": 16,
@@ -82,9 +84,13 @@ pub fn default_client_settings() -> Value {
 }
 
 /// Pluto's client state kept with the settings but not a setting: the
-/// Code | Chat mode and the sidebar's width. Loaded back, left alone by
-/// Restore device defaults.
-const KEPT_STATE: [&str; 2] = ["plutoMode", "plutoSidebarWidth"];
+/// Code | Chat mode, the sidebar's width and its folded groups. Loaded back,
+/// left alone by Restore device defaults.
+const KEPT_STATE: [&str; 3] = [
+    "plutoMode",
+    "plutoSidebarWidth",
+    crate::ui::sidebar_layout::FOLDS,
+];
 
 /// Client settings saved at `path`, over the defaults; a missing or
 /// unreadable file falls back to the defaults, one that does not parse is set
@@ -132,7 +138,13 @@ pub(crate) fn default_server_setting(key: &str) -> Value {
         | "snoozeLimitedThreads"
         | "fastWorktreeCheckout"
         | "removeAgentCreditsOnMerge"
-        | "backgroundCompactionEnabled" => json!(false),
+        | "backgroundCompactionEnabled"
+        | "threadGroupsEnabled"
+        | "hideTaggedThreads" => json!(false),
+        "snoozePresets" => snooze_presets::defaults()
+            .iter()
+            .map(SnoozePreset::to_value)
+            .collect(),
         "branchNamingMode" => json!("static"),
         "branchNamePrefix" => json!("t3"),
         "threadTitleInstructions" | "branchNameInstructions" | "worktreesDirectory" => json!(""),
@@ -697,7 +709,9 @@ impl App {
                 control: Control::Number(days),
             });
         }
+        // More on settling, beside the rows above.
         organization.extend(self.server_rows(Place::Organization));
+        organization.extend(self.organize_rows());
 
         let streaming = self
             .server_setting("responseStreamingMode")
@@ -1111,6 +1125,7 @@ impl App {
             "follow-up-behavior" => Some("followUpBehavior"),
             "chat-width" => Some("chatWidth"),
             "diff-color-scheme" => Some("diffColorScheme"),
+            "thread-group-tint" => Some("sidebarThreadGroupTint"),
             _ => None,
         };
         let server_key = match id {
@@ -1120,9 +1135,12 @@ impl App {
             "start-from-origin" => Some("newWorktreesStartFromOrigin"),
             "add-project-starts-in" => Some("addProjectBaseDirectory"),
             "days-before-auto-settle" => Some("sidebarAutoSettleAfterDays"),
+            "thread-groups" => Some("threadGroupsEnabled"),
+            "hide-tagged-threads" => Some("hideTaggedThreads"),
             _ => None,
         };
         match (id, action) {
+            (crate::ui::snooze_settings::ROW, Reset) => self.reset_snooze_options(),
             ("auto-settle-inactive-threads", Toggle(on)) => server(
                 self,
                 "sidebarAutoSettleAfterDays",
@@ -1379,6 +1397,14 @@ impl App {
     fn row_children(&mut self, ui: &mut Ui, rect: Rect, row: &Row, extra: f32) {
         let top = rect.bottom() - extra;
         let left = rect.left() + ROW_PAD_X;
+        if row.id == crate::ui::snooze_settings::ROW {
+            let right = rect.right() - ROW_PAD_X;
+            let area = Rect::from_min_max(
+                Pos2::new(left, top - ROW_PAD_Y),
+                Pos2::new(right, rect.bottom()),
+            );
+            self.snooze_options(ui, area);
+        }
         if row.id == "browser-profiles" {
             // The default profile in its bordered list (disabled here).
             let list = Rect::from_min_size(
@@ -2883,7 +2909,7 @@ impl App {
             );
         }
         let right = rect.right() - ROW_PAD_X;
-        let extra = row_children_height(row);
+        let extra = row_children_height(ui, row);
         let center_y = rect.top()
             + (if divided { 1.0 } else { 0.0 })
             + (rect.height() - extra - if divided { 1.0 } else { 0.0 }) / 2.0;
@@ -2902,6 +2928,8 @@ impl App {
                 Pos2::new(right, rect.bottom()),
             );
             action = self.confirm_deletion(ui, area, &row.id, confirm).or(action);
+        } else if extra > 0.0 && environment_wide {
+            self.row_children(&mut inert(ui, rect), rect, row, extra);
         } else if extra > 0.0 {
             self.row_children(ui, rect, row, extra);
         }
@@ -2911,10 +2939,7 @@ impl App {
                 Pos2::new(right - control_width, rect.top()),
                 Pos2::new(right, rect.bottom()),
             );
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-            child.disable();
-            child.set_opacity(0.5);
-            self.settings_control(&mut child, row, right, center_y);
+            self.settings_control(&mut inert(ui, rect), row, right, center_y);
             ui.interact(
                 control,
                 ui.id().with(("inert-control", &row.id)),
@@ -2952,7 +2977,7 @@ impl App {
         None
     }
 
-    fn settings_control(
+    pub(crate) fn settings_control(
         &mut self,
         ui: &mut Ui,
         row: &Row,
@@ -3610,16 +3635,25 @@ pub(crate) fn row_height(ui: &Ui, row: &Row, card_width: f32) -> f32 {
     if row.status.is_some() {
         height += 4.0 + 18.0;
     }
-    height + row_children_height(row) + 1.0
+    height + row_children_height(ui, row) + 1.0
 }
 
-/// Content under a row's header: a text area, what saves a rule that deletes, or the browser
-/// profile list (`mt-2`, 42).
-fn row_children_height(row: &Row) -> f32 {
+/// Where a setting shows that the chosen scope cannot change.
+fn inert(ui: &mut Ui, rect: Rect) -> Ui {
+    let mut inert = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    inert.disable();
+    inert.set_opacity(0.5);
+    inert
+}
+
+/// Content under a row's header: a text area, what saves a rule that deletes, the browser
+/// profile list (`mt-2`, 42) or the snooze options.
+fn row_children_height(ui: &Ui, row: &Row) -> f32 {
     match (&row.control, row.id.as_str()) {
         (Control::Lines { .. }, _) => lines_height(),
         (Control::Unconfirmed { .. }, _) => confirm_height(),
         (_, "browser-profiles") => 8.0 + 42.0,
+        (_, crate::ui::snooze_settings::ROW) => crate::ui::snooze_settings::height(ui),
         _ => 0.0,
     }
 }
@@ -3701,11 +3735,13 @@ impl App {
                     .is_none_or(|scoped| scoped.id == p.id)
             })
             .collect();
-        let threads: Vec<&Value> = snapshot["threads"]
+        let mut threads: Vec<&Value> = snapshot["threads"]
             .as_array()
             .into_iter()
             .flatten()
             .collect();
+        let hidden = self.tag_hidden_archived(&threads);
+        threads.retain(|thread| !thread["id"].as_str().is_some_and(|id| hidden.contains(id)));
         let mut sections = Vec::new();
         for project in projects {
             let mut project_threads: Vec<&&Value> = threads

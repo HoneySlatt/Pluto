@@ -9,7 +9,7 @@ use eframe::egui::{self, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2}
 use crate::app::App;
 use crate::model::Thread;
 use crate::theme::{self, Weight, font};
-use crate::ui::sidebar_drag::{Zone, zone_of};
+use crate::ui::sidebar_drag::Zone;
 use crate::ui::widgets;
 
 pub(crate) struct Sweep {
@@ -36,11 +36,12 @@ impl App {
         response: &egui::Response,
         thread: &Thread,
         action: &'static str,
+        zone: Zone,
     ) {
         if response.drag_started() {
             self.sidebar_sweep = Some(Sweep {
                 action,
-                zone: zone_of(thread, self.now),
+                zone,
                 origin: thread.id.clone(),
                 keys: vec![thread.id.clone()],
             });
@@ -101,7 +102,14 @@ impl App {
         let Some(sweep) = &self.sidebar_sweep else {
             return;
         };
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Without the row it started from, it would act on rows of a list that is gone.
+        let started_from = self.organize.layout.as_ref().is_some_and(|layout| {
+            let mut threads = layout.block(sweep.zone).entries.iter();
+            threads.any(|entry| entry.thread().is_some_and(|t| t.id == sweep.origin))
+        });
+        if !started_from
+            || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             self.sidebar_sweep = None;
             return;
         }

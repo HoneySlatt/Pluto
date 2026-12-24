@@ -165,12 +165,13 @@ impl App {
         self.state.config["environment"]["capabilities"]["threadAutoSettlement"] == true
     }
 
-    /// [`search`] without the settings of `SERVER` that no page shows now.
+    /// [`search`] without the settings that no page shows now: this server lacks them.
     pub(crate) fn search_settings(&self, query: &str) -> Vec<Found> {
         let mut found = search(query, self.auto_settlement_available());
         found.retain(|found| match found.target.as_str() {
             TEXT_GENERATORS => self.has_text_generators(),
-            id => SERVER.iter().all(|item| item.id != id) || self.shows_server_row(id),
+            id if SERVER.iter().any(|item| item.id == id) => self.shows_server_row(id),
+            id => self.has_organize_row(id),
         });
         found
     }
@@ -722,6 +723,42 @@ const BEFORE: &[Item] = &[
         terms: "thread timeout activity sidebar",
         secondary: false,
         auto_settlement: true,
+    },
+    Item {
+        id: "snooze-options",
+        title: "Snooze options",
+        page: 0,
+        target: "snooze-options",
+        terms: "snooze presets times later tonight tomorrow next week remind",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "thread-groups",
+        title: "Thread groups",
+        page: 0,
+        target: "thread-groups",
+        terms: "beta group related threads sidebar add to group move to group organize by topic projects forks subagents",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "thread-group-tint",
+        title: "Group color background",
+        page: 0,
+        target: "thread-group-tint",
+        terms: "beta thread group tint colour background highlight sidebar",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "hide-tagged-threads",
+        title: "Hide tagged threads",
+        page: 0,
+        target: "hide-tagged-threads",
+        terms: "tag tags label hidden filter sidebar",
+        secondary: false,
+        auto_settlement: false,
     },
     Item {
         id: "thread-notifications",

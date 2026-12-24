@@ -94,6 +94,9 @@ pub(crate) fn row_server_keys(id: &str) -> &'static [&'static str] {
         }
         "source-control-writer-model" => &["sourceControlWriterModelSelection"],
         "keep-threads-with-pull-requests" => &["sidebarAutoSettleKeepPullRequests"],
+        "thread-groups" => &["threadGroupsEnabled"],
+        "hide-tagged-threads" => &["hideTaggedThreads"],
+        crate::ui::snooze_settings::ROW => &["snoozePresets"],
         "auto-resume-limited-threads" => &["autoResumeLimitedThreads"],
         "snooze-limited-threads" => &["snoozeLimitedThreads"],
         "keep-awake-while-agents-work" => &["keepAwakeWhileAgentsWork"],

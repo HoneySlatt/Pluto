@@ -1,0 +1,1 @@
+- Group threads in the sidebar: name, icon, color, fold, reorder, drag in and out (turn on in Settings → General).

@@ -1,0 +1,1 @@
+- Choose your own snooze times, or snooze indefinitely. As in T3 Code, a thread that finishes no longer wakes; one that fails or asks something does.
