@@ -23,4 +23,4 @@ c7f5a3b561a6ad330d7ef60f7c88782a7269601490230fb42abb00145a88835e  crates/pluto-r
 9bc58da176748d63380049caad1ac4b8d463d3dda4de00474f778e9ab6d247a5  crates/pluto-recording/src/replay.rs
 dd7b6a803520c4e4173e30fbb038e51b2453ccb41bad384d766984b65f66674c  crates/pluto-recording/src/scan.rs
 f2e66cb14286e9a420e5ea82ff3cf95f6b61bd8de9f38dccd31653ed9c5a75d8  scripts/fork-replay.sh
-d26ff614dd46270120177ec14a5eded4cd75293705da1a23b3760f62b8b8319c  (the crate's resolved dependencies)
+1666912b735baa7b7b03bb02db3f69f575a3d5c4b9d043997ab9e351515dca74  (the crate's resolved dependencies)

@@ -8,25 +8,18 @@ this file under the tag `archive/new-foundation-2026-12-24`. Stage 1's audit tri
 
 ## Waits for the owner's desktop
 
-What needs the fork, which runs on the owner's desktop, back since 2026-12-18. The recordings' stamp
-is written again only by a replay through the fork (`scripts/check.sh --fork`), so
-`crates/pluto-recording/src/` and its dependencies stay as they are until the replay has moved to
-the server's new version.
+What could not be done without the desktop, back since 2026-12-18. The recordings' stamp is written
+only by a replay through the server, on that machine (`scripts/check.sh --fork`): a change to
+`crates/pluto-recording/src/` or to its dependencies needs that run.
 
 - The client has not run against a server since M1.7, whose server, the fork, is on the desktop:
   once it is back, run it against the fixture server and check each fix of M1.7 on screen (the
   paste, the drafts during a queued edit, the toasts of a failed write, the CSP on a real page,
   the palette unchanged), and the lightbox's texture limit on a real GPU.
-- In the root workspace, `serde_json` stays at 1.0.154, under three advisories, among them a
-  stack overflow on untrusted input, and `serde` at a yanked 1.0.229; the root's `deny.toml`
-  ignores them, by the owner's decision of 2026-12-12. 1.0.157 fixes them, but `pluto-recording`
-  depends on it, and the stamp covers its resolved dependencies, which share the root's lock: no
-  crate of the root may raise them, nor any other dependency of `pluto-recording`, until then.
-  Once the desktop is back: update both, run `scripts/check.sh --fork`, and remove those lines.
 - The root workspace's rules in two steps
   ([ADR-0054](adr/0054-the-root-workspaces-rules.md)): `pluto-recording` has two `expect` outside
   tests (`format.rs`) and public items without documentation, and keeps its own package fields
-  and dependency lines. At the replay: bring it to the rules, move `missing_docs`, `unsafe_code`
+  and dependency lines. To do: bring it to the rules, move `missing_docs`, `unsafe_code`
   and `clippy::expect_used` into the root's lint table, remove each crate's own line for them, and
   give `pluto-recording` the workspace's fields and versions.
 - The masker's limits that mutation testing brought out (M1.7): a secret key's value that starts

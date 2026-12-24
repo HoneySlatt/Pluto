@@ -16,20 +16,9 @@ targets = [
     "aarch64-apple-ios",
 ]
 
-# Every advisory fails the check, a yanked crate too, but these, each followed in docs/debt.md.
+# Every advisory fails the check, a yanked crate too.
 [advisories]
 yanked = "deny"
-ignore = [
-    # Until the owner's desktop is back (docs/debt.md): serde_json 1.0.157 fixes these, but
-    # pluto-recording depends on it, and its recordings' stamp is written again only by a replay
-    # through the fork, which is on that desktop. The update and these lines go together.
-    { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.154, RawValue from a map: pluto-log reads RawValue only from a line's text, never from a Map, which the advisory says is not affected; waits for the fork's replay" },
-    { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.154, a stack overflow on untrusted input: waits for the fork's replay" },
-    { id = "RUSTSEC-2026-0659", reason = "serde_json 1.0.154, a non-UTF-8 error message on a map's bool key: waits for the fork's replay" },
-    { crate = "serde@1.0.229", reason = "yanked; updated with serde_json once the fork's replay can run" },
-    { crate = "serde_core@1.0.229", reason = "yanked; updated with serde_json once the fork's replay can run" },
-    { crate = "serde_derive@1.0.229", reason = "yanked; updated with serde_json once the fork's replay can run" },
-]
 
 # The licenses of the dependencies today, all compatible with MIT OR Apache-2.0. Another is added
 # with the first crate that needs it, once checked (frozen/deny.toml lists those already accepted).
