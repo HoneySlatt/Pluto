@@ -198,7 +198,9 @@ nix develop --command scripts/check.sh   # every check CI runs; its head lists t
 accepted.
 
 `scripts/fixture-server.sh` starts a disposable server on :3999 with synthetic threads, for the
-bench and the measurements below.
+bench, the measurements below and the checks on screen. Its Claude is a stand-in that calls no model
+(`scripts/fixture-agent.mjs`): a word of the prompt, such as `approve`, `ask` or `edit`, chooses what
+it does.
 
 `scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `fuzz/` (the new foundation's)
 and `frozen/fuzz/` for a bounded time and memory each; every input it found failing is kept in its

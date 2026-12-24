@@ -79,6 +79,21 @@ serve "$pluto"
 # restart serves the fixture as a server does day to day (docs/measurements.md).
 pkill -f "serve --base-dir $root/home"
 sleep 1
+# Claude is a stand-in that calls no model, so that a turn watched there uses no account. Node by its
+# path: a server in a sandbox has no /usr/bin/env.
+agent=$root/claude
+{ echo "#!$(readlink -f "$(command -v node)")"; tail -n +2 "$here/fixture-agent.mjs"; } > "$agent"
+chmod +x "$agent"
+node -e '
+  const fs = require("node:fs");
+  const [file, binaryPath] = process.argv.slice(1);
+  const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  settings.providerInstances = {
+    ...settings.providerInstances,
+    claudeAgent: { driver: "claudeAgent", enabled: true, config: { binaryPath }, usageAccess: "denied" },
+  };
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2));
+' "$root/home/userdata/settings.json" "$agent"
 serve "$pluto"
 
 "$pluto" auth session issue --base-dir "$root/home" --ttl 30d --label egui-fixture --token-only \

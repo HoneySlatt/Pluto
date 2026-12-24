@@ -252,7 +252,8 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   (`scripts/check.sh --fork`); `scripts/record-session.sh` is the owner's recording of real
   sessions ([the crate's README](../crates/pluto-recording/README.md)).
 - `scripts/fixture-server.sh` starts a disposable server with synthetic threads
-  (`scripts/seed-fixture.mjs`), seeded through T3 Code v0.0.45's server, the flake's `fixture-t3`;
+  (`scripts/seed-fixture.mjs`), seeded through T3 Code v0.0.45's server, the flake's `fixture-t3`,
+  and a Claude that calls no model (`scripts/fixture-agent.mjs`);
   `scripts/gen-*.mjs` generate the icons' sources.
 
 ## Limits of the code as it is
