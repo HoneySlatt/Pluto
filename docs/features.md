@@ -353,7 +353,7 @@ next.
 | 16.20 | server: Codex | `CodexDriver.ts` | — | C | Keep |
 | 16.21 | server: Claude | `ClaudeDriver.ts` | — | C | Keep |
 | 16.22 | server: Cursor, now T3's Grok Build | `provider-cursor` | — | — | Keep (ADR-0088) |
-| 16.23 | server: Grok | `provider-grok` | — | C | Keep |
+| 16.23 | server: Grok | `provider-grok` | — | C | Retired by T3 (ADR-0088); the egui client keeps it for an older server |
 | 16.24 | server: OpenCode | `provider-opencode` | — | C | Keep |
 | 16.25 | server: Antigravity | `AntigravityDriver.ts` | — | C | Keep |
 | 16.26 | server: Pi | `provider-pi` | The client cannot offer it | C | Keep, offered |
