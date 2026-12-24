@@ -198,9 +198,11 @@ Terms this project uses in a sense of its own.
 - **A protected path**: a path a sandbox holds read-only inside a writable project: `.git`, the
   hooks' folder, the files git's configuration includes
   ([ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md)).
-- **uwui's core look and official themes**: the sober look that uwui's core ships, light, dark and
-  of high contrast; and the looks in crates of their own beside it, Glass, Material 3 Expressive
-  and Pro, which an application adds if it wants them.
+- **uwui's look**: the one sober look that uwui ships, light, dark and of high contrast; every other
+  look belongs to its program.
+- **Heavy component**: a large part of the interface that Pluto builds on uwui in a crate of its own,
+  such as the terminal or Markdown
+  ([ADR-0098](adr/0098-the-heavy-components-are-plutos-own-on-uwui.md)).
 - **Model profile**: the harness's settings for one model: its edit format, tool names, message
   format, and which components are on.
 - **Driver**: the fork's code that speaks one agent's protocol and turns it into threads; in the new

@@ -14,8 +14,7 @@ laptop, in the owner's own taste.
 
 It is made for its owner, who runs 5 to 15 threads on a busy day. Its desktop client is drawn with
 egui today and moves to uwui, the owner's UI framework
-([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md)), of which it is a program of
-reference.
+([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md)), whose fourth stage its port ends.
 
 From 2026-11-15 to 2026-12-24 Pluto was to be a harness of its own. That work is archived
 ([`history.md`](history.md)).
@@ -150,15 +149,22 @@ out, and Pluto keeps what T3 lacks.
 
 **Goal.** The client moves to uwui and the egui one is removed.
 
-- Built beside the egui client, on the same core and protocol.
+- It is uwui's Stage 4, begun once uwui has its common base and has drawn a game's interface.
+- Built beside the egui client, on the same core and protocol. The egui client's figures are measured
+  first.
+- The heavy components are Pluto's own crates on uwui: the terminal, code, differences, Markdown,
+  conversations, the composer, web pages, PDF
+  ([ADR-0098](adr/0098-the-heavy-components-are-plutos-own-on-uwui.md)). A trial chooses the web engine:
+  CEF, or WPE on Linux with WebView2 on Windows.
 - What the client asks of uwui is in [`uwui-needs.md`](uwui-needs.md).
 
-**Exit.** The client's budgets are met on the high tier and measured on the HP; the owner works in
+**Exit.** The client holds no egui and is at least as good as the egui one on each figure; a
+conversation of 5,000 messages scrolls within the display's rate at p99. The client's budgets are met on the high tier and measured on the HP; the owner works in
 the client on uwui only.
 
-The Android app moves to uwui after the desktop client
+The Android app moves to uwui after the desktop client, at uwui's Stage 5
 ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)); its stage is written when this one
-ends. Until then the Kotlin app takes fixes, and an addition only when the owner asks.
+ends. The Kotlin app's start, frames, memory and power are measured before its port. Until then the Kotlin app takes fixes, and an addition only when the owner asks.
 
 ### After
 

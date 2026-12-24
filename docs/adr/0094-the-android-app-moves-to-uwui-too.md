@@ -1,7 +1,8 @@
 # 0094. The Android app moves to uwui too
 
 - Status: Accepted; amends [0090](0090-the-android-app-stays-plutos-own.md) (what the app is
-  written on in the end, and when it catches up)
+  written on in the end, and when it catches up); amended by [0098](0098-the-heavy-components-are-plutos-own-on-uwui.md) (what is
+  measured before it moves)
 - Date: 2026-12-24
 
 ## Context
