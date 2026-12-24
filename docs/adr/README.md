@@ -118,3 +118,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0093](0093-no-guest-links.md) | No guest links | Accepted; amends 0092 |
 | [0094](0094-the-android-app-moves-to-uwui-too.md) | The Android app moves to uwui too | Accepted; amends 0090 |
 | [0095](0095-dictation-follows-the-languages-spoken.md) | Dictation follows the languages spoken, and says where the sound goes | Accepted |
+| [0096](0096-the-images-of-a-pull-request.md) | The images of a pull request: its forge's load, the others wait | Accepted |
