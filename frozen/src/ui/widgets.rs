@@ -869,7 +869,8 @@ pub fn popup_surface(ui: &Ui, rect: Rect) {
 /// nor the keyboard reaches what is behind it. The caller paints it.
 pub fn dialog_backdrop(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
     ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
-    ui.allocate_exact_size(size, Sense::click())
+    // Tab goes from control to control, never to the backdrop.
+    ui.allocate_exact_size(size, Sense::click() - Sense::FOCUSABLE)
 }
 
 /// Whether a press landed neither on the popup that `area` shows nor on the `anchor` that opened it.

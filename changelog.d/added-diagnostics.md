@@ -1,0 +1,1 @@
+- Settings → Diagnostics shows the server's processes and lets you stop one, with the resource history, recent failures, slow operations and logs.

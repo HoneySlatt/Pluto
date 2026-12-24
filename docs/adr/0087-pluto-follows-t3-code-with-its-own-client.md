@@ -8,8 +8,8 @@
   [0003](0003-what-pluto-is-to-become.md) (a server and a protocol of Pluto's own) and
   [0010](0010-todays-features-triaged.md) (the egui client frozen);
   amended by [0090](0090-the-android-app-stays-plutos-own.md) (the Android app stays Pluto's own)
-  and [0091](0091-workflows-issues-and-webhooks-wait-for-uwui.md) (workflows, issues and webhook tasks
-  wait for uwui)
+  and [0092](0092-workflows-issues-and-webhooks-before-uwui.md) (what the client gets before
+  uwui)
 - Date: 2026-12-24
 
 ## Context

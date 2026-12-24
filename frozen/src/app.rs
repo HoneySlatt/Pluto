@@ -251,6 +251,10 @@ pub struct App {
     pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
     /// Settings → Tools: the MCP servers (`ui/tools_settings.rs`).
     pub(crate) tools: crate::ui::tools_settings::ToolsSettings,
+    /// Settings → Connections: who may use the server (`ui/access_settings.rs`).
+    pub(crate) access: crate::ui::access_settings::AccessSettings,
+    /// Settings → Diagnostics (`ui/diagnostics_settings.rs`).
+    pub(crate) diagnostics: crate::ui::diagnostics_settings::DiagnosticsSettings,
     /// Settings → Providers: the text generators (`ui/providers/text_generators.rs`).
     pub(crate) text_generators: crate::ui::providers::TextGenerators,
     /// The changes of `ui/server_settings.rs` on their way.
@@ -846,6 +850,8 @@ impl App {
             agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
             tools: Default::default(),
+            access: Default::default(),
+            diagnostics: Default::default(),
             text_generators: Default::default(),
             unsaved_settings: Default::default(),
             provider_sign_in: Default::default(),
@@ -1196,6 +1202,7 @@ impl App {
             self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
             self.tools_connection_lost();
+            self.diagnostics.connection_lost();
             self.text_generators_lost();
             self.server_settings_lost();
             self.connection = None;
@@ -1349,6 +1356,7 @@ impl App {
         if key != "auth-session" {
             return false;
         }
+        self.access.set_session(result);
         let Ok(session) = result else {
             return true;
         };
@@ -2028,6 +2036,8 @@ impl App {
         self.discovery_stream = false;
         self.mcp_sign_ins.forget_server();
         self.tools.forget_server();
+        self.access.forget_server();
+        self.diagnostics.forget_server();
         self.text_generators.forget_server();
         self.unsaved_settings = Default::default();
         self.settings_edits.clear();
@@ -2181,6 +2191,8 @@ impl eframe::App for App {
         if self.settings_page != Some(crate::ui::tools_settings::TOOLS_PAGE) {
             self.tools.leave();
         }
+        self.watch_access();
+        self.watch_diagnostics();
         match self.screen {
             Screen::Connect => self.connect_screen(ui, rect),
             Screen::Main if self.settings_page.is_some() => {
@@ -2570,6 +2582,8 @@ impl App {
             || self.agent_request_result(&key, &result)
             || self.mcp_sign_in_result(&key, &result)
             || self.tools_result(&key, &result)
+            || self.access_result(&key, &result)
+            || self.diagnostics_result(&key, &result)
             || self.text_generators_result(&key, &result)
             || self.server_settings_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)

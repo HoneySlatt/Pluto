@@ -1,7 +1,6 @@
 # 0091. Workflows, issues and webhook tasks wait for uwui; no 1Password
 
-- Status: Accepted; amends [0087](0087-pluto-follows-t3-code-with-its-own-client.md) (what the
-  client gets before uwui)
+- Status: Superseded by [0092](0092-workflows-issues-and-webhooks-before-uwui.md)
 - Date: 2026-12-24
 
 ## Context

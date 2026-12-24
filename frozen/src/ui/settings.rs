@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu;
+use crate::ui::diagnostics_settings::DIAGNOSTICS_PAGE;
 use crate::ui::memory_settings::MEMORY_PAGE;
 use crate::ui::projects_page::PROJECT_PAGE;
 use crate::ui::providers::GENERATOR_ROW;
@@ -27,7 +28,7 @@ use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
 /// `SETTINGS_SECTION_LABELS` with their icons (`SETTINGS_SECTION_ICONS`). The sidebar gives a
 /// place of their own to those past Archive.
-pub const PAGES: [(&str, &str); 14] = [
+pub const PAGES: [(&str, &str); 15] = [
     ("General", "settings-2"),
     ("Appearance", "palette"),
     ("Keybindings", "keyboard"),
@@ -42,6 +43,8 @@ pub const PAGES: [(&str, &str); 14] = [
     ("Personalization", "user-round"),
     ("Scheduled Tasks", "calendar-clock"),
     ("Tools", "wrench"),
+    // Behind General's "View diagnostics".
+    ("Diagnostics", "gauge"),
 ];
 
 /// `DEFAULT_CLIENT_SETTINGS` for the client keys the General page edits.
@@ -1150,6 +1153,7 @@ impl App {
                 activity["profile"] = json!(value);
                 server(self, "backgroundActivity", activity);
             }
+            ("diagnostics", Click) => self.open_settings_page(DIAGNOSTICS_PAGE),
             ("background-activity", Reset) => {
                 let mut activity = self.state.config["settings"]["backgroundActivity"].clone();
                 if activity.is_object() {
@@ -1565,8 +1569,7 @@ impl App {
     /// `ConnectionsSettings`' Environments section with no saved remote
     /// environment: the Add environment action and the empty state. Returns
     /// the bottom of the section.
-    fn remote_environments(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
-        let width = 976.0;
+    fn remote_environments(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
         widgets::text_in(
             ui,
             Rect::from_min_size(Pos2::new(left + 16.0, top), Vec2::new(width, 28.0)),
@@ -1615,6 +1618,7 @@ impl App {
         }
 
         let card = Rect::from_min_size(Pos2::new(left, top + 38.0), Vec2::new(width, 234.0));
+        self.settings_target_row(ui, "remote-environments", card);
         ui.painter().rect(
             card,
             CornerRadius::same(14),
@@ -2176,6 +2180,8 @@ impl App {
             || self.icon_picker.is_some()
             || self.palette.open
             || (page == TOOLS_PAGE && self.tools.dialog_open())
+            || self.access.dialog_open()
+            || self.diagnostics.dialog_open()
             || (page == PROVIDERS_PAGE && self.text_generators.dialog_open())
             || (self.custom_model_input.is_some() && ui.memory(|m| m.focused().is_some()));
         // As in T3, an Escape gives up a rule that is not saved yet before it closes the page.
@@ -2196,6 +2202,8 @@ impl App {
         if page == TOOLS_PAGE {
             self.tools_dialog(ui, screen);
         }
+        self.access_dialog(ui, screen);
+        self.diagnostics_dialog(ui, screen);
         if page == PROVIDERS_PAGE {
             self.text_generator_layers(ui, screen);
         }
@@ -2382,6 +2390,7 @@ impl App {
             && page != MEMORY_PAGE
             && page != SCHEDULED_TASKS_PAGE
             && page != TOOLS_PAGE
+            && page != DIAGNOSTICS_PAGE
         {
             let note = "This settings page is not ported to the native client yet.";
             let width = widgets::text_width(ui, note, font(14.0, Weight::Regular));
@@ -2402,13 +2411,12 @@ impl App {
                 self.storage_sections()
             }
             SNAP_SHOT_PAGE => self.snap_shot_sections(),
-            CONNECTIONS_PAGE => connections_sections(),
             SOURCE_CONTROL_PAGE => self.source_control_sections(),
             INTEGRATIONS_PAGE => self.integrations_sections(),
             MEMORY_PAGE => self.memory_sections(),
             SCHEDULED_TASKS_PAGE => self.scheduled_tasks_sections(),
-            // It draws its own.
-            TOOLS_PAGE => Vec::new(),
+            // They draw their own.
+            TOOLS_PAGE | CONNECTIONS_PAGE | DIAGNOSTICS_PAGE => Vec::new(),
             crate::ui::typography::APPEARANCE_PAGE => self.appearance_sections(),
             _ => self.general_sections(),
         };
@@ -2419,8 +2427,12 @@ impl App {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 // `SettingsPageContainer width="wide"` on Connections.
-                let card_width = if page == CONNECTIONS_PAGE || page == PROVIDERS_PAGE {
+                let card_width = if page == PROVIDERS_PAGE {
                     976.0
+                } else if page == CONNECTIONS_PAGE {
+                    976.0_f32.min(body.width() - 40.0)
+                } else if page == DIAGNOSTICS_PAGE {
+                    1216.0_f32.min(body.width() - 40.0)
                 } else if page == TOOLS_PAGE {
                     CARD_WIDTH.min(body.width() - 40.0)
                 } else {
@@ -2435,6 +2447,7 @@ impl App {
                     CONNECTIONS_PAGE,
                     PROVIDERS_PAGE,
                     MEMORY_PAGE,
+                    DIAGNOSTICS_PAGE,
                 ]
                 .contains(&page)
                 {
@@ -2480,8 +2493,12 @@ impl App {
                     );
                     return;
                 }
-                if page == TOOLS_PAGE {
-                    y = self.tools_page(ui, left, y, card_width);
+                if page == TOOLS_PAGE || page == DIAGNOSTICS_PAGE {
+                    y = if page == TOOLS_PAGE {
+                        self.tools_page(ui, left, y, card_width)
+                    } else {
+                        self.diagnostics_page(ui, left, y, card_width)
+                    };
                     ui.allocate_rect(
                         Rect::from_min_max(
                             Pos2::new(left, top),
@@ -2656,7 +2673,8 @@ impl App {
                     y = bottom + 32.0;
                 }
                 if page == CONNECTIONS_PAGE {
-                    bottom = self.remote_environments(ui, left, y);
+                    y = self.access_page(ui, left, y, card_width);
+                    bottom = self.remote_environments(ui, left, y, card_width);
                 }
                 // Typography closes the Appearance page.
                 if page == crate::ui::typography::APPEARANCE_PAGE {
@@ -4247,24 +4265,6 @@ fn retention_width(ui: &Ui, text: &str) -> f32 {
         + 34.0
 }
 
-/// `ConnectionsSettings` for a session without `access:write`.
-fn connections_sections() -> Vec<Section> {
-    vec![Section {
-        title: "This machine".into(),
-        project: None,
-        unavailable: None,
-        rows: vec![Row {
-            id: "administrative-access".into(),
-            title: "Administrative access".into(),
-            description: "Pairing links and client-session management require the access:write scope for this backend.".into(),
-            status: None,
-            layers: false,
-            reset: false,
-            control: Control::None,
-        }],
-    }]
-}
-
 /// The outline of a rounded rectangle, clockwise from the top-left arc.
 fn rounded_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
     let corners = [
@@ -4347,7 +4347,7 @@ mod tests {
 }
 
 /// `formatBytes`: binary units, two significant decimals below 10.
-fn format_bytes(value: f64) -> String {
+pub(crate) fn format_bytes(value: f64) -> String {
     if value < 1024.0 {
         return format!("{} B", value.round());
     }

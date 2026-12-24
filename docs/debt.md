@@ -114,6 +114,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   (`connect_now` in `frozen/src/app.rs`): the sidebar's running-terminal badge, the scheduled tasks
   and the others stay on the old connection. A dropped connection resumes them; a change of server
   does too since M1.4.
+- The settings' dialogs and buttons are drawn by two sets of parts, `tools_settings/parts.rs` and
+  `settings_parts.rs`, and by `providers/text_generators/dialogs.rs`: lots built side by side. To
+  merge when one of them next changes.
+- `pluto-core` sends a `POST` with a token in two places, `http.rs` and `access/calls.rs`.
 
 ## The server
 

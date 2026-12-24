@@ -1,0 +1,1 @@
+- Settings → Connections lists the pairing links and the paired devices, live. Create a link with the permissions you choose, and revoke a link, a device or all the others.

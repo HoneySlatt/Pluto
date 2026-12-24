@@ -11,6 +11,7 @@ use eframe::egui::{
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
+use crate::ui::diagnostics_settings::DIAGNOSTICS_PAGE;
 use crate::ui::providers::TEXT_GENERATORS;
 use crate::ui::settings::{
     PAGES, PROVIDERS_PAGE, SOURCE_CONTROL_PAGE, STORAGE_PAGE, command_label,
@@ -966,6 +967,33 @@ const BEFORE: &[Item] = &[
         auto_settlement: false,
     },
     Item {
+        id: "live-processes",
+        title: "Live processes",
+        page: DIAGNOSTICS_PAGE,
+        target: "live-processes",
+        terms: "diagnostics cpu memory pid kill signal server",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "resource-history",
+        title: "Resource history",
+        page: DIAGNOSTICS_PAGE,
+        target: "resource-history",
+        terms: "diagnostics cpu time memory samples processes",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "trace-diagnostics",
+        title: "Trace diagnostics",
+        page: DIAGNOSTICS_PAGE,
+        target: "trace-diagnostics",
+        terms: "diagnostics logs traces failures slow spans warnings errors",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
         id: "open-source-licenses",
         title: "Open source licenses",
         page: 0,
@@ -1249,11 +1277,12 @@ const AFTER: &[Item] = &[
         auto_settlement: false,
     },
     Item {
-        id: "connections-environment",
-        title: "This machine",
+        id: "authorized-clients",
+        title: "Authorized clients",
         page: 8,
-        target: "connections-environment",
-        terms: "connections server backend local remote access administrative permissions scope pairing links qr code authorized clients sessions revoke endpoint",
+        target: "authorized-clients",
+        terms: "pairing links create share device phone sessions revoke access permissions scope \
+                connections server backend administrative this machine",
         secondary: false,
         auto_settlement: false,
     },

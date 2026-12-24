@@ -62,6 +62,16 @@ pub enum Action {
         method: &'static str,
         payload: Value,
     },
+    /// A streaming RPC that the server is asked for its own sake: its values are dropped here,
+    /// and its end with them. It lasts for `lease` after the last such action, or until
+    /// `StopStream(key)`: a client whose window is hidden draws nothing any more, so it could not
+    /// say that it stops.
+    Hold {
+        key: String,
+        method: &'static str,
+        payload: Value,
+        lease: Duration,
+    },
     StopStream(String),
     /// Checks the connection now (the app came back to the foreground): the
     /// server must answer within `PROBE` or the connection is lost.
@@ -554,6 +564,8 @@ fn run(
     // The threads subscribed to: the selected one and those followed.
     let mut selected: Option<String> = None;
     let mut followed: BTreeSet<String> = BTreeSet::new();
+    // The streams of `Action::Hold`, by their keys, and when each ends.
+    let mut held: BTreeMap<String, Instant> = BTreeMap::new();
     // Requests timed for the slow-request notice, and the last list sent.
     let mut watched: BTreeMap<u64, SlowRequest> = BTreeMap::new();
     let mut reported_slow: Vec<SlowRequest> = Vec::new();
@@ -685,7 +697,27 @@ fn run(
                             true,
                         )?;
                     }
+                    Action::Hold {
+                        key,
+                        method,
+                        payload,
+                        lease,
+                    } => {
+                        // One that the server ended or refused is not opened again while held.
+                        let until = Instant::now() + lease;
+                        if held.insert(key.clone(), until).is_none() {
+                            subscribe(
+                                &mut socket,
+                                &mut pending,
+                                Route::Rpc(key),
+                                method,
+                                payload,
+                                true,
+                            )?;
+                        }
+                    }
                     Action::StopStream(key) => {
+                        held.remove(&key);
                         let stopped = Route::Rpc(key);
                         interrupt(&mut socket, &mut pending, |route| *route == stopped)?;
                     }
@@ -715,6 +747,10 @@ fn run(
                     return Ok(());
                 }
             }
+        }
+        for (key, _) in held.extract_if(.., |_, until| *until <= Instant::now()) {
+            let ended = Route::Rpc(key);
+            interrupt(&mut socket, &mut pending, |route| *route == ended)?;
         }
         // A request no longer pending is no longer watched.
         watched.retain(|id, _| pending.contains_key(id));
@@ -790,6 +826,12 @@ fn run(
                     let Some((route, _)) = pending.get(&id).cloned() else {
                         continue;
                     };
+                    if matches!(&route, Route::Rpc(key) if held.contains_key(key)) {
+                        if frame["_tag"] == "Exit" {
+                            pending.remove(&id);
+                        }
+                        continue;
+                    }
                     match frame["_tag"].as_str() {
                         Some("Chunk") => {
                             // Values move on to the client: a thread snapshot

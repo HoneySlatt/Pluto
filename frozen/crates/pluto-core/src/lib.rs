@@ -6,11 +6,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod access;
 pub mod agent_requests;
 pub mod change_request;
 pub mod chat_requests;
 pub mod commands;
 pub mod context;
+pub mod diagnostics;
 pub mod diff;
 pub mod durable;
 #[cfg(any(test, feature = "fuzzing"))]

@@ -248,3 +248,68 @@ fn each_thread_receives_from_its_own_stream() {
         _ => panic!("the selected thread's stream was lost"),
     }
 }
+
+/// The server works for as long as the stream is held, and what it brings wakes nobody.
+#[test]
+fn a_held_stream_ends_with_its_lease_and_brings_nothing() {
+    let server = Server::new();
+    let hold = |lease: u64| {
+        server.connection.send(Action::Hold {
+            key: "samples".into(),
+            method: "sample",
+            payload: json!({}),
+            lease: Duration::from_millis(lease),
+        });
+    };
+    let stop = || server.after(Action::StopStream("samples".into()));
+    let ended = |request: &Value| (Vec::new(), vec![request["id"].as_str().unwrap().to_owned()]);
+    // Only what the client asks for itself comes to it.
+    let quiet = || {
+        server.connection.send(Action::Request {
+            key: "asked".into(),
+            method: "ask",
+            payload: json!({}),
+        });
+        let asked = server.request("ask");
+        server.answer(json!({"_tag":"Exit","requestId":asked["id"],
+            "exit":{"_tag":"Success","value":1}}));
+        assert!(matches!(server.event(), Event::Data(Route::Rpc(key), _) if key == "asked"));
+    };
+
+    hold(60_000);
+    let first = server.request("sample");
+    for sample in 0..3 {
+        server.chunk(&first, json!(sample));
+    }
+    quiet();
+    // Held again, it is the same stream, which ends once.
+    hold(60_000);
+    assert_eq!(stop(), ended(&first));
+    assert_eq!(stop(), NOTHING);
+
+    // Each time counts from the last.
+    let from = Instant::now();
+    hold(1_500);
+    let second = server.request("sample");
+    std::thread::sleep(Duration::from_millis(1_000));
+    hold(1_500);
+    let end = server.received.recv_timeout(SOON).expect("its end");
+    assert_eq!(end["_tag"], "Interrupt");
+    assert_eq!(end["requestId"], second["id"]);
+    assert!(
+        from.elapsed() >= Duration::from_millis(2_500),
+        "{:?}",
+        from.elapsed()
+    );
+
+    // A server that has none is not asked again for as long as it is held, and it is no error.
+    hold(60_000);
+    let third = server.request("sample");
+    server.answer(json!({"_tag":"Exit","requestId":third["id"],
+        "exit":{"_tag":"Failure","cause":[{"_tag":"Die","defect":"Unknown request tag: sample"}]}}));
+    quiet();
+    hold(60_000);
+    assert_eq!(stop(), NOTHING);
+    hold(60_000);
+    server.request("sample");
+}

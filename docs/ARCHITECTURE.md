@@ -85,7 +85,8 @@ protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
   (`GET /api/orchestration/threads/<id>/history`, `http.rs`).
 - **Commands.** A message, a new thread or any change goes out as
   `orchestration.dispatchCommand` (builders in `commands.rs`). Other calls are one-shot requests or
-  streams (`Action` in `protocol.rs`).
+  streams (`Action` in `protocol.rs`). A stream the server needs only to keep measuring is held
+  (`Action::Hold`): its values are dropped, and it ends 15 seconds after its last renewal.
 - **Liveness.** A ping every 15 seconds; 45 seconds without a word from the server is a lost
   connection. When the window or the app comes back to the front, a ping must be answered within 6
   seconds. A request without an answer after its threshold is reported as slow (`Event::Slow`),
@@ -158,7 +159,7 @@ The screens of `frozen/src/ui/`, by group:
 | Projects | `projects_page`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests`, `linked_pull_requests`, `worktree_setup`, `publish` |
 | Panels | `surfaces` (the right panel's launcher), `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
-| Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
+| Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Chats | `chat_mode`, `chat_projects`, `chat_research`, `chat_image`, `chat_versions` |
 | Shared widgets | `widgets`, `typography`, `design*`, `lucide`, `emoji`, `icon_picker`, `accent_picker`, `backdrop`, `logo` |
 
