@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use chrono::{Local, NaiveDate, Timelike, Utc};
 use serde_json::{Value, json};
 
+use crate::usage_access::{self, UsageRequest};
 use crate::{Core, catalog};
 
 /// The periods: label and days (`Past 24h` is hourly).
@@ -49,8 +50,11 @@ fn window(period: u32, zone: &str) -> Value {
         .clone()
 }
 
+/// The summaries' request keys, before their window.
+pub const SUMMARY: &str = "usage-summary:";
+
 fn summary_key(window: &Value) -> String {
-    format!("usage-summary:{window}")
+    format!("{SUMMARY}{window}")
 }
 
 /// `make_window`.
@@ -277,6 +281,8 @@ pub struct LimitCard {
     pub mark: Option<String>,
     pub plan: Option<String>,
     pub windows: Vec<LimitWindow>,
+    /// Said in place of windows when there are none.
+    pub note: String,
 }
 
 fn summary_view(
@@ -355,7 +361,7 @@ fn summary_view(
     }
 }
 
-fn limit_cards(providers: &[Value]) -> Vec<LimitCard> {
+fn limit_cards(providers: &[Value], settings: &Value) -> Vec<LimitCard> {
     let now = Utc::now().timestamp_millis();
     providers
         .iter()
@@ -403,6 +409,7 @@ fn limit_cards(providers: &[Value]) -> Vec<LimitCard> {
                 name,
                 plan: p["auth"]["label"].as_str().map(str::to_owned),
                 windows,
+                note: usage_access::no_limits(p, settings).to_owned(),
             }
         })
         .collect()
@@ -423,14 +430,20 @@ impl Core {
         *WINDOWS.lock().unwrap_or_else(|p| p.into_inner()) = [None, None, None, None];
     }
 
-    /// Asks for the period's summary once (`zone` is the phone's time
-    /// zone, `TimeZone.getDefault().id`).
+    /// Asks for the period's summary once, and again when the owner's answers
+    /// changed what it holds (`zone` is the phone's time zone,
+    /// `TimeZone.getDefault().id`).
     pub fn usage_follow(&self, period: u32, zone: String) {
         let window = window(period, &zone);
         let key = summary_key(&window);
         let asked = {
             let app = self.hub.lock();
-            app.session.replies.contains_key(&key) || app.session.waiting(&key)
+            let session = &app.session;
+            // The server reads by the settings it holds: not before it has
+            // them all.
+            session.replies.contains_key(&key)
+                || session.waiting(&key)
+                || !session.usage_answers.is_empty()
         };
         if !asked {
             self.update(|app, _| app.session.request(key, "server.getUsageSummary", window));
@@ -470,9 +483,20 @@ impl Core {
         })
     }
 
+    /// The agents to ask the owner about before the page shows `period`'s
+    /// summary or, without one, the limits.
+    pub fn usage_requests(&self, period: Option<u32>, zone: String) -> Vec<UsageRequest> {
+        let key = period.map(|period| summary_key(&window(period, &zone)));
+        self.read(|app| {
+            let session = &app.session;
+            let reply = key.and_then(|key| session.replies.get(&key));
+            usage_access::waiting(session, reply.and_then(|reply| reply.as_ref().ok()))
+        })
+    }
+
     /// The providers' quota windows.
     pub fn usage_limits(&self) -> Vec<LimitCard> {
-        self.read(|app| limit_cards(app.session.providers()))
+        self.read(|app| limit_cards(app.session.providers(), app.session.settings()))
     }
 }
 
@@ -540,7 +564,7 @@ mod tests {
             json!({"driver": "claudeAgent", "status": "ready", "auth": {"label": "Max"},
             "usageLimits": {"windows": [{"label": "5h", "usedPercent": 80.4}, {"label": "Week", "usedPercent": 10}]}}),
         ];
-        let cards = limit_cards(&providers);
+        let cards = limit_cards(&providers, &Value::Null);
         assert_eq!(cards[0].name, "Claude");
         assert_eq!(cards[0].plan.as_deref(), Some("Max"));
         assert_eq!(

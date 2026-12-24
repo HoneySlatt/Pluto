@@ -5,7 +5,7 @@
 // A word of the prompt chooses what it does:
 //   approve   asks to run a command that hides a character, then says it ran
 //   ask       asks two questions, five seconds later, and repeats the answers
-//   edit      writes notes.md in the thread's folder
+//   edit      adds a line to notes.md in the thread's folder
 //   slow      works in small steps for ten minutes
 //   stubborn  the same, and ignores a request to stop
 // Any other prompt is repeated.
@@ -171,10 +171,10 @@ async function ask() {
 }
 
 async function edit() {
-  const input = {
-    file_path: path.join(cwd, "notes.md"),
-    content: "# Notes\n\nWritten by the fixture.\n",
-  };
+  const file = path.join(cwd, "notes.md");
+  // Never the same text twice: a turn that changes nothing has no changed files to show.
+  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "# Notes\n\n";
+  const input = { file_path: file, content: `${before}Written by the fixture, ${randomUUID()}.\n` };
   const write = ({ file_path, content }) => {
     fs.writeFileSync(file_path, content);
     return `File created successfully at: ${file_path}`;

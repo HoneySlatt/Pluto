@@ -75,17 +75,11 @@ impl App {
 
     /// Who asks: the thread's agent, by the name its settings give it.
     fn asking_agent(&self) -> String {
-        self.current_thread()
-            .and_then(|thread| {
-                let instance = &thread.model_selection.instance_id;
-                self.providers()
-                    .iter()
-                    .find(|provider| provider["instanceId"] == instance.as_str())
-                    .and_then(|provider| provider["displayName"].as_str())
-                    .map(str::to_owned)
-            })
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "The agent".into())
+        let thread = self.current_thread();
+        let instance = thread
+            .as_ref()
+            .map_or("", |thread| &thread.model_selection.instance_id);
+        requests::asker(self.providers(), instance)
     }
 
     fn agent_request_card(&self, ui: &mut Ui, item: &TurnItem, width: f32) -> Option<Click> {

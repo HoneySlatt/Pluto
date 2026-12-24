@@ -11,7 +11,7 @@ Read from the sources on 2026-12-24: Pluto's `android/` and `frozen/crates/pluto
 | A thread | Messages, tools, plans, images | The same, pages and MCP apps, mathematics, video, read aloud |
 | Composer | Photos, files, models, modes | The same, sharing from another app, dictation |
 | Queue | Shown | Steered, removed, reordered |
-| Requests | Approvals and questions; neither secrets nor links | All of them, with an approval's reason and hooks |
+| Requests | All of them; a link or a move can only be declined | All of them |
 | Stop, fork | Yes | Yes |
 | Side chats, subagents | A subagent's request only | Both |
 | Diff | Read only | Commented line by line |
@@ -19,22 +19,21 @@ Read from the sources on 2026-12-24: Pluto's `android/` and `frozen/crates/pluto
 | Git, pull requests, issues | The branch only | All three |
 | Projects | Listed, edited, deleted | Added, cloned and created too |
 | Scheduled tasks | Yes | Yes |
-| Usage | Cost, tokens, limits | The same, the question of access, a widget |
+| Usage | Cost, tokens, limits, the question of access | The same, a widget |
 | Offline | Nothing kept | Threads kept, messages queued |
 | Tablet, themes, languages | None, two, English | Its own layout, many, 11 |
 | Chat space and its memory | Yes, but the space cannot be created there | None |
 | Kimi, Vibe, Z Code, DeepSeek | Their names and marks | Unknown to the store's app |
 | Notifications | Direct, from a service on the phone | T3 Connect and Google's services only |
 
-## What Pluto's app gets wrong
+## What the switch waited for
 
-To fix before the switch to the server on v0.1.17:
+Repaired on 2026-12-24: reconnection for as long as it takes, every request of an agent shown, an
+approval's reason and hooks, usage access, an expired token said. Left:
 
-- After three failed reconnections 1.5 s apart it stops trying
-  (`frozen/crates/pluto-ffi/src/session.rs`, `ATTEMPTS`): a short loss of the network ends the
-  notifications until the app is opened. Nothing in the app watches the network.
-- A link request leaves its thread on "Input" with nothing to answer; a secret request can be neither
-  answered nor declined; requests to move a thread or to send a report are not shown.
-- An approval hides its reason and the hooks a push runs.
-- Agents whose usage waits for the owner's permission look as if they had none.
-- Whether the access token expires after 30 days, the server's default, is not checked.
+- Nothing warns before the access token expires, 30 days after it was issued unless `--ttl` said
+  longer.
+- Reopening the app while its service runs replaces a live connection: an answer on its way is then
+  said to be lost, though the server may have taken it.
+- The network, the alarms and Doze were never tried on a phone
+  ([PLAN](../PLAN.md)).

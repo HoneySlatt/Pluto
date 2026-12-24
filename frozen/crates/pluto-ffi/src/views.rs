@@ -4,14 +4,17 @@
 //! thread with its timeline (`pluto_core::timeline`) and request cards
 //! (`pluto_core::requests`). The actions the screens take are here too.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use pluto_core::model::{Detail, Run};
-use pluto_core::requests::{self, PendingApproval, PendingUserInput};
+use pluto_core::requests::{self, DraftAnswer, PendingApproval, PendingUserInput, Question};
 use pluto_core::timeline::{self, Row, WorkEntry};
+use pluto_core::undrawn;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use crate::asks::{self, RequestCard, SecretCard};
 use crate::badge::{Badge, badge};
 use crate::compose::{self, Target};
 use crate::markdown::{self, Block, BlockKind};
@@ -36,7 +39,9 @@ pub struct ShellView {
     pub chat: bool,
     pub selected: Option<String>,
     pub toast: Option<Toast>,
-    pub attempts: u8,
+    /// The server is out of reach because the phone has no network: nothing
+    /// is tried until there is one.
+    pub no_network: bool,
     /// Why the last connection failed.
     pub error: Option<String>,
 }
@@ -225,12 +230,40 @@ pub struct ApprovalChoice {
     pub label: String,
 }
 
+/// A part of a text to approve: as it is, or (`named`) the names of
+/// characters in it that would not show.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TextPart {
+    pub text: String,
+    pub named: bool,
+}
+
+/// One thing an approval names. A hook's name and its command are two, the
+/// second without a label.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ApprovalRow {
+    pub label: String,
+    pub text: Vec<TextPart>,
+    pub code: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ApprovalCard {
     pub request_id: String,
     pub label: String,
     pub app: Option<String>,
-    pub detail: Option<String>,
+    /// What would run, or the question the `hooks` answer.
+    pub detail: Vec<TextPart>,
+    /// The detail is a command or a path, not a sentence.
+    pub code: bool,
+    /// What a push would run, when that is what is asked.
+    pub hooks: Vec<ApprovalRow>,
+    /// Why the agent asks, in its words.
+    pub reason: Vec<TextPart>,
+    /// Why this is asked although the thread has full access.
+    pub why: Option<String>,
+    /// Said when the agent can no longer take the answer: `pair` then waits.
+    pub gone: Option<String>,
     pub warnings: Vec<String>,
     /// Decline and Approve side by side, the other options under them.
     pub pair: Vec<ApprovalChoice>,
@@ -242,6 +275,8 @@ pub struct AnswerOption {
     pub value: String,
     pub label: String,
     pub description: Option<String>,
+    /// What choosing it would give.
+    pub preview: Option<String>,
     pub checked: bool,
 }
 
@@ -250,19 +285,28 @@ pub struct QuestionView {
     pub id: String,
     pub title: String,
     pub multi: bool,
+    /// How many options to check, and whether it may be left unanswered.
+    pub hint: Option<String>,
     pub options: Vec<AnswerOption>,
     pub custom_allowed: bool,
     pub custom: String,
+    /// The field starts from a text and is taken as written, lines included.
+    pub literal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct QuestionCard {
     pub request_id: String,
     pub questions: Vec<QuestionView>,
+    /// Said in place of questions that cannot be read.
+    pub unreadable: Option<String>,
+    /// Said when the agent can no longer take the answer.
+    pub gone: Option<String>,
     pub dismissible: bool,
-    /// Every question has an answer.
+    /// Every question that needs an answer has one.
     pub ready: bool,
-    /// How many questions have one.
+    /// How many need one, and how many of these have it.
+    pub needed: u32,
     pub answered: u32,
 }
 
@@ -288,6 +332,9 @@ pub struct ThreadView {
     pub items: Vec<Item>,
     pub approvals: Vec<ApprovalCard>,
     pub questions: Vec<QuestionCard>,
+    pub secrets: Vec<SecretCard>,
+    /// To link a machine, move the thread or send a report.
+    pub requests: Vec<RequestCard>,
     pub subagent: Option<SubagentCard>,
     pub loaded: bool,
     /// Why it could not be followed.
@@ -381,7 +428,20 @@ fn mobile_icon(icon: &'static str) -> &'static str {
     }
 }
 
-fn work(entry: &WorkEntry, live: bool) -> Work {
+/// A row of `thread`'s work.
+fn work(entry: &WorkEntry, live: bool, thread: &str) -> Work {
+    let item = entry.item.as_deref();
+    if let Some(item) = item.filter(|item| item.kind == "secret_request") {
+        let (icon, label) = asks::secret_row(item, thread);
+        return Work {
+            id: entry.id.clone(),
+            label,
+            icon: icon.into(),
+            code: None,
+            failed: false,
+            live: false,
+        };
+    }
     // Its command, else its first changed file or detail line.
     let code = entry
         .command
@@ -660,7 +720,7 @@ fn queued_messages(detail: &Detail) -> Vec<Row> {
         .collect()
 }
 
-fn items(rows: Vec<Row>) -> Vec<Item> {
+fn items(rows: Vec<Row>, thread: &str) -> Vec<Item> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for (index, row) in rows.into_iter().enumerate() {
@@ -729,13 +789,13 @@ fn items(rows: Vec<Row>) -> Vec<Item> {
             Row::WorkDetails { entries, .. } | Row::Event { entries, .. } => Item::Works {
                 key,
                 thought: None,
-                entries: entries.iter().map(|e| work(e, false)).collect(),
+                entries: entries.iter().map(|e| work(e, false, thread)).collect(),
                 live: false,
             },
             Row::Work { entry, .. } => Item::Works {
                 key,
                 thought: None,
-                entries: vec![work(&entry, false)],
+                entries: vec![work(&entry, false, thread)],
                 live: false,
             },
             Row::LiveWork {
@@ -746,7 +806,7 @@ fn items(rows: Vec<Row>) -> Vec<Item> {
             } => Item::Works {
                 key,
                 thought,
-                entries: vec![work(&entry, active)],
+                entries: vec![work(&entry, active, thread)],
                 live: true,
             },
             Row::Working { started_at } => Item::Working {
@@ -773,8 +833,39 @@ fn items(rows: Vec<Row>) -> Vec<Item> {
     out
 }
 
+fn text_parts(text: &str) -> Vec<TextPart> {
+    undrawn::parts(text)
+        .into_iter()
+        .map(|(text, named)| TextPart {
+            text: text.into_owned(),
+            named,
+        })
+        .collect()
+}
+
+fn hook_rows(approval: &PendingApproval) -> Vec<ApprovalRow> {
+    let mut rows = Vec::new();
+    for hook in &approval.push_hooks {
+        let mut label = hook.label.clone();
+        if let Some(name) = &hook.name {
+            rows.push(ApprovalRow {
+                label: std::mem::take(&mut label),
+                text: text_parts(name),
+                code: false,
+            });
+        }
+        rows.push(ApprovalRow {
+            label,
+            text: text_parts(&hook.code),
+            code: true,
+        });
+    }
+    rows
+}
+
 fn approval_card(approval: &PendingApproval) -> ApprovalCard {
     let options = approval.options();
+    let hooks = hook_rows(approval);
     let choice = |o: &requests::ApprovalOption| ApprovalChoice {
         decision: o.decision.clone(),
         label: o.label.clone(),
@@ -783,7 +874,18 @@ fn approval_card(approval: &PendingApproval) -> ApprovalCard {
         request_id: approval.request_id.clone(),
         label: format!("{} requested", approval.label()),
         app: approval.app_name.clone(),
-        detail: approval.detail.clone(),
+        detail: if hooks.is_empty() {
+            approval.detail.as_deref().map_or_else(Vec::new, text_parts)
+        } else {
+            text_parts(requests::PUSH_HOOKS_QUESTION)
+        },
+        code: hooks.is_empty() && approval.request_kind != "mcp-elicitation",
+        hooks,
+        reason: approval.reason.as_deref().map_or_else(Vec::new, text_parts),
+        why: approval
+            .full_access_explanation()
+            .map(|why| undrawn::named(&why)),
+        gone: (!approval.resumable).then(|| requests::PROVIDER_GONE.to_owned()),
         warnings: options.iter().filter_map(|o| o.warning.clone()).collect(),
         pair: options
             .iter()
@@ -798,17 +900,53 @@ fn approval_card(approval: &PendingApproval) -> ApprovalCard {
     }
 }
 
+/// What was picked and typed for `input`, and the texts its other questions
+/// start from.
+fn answer_drafts(app: &App, input: &PendingUserInput) -> BTreeMap<String, DraftAnswer> {
+    let mut drafts = requests::seed_drafts(&input.questions);
+    if let Some(kept) = app.answers.get(&input.request_id) {
+        drafts.extend(kept.clone());
+    }
+    drafts
+}
+
+/// The answers to send, once every question that needs one has it: none to
+/// questions that cannot be read.
+fn ready_answers(app: &App, input: &PendingUserInput) -> Option<serde_json::Map<String, Value>> {
+    let readable = !input.questions.is_empty() && input.resumable;
+    let drafts = answer_drafts(app, input);
+    requests::build_answers(&input.questions, &drafts).filter(|_| readable)
+}
+
+/// What a question says of its answer: that it may be left out, how many
+/// options to check.
+fn question_hint(question: &Question) -> Option<String> {
+    let optional = (question.required == Some(false)).then(|| "Optional".to_owned());
+    let hints: Vec<String> = optional
+        .into_iter()
+        .chain(question.selection_hint())
+        .collect();
+    (!hints.is_empty()).then(|| hints.join(" · "))
+}
+
 fn question_card(app: &App, input: &PendingUserInput) -> QuestionCard {
-    let drafts = app.answers.get(&input.request_id);
-    let empty = Default::default();
-    let drafts = drafts.unwrap_or(&empty);
+    let drafts = answer_drafts(app, input);
+    let needed = || input.questions.iter().filter(|q| q.required != Some(false));
     QuestionCard {
         request_id: input.request_id.clone(),
         dismissible: input.dismissible,
-        ready: requests::build_answers(&input.questions, drafts).is_some(),
-        answered: input
-            .questions
-            .iter()
+        unreadable: input.questions.is_empty().then(|| {
+            let way_out = if input.dismissible {
+                "dismiss it"
+            } else {
+                "stop the agent"
+            };
+            format!("Pluto cannot read this question. Answer it in T3 Code, or {way_out}.")
+        }),
+        gone: (!input.resumable).then(|| requests::PROVIDER_GONE.to_owned()),
+        ready: ready_answers(app, input).is_some(),
+        needed: needed().count() as u32,
+        answered: needed()
             .filter(|q| requests::resolve_answer(q, drafts.get(&q.id)).is_some())
             .count() as u32,
         questions: input
@@ -831,15 +969,27 @@ fn question_card(app: &App, input: &PendingUserInput) -> QuestionCard {
                             value: o.value.clone(),
                             label: o.label.clone(),
                             description: o.description.clone(),
+                            preview: o.preview.as_deref().map(|p| p.trim_end().to_owned()),
                             checked: draft.is_some_and(|d| d.selected.contains(&o.value)),
                         })
                         .collect(),
+                    hint: question_hint(q),
+                    literal: q.is_literal(),
                     custom_allowed: q.allow_custom_answer,
                     custom: draft.map(|d| d.custom.clone()).unwrap_or_default(),
                 }
             })
             .collect(),
     }
+}
+
+/// What `detail` waits for, its questions as this server takes their answers.
+fn pending(session: &Session, detail: &Detail) -> requests::Pending {
+    let mut pending = requests::derive(detail);
+    for input in &mut pending.user_inputs {
+        input.for_server(&session.state.config);
+    }
+    pending
 }
 
 /// The open thread's pending user input `request`.
@@ -850,10 +1000,41 @@ fn pending_input(app: &App, thread: &str, request: &str) -> Option<PendingUserIn
         .detail
         .as_ref()
         .filter(|d| d.id() == thread)?;
-    requests::derive(detail)
+    pending(&app.session, detail)
         .user_inputs
         .into_iter()
         .find(|i| i.request_id == request)
+}
+
+/// Changes the answer to the open thread's `question`, from what it holds or
+/// the text it starts from; true when its card must be drawn again.
+fn change_answer(
+    app: &mut App,
+    thread: &str,
+    request: &str,
+    question: &str,
+    change: impl FnOnce(&Question, &mut DraftAnswer),
+) -> bool {
+    let Some(input) = pending_input(app, thread, request) else {
+        return false;
+    };
+    let Some(question) = input.questions.iter().find(|q| q.id == question) else {
+        return false;
+    };
+    let mut drafts = answer_drafts(app, &input);
+    let mut draft = drafts.remove(&question.id).unwrap_or_default();
+    // The card must know that its field holds a text: a picked option clears
+    // the field only where that changes what the card was drawn with.
+    let shown = |draft: &DraftAnswer| {
+        let answered = requests::resolve_answer(question, Some(draft)).is_some();
+        (answered, draft.custom.is_empty(), draft.selected.clone())
+    };
+    let before = shown(&draft);
+    change(question, &mut draft);
+    let changed = shown(&draft) != before;
+    let answers = app.answers.entry(request.to_owned()).or_default();
+    answers.insert(question.id.clone(), draft);
+    changed
 }
 
 #[uniffi::export]
@@ -868,7 +1049,7 @@ impl Core {
                 chat: s.chat,
                 selected: s.selected.clone(),
                 toast: s.toast.clone().map(|(text, serial)| Toast { text, serial }),
-                attempts: crate::session::ATTEMPTS,
+                no_network: s.no_network(),
                 error: s.last_error.clone(),
             }
         })
@@ -1169,10 +1350,7 @@ impl Core {
                 .filter(|(failed, _)| *failed == id)
                 .map(|(_, message)| message.clone());
             let launching = s.waiting(&format!("launch:{id}"));
-            let pending = detail
-                .as_ref()
-                .map(|d| requests::derive(d))
-                .unwrap_or_default();
+            let pending = detail.as_ref().map(|d| pending(s, d)).unwrap_or_default();
             ThreadView {
                 listed: thread.is_some(),
                 title: thread
@@ -1202,7 +1380,7 @@ impl Core {
                             timeline::insert_generated_images(&mut rows, images);
                         }
                         rows.extend(queued_messages(detail));
-                        items(rows)
+                        items(rows, &id)
                     }
                     _ => Vec::new(),
                 },
@@ -1212,6 +1390,12 @@ impl Core {
                     .iter()
                     .map(|i| question_card(app, i))
                     .collect(),
+                secrets: detail
+                    .as_ref()
+                    .map_or_else(Vec::new, |detail| asks::secret_cards(s, detail)),
+                requests: detail
+                    .as_ref()
+                    .map_or_else(Vec::new, |detail| asks::request_cards(s, detail)),
                 subagent: s.pending_subagent(&id).map(|child| SubagentCard {
                     question: child
                         .pending_runtime_request
@@ -1414,40 +1598,22 @@ impl Core {
     /// Picks (or unpicks) a question's option; a typed answer clears.
     pub fn pick_answer(&self, thread: String, request: String, question: String, value: String) {
         self.update(|app, _| {
-            let Some(input) = pending_input(app, &thread, &request) else {
-                return;
-            };
-            let Some(question) = input.questions.iter().find(|q| q.id == question) else {
-                return;
-            };
-            let draft = app
-                .answers
-                .entry(request)
-                .or_default()
-                .entry(question.id.clone())
-                .or_default();
-            draft.custom.clear();
-            requests::toggle_option(question, draft, &value);
+            change_answer(app, &thread, &request, &question, |question, draft| {
+                requests::toggle_option(question, draft, &value);
+            });
         });
     }
 
     /// A typed answer replaces the picked options.
-    pub fn type_answer(&self, request: String, question: String, text: String) {
+    pub fn type_answer(&self, thread: String, request: String, question: String, text: String) {
         // The field keeps its own text: the card is built again only when
-        // the answer starts or stops being empty (Submit depends on it).
+        // the question starts or stops being answered (Submit depends on it),
+        // or the field starts or stops being empty.
         let changed = {
             let mut app = self.hub.lock();
-            let draft = app
-                .answers
-                .entry(request)
-                .or_default()
-                .entry(question)
-                .or_default();
-            let changed = draft.custom.trim().is_empty() != text.trim().is_empty()
-                || !draft.selected.is_empty();
-            draft.custom = text;
-            draft.selected.clear();
-            changed
+            change_answer(&mut app, &thread, &request, &question, |question, draft| {
+                requests::type_answer(question, draft, text)
+            })
         };
         if changed {
             self.update(|_, _| {});
@@ -1488,9 +1654,7 @@ impl Core {
     pub fn submit_answers(&self, thread: String, request: String) -> Option<String> {
         self.update(|app, _| {
             let input = pending_input(app, &thread, &request)?;
-            let empty = Default::default();
-            let drafts = app.answers.get(&request).unwrap_or(&empty);
-            let built = requests::build_answers(&input.questions, drafts)?;
+            let built = ready_answers(app, &input)?;
             let mut command = pluto_core::model::command("runtime-request.respond", &thread);
             command["requestId"] = json!(request);
             command["answers"] = serde_json::Value::Object(built);
@@ -1677,6 +1841,7 @@ pub fn intern(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::fake_server::{Server, online_with};
 
     #[test]
     fn remote_images_load_by_themselves_only_from_the_sources() {
@@ -1921,5 +2086,344 @@ mod tests {
                 pair("u:m-r2", "ask r2")
             ]
         );
+    }
+
+    /// Thread `t` open on the pending `requests` (`q0`, `q1`, …: their kind and
+    /// their item's fields), from a server of `version`.
+    fn asking(version: &str, requests: &[(&str, serde_json::Value)]) -> (Arc<Core>, Server) {
+        let mut waiting = Vec::new();
+        let mut items = Vec::new();
+        for (index, (kind, fields)) in requests.iter().enumerate() {
+            let id = format!("q{index}");
+            let mut capability = fields["capability"].clone();
+            if capability.is_null() {
+                capability = json!({"type": "live", "providerSessionId": "s"});
+            }
+            waiting.push(
+                json!({"id": id, "nodeId": "n", "kind": kind, "status": "pending",
+                "responseCapability": capability, "createdAt": AT}),
+            );
+            let shown = match *kind {
+                "user_input" => "user_input_request",
+                _ => "approval_request",
+            };
+            let mut item = json!({"id": format!("i{index}"), "threadId": "t", "type": shown,
+                "requestId": id, "ordinal": 1, "status": "waiting", "updatedAt": AT});
+            for (key, value) in fields.as_object().unwrap() {
+                item[key] = value.clone();
+            }
+            items.push(item);
+        }
+        let core = open_thread(json!({"runs": [a_run("r1", 1, "running")], "messages": [],
+            "turnItems": items, "visibleTurnItems": [], "runtimeRequests": waiting}));
+        let config = json!({"settings": {}, "environment": {"serverVersion": version}});
+        let server = online_with(&core, config);
+        (core, server)
+    }
+
+    fn approvals(requests: &[(&str, serde_json::Value)]) -> Vec<ApprovalCard> {
+        let (core, _server) = asking("0.1.17", requests);
+        let cards = core.thread("t".into()).approvals;
+        assert_eq!(cards.len(), requests.len());
+        cards
+    }
+
+    /// The text of the parts, the names of what would not show in brackets.
+    fn read(parts: &[TextPart]) -> String {
+        let shown = parts.iter().map(|part| match part.named {
+            true => format!("[{}]", part.text),
+            false => part.text.clone(),
+        });
+        shown.collect()
+    }
+
+    #[test]
+    fn an_approval_shows_what_would_not_show_and_why_it_is_asked() {
+        let cards = approvals(&[
+            (
+                "command",
+                json!({"prompt": "rm \u{202E}fdp.txt", "reason": "Not\u{200B} needed any more",
+                    "fullAccessOverride": "ask_rule"}),
+            ),
+            // The present server sends none of it.
+            ("command", json!({"prompt": "ls"})),
+            (
+                "mcp-elicitation",
+                json!({"prompt": "Read your mail?", "appName": "Mail"}),
+            ),
+            (
+                "command",
+                json!({"capability": {"type": "not_resumable", "reason": "exited"},
+                    "reason": 3, "fullAccessOverride": "later"}),
+            ),
+        ]);
+        let first = &cards[0];
+        assert_eq!(read(&first.detail), "rm [U+202E]fdp.txt");
+        assert_eq!(read(&first.reason), "Not[U+200B] needed any more");
+        assert!(first.why.as_deref().unwrap().contains("ask rule"));
+        assert!(first.code && first.gone.is_none() && first.hooks.is_empty());
+        let plain = &cards[1];
+        assert_eq!(read(&plain.detail), "ls");
+        assert_eq!((plain.reason.len(), plain.why.as_ref()), (0, None));
+        // A sentence is not set as code.
+        assert!(!cards[2].code);
+        let gone = &cards[3];
+        assert!(
+            gone.gone
+                .as_deref()
+                .unwrap()
+                .contains("Provider process is gone")
+        );
+        assert_eq!((gone.detail.len(), gone.reason.len()), (0, 0));
+        assert!(gone.why.as_deref().unwrap().ends_with("later"));
+    }
+
+    #[test]
+    fn nothing_beside_an_approvals_text_goes_unseen() {
+        let options = json!([
+            {"decision": "accept", "label": "All\u{202E}ow", "warning": "Sen\u{AD}ds"},
+            {"decision": "acceptAlways", "label": "Al\u{200B}ways"}]);
+        let fields = json!({"prompt": "Read your mail?", "appName": "Ma\u{200B}il",
+            "fullAccessOverride": "la\u{200B}ter", "options": options});
+        let card = &approvals(&[("mcp-elicitation", fields)])[0];
+        assert_eq!(card.app.as_deref(), Some("MaU+200Bil"));
+        assert_eq!(card.pair[0].label, "AllU+202Eow");
+        assert_eq!(card.rest[0].label, "AlU+200Bways");
+        assert_eq!(card.warnings, ["SenU+00ADds"]);
+        assert!(card.why.as_deref().unwrap().ends_with("laU+200Bter"));
+    }
+
+    #[test]
+    fn an_approval_lists_the_hooks_a_push_would_run() {
+        let hooks = json!({"branch": "main", "files": [".git/hooks/pre-push"],
+            "commands": [{"name": "lint", "command": "make\u{200B} lint"}], "later": 1});
+        let cards = approvals(&[
+            ("command", json!({"prompt": "git push", "pushHooks": hooks})),
+            (
+                "command",
+                json!({"prompt": "git push", "pushHooks": "all of them"}),
+            ),
+        ]);
+        let card = &cards[0];
+        assert_eq!(card.label, "Push hooks approval requested");
+        assert_eq!(read(&card.detail), "Run this repository's push hooks?");
+        assert!(!card.code);
+        let rows: Vec<_> = card
+            .hooks
+            .iter()
+            .map(|row| (row.label.as_str(), read(&row.text), row.code))
+            .collect();
+        let row = |label, text: &str, code| (label, text.to_owned(), code);
+        assert_eq!(
+            rows,
+            [
+                row("Branch", "main", true),
+                row("Hook file", ".git/hooks/pre-push", true),
+                row("Configured hook", "lint", false),
+                row("", "make[U+200B] lint", true),
+                row("later", "1", true),
+            ]
+        );
+        // What cannot be read is listed as sent.
+        assert_eq!(read(&cards[1].hooks[0].text), "all of them");
+    }
+
+    fn question(id: &str, fields: serde_json::Value) -> serde_json::Value {
+        let mut question = json!({"id": id, "header": id, "question": format!("{id}?"),
+            "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}]});
+        for (key, value) in fields.as_object().unwrap() {
+            question[key] = value.clone();
+        }
+        question
+    }
+
+    fn asked_questions(core: &Core) -> QuestionCard {
+        let mut cards = core.thread("t".into()).questions;
+        assert_eq!(cards.len(), 1);
+        cards.remove(0)
+    }
+
+    fn pick(core: &Core, question: &str, value: &str) {
+        core.pick_answer("t".into(), "q0".into(), question.into(), value.into());
+    }
+
+    fn type_in(core: &Core, question: &str, text: &str) {
+        core.type_answer("t".into(), "q0".into(), question.into(), text.into());
+    }
+
+    /// The answers sent, once the card can be submitted.
+    fn submitted(core: &Core, server: &Server) -> Option<serde_json::Value> {
+        core.submit_answers("t".into(), "q0".into())?;
+        let mut commands = server.commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["requestId"], "q0");
+        Some(commands.remove(0)["answers"].clone())
+    }
+
+    #[test]
+    fn an_answer_starts_from_the_text_it_came_with() {
+        let questions = json!([question(
+            "name",
+            json!({"options": [],
+            "initialAnswer": "feat: \n\nbody "})
+        )]);
+        let ask = || asking("0.1.17", &[("user_input", json!({"questions": questions}))]);
+        let (core, server) = ask();
+        let card = asked_questions(&core);
+        assert_eq!(card.questions[0].custom, "feat: \n\nbody ");
+        assert!(card.questions[0].literal && card.ready);
+        // Submitted as it came, spaces and lines included.
+        assert_eq!(
+            submitted(&core, &server),
+            Some(json!({"name": "feat: \n\nbody "}))
+        );
+        // Typed over, or emptied: what the field holds is the answer.
+        for text in [" fix: x ", ""] {
+            let (core, server) = ask();
+            type_in(&core, "name", text);
+            assert_eq!(asked_questions(&core).questions[0].custom, text);
+            assert_eq!(submitted(&core, &server), Some(json!({"name": text})));
+        }
+    }
+
+    #[test]
+    fn an_optional_question_may_be_left() {
+        let questions = json!([
+            question("must", json!({})),
+            question("may", json!({"required": false}))
+        ]);
+        let (core, server) = asking("0.1.17", &[("user_input", json!({"questions": questions}))]);
+        let card = asked_questions(&core);
+        assert_eq!(card.questions[0].hint, None);
+        assert_eq!(card.questions[1].hint.as_deref(), Some("Optional"));
+        assert_eq!((card.answered, card.needed, card.ready), (0, 1, false));
+        pick(&core, "must", "A");
+        let card = asked_questions(&core);
+        assert_eq!((card.answered, card.needed, card.ready), (1, 1, true));
+        assert_eq!(submitted(&core, &server), Some(json!({"must": "A"})));
+    }
+
+    #[test]
+    fn a_minimum_of_options_is_said_and_kept() {
+        let several = json!({"multiSelect": true, "minSelections": 2, "required": true});
+        let questions = json!([question("which", several)]);
+        let (core, server) = asking("0.1.17", &[("user_input", json!({"questions": questions}))]);
+        let hint = asked_questions(&core).questions[0].hint.clone();
+        assert_eq!(hint.as_deref(), Some("Select at least 2 options."));
+        assert_eq!(submitted(&core, &server), None);
+        pick(&core, "which", "A");
+        // Text does not stand in for the options asked.
+        type_in(&core, "which", "all of them");
+        assert!(!asked_questions(&core).ready);
+        pick(&core, "which", "A");
+        assert!(!asked_questions(&core).ready);
+        pick(&core, "which", "C");
+        assert!(asked_questions(&core).ready);
+        assert_eq!(
+            submitted(&core, &server),
+            Some(json!({"which": ["A", "C"]}))
+        );
+    }
+
+    #[test]
+    fn checking_nothing_is_an_answer_where_the_server_takes_it() {
+        let questions = json!([question("which", json!({"multiSelect": true}))]);
+        let ask = |version| asking(version, &[("user_input", json!({"questions": questions}))]);
+        let (core, server) = ask("0.1.17");
+        assert_eq!(
+            asked_questions(&core).questions[0].hint.as_deref(),
+            Some("Select one or more options.")
+        );
+        assert_eq!(submitted(&core, &server), Some(json!({"which": []})));
+        // The present server refuses it, or tells the agent nothing.
+        for version in ["0.1.0", ""] {
+            let (core, server) = ask(version);
+            assert!(!asked_questions(&core).ready);
+            assert_eq!(submitted(&core, &server), None);
+        }
+    }
+
+    #[test]
+    fn a_picked_option_clears_the_text_on_screen() {
+        // Whether the question is answered before anything is typed, after,
+        // or neither: a server that takes nothing checked, one that does not,
+        // and a minimum that text does not stand in for.
+        let any = json!({"multiSelect": true});
+        let strict = json!({"multiSelect": true, "minSelections": 2, "required": true});
+        for (version, fields) in [("0.1.17", &any), ("0.1.0", &any), ("0.1.17", &strict)] {
+            let questions = json!([question("which", fields.clone())]);
+            let (core, _server) =
+                asking(version, &[("user_input", json!({"questions": questions}))]);
+            let drawn = || asked_questions(&core).questions[0].custom.clone();
+            // The field of `Thread.kt`: its own text, until its card is drawn
+            // again with another text than the last time.
+            let mut card = drawn();
+            let mut field = String::new();
+            for text in ["n", "ne", "neither"] {
+                field = text.to_owned();
+                let typed = |question: &Question, draft: &mut DraftAnswer| {
+                    requests::type_answer(question, draft, text.to_owned());
+                };
+                if change_answer(&mut core.hub.lock(), "t", "q0", "which", typed) {
+                    card = drawn();
+                }
+            }
+            pick(&core, "which", "A");
+            if drawn() != card {
+                field = drawn();
+            }
+            assert_eq!(field, "", "{version} {fields}");
+        }
+    }
+
+    #[test]
+    fn a_question_shows_what_it_cannot_do() {
+        // Options with what they would give, and an agent that is gone.
+        let options = json!([{"label": "Grid", "preview": "+--+\n|  |"}, {"label": "List"}]);
+        let fields = json!({"questions": [question("layout", json!({"options": options}))],
+            "capability": {"type": "not_resumable", "reason": "exited"}});
+        let (core, server) = asking("0.1.17", &[("user_input", fields)]);
+        pick(&core, "layout", "List");
+        assert_eq!(submitted(&core, &server), None, "nobody takes the answer");
+        let card = asked_questions(&core);
+        assert!(!card.ready);
+        assert!(card.gone.unwrap().contains("Provider process is gone"));
+        let options = &card.questions[0].options;
+        assert_eq!(options[0].preview.as_deref(), Some("+--+\n|  |"));
+        assert_eq!(options[1].preview, None);
+        // Questions in a shape this client does not know are never sent
+        // without an answer to them.
+        for questions in [
+            json!("later"),
+            json!([]),
+            json!(null),
+            json!([{"text": "?"}]),
+        ] {
+            for (mode, way) in [("message", "dismiss it"), ("later", "stop the agent")] {
+                let fields = json!({"questions": questions, "responseMode": mode});
+                let (core, server) = asking("0.1.17", &[("user_input", fields)]);
+                let card = asked_questions(&core);
+                assert!(card.unreadable.unwrap().contains(way), "{questions}");
+                assert!(!card.ready);
+                assert_eq!(submitted(&core, &server), None);
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_whose_connection_drops_can_be_sent_again() {
+        let questions = json!([question("which", json!({}))]);
+        let ask = [("user_input", json!({"questions": questions}))];
+        let (core, server) = asking("0.1.17", &ask);
+        pick(&core, "which", "B");
+        let sent = core.submit_answers("t".into(), "q0".into()).unwrap();
+        assert!(core.reply_state(sent.clone()).waiting);
+        server.hangs_up(&core);
+        let state = core.reply_state(sent);
+        assert!(!state.waiting && state.error.is_some());
+        // The request still waits, with what was picked.
+        let server = online_with(&core, json!({"settings": {}}));
+        assert!(asked_questions(&core).questions[0].options[1].checked);
+        assert_eq!(submitted(&core, &server), Some(json!({"which": "B"})));
     }
 }

@@ -1,13 +1,16 @@
 //! The phone's session with a Pluto server: the core connection, the state
 //! its events fill, one-shot replies by key, the scheduled tasks stream, and
 //! the connection's health. A session lost after it was established
-//! reconnects on its own, three times, before it shows "Can't reach the
-//! server" with Retry; a remembered server that does not answer at launch
-//! shows "Can't reach your server". Commands only go out once the server
-//! synchronized; a reconnected session follows the open thread and the
-//! scheduled tasks again. A message the server refused (or whose fate the
-//! connection lost) comes back to its composer. Temporary chats the phone
-//! opened are deleted once it leaves them (`chat_mode.rs`'s sweep).
+//! reconnects by itself (`retries.rs`); after three tries it shows "Can't
+//! reach the server" with Retry, while the tries go on. A remembered server
+//! that does not answer at launch shows "Can't reach your server", and is
+//! tried again the same way. A refused token ends the tries.
+//!
+//! Commands only go out once the server synchronized; a reconnected session
+//! follows the open thread and the scheduled tasks again. A message the
+//! server refused (or whose fate the connection lost) comes back to its
+//! composer. Temporary chats the phone opened are deleted once it leaves
+//! them (`chat_mode.rs`'s sweep).
 //!
 //! The connection's events arrive on a pump thread, which applies them under
 //! the hub's lock and tells the interface something changed.
@@ -27,29 +30,40 @@ use crate::Hub;
 use crate::attachments::Attached;
 use crate::prefs::Prefs;
 
-/// Reconnection attempts before the session gives up (`#lost`).
-pub const ATTEMPTS: u8 = 3;
-const RETRY_DELAY: Duration = Duration::from_millis(1500);
+#[cfg(test)]
+pub(crate) mod fake_server;
+mod retries;
+
+use retries::Retries;
+
 pub const NOT_CONNECTED: &str = "Not connected to the server: nothing was sent.";
+/// On the connection screen, above "Where do I get a token?". A token lasts
+/// 30 days, unless `auth session issue` was given another `--ttl`.
+const TOKEN_REFUSED: &str = "The server refused this token: it is incomplete, expired or revoked. Get a new one on the computer, then paste it here.";
 
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum Net {
     /// No session yet: the connection screen, with the last failure.
     Disconnected {
         error: Option<String>,
+        /// The server refused the token: only another one helps.
+        refused: bool,
     },
     /// The first connection of this server is on its way.
     Connecting,
     Connected,
-    /// Lost after it was established: this attempt is on its way.
+    /// Lost after it was established: this attempt is on its way, or about
+    /// to be.
     Reconnecting {
         attempt: u8,
     },
-    /// Every attempt failed; Retry starts over.
+    /// The first attempts failed, or the phone has no network. The tries go
+    /// on by themselves (`retries.rs`); Retry tries at once.
     Offline,
     /// Just reconnected; the bar says so for a moment.
     Back,
-    /// A remembered server did not answer at launch.
+    /// A remembered server did not answer at launch; it is tried again like
+    /// a lost one.
     Unreachable,
 }
 
@@ -101,6 +115,8 @@ pub struct Session {
     synced: bool,
     /// The connection that reached the server at least once.
     established: bool,
+    /// When the server is tried again once out of reach.
+    retries: Retries,
     /// A launch from the remembered server: `Some(true)` once it was
     /// unreachable, so a retry stays on that page.
     pub launch: Option<bool>,
@@ -129,6 +145,11 @@ pub struct Session {
     pub attachments: HashMap<String, Vec<Attached>>,
     /// Texts given back to their composer (by composer key).
     pub unsent: HashMap<String, Vec<String>>,
+    /// What was typed and chosen in the agents' requests (`asks.rs`).
+    pub asks: crate::asks::Asks,
+    /// The agents whose usage access is being saved (`usage_access.rs`), each
+    /// with its settings as sent.
+    pub usage_answers: HashMap<String, Value>,
     /// The scheduled tasks (`scheduledTasks.subscribe`), once listed.
     pub tasks: Option<Result<Vec<Value>, String>>,
     tasks_streaming: bool,
@@ -169,12 +190,16 @@ impl Session {
             .collect();
         Self {
             state: State::default(),
-            net: Net::Disconnected { error: None },
+            net: Net::Disconnected {
+                error: None,
+                refused: false,
+            },
             server: String::new(),
             token: None,
             connection: None,
             synced: false,
             established: false,
+            retries: Retries::default(),
             launch: None,
             generation: 0,
             chat: true,
@@ -188,6 +213,8 @@ impl Session {
             attachments: HashMap::new(),
             setting_backups: HashMap::new(),
             unsent: HashMap::new(),
+            asks: Default::default(),
+            usage_answers: HashMap::new(),
             tasks: None,
             tasks_streaming: false,
             prefs,
@@ -403,6 +430,7 @@ impl Session {
         self.server = server;
         self.token = Some(token);
         self.established = false;
+        self.retries.start_over();
         self.launch = remembered.then_some(false);
         self.net = Net::Connecting;
         self.open(hub, remembered);
@@ -413,6 +441,9 @@ impl Session {
         self.generation += 1;
         self.connection = None;
         self.synced = false;
+        // One may have been open: the app connects each time its screen is
+        // created, while its service keeps the session.
+        self.settle();
         let Some(token) = self.token.clone() else {
             return;
         };
@@ -424,7 +455,7 @@ impl Session {
         match Connection::open(&self.server, token, repaint) {
             Ok(connection) => self.connection = Some(connection),
             Err(error) => {
-                self.failed(hub, error, remembered);
+                self.failed(error, remembered);
                 return;
             }
         }
@@ -451,7 +482,7 @@ impl Session {
             if let Event::Disconnected(error) = event {
                 self.connection = None;
                 self.synced = false;
-                self.failed(hub, error, remembered);
+                self.failed(error, remembered);
                 return true;
             }
             // The server's config comes once it synchronized: commands may
@@ -464,80 +495,56 @@ impl Session {
         false
     }
 
-    /// The connection ended or never started.
-    fn failed(&mut self, hub: &Arc<Hub>, error: String, remembered: bool) {
-        self.last_error = Some(error.clone());
+    /// The connection is gone: what still waited will not hear back from it,
+    /// and the next one tells what happened meanwhile.
+    fn settle(&mut self) {
         if !self.sends.is_empty() {
             self.give_back_sends();
             self.show_toast(
                 "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",
             );
         }
-        // Whatever still waited will not hear back from this connection.
         for key in std::mem::take(&mut self.pending) {
-            self.replies.insert(
-                key,
-                Err("The connection dropped before the server answered.".into()),
-            );
-        }
-        if !self.established {
-            // A rejected token is not an unreachable server.
-            if remembered && !error.contains("401") {
-                self.net = Net::Unreachable;
-                self.launch = Some(true);
-            } else {
-                self.net = Net::Disconnected { error: Some(error) };
+            let error = crate::asks::dropped(&key);
+            if !self.usage_access_saved(&key, Some(error)) {
+                self.replies.insert(key, Err(error.to_owned()));
             }
-            return;
         }
-        let attempt = match self.net {
-            Net::Reconnecting { attempt } => attempt + 1,
-            _ => 1,
-        };
-        if attempt > ATTEMPTS {
-            self.net = Net::Offline;
-            return;
-        }
-        self.net = Net::Reconnecting { attempt };
-        Hub::later(hub, RETRY_DELAY, move |app, hub| {
-            if app.session.net == (Net::Reconnecting { attempt }) {
-                app.session.open(hub, false);
-            }
-        });
+        self.notices.lost();
     }
 
-    /// Retry after the attempts ran out, or from the unreachable page.
-    pub fn retry(&mut self, hub: &Arc<Hub>) {
-        self.net = if self.established {
-            Net::Reconnecting { attempt: 1 }
-        } else {
-            Net::Connecting
-        };
-        let remembered = !self.established;
-        self.open(hub, remembered);
+    /// The connection ended or never started.
+    fn failed(&mut self, error: String, remembered: bool) {
+        self.last_error = Some(error.clone());
+        self.settle();
+        // The core's words for the server's answer (`protocol.rs`). Another
+        // try would hear the same.
+        let refused = error.contains("(HTTP 401)");
+        if refused && (self.established || remembered) {
+            let on = self.prefs.flag(crate::notices::PREF);
+            self.notices.signed_out(on);
+        }
+        if refused || !(self.established || remembered) {
+            self.retries.start_over();
+            let error = if refused { TOKEN_REFUSED.into() } else { error };
+            self.net = Net::Disconnected {
+                error: Some(error),
+                refused,
+            };
+            return;
+        }
+        self.lost();
     }
 
     /// Leaves the server for the connection screen.
     pub fn disconnect(&mut self) {
         // The generation keeps counting: a late event of the old connection
-        // stays out.
+        // stays out. The phone's network stays the one it was.
         let (prefs, generation) = (self.prefs.clone(), self.generation + 1);
+        let network = self.retries.network;
         *self = Session::new(prefs);
         self.generation = generation;
-    }
-
-    /// Checks a session that may have died while the phone slept: the
-    /// server must answer at once, else it reconnects. Its settings come
-    /// back as `probe` once it answered.
-    pub fn probe(&mut self, hub: &Arc<Hub>) {
-        match self.net {
-            Net::Offline => self.retry(hub),
-            _ if self.net.online() => {
-                self.send(Action::Ping);
-                self.request("probe", "server.getSettings", json!({}));
-            }
-            _ => {}
-        }
+        self.retries.network = network;
     }
 
     fn apply(&mut self, hub: &Arc<Hub>, event: Event) {
@@ -549,6 +556,7 @@ impl Session {
                     let back = self.established;
                     self.net = if back { Net::Back } else { Net::Connected };
                     self.established = true;
+                    self.retries.reached();
                     // A new connection deletes again what the last one may
                     // not have.
                     self.deleted.clear();
@@ -577,7 +585,9 @@ impl Session {
                     Err(error) => self.show_toast(error),
                 }
                 let on = self.prefs.flag(crate::notices::PREF);
-                self.notices.scan(&self.state.threads, on);
+                let whole = value["kind"] == "snapshot";
+                self.notices.scan(&self.state.threads, on, whole);
+                self.forget_ended_secrets();
                 if let Some(id) = self.resubscribe.clone()
                     && self.thread(&id).is_some()
                 {
@@ -597,6 +607,7 @@ impl Session {
                 if let Err(error) = self.state.thread(&id, &value) {
                     self.show_toast(error);
                 }
+                self.forget_ended_secrets();
             }
             Event::Data(
                 Route::History {
@@ -675,6 +686,13 @@ impl Session {
             // The phone shows no slow-request notice.
             Event::Data(..) | Event::Disconnected(_) | Event::Slow(_) => {}
         }
+    }
+
+    /// What was typed for a secret goes as soon as the server says that its
+    /// request ended.
+    fn forget_ended_secrets(&mut self) {
+        let open = self.state.detail.as_deref();
+        self.asks.forget_ended(open, &self.state.threads);
     }
 
     /// A project's favicon (`favicon.rs`): `assets.createUrl` with a
@@ -995,6 +1013,13 @@ impl Session {
         self.replies.retain(|key, _| !key.starts_with(prefix));
     }
 
+    /// The replies under `prefix` are out of date, those on their way too:
+    /// whoever shows them asks again, and the last reply is the one kept.
+    pub fn ask_again(&mut self, prefix: &str) {
+        self.forget(prefix);
+        self.pending.retain(|key| !key.starts_with(prefix));
+    }
+
     /// A request whose reply is only checked for failure.
     pub fn mutate(&mut self, method: &'static str, payload: Value) {
         self.request(format!("mutation:{method}"), method, payload);
@@ -1097,6 +1122,10 @@ impl Session {
 
     fn rpc_result(&mut self, key: String, result: Result<Value, String>) {
         self.pending.remove(&key);
+        let result = self.asks.answered(&key, result);
+        if self.usage_access_saved(&key, result.as_ref().err().map(String::as_str)) {
+            return;
+        }
         if let Some((held, sends_key)) = self.persisting.remove(&key) {
             self.persisted(held, sends_key, result);
             return;

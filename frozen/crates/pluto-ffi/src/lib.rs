@@ -12,6 +12,7 @@ use std::time::Duration;
 
 uniffi::setup_scaffolding!();
 
+mod asks;
 mod attachments;
 mod badge;
 mod catalog;
@@ -33,6 +34,7 @@ mod settings;
 mod sheets;
 mod tasks;
 mod usage;
+mod usage_access;
 
 pub use badge::Badge;
 pub use compose::Target;

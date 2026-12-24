@@ -29,6 +29,9 @@ pub mod secret_requests;
 pub mod spaces;
 pub mod timeline;
 pub mod tool_presentation;
+pub mod undrawn;
+pub mod usage_access;
+pub mod version;
 pub mod worktree_setup;
 
 /// Asks the client's interface to redraw, now or after a delay; the

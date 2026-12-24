@@ -134,7 +134,7 @@ tried against a server), the token
 sealed with an Android Keystore key when "Remember on this phone" is on, show
 and paste, the token command), the launch with a remembered server (the
 splash, then "Can't reach your server" with Try again and Change server),
-reconnection after a lost connection (three attempts, the floating bar,
+reconnection after a lost connection (for as long as it takes, the floating bar,
 Retry; Send, Stop and the request cards wait while offline); the Chat | Code
 tabs; the home drafts (Code: the project sheet, Local checkout or New
 worktree with its base ref from `vcs.listRefs`, Continue; Chat: Research and
@@ -200,7 +200,8 @@ accepted.
 `scripts/fixture-server.sh` starts a disposable server on :3999 with synthetic threads, for the
 bench, the measurements below and the checks on screen. Its Claude is a stand-in that calls no model
 (`scripts/fixture-agent.mjs`): a word of the prompt, such as `approve`, `ask` or `edit`, chooses what
-it does.
+it does. `cargo run -p pluto-ffi --example against_server`, in `frozen/`, drives the phone's core
+through a whole conversation with it, a cut of the network included.
 
 `scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `fuzz/` (the new foundation's)
 and `frozen/fuzz/` for a bounded time and memory each; every input it found failing is kept in its

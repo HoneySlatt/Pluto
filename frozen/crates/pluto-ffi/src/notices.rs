@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use pluto_core::model::Thread;
-use pluto_core::notifications::Scanner;
+use pluto_core::notifications::{Event, Scanner};
 
 use crate::Core;
 
@@ -17,10 +17,11 @@ pub const PREF: &str = "threadNotifications";
 /// A notification to post.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ThreadNotice {
-    pub thread_id: String,
+    /// The thread it opens; none when it is about the connection.
+    pub thread_id: Option<String>,
     /// "Thread completed", "Input needed"…
     pub title: String,
-    /// The thread's title.
+    /// The thread's title, or what to do about the connection.
     pub body: String,
     /// The thread waits on the user (input, approval), rather than done.
     pub attention: bool,
@@ -31,6 +32,11 @@ pub struct Notices {
     waiting: Vec<ThreadNotice>,
     /// The app is on screen.
     foreground: bool,
+    /// When the newest thread seen so far was created, as the server writes
+    /// it: its times sort as text. Empty before the first list.
+    newest: String,
+    /// The connection was lost since the last whole list.
+    lost: bool,
 }
 
 impl Default for Notices {
@@ -39,25 +45,79 @@ impl Default for Notices {
             scanner: Scanner::default(),
             waiting: Vec::new(),
             foreground: true,
+            newest: String::new(),
+            lost: false,
         }
     }
 }
 
 impl Notices {
-    /// Keeps up with `threads`; their events wait for the service when the
-    /// setting is `on` and the app is away.
-    pub fn scan(&mut self, threads: &[Arc<Thread>], on: bool) {
-        let events = self.scanner.scan(threads);
+    /// Keeps up with `threads`, the server's `whole` list or the one its
+    /// changes made; their events wait for the service when the setting is
+    /// `on` and the app is away.
+    pub fn scan(&mut self, threads: &[Arc<Thread>], on: bool, whole: bool) {
+        let mut events = self.scanner.scan(threads);
+        if whole && std::mem::take(&mut self.lost) {
+            events.extend(self.born_since(threads));
+        }
+        if let Some(newest) = threads.iter().map(|t| &t.created_at).max()
+            && *newest > self.newest
+        {
+            self.newest.clone_from(newest);
+        }
         if !on || self.foreground {
             return;
         }
         self.waiting
             .extend(events.into_iter().map(|event| ThreadNotice {
                 attention: !event.completion && event.title != "Thread failed",
-                thread_id: event.thread_id,
+                thread_id: Some(event.thread_id),
                 title: event.title.to_owned(),
                 body: event.body,
             }));
+    }
+
+    /// What the threads created while the phone was offline did since. The
+    /// scanner alone takes a thread it never saw as old news; these are
+    /// shown to one as they were born, then as they are.
+    fn born_since(&self, threads: &[Arc<Thread>]) -> Vec<Event> {
+        if self.newest.is_empty() {
+            return Vec::new();
+        }
+        let born: Vec<Arc<Thread>> = threads
+            .iter()
+            .filter(|thread| thread.created_at > self.newest)
+            .cloned()
+            .collect();
+        let blank: Vec<Arc<Thread>> = born
+            .iter()
+            .map(|thread| {
+                Arc::new(Thread {
+                    id: thread.id.clone(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let mut scanner = Scanner::default();
+        scanner.scan(&blank);
+        scanner.scan(&born)
+    }
+
+    /// The connection ended: the next whole list tells what was missed.
+    pub fn lost(&mut self) {
+        self.lost = true;
+    }
+
+    /// The server refused the token: without a new one, nothing else comes.
+    pub fn signed_out(&mut self, on: bool) {
+        if on && !self.foreground {
+            self.waiting.push(ThreadNotice {
+                thread_id: None,
+                title: "Pluto was signed out".into(),
+                body: "The server refused its token. Open Pluto to paste a new one.".into(),
+                attention: true,
+            });
+        }
     }
 }
 
@@ -108,23 +168,25 @@ mod tests {
     #[test]
     fn only_the_background_with_the_setting_on_keeps_events() {
         let mut notices = Notices::default();
-        notices.scan(&[thread("running", None)], true);
+        notices.scan(&[thread("running", None)], true, false);
         // On screen, the finished run sets no notice.
         notices.scan(
             &[thread("completed", Some("2026-10-29T10:00:00.000Z"))],
             true,
+            false,
         );
         assert!(notices.waiting.is_empty());
         notices.foreground = false;
-        notices.scan(&[thread("running", None)], true);
+        notices.scan(&[thread("running", None)], true, false);
         notices.scan(
             &[thread("completed", Some("2026-10-29T10:05:00.000Z"))],
             true,
+            false,
         );
         assert_eq!(
             notices.waiting,
             [ThreadNotice {
-                thread_id: "a".into(),
+                thread_id: Some("a".into()),
                 title: "Thread completed".into(),
                 body: "Fix the build".into(),
                 attention: false,

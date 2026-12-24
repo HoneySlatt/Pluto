@@ -246,7 +246,7 @@ private fun Session(net: Net) {
             for (out in leaving) {
                 androidx.compose.runtime.key(out.index, out.page) { PageLayer(out.page, leaving = true, top = false) }
             }
-            NetBar(net, shell.host, shell.attempts.toInt())
+            NetBar(net, shell.host, shell.noNetwork)
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
                     translationX = (progress.value - 1f) * width
@@ -310,9 +310,10 @@ private fun Sheets() {
     androidx.compose.runtime.key(sheet::class) { SheetView(sheet, open) }
 }
 
-// The connection's floating bar (`#lost`).
+// The connection's floating bar (`#lost`). The core reconnects by itself:
+// Retry only spares the wait.
 @Composable
-private fun NetBar(net: Net, host: String, attempts: Int) {
+private fun NetBar(net: Net, host: String, noNetwork: Boolean) {
     val model = LocalModel.current
     val on = net is Net.Reconnecting || net is Net.Offline || net is Net.Back
     // The last trouble stays while the bar fades out.
@@ -344,14 +345,14 @@ private fun NetBar(net: Net, host: String, attempts: Int) {
                     Spinner(P.warning, 18.dp)
                     Column(Modifier.weight(1f)) {
                         T("Connection lost. Reconnecting…", 14f)
-                        T("Attempt ${n.attempt} of $attempts · $host", 12f, P.muted)
+                        T("Attempt ${n.attempt} · $host", 12f, P.muted)
                     }
                 }
                 is Net.Offline -> {
                     Icon("circle-alert", P.error, size = 18.dp)
                     Column(Modifier.weight(1f)) {
-                        T("Can’t reach the server", 14f)
-                        T(host, 12f, P.muted)
+                        T(if (noNetwork) "This phone is offline" else "Can’t reach the server", 14f)
+                        T(if (noNetwork) "Pluto reconnects on its own" else "Pluto keeps trying · $host", 12f, P.muted)
                     }
                     Btn("Retry", tone = Tone.Primary, height = 36.dp, fontSize = 14f) { model.core.retry() }
                 }

@@ -76,7 +76,7 @@ private suspend fun refresh(model: Model) {
     val online = core.online()
     if (online) core.probe() else core.retry()
     // The server answers the probe, or misses its six-second deadline; a
-    // reconnection tries three times.
+    // reconnection shows three tries before it goes on out of sight.
     for (tick in 0 until 60) {
         delay(200)
         val now = core.online()

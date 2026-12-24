@@ -5,7 +5,9 @@
 //! Providers changes later. A server that reads every agent without asking shows none of it.
 
 use eframe::egui::{Pos2, Rect, Ui, Vec2};
-use serde_json::{Value, json};
+pub(crate) use pluto_core::usage_access::{Request, unanswered};
+use pluto_core::usage_access::{answered, reads};
+use serde_json::json;
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
@@ -13,65 +15,6 @@ use crate::ui::widgets;
 
 const WIDTH: f32 = 384.0; // max-w-sm
 const ROW: f32 = 60.0;
-
-/// An agent the owner has not answered for.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Request {
-    pub instance: String,
-    pub driver: String,
-}
-
-/// `unansweredUsageAccessRequests`: the enabled agents whose limits, or whose part of `summary`,
-/// wait for an answer. The live settings decide: a summary names those of when its scan began.
-pub(crate) fn unanswered(
-    summary: Option<&Value>,
-    providers: &[Value],
-    settings: &Value,
-) -> Vec<Request> {
-    // An answer rewrites the instance from its settings, so nothing is asked before they load.
-    if !settings.is_object() {
-        return Vec::new();
-    }
-    let asked = |id: &str| {
-        summary
-            .and_then(|s| s["accessRequests"].as_array())
-            .is_some_and(|requests| requests.iter().any(|r| r["instanceId"] == id))
-    };
-    providers
-        .iter()
-        .filter(|p| p["enabled"] == true && !crate::model::is_retired(p))
-        .filter_map(|p| {
-            let id = p["instanceId"].as_str()?;
-            let waits = p["usageLimits"]["needsUsageAccess"] == true || asked(id);
-            let answered = settings["providerInstances"][id]["usageAccess"].is_string();
-            (waits && !answered).then(|| Request {
-                instance: id.to_owned(),
-                driver: p["driver"].as_str().unwrap_or_default().to_owned(),
-            })
-        })
-        .collect()
-}
-
-/// `withProviderUsageAccess`: the instance as saved, or a built-in one's first entry.
-fn answered(saved: Value, driver: &str, allowed: bool) -> Value {
-    let mut instance = if saved.is_object() {
-        saved
-    } else {
-        json!({"driver": driver})
-    };
-    instance["usageAccess"] = json!(if allowed { "allowed" } else { "denied" });
-    instance
-}
-
-/// `usageAccessReadsLabel`: what an answer lets the server read.
-fn reads(driver: &str) -> &'static str {
-    match driver {
-        "claudeAgent" | "grok" | "antigravity" => "Session history and sign-in",
-        "cursor" => "Account usage from Cursor",
-        "opencode" => "Usage database and Go key",
-        _ => "Session history",
-    }
-}
 
 /// `UsageAccessReads`, for the agent's card in the settings; none for one whose usage no server
 /// reads.
@@ -283,6 +226,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     fn agent(id: &str, driver: &str, needs: bool) -> Value {
@@ -299,56 +244,13 @@ mod tests {
     }
 
     #[test]
-    fn only_agents_without_an_answer_are_asked_about() {
-        let mut off = agent("grok", "grok", true);
-        off["enabled"] = json!(false);
-        let providers = [
-            agent("claudeAgent", "claudeAgent", true),
-            agent("second", "claudeAgent", true),
-            agent("codex", "codex", false),
-            off,
-            agent("cursor", "cursor", true),
-        ];
-        let settings = json!({"providerInstances": {"second": {"driver": "claudeAgent",
-            "usageAccess": "denied"}}});
-        assert_eq!(
-            ids(&unanswered(None, &providers, &settings)),
-            ["claudeAgent", "cursor"]
-        );
-        // The summary adds the agents whose history it left unread, never one that is gone.
-        let summary = json!({"accessRequests": [{"instanceId": "codex"}, {"instanceId": "second"},
-            {"instanceId": "removed"}]});
-        assert_eq!(
-            ids(&unanswered(Some(&summary), &providers, &settings)),
-            ["claudeAgent", "codex", "cursor"]
-        );
-        assert!(unanswered(Some(&summary), &providers, &Value::Null).is_empty());
-        // A server that does not ask.
-        let older = json!({"buckets": []});
-        assert!(unanswered(Some(&older), &[agent("codex", "codex", false)], &json!({})).is_empty());
-    }
-
-    #[test]
     fn grok_build_says_what_the_server_would_read() {
-        assert_eq!(reads("cursor"), "Account usage from Cursor");
         assert_eq!(
             reads_in_full("cursor"),
             Some("Asks Grok Build for your account's usage, using the API key you gave Pluto.")
         );
         // The agent T3 retired left transcripts, which an answer still lets the server read.
-        assert_eq!(reads_in_full("grok"), Some("Reads its session history."));
-        // Signed out on an older server, it is not asked about.
-        let mut signed_out = agent("grok", "grok", true);
-        assert_eq!(
-            ids(&unanswered(
-                None,
-                std::slice::from_ref(&signed_out),
-                &json!({})
-            )),
-            ["grok"]
-        );
-        signed_out["auth"] = json!({"status": "unauthenticated"});
-        assert!(unanswered(None, &[signed_out], &json!({})).is_empty());
+        assert_eq!(reads_in_full("grok"), Some("Reads its session history."))
     }
 
     #[test]

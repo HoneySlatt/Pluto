@@ -25,6 +25,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::usage_access::{DEFAULT_DISABLED_DRIVERS, saved_instance};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -64,21 +65,6 @@ const CARD_HEIGHT: f32 = 704.0;
 const LIST_WIDTH: f32 = 272.0;
 const FIELD_WIDTH: f32 = 224.0;
 const ACCENT_DEFAULT: Color32 = Color32::from_rgb(37, 99, 235); // blue-600
-
-/// `DEFAULT_DISABLED_PROVIDER_DRIVERS` (contracts `settings.ts`): built-in
-/// drivers that stay off until the user turns them on.
-const DEFAULT_DISABLED_DRIVERS: [&str; 10] = [
-    "cursor",
-    "muse",
-    "kimiCode",
-    "deepseekHarness",
-    "mistralVibe",
-    "zcode",
-    "ollama",
-    "pi",
-    "opencode",
-    "antigravity",
-];
 
 /// A select field of a driver's settings schema (`control: "select"`): key,
 /// title, description, options as (value, label), and its decoding default.
@@ -653,22 +639,12 @@ impl App {
     fn provider_rows(&self) -> Vec<InstanceRow> {
         let settings = &self.state.config["settings"];
         let instances = settings["providerInstances"].as_object();
-        let synthesize = |driver: &str| {
-            settings["providers"][driver].as_object().map(|legacy| {
-                let mut config = legacy.clone();
-                let enabled = config
-                    .remove("enabled")
-                    .unwrap_or_else(|| json!(!DEFAULT_DISABLED_DRIVERS.contains(&driver)));
-                json!({"driver": driver, "enabled": enabled, "config": config})
-            })
-        };
         let mut rows = Vec::new();
         for (driver, ..) in DRIVERS {
-            let explicit = instances.and_then(|i| i.get(driver)).cloned();
-            let synthesized = synthesize(driver);
+            let saved = saved_instance(settings, driver);
             let unconfigured =
                 matches!(driver, "codex" | "claudeAgent").then(|| json!({"driver": driver}));
-            if let Some(instance) = explicit.or(synthesized).or(unconfigured) {
+            if let Some(instance) = saved.or(unconfigured) {
                 rows.push(InstanceRow {
                     id: driver.into(),
                     driver: driver.into(),
@@ -701,7 +677,7 @@ impl App {
         let live = self.live_provider(RETIRED_DRIVER);
         if !listed
             && live.is_some_and(|provider| !is_retired(&provider))
-            && let Some(instance) = synthesize(RETIRED_DRIVER)
+            && let Some(instance) = saved_instance(settings, RETIRED_DRIVER)
         {
             rows.push(InstanceRow {
                 id: RETIRED_DRIVER.into(),

@@ -12,8 +12,7 @@ use crate::ui::request_card::Stack;
 use crate::ui::toasts::Kind;
 use crate::ui::widgets;
 
-/// Said of an answer whose connection dropped before its receipt.
-pub(crate) const ANSWER_LOST: &str = "The connection dropped while answering. If the request is still here once it is back, answer it again.";
+pub(crate) use crate::requests::ANSWER_LOST;
 
 /// Banners slide 17px under the composer surface (`--chat-composer-attachment-overlap`).
 pub const OVERLAP: f32 = 17.0;
@@ -222,7 +221,7 @@ fn approval_text(ui: &Ui, approval: &PendingApproval, width: f32) -> Stack {
     let muted = theme::muted_foreground();
     let mut text = Stack::exact(width);
     if !approval.resumable {
-        let gone = "Provider process is gone — interrupt or restart the run to respond.";
+        let gone = requests::PROVIDER_GONE;
         text.line(ui, gone, regular.clone(), theme::warning_foreground());
         text.y += 4.0;
     }

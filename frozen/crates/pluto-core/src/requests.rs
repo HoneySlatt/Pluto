@@ -6,7 +6,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::model::Detail;
+use crate::undrawn::named;
+use crate::version::server_behind;
 
+/// Said of an answer whose connection dropped before its receipt.
+pub const ANSWER_LOST: &str = "The connection dropped while answering. If the request is still here once it is back, answer it again.";
+
+/// Said of a request its provider can no longer take the answer of.
+pub const PROVIDER_GONE: &str =
+    "Provider process is gone — interrupt or restart the run to respond.";
+
+/// Its label and its warning are only shown: what would not show in them is
+/// named already (`undrawn`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalOption {
     pub decision: String,
@@ -29,6 +40,7 @@ pub struct PendingApproval {
     pub push_hooks: Vec<ApprovalRow>,
     /// Why this reached the user although the thread has full access.
     pub full_access_override: Option<String>,
+    /// The app that asks; what would not show in it is named already.
     pub app_name: Option<String>,
     pub options: Vec<ApprovalOption>,
 }
@@ -36,6 +48,7 @@ pub struct PendingApproval {
 /// One thing an approval names (`ApprovalDetailRow`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalRow {
+    /// What would not show in it is named already.
     pub label: String,
     /// Plain text ahead of the code: a configured hook's name.
     pub name: Option<String>,
@@ -160,6 +173,26 @@ pub struct PendingUserInput {
     pub dismissible: bool,
 }
 
+/// The first release sure to take a multi-select with nothing checked: 0.1.12
+/// brought it, and one of its nightlies may come before that.
+const TAKES_EMPTY_CHOICE: &str = "0.1.13";
+
+impl PendingUserInput {
+    /// Sets how the server of `config` takes the answers. T3's servers take a
+    /// multi-select with nothing checked since 0.1.12; an older one refuses it
+    /// or gives the agent an empty text, and one that does not say its version
+    /// may be either.
+    pub fn for_server(&mut self, config: &Value) {
+        let version = &config["environment"]["serverVersion"];
+        let takes_empty_choice = version
+            .as_str()
+            .is_some_and(|v| !v.trim().is_empty() && !server_behind(v, TAKES_EMPTY_CHOICE));
+        for question in &mut self.questions {
+            question.takes_empty_choice = takes_empty_choice;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pending {
     pub approvals: Vec<PendingApproval>,
@@ -223,7 +256,7 @@ fn parse_questions(value: &Value) -> Vec<Question> {
 /// user approves everything the push runs.
 fn push_hook_rows(hooks: &Value) -> Vec<ApprovalRow> {
     let row = |label: &str, name: Option<&str>, code: String| ApprovalRow {
-        label: label.to_owned(),
+        label: named(label),
         name: name.map(str::to_owned),
         code,
     };
@@ -330,8 +363,8 @@ pub fn derive(detail: &Detail) -> Pending {
             .filter_map(|o| {
                 Some(ApprovalOption {
                     decision: o["decision"].as_str()?.to_owned(),
-                    label: option_label(o)?,
-                    warning: text(&o["warning"]),
+                    label: named(&option_label(o)?),
+                    warning: o["warning"].as_str().filter(|w| !w.is_empty()).map(named),
                 })
             })
             .collect();
@@ -347,7 +380,7 @@ pub fn derive(detail: &Detail) -> Pending {
                 .map(|i| push_hook_rows(i.get("pushHooks")))
                 .unwrap_or_default(),
             full_access_override: field("fullAccessOverride"),
-            app_name: field("appName"),
+            app_name: field("appName").map(|name| named(&name)),
             options,
         });
     }
@@ -821,6 +854,23 @@ mod tests {
         assert_eq!(malformed.reason, None);
         assert_eq!(malformed.full_access_explanation(), None);
         assert_eq!(malformed.options().len(), 4);
+    }
+
+    #[test]
+    fn nothing_beside_an_approvals_text_goes_unseen() {
+        let asked = approval(json!({"appName": "Ma\u{200B}il", "options": [
+            {"decision": "ac\u{200B}cept", "label": "All\u{202E}ow", "warning": "Sen\u{AD}ds"},
+            {"decision": "acceptAlways", "label": "Always", "scope": "o\u{2066}rg"}],
+            "pushHooks": {"la\u{200B}ter": "make\u{200B}"}}));
+        assert_eq!(asked.app_name.as_deref(), Some("MaU+200Bil"));
+        let options = asked.options();
+        assert_eq!(options[0].label, "AllU+202Eow");
+        assert_eq!(options[0].warning.as_deref(), Some("SenU+00ADds"));
+        assert_eq!(options[1].label, "Always (oU+2066rg)");
+        // What is sent back stays as it came, and so does what each client
+        // names itself, on its colours.
+        assert_eq!(options[0].decision, "ac\u{200B}cept");
+        assert_eq!(rows(&asked)[1], ("laU+200Bter", None, "make\u{200B}"));
     }
 
     /// `threadRequests.ts`: a question sent as a message can be put aside

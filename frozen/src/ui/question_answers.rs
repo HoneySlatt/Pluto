@@ -14,13 +14,8 @@ use crate::model::Detail;
 use crate::requests::{self, DraftAnswer, PendingUserInput, Question};
 use crate::ui::cite::CommentEditor;
 use crate::ui::composer::Mode;
-use crate::ui::composer_notices::server_behind;
 use crate::ui::drafts::ComposerDraft;
 use crate::ui::toasts::{Kind, Toast};
-
-/// The first release sure to take a multi-select with nothing checked: 0.1.12
-/// brought it, and one of its nightlies may come before that.
-const TAKES_EMPTY_CHOICE: &str = "0.1.13";
 
 /// A request's answers so far.
 #[derive(Default, Serialize, Deserialize)]
@@ -126,19 +121,10 @@ fn untouched(question: &Question) -> DraftAnswer {
 }
 
 impl App {
-    /// `input` as this server takes its answers. T3's servers take a
-    /// multi-select with nothing checked since 0.1.12; an older one refuses it
-    /// or gives the agent an empty text, and one that does not say its version
-    /// may be either.
+    /// `input` as this server takes its answers.
     pub(crate) fn for_this_server(&self, input: &PendingUserInput) -> PendingUserInput {
-        let version = &self.state.config["environment"]["serverVersion"];
-        let takes_empty_choice = version
-            .as_str()
-            .is_some_and(|v| !v.trim().is_empty() && !server_behind(v, TAKES_EMPTY_CHOICE));
         let mut input = input.clone();
-        for question in &mut input.questions {
-            question.takes_empty_choice = takes_empty_choice;
-        }
+        input.for_server(&self.state.config);
         input
     }
 

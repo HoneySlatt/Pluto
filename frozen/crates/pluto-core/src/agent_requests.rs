@@ -51,6 +51,17 @@ pub struct OutlineLine {
     pub text: Option<String>,
 }
 
+/// Who asks, by the name the server gives the thread's agent.
+pub fn asker(providers: &[Value], instance: &str) -> String {
+    providers
+        .iter()
+        .find(|provider| provider["instanceId"] == instance)
+        .and_then(|provider| provider["displayName"].as_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("The agent")
+        .to_owned()
+}
+
 /// The requests waiting for an answer in this thread, oldest first. One a
 /// fork inherited is answered in the thread that asked.
 pub fn pending(detail: &Detail) -> Vec<Arc<TurnItem>> {

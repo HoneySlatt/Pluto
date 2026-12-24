@@ -13,6 +13,8 @@
 
 use std::io::{BufRead, Write};
 
+use pluto_core::undrawn::hidden;
+
 use crate::app::App;
 
 pub(crate) const SCHEME: &str = "pluto";
@@ -92,34 +94,6 @@ pub(crate) fn plain_prompt(text: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// The `HIDDEN_CHARACTERS` class (zero-width joiners are judged apart).
-pub(crate) fn hidden(c: char) -> bool {
-    let code = c as u32;
-    (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-        || matches!(
-            code,
-            0xAD | 0x34F
-                | 0x61C
-                | 0x115F
-                | 0x1160
-                | 0x17B4..=0x17B5
-                | 0x180B..=0x180F
-                | 0x200B
-                | 0x200C
-                | 0x200E..=0x200F
-                | 0x202A..=0x202E
-                | 0x2060..=0x206F
-                | 0x3164
-                | 0xFE00..=0xFE0D
-                | 0xFEFF
-                | 0xFFA0
-                | 0xFFF0..=0xFFFB
-                | 0x1BCA0..=0x1BCA3
-                | 0x1D173..=0x1D17A
-                | 0xE0000..=0xE0FFF
-        )
 }
 
 fn emoji_part(c: char) -> bool {

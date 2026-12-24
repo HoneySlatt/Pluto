@@ -61,7 +61,8 @@ object Notifications {
         )
     }
 
-    // One notification per thread: a newer event replaces the last.
+    // One notification per thread, and one for the connection: a newer event
+    // replaces the last.
     fun post(context: Context, notices: List<ThreadNotice>) {
         if (notices.isEmpty() || !allowed(context)) return
         val manager = NotificationManagerCompat.from(context)
@@ -70,13 +71,14 @@ object Notifications {
                 .setSmallIcon(R.drawable.ic_stat_pluto)
                 .setContentTitle(notice.title)
                 .setContentText(notice.body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(notice.body))
                 .setCategory(if (notice.attention) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(open(context, notice.threadId))
                 .build()
             @Suppress("MissingPermission")
-            manager.notify(notice.threadId.hashCode(), notification)
+            manager.notify((notice.threadId ?: CONNECTION).hashCode(), notification)
         }
     }
 

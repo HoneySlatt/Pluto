@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         model.core.setForeground(true)
+        model.network.need(Need.Screen, true)
         Notifications.clear(this)
         // On screen, Android lets the service start; it then outlives the
         // activity.
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         model.core.setForeground(false)
+        model.network.need(Need.Screen, false)
     }
 
     override fun onNewIntent(intent: Intent) {

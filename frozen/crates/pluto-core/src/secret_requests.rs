@@ -3,11 +3,12 @@
 //! themselves stay with the interface, which drops them once answered.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
-use crate::model::TurnItem;
+use crate::model::{Detail, Thread, TurnItem};
 
 /// One field to type.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +32,51 @@ pub struct Page {
     pub href: String,
     /// What the link reads: where it leads, port included.
     pub host: String,
+}
+
+/// Whether the item still waits for an answer.
+pub fn is_pending(item: &TurnItem) -> bool {
+    item.str("secretStatus").unwrap_or("pending") == "pending"
+}
+
+/// The row of a request answered, ended, or asked in another thread: its
+/// icon and what became of it.
+pub fn outcome(item: &TurnItem) -> (&'static str, &'static str) {
+    match item.str("secretStatus").unwrap_or("pending") {
+        "pending" => ("lock", "Waiting for an answer in the original thread"),
+        "saved" => ("check", "Saved securely and kept private"),
+        "declined" => ("minus", "Declined"),
+        _ => ("minus", "Request ended"),
+    }
+}
+
+/// Whether the request `id` of `thread_id` may still wait for the values
+/// typed for it: what the server last said of it, in the `open` thread or in
+/// the list of `threads`.
+pub fn may_wait(open: Option<&Detail>, threads: &[Arc<Thread>], thread_id: &str, id: &str) -> bool {
+    let detail = open.filter(|detail| detail.id() == thread_id);
+    let item = detail.and_then(|d| d.turn_items.iter().rev().find(|item| item.id == *id));
+    if let Some(item) = item {
+        return is_pending(item);
+    }
+    // Of a thread that is not open, its row tells only the request in front:
+    // another one there may hide this one, none means it ended.
+    let thread = threads.iter().find(|thread| thread.id == thread_id);
+    thread.is_some_and(|thread| thread.pending_runtime_request.is_some())
+}
+
+/// Why an answer failed, to show: never a failure that repeats what was
+/// typed.
+pub fn failure(error: &str, values: Option<&Values>) -> String {
+    let repeats = values.is_some_and(|values| {
+        let mut typed = values.values().map(|value| value.trim());
+        typed.any(|value| !value.is_empty() && error.contains(value))
+    });
+    if repeats {
+        "Could not answer the request. Try again.".to_owned()
+    } else {
+        error.to_owned()
+    }
 }
 
 /// The fields to fill. `None` when the request names fields that this client
@@ -236,6 +282,16 @@ mod tests {
             assert_eq!(inputs(&item), None, "{fields}");
             assert_eq!(answer(&item, &values(&[("", "s"), ("KEY", "s")])), None);
         }
+    }
+
+    #[test]
+    fn a_failure_never_repeats_what_was_typed() {
+        let typed = values(&[("", " "), ("KEY", " sk-1 ")]);
+        let words = "Could not answer the request. Try again.";
+        assert_eq!(failure("invalid sk-1!", Some(&typed)), words);
+        // An empty field is in every text.
+        assert_eq!(failure("No vault", Some(&typed)), "No vault");
+        assert_eq!(failure("No vault", None), "No vault");
     }
 
     #[test]

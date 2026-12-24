@@ -80,6 +80,8 @@ fun Inbox(
     bad: Boolean = false,
     mono: Boolean = false,
     hidden: Boolean = false,
+    hint: String = "",
+    enabled: Boolean = true,
     keyboard: KeyboardOptions = KeyboardOptions.Default,
     onDone: () -> Unit = {},
     trailing: @Composable () -> Unit = {},
@@ -106,12 +108,17 @@ fun Inbox(
             value,
             onValue,
             Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+            enabled = enabled,
             singleLine = true,
             textStyle = if (mono) style(15f, mono = true, track = .02f) else style(17f),
             cursorBrush = SolidColor(P.accent),
             visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = keyboard,
             keyboardActions = KeyboardActions(onDone = { onDone() }, onGo = { onDone() }),
+            decorationBox = { field ->
+                if (value.isEmpty() && hint.isNotEmpty()) T(hint, if (mono) 15f else 17f, P.muted, lines = 1)
+                field()
+            },
         )
         trailing()
     }
@@ -147,8 +154,8 @@ fun Connect() {
     val gate = LocalGate.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val busy = shell.net is Net.Connecting
-    // The connection's own failure goes under the address.
-    val error = localError ?: (shell.net as? Net.Disconnected)?.error?.let { it to true }
+    // The connection's own failure is the address's, but for a refused token.
+    val error = localError ?: (shell.net as? Net.Disconnected)?.let { net -> net.error?.let { it to !net.refused } }
     val submit = submit@{
         val address = server.trim()
         val secret = token.trim()
@@ -172,6 +179,9 @@ fun Connect() {
             if (keep) model.secret.save(address, secret)?.let { core.toast(it) } else model.secret.forget()
         }
         token = ""
+        // A session whose token was refused goes on with a new one; another
+        // server starts clean.
+        if (shell.host.isNotEmpty() && shell.host != urlHost(address)) model.nav.disconnect()
         gate.connect(address) { core.connect(address, secret, false) }
     }
     val badServer = error?.second == true
@@ -368,7 +378,7 @@ fun Unreachable() {
                 pushStyle(androidx.compose.ui.text.SpanStyle(fontFamily = GeistMono, color = P.text))
                 append(shell.host)
                 pop()
-                append(".")
+                append(if (shell.noNetwork) ": this phone is offline. Pluto reconnects on its own." else ". It keeps trying.")
             }
             androidx.compose.foundation.text.BasicText(
                 text,

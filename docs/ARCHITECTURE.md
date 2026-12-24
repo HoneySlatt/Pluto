@@ -89,9 +89,10 @@ protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
 - **Liveness.** A ping every 15 seconds; 45 seconds without a word from the server is a lost
   connection. When the window or the app comes back to the front, a ping must be answered within 6
   seconds. A request without an answer after its threshold is reported as slow (`Event::Slow`),
-  so the interface can say a command may have been accepted. Reconnecting is each client's own: the desktop retries with a growing delay
-  (`Reconnect` in `frozen/src/app.rs`), the phone three times, then shows itself offline
-  (`frozen/crates/pluto-ffi/src/session.rs`).
+  so the interface can say a command may have been accepted. Reconnecting is each client's own, with
+  a growing delay: the desktop's is `Reconnect` in `frozen/src/app.rs`. The phone's is
+  `frozen/crates/pluto-ffi/src/session/retries.rs`: it starts over when the network changes, stops
+  while there is none, and leaves the waiting to Android (`RetryTimer.kt`).
 
 ### The threads of the core
 

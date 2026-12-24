@@ -34,14 +34,20 @@ class ConnectionService : Service() {
             notification,
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
         )
+        val model = (application as PlutoApplication).model
+        model.network.need(Need.Service, true)
         // Started again by the system after it stopped Pluto: no screen
         // connects, so the service does, with the remembered server.
         if (intent == null) {
-            val model = (application as PlutoApplication).model
             val saved = model.secret.load()
             if (saved == null) stopSelf() else model.core.connect(saved.first, saved.second, true)
         }
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        (application as PlutoApplication).model.network.need(Need.Service, false)
+        super.onDestroy()
     }
 
     companion object {

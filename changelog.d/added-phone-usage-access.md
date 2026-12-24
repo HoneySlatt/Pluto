@@ -1,0 +1,1 @@
+- The Android app's Usage page asks which agents the server may read, for a server that asks first.

@@ -46,11 +46,15 @@ class Model(context: Context) {
                         // Away from the screen, a thread's news become
                         // notifications (empty in the foreground).
                         Notifications.post(app, core.takeNotices())
+                        core.takeRetryWait()?.let { retry.plan(it.toLong()) }
                     }
                 }
             }
         },
     )
+
+    private val retry = RetryTimer(app) { core.tryAgain() }
+    val network = NetworkWatch(SystemNetwork(app)) { core.setNetwork(it) }
 
     val secret = Secret(context)
     val nav = Nav(this)

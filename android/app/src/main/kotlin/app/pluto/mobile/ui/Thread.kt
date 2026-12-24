@@ -19,7 +19,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,7 +39,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -172,6 +170,20 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
         ) {
             view.subagent?.let { child ->
                 item(key = "subagent") { SubagentCard(child) }
+            }
+            for (request in view.requests.reversed()) {
+                item(key = "r:${request.id}") {
+                    Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
+                        RequestCardView(id, request, view.online)
+                    }
+                }
+            }
+            for (secret in view.secrets.reversed()) {
+                item(key = "s:${secret.id}") {
+                    Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
+                        SecretCardView(id, secret, view.online)
+                    }
+                }
             }
             for (input in view.questions.reversed()) {
                 item(key = "q:${input.requestId}") {
@@ -607,7 +619,7 @@ private fun startEllipsis(path: String, max: Int = 38) =
 
 // The card of a pending request (`.ask-card`).
 @Composable
-private fun AskCard(tone: Color, icon: String, title: String, content: @Composable () -> Unit) {
+fun AskCard(tone: Color, icon: String, title: String, content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     Column(Modifier.padding(top = 12.dp, bottom = 16.dp).fillMaxWidth().card(P.surface, shape, tone.copy(alpha = .28f))) {
         Row(
@@ -649,16 +661,19 @@ private fun ApprovalCardView(thread: String, approval: ApprovalCard, online: Boo
     val enabled = online && !busy
     AskCard(P.warning, "shield", approval.label) {
         approval.app?.let { T(it, 13f, P.muted, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) }
-        approval.detail?.let { detail ->
-            Box(
-                Modifier
-                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(P.chip)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-            ) { androidx.compose.foundation.text.BasicText(detail, style = style(13f, line = 1.5f, mono = true), softWrap = false) }
+        approval.gone?.let { CardNote(it, P.warning) }
+        if (approval.detail.isNotEmpty()) {
+            if (approval.code) {
+                ApprovedCode { ExactText(approval.detail, 13f, mono = true) }
+            } else {
+                ExactText(approval.detail, 15f, modifier = CardText)
+            }
+        }
+        if (approval.hooks.isNotEmpty()) HookRows(approval.hooks)
+        if (approval.reason.isNotEmpty()) ExactText(approval.reason, 14f, P.muted2, modifier = CardText)
+        approval.why?.let {
+            T("Why am I being asked this?", 13f, P.muted2, FontWeight.Medium, Modifier.padding(horizontal = 16.dp))
+            CardNote(it)
         }
         for (warning in approval.warnings) {
             Row(
@@ -686,7 +701,7 @@ private fun ApprovalCardView(thread: String, approval: ApprovalCard, online: Boo
                         choice.label,
                         Modifier.weight(1f),
                         tone = if (choice.decision == "accept") Tone.Primary else Tone.Plain,
-                        enabled = enabled,
+                        enabled = enabled && approval.gone == null,
                     ) {
                         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                         if (!waiting(sent)) sent = core.respond(thread, approval.requestId, choice.decision)
@@ -715,11 +730,13 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
     val waiting = waitingCheck()
     var sent by remember { mutableStateOf<String?>(null) }
     val (busy, error) = answerState(sent)
-    val enabled = online && !busy
+    val enabled = online && !busy && input.gone == null
     val dim = if (online) 1f else .45f
     Column {
+        input.unreadable?.let { AskCard(P.info, "message-circle-question-mark", it) {} }
         for (question in input.questions) {
             AskCard(P.info, "message-circle-question-mark", question.title) {
+                question.hint?.let { CardNote(it) }
                 for (option in question.options) {
                     val shape = RoundedCornerShape(16.dp)
                     Row(
@@ -743,6 +760,8 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
                         Column(Modifier.weight(1f)) {
                             T(option.label, 16f)
                             option.description?.let { T(it, 13f, P.muted) }
+                            // Set in monospace: agents draw layouts there.
+                            option.preview?.let { T(it, 12f, P.muted2, mono = true, line = 1.35f, modifier = Modifier.padding(top = 6.dp)) }
                         }
                     }
                 }
@@ -752,9 +771,9 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
                         Modifier
                             .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp)
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .card(P.chip, shape)
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         // The field keeps its text; the core follows it, and
@@ -765,11 +784,11 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
                             custom,
                             {
                                 custom = it
-                                core.typeAnswer(input.requestId, question.id, it)
+                                core.typeAnswer(thread, input.requestId, question.id, it)
                             },
                             Modifier.fillMaxWidth(),
                             enabled = enabled,
-                            singleLine = true,
+                            singleLine = !question.literal,
                             textStyle = style(16f),
                             cursorBrush = SolidColor(P.accent),
                             decorationBox = { field ->
@@ -781,6 +800,7 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
                 }
             }
         }
+        input.gone?.let { CardNote(it, P.warning) }
         error?.let { T(it, 14f, P.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) }
         Row(
             Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp).fillMaxWidth().alpha(dim),
@@ -789,12 +809,11 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
             if (input.dismissible) {
                 Btn("Dismiss", Modifier.weight(1f), enabled = enabled) { if (!waiting(sent)) sent = core.dismissQuestion(thread, input.requestId) }
             }
-            // Several questions: the button says how many still wait.
-            val total = input.questions.size
-            Btn(
+            // Several questions to answer: the button says how many still wait.
+            if (input.unreadable == null) Btn(
                 when {
                     busy -> "Sending…"
-                    !input.ready && total > 1 -> "Answered ${input.answered} of $total"
+                    !input.ready && input.needed > 1u -> "Answered ${input.answered} of ${input.needed}"
                     else -> "Submit"
                 },
                 Modifier.weight(1f),

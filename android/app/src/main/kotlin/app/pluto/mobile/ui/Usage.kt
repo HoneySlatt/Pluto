@@ -57,7 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.pluto.core.LimitCard
+import app.pluto.core.UsageAnswer
 import app.pluto.core.UsageBar
+import app.pluto.core.UsageRequest
 import app.pluto.core.UsageShare
 import app.pluto.core.UsageSummary
 import app.pluto.mobile.LocalModel
@@ -85,8 +87,13 @@ fun UsagePage() {
     var period by rememberSaveable { mutableIntStateOf(2) }
     var spinning by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(metric, period) {
+    // At each change too: the owner's answers on usage access make the core
+    // ask again. It asks only for what it lacks.
+    LaunchedEffect(model.revision, metric, period) {
         if (metric != LIMITS) core.usageFollow(period.toUInt(), zone)
+    }
+    val requests = remember(model.revision, metric, period) {
+        core.usageRequests(if (metric == LIMITS) null else period.toUInt(), zone)
     }
     PageFrame(
         "Usage",
@@ -108,7 +115,9 @@ fun UsagePage() {
             metric.toString(),
             Modifier.padding(bottom = 12.dp),
         ) { metric = it.toInt() }
-        if (metric == LIMITS) {
+        if (requests.isNotEmpty()) {
+            UsageAccess(requests)
+        } else if (metric == LIMITS) {
             Limits()
         } else {
             Periods(periods, period) { period = it }
@@ -121,6 +130,46 @@ fun UsagePage() {
                 is UsageSummary.Ready -> Summary(summary)
             }
         }
+    }
+}
+
+/// The page until every agent has the owner's answer (the core's
+/// usage_access.rs): which agents the server may read usage from.
+@Composable
+private fun UsageAccess(requests: List<UsageRequest>) {
+    val core = LocalModel.current.core
+    var declined by remember { mutableStateOf(emptySet<String>()) }
+    val answer = { allow: Boolean ->
+        core.answerUsageAccess(requests.map { UsageAnswer(it.instance, allow && it.instance !in declined) })
+    }
+    Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp)) {
+        T("Show agent usage?", 20f, weight = FontWeight.SemiBold)
+        T("Pluto’s server reads these from each agent, system-wide. Pick which agents to allow.", 14f, P.muted)
+    }
+    Group {
+        for (request in requests) Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            request.mark?.let { Mark(it, size = 22.dp) }
+            Column(Modifier.weight(1f)) {
+                T(request.name, 16f, weight = FontWeight.Medium)
+                T(request.reads, 13f, P.muted)
+            }
+            Toggle(request.instance !in declined, "Allow ${request.name}") { allowed ->
+                declined = if (allowed) declined - request.instance else declined + request.instance
+            }
+        }
+    }
+    Row(Modifier.padding(top = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Btn("Don’t allow", Modifier.weight(1f)) { answer(false) }
+        Btn(
+            "Allow",
+            Modifier.weight(1f),
+            tone = Tone.Primary,
+            enabled = requests.any { it.instance !in declined },
+        ) { answer(true) }
     }
 }
 
@@ -349,7 +398,7 @@ private fun LimitCardView(card: LimitCard) {
             card.plan?.let { T(it, 13f, P.muted, lines = 1) }
         }
         if (card.windows.isEmpty()) {
-            T("No limits reported.", 14f, P.muted, modifier = Modifier.padding(top = 8.dp))
+            T(card.note, 14f, P.muted, modifier = Modifier.padding(top = 8.dp))
         }
         for (window in card.windows) {
             Column(Modifier.padding(top = 14.dp)) {

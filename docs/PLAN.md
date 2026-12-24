@@ -22,7 +22,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   and catches up with T3's after Stage B
   ([ADR-0090](adr/0090-the-android-app-stays-plutos-own.md)). Until then it takes fixes only, and
   the switch (A3) waits until it works with the new server
-  ([what to fix](parity/phone-apps.md#what-plutos-app-gets-wrong)).
+  ([what is left](parity/phone-apps.md#what-the-switch-waited-for)).
 - **The owner's steps**, which no agent can take: switch the NixOS configuration at A3; copy the
   server's branches off the machine; a real DeepSeek Harness turn
   ([ADR-0086](adr/0086-probe-deepseek-harness-compatibility.md)); turn on GitHub's private
@@ -33,7 +33,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | Milestone | Goal | Status |
 |---|---|---|
 | [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress |
-| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: left are the Android app and the run against the server |
+| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: left are the Android app on a phone, the measurements and the closing review |
 | [A3](#a3--the-switch) | The owner's daily server is the new one | Planned |
 | [A4](#a4--the-next-update) | An update is a written procedure, used once more | Planned |
 
@@ -67,7 +67,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
     optional questions (1.12); an approval shows its reason and the hooks a push runs (1.13);
   - Grok Build under its new identity (1.5); side chats and workflow steps out of the thread list
     (1.7); the remaining rows of the group;
-  - what the Android app [gets wrong](parity/phone-apps.md#what-plutos-app-gets-wrong).
+  - what the Android app [got wrong](parity/phone-apps.md#what-the-switch-waited-for).
 - **Done when.** Each fault has a test that failed before its repair, or a written reason; the
   client was run against the new server on the fixture and seen to behave.
 - **How to test.** `scripts/fixture-server.sh` with the new server; `scripts/check.sh`.

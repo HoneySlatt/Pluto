@@ -58,16 +58,11 @@ enum Click {
     Decline,
 }
 
-/// Whether the item is a request still to answer in the open thread.
-fn is_pending(item: &TurnItem) -> bool {
-    item.str("secretStatus").unwrap_or("pending") == "pending"
-}
-
 impl App {
     /// The card (pending here) or its outcome row, in `width`.
     pub(crate) fn secret_request(&mut self, ui: &mut Ui, item: &TurnItem, width: f32) {
         let local = self.selected.as_deref() == Some(item.thread_id.as_str());
-        if !is_pending(item) || !local {
+        if !requests::is_pending(item) || !local {
             secret_outcome(ui, item, width);
             return;
         }
@@ -240,16 +235,8 @@ impl App {
                 self.secrets.values.remove(id);
             }
             Err(error) => {
-                // A failure that repeats what was typed must not show it.
-                let repeats = self.secrets.values.get(id).is_some_and(|typed| {
-                    let mut typed = typed.values.values().map(|value| value.trim());
-                    typed.any(|value| !value.is_empty() && error.contains(value))
-                });
-                let error = if repeats {
-                    "Could not answer the request. Try again.".to_owned()
-                } else {
-                    error.clone()
-                };
+                let typed = self.secrets.values.get(id).map(|typed| &typed.values);
+                let error = requests::failure(error, typed);
                 self.secrets.errors.insert(id.to_owned(), error);
             }
         }
@@ -263,29 +250,16 @@ impl App {
         let open = self.state.detail.as_deref();
         let open = open.filter(|detail| Some(detail.id()) == self.selected.as_deref());
         let threads = &self.state.threads;
-        self.secrets.values.retain(|id, typed| {
-            let detail = open.filter(|detail| detail.id() == typed.thread_id);
-            let item = detail.and_then(|d| d.turn_items.iter().rev().find(|item| item.id == *id));
-            if let Some(item) = item {
-                return is_pending(item);
-            }
-            // Of a thread that is not open, its row tells only the request in
-            // front: another one there may hide this one, none means it ended.
-            let thread = threads.iter().find(|thread| thread.id == typed.thread_id);
-            thread.is_some_and(|thread| thread.pending_runtime_request.is_some())
-        });
+        self.secrets
+            .values
+            .retain(|id, typed| requests::may_wait(open, threads, &typed.thread_id, id));
     }
 }
 
 /// The row of a request answered, ended, or asked in another thread.
 fn secret_outcome(ui: &mut Ui, item: &TurnItem, width: f32) {
     let label = item.str("label").unwrap_or("Secret");
-    let (icon, outcome) = match item.str("secretStatus").unwrap_or("pending") {
-        "pending" => ("lock", "Waiting for an answer in the original thread"),
-        "saved" => ("check", "Saved securely and kept private"),
-        "declined" => ("minus", "Declined"),
-        _ => ("minus", "Request ended"),
-    };
+    let (icon, outcome) = requests::outcome(item);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
     theme::paint_icon(
         ui,
