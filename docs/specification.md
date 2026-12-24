@@ -1,5 +1,10 @@
 # Specification
 
+> The harness this specification was written for stopped on 2026-12-24
+> ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)). Sections 1, 4 and 6 still
+> guide what the desktop client keeps, gains and leaves out; the server's sections describe a server
+> that will not be built, and the stages named here are the old ones.
+
 What Pluto's Rust server and its client on uwui must do, the phone included. It is written from
 the owner's triage of today's features ([`features.md`](features.md),
 [ADR-0010](adr/0010-todays-features-triaged.md), [ADR-0018](adr/0018-the-markets-features-and-the-triage.md),

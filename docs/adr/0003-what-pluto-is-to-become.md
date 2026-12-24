@@ -1,6 +1,7 @@
 # 0003. What Pluto is to become
 
-- Status: Accepted; superseded in part by [0062](0062-engines-plutos-loop-and-their-seams.md) (Pluto's own agent loop) and [0079](0079-pluto-drives-the-vendors-agents-first.md) (the agents Pluto drives, and its first rank); amended by
+- Status: Accepted; superseded in part by
+  [0087](0087-pluto-follows-t3-code-with-its-own-client.md) (a server and a protocol of Pluto's own), [0062](0062-engines-plutos-loop-and-their-seams.md) (Pluto's own agent loop) and [0079](0079-pluto-drives-the-vendors-agents-first.md) (the agents Pluto drives, and its first rank); amended by
   [0016](0016-uwuis-decisions-of-2026-11-07-taken-by-pluto.md) (the look, the bar and macOS, after uwui's decisions),
   [0018](0018-the-markets-features-and-the-triage.md) (review in Pluto, the market's features
   added), [0019](0019-a-code-editor-in-pluto.md) (a code editor in Pluto; going public at Stage 8)

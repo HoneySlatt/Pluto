@@ -1,29 +1,26 @@
 # Architecture
 
 The code as it is now: its parts, what depends on what, and how the clients speak to the server.
-Its last part, [the new foundation's target](#the-new-foundations-target), is the shape the new
-crates take as they are built: each part moves from there into the sections above once its code
-exists. Where Pluto is going is in [`ROADMAP.md`](ROADMAP.md) and the [ADRs](adr/README.md); this
-file changes when the code does.
+Its last part, [the new foundation's target](#the-new-foundations-target), is the design of the
+harness archived on 2026-12-24. Where Pluto is going is in [`ROADMAP.md`](ROADMAP.md) and the
+[ADRs](adr/README.md); this file changes when the code does.
 
 ## The parts
 
-Pluto today is two clients over one shared Rust core. Both speak to one server, the fork
-(`pluto-server`, T3 Code's server in TypeScript, outside this repository; see the
-[glossary](glossary.md)). From Stage 2, a new foundation grows beside them: new crates for the
-session log, the bench, then `pluto-agent`, its engines and Pluto's own server. The fork and the
-egui client stop at Stage 5, never bridged to the new code
-([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)); this file describes each part once it
-exists.
+Pluto is two clients over one shared Rust core. Both speak to one server, `pluto-server`, called
+*the fork* here: T3 Code's server with Pluto's additions, in TypeScript, outside this repository
+([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md); see the
+[glossary](glossary.md)).
 
 The repository holds two Cargo workspaces
-([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)). The root's is the new
-foundation's, in `crates/`: its first crates, `pluto-base` and `pluto-platform`, and Stage 1's
-tools. `frozen/` is the frozen code's: the desktop
-client, `pluto-core`, `pluto-ffi` and `uniffi-bindgen`, with its own lock file, `deny` policy and
-fuzzing targets. Both build into the root's `target/`. The root never depends on the frozen code:
-`cargo deny` refuses its crates there, and `scripts/dependency-direction.py` checks the direction
-between the root's crates by the layers of `dependency-direction.toml`.
+([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)). `frozen/` holds the clients:
+the desktop client, `pluto-core`, `pluto-ffi` and `uniffi-bindgen`, with its own lock file, `deny`
+policy and fuzzing targets; the name dates from when they were frozen. The root's, in `crates/`,
+holds the tools (the fake model, the recordings, the measures) and the crates of the archived
+harness (`pluto-base`, `pluto-platform`, `pluto-log`, `pluto-session` and the engines'), which
+nothing in use depends on. Both build into the root's `target/`. The root never depends on the
+clients' code: `cargo deny` refuses its crates there, and `scripts/dependency-direction.py` checks
+the direction between the root's crates by the layers of `dependency-direction.toml`.
 
 DeepSeek Harness is a provider of the fork ([ADR-0021](adr/0021-deepseek-harness-in-todays-pluto.md)):
 the server launches the official `dsh` local Web server and drives its protocol. The clients
@@ -32,7 +29,7 @@ the Harness process themselves.
 
 | Part | Where | What it is | Size |
 |---|---|---|---|
-| Desktop client | `frozen/src/` | The native client, on egui and eframe, for Linux. Frozen except fixes ([ADR-0010](adr/0010-todays-features-triaged.md)) | 109,000 lines of Rust |
+| Desktop client | `frozen/src/` | The native client, on egui and eframe, for Linux | 109,000 lines of Rust |
 | Shared core | `frozen/crates/pluto-core` | The connection to the server, the model of its state, and the timeline built from it. No UI | 11,300 lines |
 | Android bindings | `frozen/crates/pluto-ffi` | The core wrapped for Kotlin with UniFFI, and the phone's screen data | 9,200 lines |
 | Bindings generator | `frozen/crates/uniffi-bindgen` | UniFFI's command line, which Gradle runs to write the Kotlin bindings | 3 lines |
@@ -278,7 +275,7 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   resolves to a private address) is not a failure: it waits behind the same click or tap. Only a
   real failure shows "Image unavailable".
   The egui client has no sandbox, so the rule's "under the thread's sandbox network rule" waits for
-  Pluto's own server. Agents' pages and MCP apps are outside the rule: they load in the client's
+  the client on uwui. Agents' pages and MCP apps are outside the rule: they load in the client's
   Chromium under a Content-Security-Policy, a page reaching nothing outside itself and an app only
   the origins it declares.
 - The desktop and `pluto-ffi` each draw their own presentation from the core: the desktop in
@@ -287,6 +284,9 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 
 ## The new foundation's target
 
+> Archived on 2026-12-24 ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)): what
+> follows is the design of the harness, kept as the record of the crates that remain.
+
 What M2.0b to M2.0d decided, before most of it exists (today `pluto-base`, `pluto-platform`, the
 bench tools' crates, and M2.1's `pluto-log`, `pluto-session`, `pluto-engine` and the two engines'
 mappings do):
@@ -294,7 +294,7 @@ the crates, their seams as contracts, who owns each state, what holds when somet
 data on disk. The decisions are [ADR-0057](adr/0057-the-new-foundations-crates-in-five-checked-layers.md)
 to [ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md); what each process can reach is the
 [trust map](trust-map.md); the steps that build each part are in
-[`PLAN.md`](PLAN.md) and the [ROADMAP](ROADMAP.md#4-stages). The name stays Pluto, and crates keep
+the tag `archive/new-foundation-2026-12-24`. The name stays Pluto, and crates keep
 the `pluto-` prefix ([ADR-0063](adr/0063-plutos-name-and-its-data-folders.md)).
 
 ### The layers
@@ -322,7 +322,7 @@ provider client's in `pluto-model`
 ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)). Each carries the outcomes of the
 hooks that ran, the capability its part declares, and its cost
 ([ADR-0074](adr/0074-what-pluto-loads-and-the-trust-gate.md)). How to add each is in
-[`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool).
+[`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-agent).
 
 - **An engine** runs one session's turns inside its `pluto-agent` process.
   - In: a message, a steer, an interrupt, an approval, a resume (a vendor's from its own session,

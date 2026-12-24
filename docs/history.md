@@ -84,9 +84,13 @@ equivalent mutants killed. Its closing review found six more defects, fixed. Don
 a Steam Deck: the client's run against the fork waits for the owner's desktop
 ([`debt.md`](debt.md#waits-for-the-owners-desktop)).
 
-## Stage 2 — The bench and the session log (in progress)
+## Stage 2 — The bench and the session log (stopped)
 
-The milestones done so far; the stage itself is in [`PLAN.md`](PLAN.md).
+2026-12-13 to 2026-12-24. No release. The owner stopped it, and the harness with it, to follow T3
+Code ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)). M2.0 (the architecture),
+M2.1 (the session log: `pluto-log`, `pluto-session`, the engines' converters) and M2.2 (the bench's
+tasks, decided) were done; M2.3 (the bench's runner) and M2.5 (the reference figures) were never
+started. The code and its documents are whole under the tag `archive/new-foundation-2026-12-24`.
 
 ### M2.0a — The repository's base
 
@@ -109,7 +113,7 @@ the portable crates on Windows and macOS. Not verified: the sign-off job on a re
 languages ([ADR-0061](adr/0061-the-interfaces-languages.md)); the engines' chain in one ADR, with
 the contracts ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)). The target in
 [`ARCHITECTURE.md`](ARCHITECTURE.md#the-new-foundations-target), the recipes in
-[`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool); a newcomer test
+[`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-an-agent); a newcomer test
 passed in about 15 minutes.
 
 ### M2.0c — The data and the protocol

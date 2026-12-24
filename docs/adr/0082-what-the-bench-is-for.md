@@ -1,6 +1,6 @@
 # 0082. What the bench is for: the vendors' versions gated, the engines chosen, the loop measured
 
-- Status: Accepted; supersedes [0037](0037-how-the-harness-is-judged.md); superseded in part by
+- Status: Superseded by [0087](0087-pluto-follows-t3-code-with-its-own-client.md); supersedes [0037](0037-how-the-harness-is-judged.md); superseded in part by
   [0077](0077-the-benchs-tasks-runs-models-and-budget.md) (the feature flags of the bench's engines;
   how the canary's key reaches Claude Code; how the routing table counts cost)
 - Date: 2026-12-14

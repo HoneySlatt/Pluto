@@ -1,5 +1,9 @@
 # Trust map
 
+> Archived on 2026-12-24 with the harness
+> ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)): none of these processes will be
+> built. It is kept as the record of the design.
+
 What each process of Pluto's can read, write, reach and start on one machine, on Linux, as the
 new foundation is designed. Nothing here is built yet: `pluto-sandbox` comes with M2.3,
 `pluto-agent` with Stage 3, the server with Stage 5. The rules are

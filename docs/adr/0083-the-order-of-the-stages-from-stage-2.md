@@ -1,6 +1,6 @@
 # 0083. The order of the stages from Stage 2: the vendors' agents before Pluto's loop
 
-- Status: Accepted; supersedes in part [0039](0039-the-order-of-the-stages.md) (the order of the
+- Status: Superseded by [0087](0087-pluto-follows-t3-code-with-its-own-client.md); supersedes in part [0039](0039-the-order-of-the-stages.md) (the order of the
   stages; where Stage 1's recordings go), and [0038](0038-a-new-foundation-beside-the-fork.md),
   [0057](0057-the-new-foundations-crates-in-five-checked-layers.md) and
   [0075](0075-plutos-nix-packages-and-the-engines-clis.md) (the stage each names for a piece of

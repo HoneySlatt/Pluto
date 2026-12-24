@@ -177,7 +177,7 @@ An engine runs inside one `pluto-agent` process, for one session.
 
 ### Where a newcomer adds each
 
-The recipes are in [`CONTRIBUTING.md`](../../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool);
+The recipes are in [`CONTRIBUTING.md`](../../CONTRIBUTING.md#adding-an-agent);
 the contracts in [`ARCHITECTURE.md`](../ARCHITECTURE.md#the-seams). An engine: a crate
 `pluto-engine-<name>`, one line in `pluto-agent`'s table of engines, its recorded scenarios. A
 provider on a known wire: data. A tool: a module of `pluto-tools`, one line in its table, a test.

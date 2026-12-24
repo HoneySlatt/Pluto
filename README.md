@@ -4,36 +4,33 @@
 
 # Pluto
 
-Pluto is becoming a harness of its own: one place to work with every model and every coding
-agent (Claude Code, Codex, Antigravity, OpenCode, Mistral Vibe, Grok Build, Kimi Code, Qwen Code,
-DeepSeek and local models through Ollama), for code, chat, design and orchestration, and later a
-personal assistant. It is native, frugal and private, in Rust, for Linux first.
+Pluto is a native client for coding agents, on [T3 Code](https://t3.codes)'s server: one place for
+code, chat, design and orchestration, with Claude Code, Codex, Antigravity, OpenCode and every
+other agent T3 Code drives, and a few it does not (DeepSeek Harness, Kimi Code, Mistral Vibe,
+Z Code, and local models through Ollama). It is native, frugal and private, in Rust, for Linux
+first.
 
-It drives the vendors' own agents first and holds them to its own bar (a sandbox, a trust gate,
-permissions, one session log, a bench that gates each vendor's version); its own small loop comes
-second, where it measures better ([ADR-0030](docs/adr/0030-pluto-becomes-a-harness.md),
-[ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md)). Stage 2 builds the bench and
-the session log every engine writes. What exists today:
+T3 Code follows the agents week after week; Pluto follows T3 Code's stable releases, with a thin
+layer of additions, and puts its effort into the client
+([ADR-0087](docs/adr/0087-pluto-follows-t3-code-with-its-own-client.md)). What exists today:
 
-- a native desktop client on [egui](https://github.com/emilk/egui) (`frozen/src/`), frozen except
-  fixes until the client on uwui, the owner's UI framework, replaces it;
+- a native desktop client on [egui](https://github.com/emilk/egui) (`frozen/src/`), until the
+  client on uwui, the owner's UI framework, replaces it;
 - an Android app in Kotlin and Compose (`android/`) over the same Rust core
-  (`frozen/crates/pluto-core`);
-- both speak to `pluto-server`, a frozen fork of [T3 Code](https://t3.codes)'s server, in its
-  protocol (Effect RPC envelopes, orchestration protocol 2). Pluto's own server, in Rust, replaces
-  it at Stage 5 ([ADR-0038](docs/adr/0038-a-new-foundation-beside-the-fork.md));
-- the tools of Stage 1's measures: a fake model service, a bench of the rivals, and recorded agent
-  sessions.
+  (`frozen/crates/pluto-core`), which takes fixes only;
+- both speak T3 Code's protocol (Effect RPC envelopes, orchestration protocol 2) to
+  `pluto-server`, T3 Code's server with Pluto's additions, which lives outside this repository;
+- a fake model service, recorded agent sessions and the tools that measure the client and its
+  rivals (`crates/`).
 
-The frozen code is a Cargo workspace of its own, `frozen/`; the repository's root is the new
-foundation's, whose crates are in `crates/`
-([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
+The clients are a Cargo workspace of their own, `frozen/`, named when they were frozen for a harness
+of Pluto's own that has since been archived; the root's workspace holds the tools and what is left
+of that harness ([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
 
-How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), with the shape
-the new foundation takes; the direction in [`docs/ROADMAP.md`](docs/ROADMAP.md); the current work
-in [`docs/PLAN.md`](docs/PLAN.md). How to contribute, and where to add an engine, a provider or a
-tool, is in [`CONTRIBUTING.md`](CONTRIBUTING.md). The
-sections from *What is ported* on describe the desktop client as it is, frozen meanwhile.
+How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the direction in
+[`docs/ROADMAP.md`](docs/ROADMAP.md); the current work in [`docs/PLAN.md`](docs/PLAN.md); how to
+contribute in [`CONTRIBUTING.md`](CONTRIBUTING.md). The sections from *What is ported* on describe
+the desktop client as it is.
 
 ## Running
 

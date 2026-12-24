@@ -7,11 +7,12 @@ issue.
 
 ## The repository's two halves
 
-- **The root is the new foundation**: a Cargo workspace whose crates are in `crates/`: its first
-  crates, `pluto-base` and `pluto-platform`, beside Stage 1's tools (below). New work goes here.
-- **`frozen/` is the frozen code**: the egui desktop client, the shared core `pluto-core`, and the
-  Android app's Rust core `pluto-ffi`, a workspace of its own. It takes fixes only, and leaves at
-  Stage 5 ([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
+- **`frozen/` holds the clients**: the egui desktop client, the shared core `pluto-core`, and the
+  Android app's Rust core `pluto-ffi`, a workspace of its own. New work goes here. Its name dates
+  from when it was frozen ([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
+- **The root** is the workspace of `crates/`: the tools still used (the fake model, the recordings,
+  the measures), and the crates of the harness archived on 2026-12-24
+  ([ADR-0087](docs/adr/0087-pluto-follows-t3-code-with-its-own-client.md)), which take no new work.
 - `android/` is the Android app, in Kotlin; `assets/` holds the fonts, icons and logo; `docs/`
   holds the project's memory (below); `scripts/` the checks and the measurements.
 
@@ -74,59 +75,11 @@ there; a prompt that holds `[turn N]` plays turn N of the script. Its options ar
 [`src/bin/pluto-fake-model.rs`](crates/pluto-fake-model/src/bin/pluto-fake-model.rs), the script's
 format in [`src/script.rs`](crates/pluto-fake-model/src/script.rs).
 
-## Adding an engine, a provider or a tool
+## Adding an agent
 
-The three ways Pluto is most often extended, each in one place. The contracts they implement are in
-[`ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-seams); the rule behind them is
-[ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md). The crates named here are created
-at the stages [`ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-layers) lists: the contracts, the tools
-and the drivers of Claude Code, Codex and Antigravity at Stage 3; Pluto's loop, its providers and
-the other engines at Stage 4, though `pluto-engine-claude` and `pluto-engine-acp` start earlier, at
-M2.1, holding only the mapping of their vendors' events into the session log. Today only those two
-exist: the rest of the recipes is the plan a change will follow. Where each table they name lives is written in its crate's README when
-the crate is created.
-
-**An engine** (an agent Pluto drives, such as a vendor's CLI):
-
-1. Check first that an ACP engine is not enough: a vendor's engine of its own is kept only for what
-   it gives beyond the agent's ACP mode, listed in its crate's README; an agent over ACP needs no
-   new crate, only its entry in `pluto-engine-acp`'s table of agents.
-2. Check the vendor's terms in [`docs/vendors.md`](docs/vendors.md): Pluto drives only the
-   unmodified program, signed in by its user, through the interfaces its terms allow.
-3. Create `crates/pluto-engine-<name>` in the *services* layer of
-   [`dependency-direction.toml`](dependency-direction.toml),
-   implementing the engine contract of `pluto-engine`: commands in, log entries out, the host
-   services it calls, its capabilities. A first-rank engine lacks no capability: what the vendor
-   does not give, Pluto supplies. The first rank is Claude Code, Codex, Antigravity and Pluto's
-   loop. The engine's vendor settings that send data are listed in its README and checked
-   ([ADR-0081](docs/adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)).
-4. Add one line to `pluto-agent`'s table of engines.
-5. Pin the CLI's version in [`flake.nix`](flake.nix), and record its scenarios
-   ([`crates/pluto-recording`](crates/pluto-recording/README.md)): its tests replay them and never
-   run a real turn. A new version reaches the owner only through the bench's gate
-   ([ADR-0082](docs/adr/0082-what-the-bench-is-for.md)).
-
-**A provider** (a model service, for Pluto's loop):
-
-1. Check that its terms allow a loop other than the vendor's on the route the owner uses
-   ([`docs/vendors.md`](docs/vendors.md)). If it speaks a wire API Pluto knows (Anthropic's
-   Messages, OpenAI's Responses, Chat Completions), it is data, in `pluto-model`: its entry in the
-   registry (a snapshot of models.dev, refreshed on the owner's go), and a row of the quirks table or
-   a profile once a measure asks for one.
-2. A new wire API is a module of `pluto-providers`, one line in its table, and its tests against
-   the fake model; the fake model learns the wire first, in a module of
-   [`crates/pluto-fake-model/src/wire/`](crates/pluto-fake-model/src/wire/mod.rs). Recordings of a
-   real provider's exchanges, if any, are made by the owner alone and masked, as the agents'
-   sessions are ([ADR-0025](docs/adr/0025-agents-sessions-recorded-and-replayed.md)).
-
-**A tool** (something Pluto's loop can do):
-
-1. A module of `pluto-tools`: its name, description and input schema; the typed action a call
-   becomes, which the permissions classify (the kinds of action are in `pluto-engine`; how permissions are set and checked is
-   [ADR-0073](docs/adr/0073-permissions-approvals-and-provenance.md)); its run, in a process of its own in the
-   sandbox; its output capped.
-2. One line in its table, and a test that runs it on a throwaway folder.
-3. A tool from outside Pluto needs no code: it comes through MCP, as an untrusted tool.
+Agents are driven by the server, not by this repository. One T3 Code already drives needs only its
+name and its logo in the client. One it does not is a package of `pluto-server`, whose `PLUTO.md`
+says how; propose it to T3 Code first.
 
 ## The rules a change follows
 

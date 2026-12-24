@@ -1,5 +1,9 @@
 # The vendors' paths and terms
 
+> Since 2026-12-24 Pluto reaches the vendors through T3 Code's server
+> ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)). The facts below hold on
+> their date; the engines' ranks and Pluto's own loop they mention are archived.
+
 By which paths Pluto may use each vendor's models, and on what conditions, from the vendors' own
 pages. [ADR-0020](adr/0020-the-chat.md) keeps this table and has it checked again at each stage's
 end; what Pluto decided for each vendor is in [ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md) and

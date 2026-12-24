@@ -25,14 +25,14 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 |---|---|---|
 | [0001](0001-a-native-client-on-egui-until-uwui.md) | A native client, on egui until uwui | Accepted; amended by 0016 and 0038 |
 | [0002](0002-the-android-app-until-uwui.md) | The Android app, in Kotlin until uwui | Accepted; amended by 0018 and 0038 |
-| [0003](0003-what-pluto-is-to-become.md) | What Pluto is to become | Accepted; superseded in part by 0062 and 0079; amended by 0011, 0016, 0018, 0019, 0020, 0022, 0030 and 0040 |
+| [0003](0003-what-pluto-is-to-become.md) | What Pluto is to become | Accepted; superseded in part by 0062, 0079 and 0087; amended by 0011, 0016, 0018, 0019, 0020, 0022, 0030 and 0040 |
 | [0004](0004-plutos-own-server-in-rust.md) | Pluto's own server, in Rust, in front of the frozen fork | Superseded by 0038 |
 | [0005](0005-plutos-own-typed-protocol.md) | Pluto's own typed protocol | Superseded by 0067; amended by 0033 |
 | [0006](0006-agents-drivers.md) | Agents' drivers | Superseded by 0062; amended by 0011, 0021 and 0031 |
 | [0007](0007-several-servers-and-a-relay.md) | Several servers in one view, and a relay of Pluto's own | Accepted; amended by 0018 |
 | [0008](0008-storage-and-the-history-moved.md) | The server's storage, and the history moved from the fork | Accepted; amended by 0033 |
 | [0009](0009-secrets-privacy-and-the-sandbox.md) | Secrets, privacy and the agents' sandbox | Superseded by 0072; amended by 0016, 0018, 0019, 0022, 0035 and 0040 |
-| [0010](0010-todays-features-triaged.md) | Today's features triaged, and the egui client frozen | Accepted; superseded in part by 0084; amended by 0021 and 0038 |
+| [0010](0010-todays-features-triaged.md) | Today's features triaged, and the egui client frozen | Accepted; superseded in part by 0084 and 0087; amended by 0021 and 0038 |
 | [0011](0011-plutos-own-harness-minimal-and-measured.md) | Pluto's own harness, minimal and measured | Superseded by 0032; amends 0003 and 0006 |
 | [0012](0012-the-checks-and-ci.md) | The checks in one script, run by CI in the Nix shell | Superseded by 0056; superseded in part by 0049; amended by 0025 |
 | [0013](0013-plutos-logo.md) | Pluto's logo | Accepted; superseded in part by 0084 |
@@ -52,7 +52,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0027](0027-the-rivals-measures-set-aside.md) | The rivals' measures set aside until the owner's go | Accepted; amends 0017; amended by 0039 |
 | [0028](0028-the-open-rivals-and-the-web-chats-measured.md) | How the open rivals and the web chats are measured | Accepted; amends 0026; amended by 0029 |
 | [0029](0029-the-benchs-tools-and-what-a-rivals-figure-holds.md) | The bench's tools for the six, and what a rival's figure holds | Accepted; amends 0028 |
-| [0030](0030-pluto-becomes-a-harness.md) | Pluto becomes a harness: one kernel, two products | Accepted; superseded in part by 0079; amends 0003; amended by 0041 and 0042 |
+| [0030](0030-pluto-becomes-a-harness.md) | Pluto becomes a harness: one kernel, two products | Superseded by 0087; superseded in part by 0079; amends 0003; amended by 0041 and 0042 |
 | [0031](0031-three-kinds-of-engine.md) | Three kinds of engine under one thread model | Superseded by 0062; superseded in part by 0052; amends 0006 |
 | [0032](0032-plutos-loop-and-its-provider-clients.md) | Pluto's loop and its own provider clients | Superseded by 0062; supersedes 0011 |
 | [0033](0033-one-pluto-agent-process-per-session.md) | One `pluto-agent` process per session, its log on disk | Accepted; superseded in part by 0043, 0047, 0067 and 0080; amends 0005 and 0008; amended by 0042 |
@@ -60,7 +60,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0035](0035-the-sandbox-and-the-vault.md) | The sandbox after Codex's, with a vault | Superseded by 0072; amends 0009 |
 | [0036](0036-the-inspector-appends-by-default.md) | The inspector appends by default | Accepted |
 | [0037](0037-how-the-harness-is-judged.md) | How the harness is judged | Superseded by 0082; amends 0017 |
-| [0038](0038-a-new-foundation-beside-the-fork.md) | A new foundation beside the frozen fork, in the same repository | Accepted; supersedes 0004; superseded in part by 0083; amends 0001, 0002 and 0010 |
+| [0038](0038-a-new-foundation-beside-the-fork.md) | A new foundation beside the frozen fork, in the same repository | Superseded by 0087; supersedes 0004; superseded in part by 0083; amends 0001, 0002 and 0010 |
 | [0039](0039-the-order-of-the-stages.md) | The order of the stages, and Stage 1 closed | Accepted; superseded in part by 0083; amends 0017 and 0027; amended by 0042 |
 | [0040](0040-out-of-the-plan.md) | Out of the plan: the editor, office editors, calls and the smart home | Accepted; superseded in part by 0072; amends 0003, 0009, 0019, 0020 and 0022 |
 | [0041](0041-the-assistant-on-every-plan-opened-to-third-parties.md) | The assistant on every plan opened to third-party applications | Accepted; amends 0030 |
@@ -101,11 +101,12 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0076](0076-the-session-logs-format.md) | The session log's format: checksummed JSON Lines, one entry per finished block | Accepted; superseded in part by 0085 |
 | [0077](0077-the-benchs-tasks-runs-models-and-budget.md) | The bench's tasks, kinds of work, runs, models and budget | Accepted; supersedes in part 0034, 0072 and 0082 |
 | [0078](0078-commands-recognised-for-24-hours.md) | A command's id is recognised for 24 hours | Accepted; supersedes in part 0068 |
-| [0079](0079-pluto-drives-the-vendors-agents-first.md) | Pluto drives the vendors' agents first; its own loop comes second, measured | Accepted; supersedes 0062; supersedes in part 0003 and 0030 |
+| [0079](0079-pluto-drives-the-vendors-agents-first.md) | Pluto drives the vendors' agents first; its own loop comes second, measured | Superseded by 0087; supersedes 0062; supersedes in part 0003 and 0030 |
 | [0080](0080-a-vendors-session-resumes-from-its-own-file.md) | A vendor's session resumes from its own file; the log stays the record | Accepted; supersedes in part 0033 |
 | [0081](0081-the-engines-sandboxes-and-what-leaves-the-machine.md) | The engines' sandboxes, and what leaves the machine | Accepted; supersedes in part 0072 and 0073 |
-| [0082](0082-what-the-bench-is-for.md) | What the bench is for: the vendors' versions gated, the engines chosen, the loop measured | Accepted; supersedes 0037; superseded in part by 0077 |
-| [0083](0083-the-order-of-the-stages-from-stage-2.md) | The order of the stages from Stage 2: the vendors' agents before Pluto's loop | Accepted; supersedes in part 0038, 0039, 0057 and 0075 |
+| [0082](0082-what-the-bench-is-for.md) | What the bench is for: the vendors' versions gated, the engines chosen, the loop measured | Superseded by 0087; supersedes 0037; superseded in part by 0077 |
+| [0083](0083-the-order-of-the-stages-from-stage-2.md) | The order of the stages from Stage 2: the vendors' agents before Pluto's loop | Superseded by 0087; supersedes in part 0038, 0039, 0057 and 0075 |
 | [0084](0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md) | Carbonfox and the amber logo in the frozen apps | Accepted; supersedes in part 0010 and 0013 |
 | [0085](0085-a-torn-tail-is-a-last-line-never-finished.md) | A torn tail is a last line never finished; any other bad line is damage | Accepted; supersedes in part 0076 |
 | [0086](0086-probe-deepseek-harness-compatibility.md) | Probe DeepSeek Harness compatibility rather than pin its version | Accepted; supersedes in part 0021 |
+| [0087](0087-pluto-follows-t3-code-with-its-own-client.md) | Pluto follows T3 Code's server, with a client of its own | Accepted; supersedes 0030, 0038, 0079, 0082 and 0083; supersedes in part 0003 and 0010 |

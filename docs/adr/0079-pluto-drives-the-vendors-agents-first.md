@@ -1,6 +1,6 @@
 # 0079. Pluto drives the vendors' agents first; its own loop comes second, measured
 
-- Status: Accepted; supersedes [0062](0062-engines-plutos-loop-and-their-seams.md); supersedes in
+- Status: Superseded by [0087](0087-pluto-follows-t3-code-with-its-own-client.md); supersedes [0062](0062-engines-plutos-loop-and-their-seams.md); supersedes in
   part [0003](0003-what-pluto-is-to-become.md) (the agents Pluto drives, and its first rank) and
   [0030](0030-pluto-becomes-a-harness.md) (the loop's place in the kernel)
 - Date: 2026-12-14
@@ -246,7 +246,7 @@ Pluto's loop is an engine behind the same contract, never a special path.
 
 ### Where a newcomer adds each
 
-The recipes are in [`CONTRIBUTING.md`](../../CONTRIBUTING.md#adding-an-engine-a-provider-or-a-tool);
+The recipes are in [`CONTRIBUTING.md`](../../CONTRIBUTING.md#adding-an-agent);
 the contracts in [`ARCHITECTURE.md`](../ARCHITECTURE.md#the-seams). An engine: a crate
 `pluto-engine-<name>`, one line in `pluto-agent`'s table of engines, its recorded scenarios. A
 provider on a known wire: data. A tool: a module of `pluto-tools`, one line in its table, a test.

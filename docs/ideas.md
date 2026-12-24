@@ -3,6 +3,9 @@
 Ideas outside the current work, kept until the owner makes one a milestone, moves it to an
 issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
 
+- The personal assistant, going public with packages for other systems, and the phone on uwui: out
+  of the plan since 2026-12-24
+  ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)).
 - The code editor of [ADR-0019](adr/0019-a-code-editor-in-pluto.md), out of the plan since
   [ADR-0040](adr/0040-out-of-the-plan.md); the architecture must not rule it out.
 - Office editors: agents write documents as files, and Pluto previews them.

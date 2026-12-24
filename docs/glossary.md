@@ -85,10 +85,10 @@ Terms this project uses in a sense of its own.
   and cost; changes append by default ([ADR-0036](adr/0036-the-inspector-appends-by-default.md)).
 - **The quirks table**: the data that says how each provider differs from the wire format Pluto's
   client speaks to it ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)).
-- **The new foundation**: the crates built from Stage 2, beside the frozen egui client, its core and
-  the fork ([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)).
+- **The new foundation**: the crates of the harness Pluto was to become, built from 2026-12-13 and
+  archived on 2026-12-24 ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)).
 - **The root workspace** and **the frozen workspace**: the repository's two Cargo workspaces, the
-  new foundation's at the root and the frozen code's in `frozen/`
+  tools' and the new foundation's at the root, the clients' in `frozen/`
   ([ADR-0053](adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
 - **A layer**: a group of the root workspace's crates in `dependency-direction.toml`; a crate
   depends only on crates of its own layer or a lower one. Five, lowest first: the core, the bench tools,
@@ -212,7 +212,9 @@ Terms this project uses in a sense of its own.
   the start's budget ends when it is painted ([ADR-0014](adr/0014-how-today-is-measured.md)).
 - **The fixture**: the disposable server of synthetic threads that `scripts/fixture-server.sh`
   builds, on which every automated measurement runs, never on the owner's data.
-- **The fork**: `pluto-server`, the TypeScript fork of T3 Code's server, frozen since 2026-11-06.
+- **The fork**: `pluto-server`, T3 Code's latest stable server with Pluto's thin layer of additions,
+  in TypeScript ([ADR-0087](adr/0087-pluto-follows-t3-code-with-its-own-client.md)). Until 2026-12-24
+  it was a frozen copy of T3 Code v0.1.0.
 - **The relay**: the owner's own server through which devices reach each other away from home,
   built on iroh; it sees only encrypted traffic.
 - **The triage**: the owner's marking of every feature as keep, cut or rethink; its result is the

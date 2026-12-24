@@ -1,6 +1,6 @@
 # 0038. A new foundation beside the frozen fork, in the same repository
 
-- Status: Accepted; supersedes [0004](0004-plutos-own-server-in-rust.md); amends
+- Status: Superseded by [0087](0087-pluto-follows-t3-code-with-its-own-client.md); supersedes [0004](0004-plutos-own-server-in-rust.md); amends
   [0001](0001-a-native-client-on-egui-until-uwui.md) and [0010](0010-todays-features-triaged.md)
   (the egui client ends with Stage 5, never moved to Pluto's protocol) and
   [0002](0002-the-android-app-until-uwui.md) (the Android app reaches Pluto's protocol through the

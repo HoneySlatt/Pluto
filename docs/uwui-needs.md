@@ -1,12 +1,10 @@
 # What Pluto asks of uwui
 
 Pluto's desktop client is drawn with egui today. It will move to uwui, the owner's UI framework,
-once uwui runs applications ([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md),
-[ADR-0003](adr/0003-what-pluto-is-to-become.md)). The owner expects uwui to be ready before
-Pluto's Stage 3; the client's base comes at Stage 5 and the rest at Stage 6
-([ADR-0038](adr/0038-a-new-foundation-beside-the-fork.md)). The needs of the spaces decided on
+once uwui runs applications, at the ROADMAP's stage C ([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md),
+[ADR-0003](adr/0003-what-pluto-is-to-become.md)). The needs of the spaces decided on
 2026-11-15 (the design canvas, visual editing of a running app or mockup, the context inspector)
-are added here when Stage 5 is planned. Pluto's client is one of the programs of uwui's
+are added here when stage C is planned. Pluto's client is one of the programs of uwui's
 first stage, and uwui's API is not declared stable before it runs Pluto at its bar (SlimeEngine's
 ADR-0203). SlimeEngine's M6d.1b3b chose how an application's state changes its interface,
 signals, from three lists like this one: Opium's, Pluto's and a DAW's (SlimeEngine's ADR-0205).

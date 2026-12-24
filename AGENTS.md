@@ -4,25 +4,22 @@ Rules for AI agents working in this repository. Read this file fully at the star
 
 ## Project
 
-Pluto is a harness of its own: one place to work with every model and every coding agent (Claude
-Code, Codex, Antigravity, the ACP agents, DeepSeek, local models through Ollama), for code, chat,
-design and orchestration, and later a personal assistant. It drives the vendors' agents first, its
-own small loop second ([ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md)). It is
-native, frugal and private. It is in Rust, for Linux first, under MIT (new code MIT OR Apache-2.0).
+Pluto is a native client for coding agents, on T3 Code's server
+([ADR-0087](docs/adr/0087-pluto-follows-t3-code-with-its-own-client.md)): code, chat, design and
+orchestration, with every agent T3 drives and a few it does not. It is native, frugal and private,
+in Rust, for Linux first, under MIT.
 
-It became a harness on 2026-11-15 ([ADR-0030](docs/adr/0030-pluto-becomes-a-harness.md)). Its
-state today:
-
-- **New foundation**: the root workspace, `crates/`, beside the frozen code
-  ([ADR-0038](docs/adr/0038-a-new-foundation-beside-the-fork.md)); the frozen code is a workspace of
-  its own in `frozen/` ([ADR-0053](docs/adr/0053-the-frozen-code-in-a-workspace-of-its-own.md)).
-- **Desktop client**: on egui (`frozen/src/`), frozen except fixes, with its core shared with the
-  phone (`frozen/crates/pluto-core`); the client on uwui, the owner's UI framework, replaces it at
-  Stage 5.
+- **Desktop client**: on egui (`frozen/src/`), its core in `frozen/crates/pluto-core`. It is worked
+  on: repaired against the server, then given T3's missing features, until the client on uwui, the
+  owner's UI framework, replaces it. The folder keeps the name it had while it was frozen.
+- **Server**: `pluto-server`, T3 Code's latest stable release with a thin layer of additions, in
+  TypeScript, at `~/Projects/pluto-server` (its `PLUTO.md`). Its next version is prepared in a
+  worktree beside it.
 - **Android app**: Kotlin and Compose over the core through UniFFI (`android/`,
-  `frozen/crates/pluto-ffi`), frozen except fixes.
-- **Server**: a frozen TypeScript fork of T3 Code's server, `pluto-server`, at
-  `~/Projects/pluto-server`, branch `pluto` (its `PLUTO.md`); Pluto's own replaces it at Stage 5.
+  `frozen/crates/pluto-ffi`), frozen except fixes until the owner chooses its fate.
+- **The archived harness**: the crates of `crates/` from 2026-11-15 to 2026-12-24, kept whole under
+  the tag `archive/new-foundation-2026-12-24`. Only its tools serve now: `pluto-recording`,
+  `pluto-fake-model`, `pluto-measure`, `pluto-input`. Nothing is added to the others.
 
 Agents develop it; the owner sets its direction and validates its decisions. Anyone must understand
 it from the repository alone.
@@ -41,9 +38,9 @@ You remember nothing from earlier sessions. What is not written in these files i
 - Work on the current milestone of `docs/PLAN.md`, or on what the owner asks. A request that changes
   the plan is written into the PLAN.
 - Do not start later stages; build for them only what an accepted ADR asks.
-- Add no feature to the egui client or the Android app: both are frozen
-  ([ADR-0010](docs/adr/0010-todays-features-triaged.md)).
-- Do not replace the client's framework with a web view.
+- A feature enters the desktop client from the [inventory](docs/parity/t3-v0.1.17.md), in the order
+  the PLAN gives; what the owner cut stays cut
+  ([ADR-0022](docs/adr/0022-the-triage-row-by-row.md)). The Android app takes fixes only.
 - When experience contradicts the roadmap, propose a change; once accepted, record it in an ADR.
 
 ## Commands
@@ -62,12 +59,12 @@ generators, and the agents' recordings (`scripts/record-session.sh`, the owner's
 
 Never, on your own:
 - run a real provider turn: sending a message starts a session on the owner's accounts and spends
-  their quota. Automated checks use fixtures, fakes and recorded sessions. One exception: Pluto's
-  bench may run on local models through Ollama, by hand during a milestone, never in CI
-  ([ADR-0082](docs/adr/0082-what-the-bench-is-for.md));
+  their quota. Automated checks use fixtures, fakes and recorded sessions;
 - touch the owner's data (`~/.pluto`, `~/.t3`, the agents' own homes): use disposable fixtures,
   and copies for measurements;
-- modify `~/Projects/pluto-server`, SlimeEngine or uwui, unless the owner asks.
+- modify the server's branch `pluto`, which the owner's machine runs, nor restart the live server:
+  work on the server's next version in its own worktree;
+- modify SlimeEngine or uwui, unless the owner asks.
 
 ## Definition of done
 
@@ -85,47 +82,31 @@ owner's go.
 
 ## Architecture rules
 
-- The protocol is Pluto's own, described once in a shared crate
-  ([ADR-0067](docs/adr/0067-plutos-protocol.md)). New code never speaks T3's protocol;
-  only the egui client and the Android app do, until the end of Stage 5.
-- Each agent session runs in its own `pluto-agent` process, in its own unit, never a child of the
-  server, the command line or a lead agent; its append-only log is the session's truth, though a
-  vendor's engine resumes from its own file
-  ([ADR-0080](docs/adr/0080-a-vendors-session-resumes-from-its-own-file.md),
-  [ADR-0043](docs/adr/0043-each-session-in-its-own-unit.md)).
-- Everything Pluto runs that it did not write runs in its sandbox; a call is a typed action, never
-  a parsed string; only a person gives a person's approvals; a repository's files load only after
-  the owner trusts it ([ADR-0072](docs/adr/0072-privacy-secrets-and-the-sandbox.md) to
-  [ADR-0074](docs/adr/0074-what-pluto-loads-and-the-trust-gate.md), the
-  [trust map](docs/trust-map.md)).
-- Pluto's own code has no Node. The one exception is Claude Code's mod, in TypeScript
-  ([ADR-0079](docs/adr/0079-pluto-drives-the-vendors-agents-first.md)).
-- The server and the protocol crate never depend on a UI crate. `pluto-core` never depends on egui.
+- **The server follows T3's stable releases, never its development branch.** An addition stays only
+  if the owner uses it and T3 lacks it.
+- **The server's layer stays thin**: additions in packages and files of their own; the smallest call
+  from T3's code, marked `Pluto:`; tests in files of their own (`*.pluto.test.ts`); nothing of T3's
+  deleted or renamed; names and defaults set by the Nix package.
+- **No version of the server reaches the owner unproved**: its types and tests, the migration on a
+  copy of the database, the client run against it.
+- The client speaks T3's protocol. What it does not understand it shows as unknown; it never
+  rewrites or drops it.
+- `pluto-core` never depends on egui. Do not replace the client's framework with a web view.
 - The interface's thread never waits on the network or a disk.
-- Five layers, the core without I/O, tokio only above it; one owner per state, every queue bounded,
-  every child stopped with its parent; errors with stable string codes
-  ([ADR-0057](docs/adr/0057-the-new-foundations-crates-in-five-checked-layers.md) to
-  [ADR-0060](docs/adr/0060-errors-with-stable-string-codes-and-diagnostics.md)).
-- Nothing runs, polls or redraws while there is nothing to do: no timer that wakes for nothing.
-- Engines, providers and tools follow ADR-0079, tested on recorded sessions or fakes; a component of
-  Pluto's loop, or an addition to an engine, stays only while the bench shows its gain, and no new
-  version reaches the owner before the bench's gate
-  ([ADR-0082](docs/adr/0082-what-the-bench-is-for.md)).
+- Nothing runs, polls or redraws in the client while there is nothing to do: no timer that wakes
+  for nothing.
 
 ## Rules the code depends on
 
-- Never discover, read, log or persist other programs' credentials. Secrets are entered by the owner
-  and live in the system's keyring, never in an environment variable
-  ([ADR-0072](docs/adr/0072-privacy-secrets-and-the-sandbox.md)).
+- Pluto's own code never discovers, reads, logs or persists other programs' credentials; T3's usage
+  readers run only for an agent the owner allowed. Secrets are entered by the owner.
 - Nothing leaves the machine of Pluto's own accord: no telemetry, no update check without consent;
-  one exception, an answer's safe images and link icons
-  ([ADR-0081](docs/adr/0081-the-engines-sandboxes-and-what-leaves-the-machine.md)).
-- Every format the server or client writes is versioned and migrated; writes are atomic; a
-  migration backs up first ([ADR-0008](docs/adr/0008-storage-and-the-history-moved.md)).
+  one exception, an answer's safe images and link icons.
+- The client's writes are atomic. The owner's database is backed up before a migration.
 - Honour each provider's terms: drive their official CLIs, or a sign-in the provider offers to
   third-party applications ([ADR-0020](docs/adr/0020-the-chat.md)); never scrape their web services.
-- When reading T3 Code's original sources, extract them from the installed package's source maps;
-  never vendor them here. Code taken from T3 (MIT) keeps its notice in `NOTICE.md`.
+- T3 Code's sources are read in the server's worktree, never vendored here. Code taken from T3 (MIT)
+  keeps its notice in `NOTICE.md`.
 
 ## Code rules
 
