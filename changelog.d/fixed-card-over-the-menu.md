@@ -1,0 +1,1 @@
+- A thread's menu is no longer half hidden by the thread's own preview card.

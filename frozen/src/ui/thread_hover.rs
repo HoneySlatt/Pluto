@@ -32,7 +32,8 @@ impl App {
     ) {
         let id = egui::Id::new(("thread-hover", &thread.id));
         let now = ui.input(|i| i.time);
-        if !hovered || ui.ctx().dragged_id().is_some() || self.open_menu.is_some() {
+        // A menu or a dialog comes first: the card would be drawn over it.
+        if !hovered || ui.ctx().dragged_id().is_some() || self.thread_covered(ui) {
             ui.data_mut(|d| d.remove::<f64>(id));
             return;
         }
@@ -264,5 +265,46 @@ impl App {
                 y += line;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2};
+    use serde_json::json;
+
+    use super::*;
+    use crate::ui::providers::testing::Client;
+
+    #[test]
+    fn a_threads_menu_takes_the_place_of_its_card() {
+        let codex = json!([{"instanceId": "codex", "driver": "codex", "displayName": "Codex",
+            "enabled": true, "status": "ready", "models": []}]);
+        let mut client = Client::new(json!({}), codex, "codex");
+        client.harness.run_steps(3);
+        let beside = |client: &Client, wanted: &str| {
+            let outside = |rect: &Rect| rect.left() > theme::SIDEBAR_WIDTH;
+            let mut texts = client.texts().into_iter();
+            texts.any(|(text, rect)| text == wanted && outside(&rect) && rect.top() > 100.0)
+        };
+        let row = client
+            .texts()
+            .into_iter()
+            .find(|(text, rect)| text == "Review the notes" && rect.right() < theme::SIDEBAR_WIDTH);
+        let at: Pos2 = row.expect("the thread's row").1.center();
+        client.harness.event(Event::PointerMoved(at));
+        client.harness.run_steps(30);
+        assert!(beside(&client, "Review the notes"), "its card shows");
+        for pressed in [true, false] {
+            client.harness.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        client.harness.run_steps(30);
+        assert!(client.shows("Rename thread"), "its menu is open");
+        assert!(!beside(&client, "Review the notes"), "the card is gone");
     }
 }
