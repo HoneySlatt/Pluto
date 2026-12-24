@@ -24,6 +24,8 @@ const insert = db.prepare(`insert into orchestration_events
   (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
    command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json)
   values (?, ?, ?, ?, ?, ?, ?, null, ?, ?, ?, '{}')`);
+// One transaction: the thousands of events each waited for the disk.
+db.exec("begin");
 
 function emit(kind, streamId, type, occurredAt, payload, actor = "server") {
   const version = versions.get(streamId) ?? nextVersion(kind, streamId);
@@ -592,4 +594,5 @@ fs.writeFileSync(
   ].join("\n"),
 );
 
+db.exec("commit");
 console.log("seeded fixture events");

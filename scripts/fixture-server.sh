@@ -13,6 +13,8 @@
 # target/fixture-t3. PLUTO_SERVER names the Pluto server (default:
 # `pluto-server` on PATH).
 set -euo pipefail
+# T3's own v0.0.45 reports its use to T3 unless told not to.
+export T3CODE_TELEMETRY_ENABLED=false
 
 root=${1:-/tmp/t3-egui-fixture}
 port=${2:-3999}
