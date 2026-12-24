@@ -4,7 +4,7 @@
 //! checked like the others.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     Event, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Shape, TouchPhase, Vec2,
@@ -410,7 +410,7 @@ fn client() -> Client {
         "capabilities": {"threadAutoSettlementScope": true, "fastWorktreeCheckout": true,
             "settledWorktreeCleanup": true, "storageCleanupRun": true, "worktreesDirectory": true,
             "agentMcpServerUpdates": true, "projectOrganization": true, "threadGroups": true,
-            "peerLinks": true}});
+            "peerLinks": true, "voiceTranscription": true, "cloudVoiceTranscription": true}});
     config["keybindings"] = keybindings();
     config["scratchWorkspaceRoot"] = json!("/fixture/space/scratch");
     let chats = crate::model::Project {
@@ -420,6 +420,7 @@ fn client() -> Client {
         ..Default::default()
     };
     app.state.projects.push(chats);
+    crate::ui::voice::testing::Server::attach(app);
     app.state.projects[0].title =
         "A project with an overlong name for a sentence of one line".into();
     app.state.projects[0].workspace_root = "/fixture/overlong/demo".into();
@@ -476,8 +477,25 @@ fn open(client: &mut Client, page: usize, project: bool) {
     app.open_settings_page(page);
     client.harness.run_steps(2);
     answer(client);
+    if page == VOICE_PAGE {
+        wait_for_voices(client);
+    }
     // The width at which the pages are first measured is not the last one's.
     client.harness.run_steps(2);
+}
+
+/// The Voice page asks over HTTP, away from the interface's thread.
+fn wait_for_voices(client: &mut Client) {
+    let late = Instant::now() + Duration::from_secs(20);
+    loop {
+        let voice = &client.harness.state().voice;
+        if voice.status.is_some() && voice.models.is_some() && voice.keys.is_some() {
+            return;
+        }
+        assert!(Instant::now() < late, "{:?}", voice.trouble);
+        std::thread::sleep(Duration::from_millis(5));
+        client.harness.run_steps(1);
+    }
 }
 
 /// Answers what the page asked.

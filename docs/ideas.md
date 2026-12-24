@@ -26,10 +26,8 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
   ([ADR-0083](adr/0083-the-order-of-the-stages-from-stage-2.md)). M2.2's survey (branch
   `m2.2-bench-tasks`) sized it: version 4.1's 63 tasks without a GPU, 3 runs. Worth taking again
   when Pluto's loop grows and needs a public figure.
-- Local dictation is planned ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)). On
-  2026-12-14 the owner named Codex's dictation as particularly good: its design session measures
-  it first, beside the other harnesses' and the local models, and finds what makes it good,
-  whether the model or a cleanup of the text after it.
+- Dictation as good as Codex's, which the owner named as particularly good on 2026-12-14: Pluto's
+  ([ADR-0095](adr/0095-dictation-follows-the-languages-spoken.md)) is to be measured beside it.
 - Two weeks of local, private counts of which features the owner uses. Kept on the machine, never
   sent; ask before building.
 - Features from other harnesses' add-ons that the owner left for later on 2026-11-17

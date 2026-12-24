@@ -586,12 +586,13 @@ impl App {
     }
 
     /// `thread`, of `project`, changed, and left the list if it was deleted or archived: nobody
-    /// could read what would come back to its composer. A message or a rewound prompt on its way
-    /// will come back to a new draft of its project instead.
+    /// could read what would come back to its composer. A message, a rewound prompt or a transcript
+    /// on its way will come back to a new draft of its project instead.
     pub(crate) fn rehouse_messages_of(&mut self, thread: &str, project: String) {
         let mut sent = self.drafts.sent.values();
-        let on_its_way =
-            sent.any(|(composer, _)| composer == thread) || self.rewind_on_its_way(thread);
+        let on_its_way = sent.any(|(composer, _)| composer == thread)
+            || self.rewind_on_its_way(thread)
+            || self.voice.awaited_in(thread);
         if on_its_way && !self.is_listed(thread) {
             let draft = format!("draft:{}", uuid::Uuid::new_v4());
             let home = (draft, project);
@@ -670,6 +671,32 @@ impl App {
             ..Default::default()
         };
         self.return_to_composer(&composer, draft);
+    }
+
+    /// Writes in the draft of a composer that is not open, whose text `change` is given. A new
+    /// thread's is listed from then on, in `project`.
+    pub(crate) fn rewrite_draft(
+        &mut self,
+        composer: &str,
+        project: Option<String>,
+        change: impl FnOnce(&str) -> Option<String>,
+    ) {
+        let scope = self.draft_scope(composer);
+        let held = self.drafts.stored.get(&scope);
+        let Some(text) = change(held.map_or("", |draft| &draft.text)) else {
+            return;
+        };
+        if composer.starts_with("draft") {
+            let session = || DraftSession {
+                project_id: project,
+                created_at: crate::model::now_iso(),
+                ..Default::default()
+            };
+            let sessions = &mut self.drafts.sessions;
+            sessions.entry(scope.clone()).or_insert_with(session);
+        }
+        self.drafts.stored.entry(scope).or_default().text = text;
+        self.drafts.revision += 1;
     }
 
     /// The connection dropped: every message still on its way comes back. Gives

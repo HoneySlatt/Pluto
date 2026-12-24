@@ -273,6 +273,8 @@ pub struct App {
     pub(crate) diagnostics: crate::ui::diagnostics_settings::DiagnosticsSettings,
     /// Settings → Providers: the text generators (`ui/providers/text_generators.rs`).
     pub(crate) text_generators: crate::ui::providers::TextGenerators,
+    /// Dictation, and Settings → Voice (`ui/voice.rs`).
+    pub(crate) voice: crate::ui::voice::Voice,
     /// The changes of `ui/server_settings.rs` on their way.
     pub(crate) unsaved_settings: crate::ui::server_settings::Unsaved,
     /// The sign-in of the provider on its settings page (`ui/providers/sign_in.rs`).
@@ -920,6 +922,7 @@ impl App {
             handoffs: Default::default(),
             diagnostics: Default::default(),
             text_generators: Default::default(),
+            voice: Default::default(),
             unsaved_settings: Default::default(),
             provider_sign_in: Default::default(),
             background_launches: Default::default(),
@@ -2175,6 +2178,7 @@ impl App {
         self.handoffs.forget_server();
         self.diagnostics.forget_server();
         self.text_generators.forget_server();
+        self.voice.forget_server();
         self.workflows.forget_server();
         self.unsaved_settings = Default::default();
         self.settings_edits.clear();
@@ -2245,6 +2249,7 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        self.voice.stop();
         self.save_drafts();
         if let (Some(path), Some(([width, height], maximized))) = (
             window_path(self.client_settings_path.as_deref()),
@@ -2332,6 +2337,7 @@ impl eframe::App for App {
         }
         self.watch_access();
         self.watch_diagnostics();
+        self.watch_voice(ui.ctx());
         self.watch_workflows();
         self.watch_links();
         self.watch_move();
@@ -2507,6 +2513,7 @@ impl eframe::App for App {
                 self.prices_dialog(ui, rect);
                 self.action_editor_dialog(ui, rect);
                 self.scheduled_task_editor(ui, rect);
+                self.voice_setup_dialog(ui, rect);
             }
         }
         self.settle_provider_page(ui.ctx());
@@ -3045,11 +3052,16 @@ pub(crate) fn save_ui_state(app: &App) {
         "terminalDrawers": crate::ui::terminal_drawer::drawers_to_json(&app.drawers),
         "panels": panels_to_json(&app.panels, &app.server_browser),
         "stickyModels": app.sticky_models,
-        // Only the server version and permission notices are kept across runs.
+        // Only these are kept across runs: the server version, the permissions, and the model of
+        // few languages that the person keeps for dictation.
         "dismissedNotices": app
             .dismissed_notices
             .iter()
-            .filter(|id| id.starts_with("server-version:") || id.starts_with("permission-update:"))
+            .filter(|id| {
+                id.starts_with("server-version:")
+                    || id.starts_with("permission-update:")
+                    || id.starts_with(crate::ui::voice::KEPT_MODEL)
+            })
             .collect::<Vec<_>>(),
     });
     app.file_writer.write(

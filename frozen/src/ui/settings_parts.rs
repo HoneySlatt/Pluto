@@ -397,7 +397,14 @@ pub(super) fn dialog(
         let title = widgets::galley(ui, heading.title, bold, color, 24.0, inner - 28.0);
         let about = widgets::galley(ui, heading.about, regular, muted, 20.0, inner);
         let header = DIALOG_PAD + title.size().y + 4.0 + about.size().y;
-        let bottom = 20.0 + 32.0 + DIALOG_PAD;
+        // "Cancel" goes under the other button where a narrow window has no room beside it.
+        let wide = |label| footer_rect(ui, 0.0, 0.0, label).width();
+        let under = if wide(go.label) + 8.0 + wide("Cancel") > inner {
+            40.0
+        } else {
+            0.0
+        };
+        let bottom = 20.0 + 32.0 + under + DIALOG_PAD;
         // The content's height is known once it is drawn: another pass places it before it shows.
         let height_id = id.with("height");
         let known: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(0.0);
@@ -411,9 +418,9 @@ pub(super) fn dialog(
             .rect(frame, radius, theme::shade(12), edge, StrokeKind::Inside);
         let left = frame.left() + DIALOG_PAD;
         let mut at = Pos2::new(left, frame.top() + DIALOG_PAD - 2.0);
-        let under = title.size().y + 4.0;
+        let title_height = title.size().y + 4.0;
         ui.painter().galley(at, title, color);
-        at.y += under;
+        at.y += title_height;
         ui.painter().galley(at, about, muted);
 
         let place = Rect::from_min_size(
@@ -440,7 +447,12 @@ pub(super) fn dialog(
         // Drawn in the order that Tab follows, the button that ends nothing first.
         let (right, top) = (left + inner, place.bottom() + 20.0);
         let accept = footer_rect(ui, right, top, go.label);
-        let cancel = footer_rect(ui, accept.left() - 8.0, top, "Cancel");
+        let end = if under > 0.0 {
+            right
+        } else {
+            accept.left() - 8.0
+        };
+        let cancel = footer_rect(ui, end, top + under, "Cancel");
         let mut faded = ui.new_child(UiBuilder::new().id_salt("cancel"));
         if !heading.closes {
             faded.disable();

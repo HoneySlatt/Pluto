@@ -142,7 +142,8 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   (attachments, images, favicons, diagrams, search).
 - **Other programs.** The client starts some of the machine's own: a Chromium-family browser for
   previews, `ffmpeg` and `ffprobe` for videos, `wl-copy`, `wl-paste` or `xclip` for the clipboard's
-  images, `notify-send`, `xdg-open`, and `fc-match` and `fc-list` for fonts.
+  images, `pw-record`, or `ffmpeg` without it, for the microphone, `notify-send`, `xdg-open`, and
+  `fc-match` and `fc-list` for fonts.
 - **Terminal.** `frozen/src/terminal.rs` uses `alacritty_terminal` as an emulator only. The shell
   runs on the server; its input and size go out as `terminal.write` and `terminal.resize`.
 - **Preview.** `frozen/src/preview.rs` drives a local headless Chromium-family browser over the
@@ -182,6 +183,12 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   again is another one. After a lost connection nothing is answered, saved or deleted before the page
   has been read again.
 
+- **Dictation.** The client records, the server turns the sound into text (`POST /api/voice/…`, on
+  threads of its own), and the text goes into the draft it was spoken for, whichever thread is open
+  by then. The recorder is a program: it dies with its recording, and with the client. Where the
+  sound may go, and which model is proposed:
+  [ADR-0095](adr/0095-dictation-follows-the-languages-spoken.md).
+
 The screens of `frozen/src/ui/`, by group:
 
 | Group | Files |
@@ -194,6 +201,7 @@ The screens of `frozen/src/ui/`, by group:
 | Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
 | Settings | `settings*`, `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Workflows | `workflows` (and `workflows/`): the runs, the questions that wait, the files and their editor |
+| Dictation | `voice` (and `voice/`): the recording, its keys and its first use; `voice_settings` (and `voice_settings/`): the page |
 | Chats | `chat_mode`, `chat_projects`, `chat_research`, `chat_image`, `chat_versions` |
 | Shared widgets | `widgets`, `typography`, `design*`, `lucide`, `emoji`, `icon_picker`, `accent_picker`, `backdrop`, `logo` |
 

@@ -854,6 +854,7 @@ pub fn icon(name: &str) -> egui::ImageSource<'static> {
         "archive",
         "trash",
         "mail-open",
+        "mic",
         "message-square-plus",
         "message-square",
         "message-square-dashed",

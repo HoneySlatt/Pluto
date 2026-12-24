@@ -26,6 +26,7 @@ use crate::ui::secret_field::{REDACTED, field_id};
 use crate::ui::server_settings::Place;
 use crate::ui::settings_parts::{follow_keyboard, told};
 use crate::ui::tools_settings::TOOLS_PAGE;
+use crate::ui::voice_settings::VOICE_PAGE;
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
 mod layout;
@@ -37,7 +38,7 @@ use layout::{GUTTER, RowLayout, SLOT, row_mark, scrolls_sideways, title_height, 
 
 /// `SETTINGS_SECTION_LABELS` with their icons (`SETTINGS_SECTION_ICONS`). The sidebar gives a
 /// place of their own to those past Archive.
-pub const PAGES: [(&str, &str); 15] = [
+pub const PAGES: [(&str, &str); 16] = [
     ("General", "settings-2"),
     ("Appearance", "palette"),
     ("Keybindings", "keyboard"),
@@ -54,6 +55,7 @@ pub const PAGES: [(&str, &str); 15] = [
     ("Tools", "wrench"),
     // Behind General's "View diagnostics".
     ("Diagnostics", "gauge"),
+    ("Voice", "mic"),
 ];
 
 /// `DEFAULT_CLIENT_SETTINGS` for the client keys the General page edits.
@@ -88,16 +90,27 @@ pub fn default_client_settings() -> Value {
         "fontFamilyCode": "",
         "fontSizeCode": 13,
         "wordWrap": true,
+        // Dictation (Settings → Voice).
+        "speechLanguage": "auto",
+        "voiceShortcutMode": "auto",
+        "speechTranslateToEnglish": false,
+        "speechRemoveFillerWords": true,
+        "speechSilenceFiltering": true,
+        "speechCleanup": false,
+        "speechPostProcessingPrompt": {"mode": "default", "customInstructions": ""},
     })
 }
 
 /// Pluto's client state kept with the settings but not a setting: the
-/// Code | Chat mode, the sidebar's width and its folded groups. Loaded back,
-/// left alone by Restore device defaults.
-const KEPT_STATE: [&str; 3] = [
+/// Code | Chat mode, the sidebar's width and its folded groups; and what the person
+/// agreed to or wrote for the dictation. Loaded back, left alone by Restore device
+/// defaults.
+const KEPT_STATE: [&str; 5] = [
     "plutoMode",
     "plutoSidebarWidth",
     crate::ui::sidebar_layout::FOLDS,
+    "voiceDestination",
+    "speechCustomWords",
 ];
 
 /// Client settings saved at `path`, over the defaults; a missing or
@@ -2237,6 +2250,7 @@ impl App {
             || self.access.dialog_open()
             || self.diagnostics.dialog_open()
             || (page == PROVIDERS_PAGE && self.text_generators.dialog_open())
+            || self.voice.page.takes_escape()
             || (self.custom_model_input.is_some() && ui.memory(|m| m.focused().is_some()));
         // As in T3, an Escape gives up a rule that is not saved yet before it closes the page.
         let escape = ui.input(|i| i.key_pressed(Key::Escape)) && !overlay;
@@ -2258,6 +2272,7 @@ impl App {
         }
         self.access_dialog(ui, screen);
         self.diagnostics_dialog(ui, screen);
+        self.voice_dialog(ui, screen);
         if page == PROVIDERS_PAGE {
             self.text_generator_layers(ui, screen);
         }
@@ -2277,12 +2292,13 @@ impl App {
             .into_iter()
             .chain(PAGES.iter().copied().enumerate().take(ARCHIVE_PAGE + 1))
             .collect();
-        // Tools follows Providers, then Pluto's Personalization page.
+        // Tools and Voice follow Providers, then Pluto's Personalization page.
         let providers = entries
             .iter()
             .position(|(index, _)| *index == PROVIDERS_PAGE)
             .map_or(entries.len(), |at| at + 1);
         entries.insert(providers, (MEMORY_PAGE, PAGES[MEMORY_PAGE]));
+        entries.insert(providers, (VOICE_PAGE, PAGES[VOICE_PAGE]));
         if self.tools_available() {
             entries.insert(providers, (TOOLS_PAGE, PAGES[TOOLS_PAGE]));
         }
@@ -2406,6 +2422,7 @@ impl App {
             && page != SCHEDULED_TASKS_PAGE
             && page != TOOLS_PAGE
             && page != DIAGNOSTICS_PAGE
+            && page != VOICE_PAGE
         {
             let note = "This settings page is not ported to the native client yet.";
             let width = widgets::text_width(ui, note, font(14.0, Weight::Regular));
@@ -2431,7 +2448,7 @@ impl App {
             MEMORY_PAGE => self.memory_sections(),
             SCHEDULED_TASKS_PAGE => self.scheduled_tasks_sections(),
             // They draw their own.
-            TOOLS_PAGE | CONNECTIONS_PAGE | DIAGNOSTICS_PAGE => Vec::new(),
+            TOOLS_PAGE | CONNECTIONS_PAGE | DIAGNOSTICS_PAGE | VOICE_PAGE => Vec::new(),
             crate::ui::typography::APPEARANCE_PAGE => self.appearance_sections(),
             _ => self.general_sections(),
         };
@@ -2520,6 +2537,7 @@ impl App {
             PROVIDERS_PAGE,
             MEMORY_PAGE,
             DIAGNOSTICS_PAGE,
+            VOICE_PAGE,
         ]
         .contains(&page)
         {
@@ -2546,6 +2564,9 @@ impl App {
         }
         if page == DIAGNOSTICS_PAGE {
             return self.diagnostics_page(ui, left, y, width);
+        }
+        if page == VOICE_PAGE {
+            return self.voice_page(ui, left, y, width);
         }
         // Custom instructions lead the Personalization page.
         if page == MEMORY_PAGE {

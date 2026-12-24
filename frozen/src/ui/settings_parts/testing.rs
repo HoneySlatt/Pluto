@@ -196,7 +196,7 @@ impl Client {
         titles.into_iter().map(str::to_owned).collect()
     }
 
-    fn click_at(&mut self, pos: Pos2) -> Option<String> {
+    pub fn click_at(&mut self, pos: Pos2) -> Option<String> {
         let window = self.harness.ctx.content_rect();
         assert!(window.contains(pos), "{pos:?} is out of the window");
         self.harness.event(egui::Event::PointerMoved(pos));

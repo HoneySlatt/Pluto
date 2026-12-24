@@ -360,16 +360,21 @@ impl App {
         body.bottom() - 20.0 - 32.0 - self.surface_height(ui, width, mode)
     }
 
-    /// Height the composer overlay covers above the window bottom, banner included.
-    pub(crate) fn composer_overlay(&self, ui: &Ui, body: Rect, width: f32, mode: &Mode) -> f32 {
-        let banner = (self.banner_height(ui, width, mode) - OVERLAP).max(0.0)
+    /// Height of what is attached over the surface: its banners and the stash's tab.
+    fn attached(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
+        (self.banner_height(ui, width, mode) - OVERLAP).max(0.0)
             + if self.stash.entries.is_empty() {
                 0.0
             } else {
                 crate::ui::stash::TAB
-            };
+            }
+    }
+
+    /// Height the composer overlay covers above the window bottom, banner included.
+    pub(crate) fn composer_overlay(&self, ui: &Ui, body: Rect, width: f32, mode: &Mode) -> f32 {
+        let attached = self.attached(ui, width, mode);
         // Measured: the list keeps 26px more than the composer overlay (pt-2 + clearance).
-        body.bottom() - self.composer_layout_top(ui, body, width, mode) + banner + 26.0
+        body.bottom() - self.composer_layout_top(ui, body, width, mode) + attached + 26.0
     }
 
     pub(crate) fn composer(
@@ -450,6 +455,14 @@ impl App {
             };
             self.stash_tab(ui, surface, bottom);
         }
+        // A dictation's state over the tab, whatever the composer is taken by meanwhile.
+        let prompt = matches!(mode, Mode::Normal | Mode::Plan(_));
+        self.dictation_pill(
+            ui,
+            surface,
+            surface.top() - self.attached(ui, width, mode),
+            prompt,
+        );
 
         // Checkout strip, tucked 16px under the surface (`-mt-4`); only for a
         // repository (`shouldShowComposerContextStrip`, one environment).
@@ -758,15 +771,18 @@ impl App {
                 10.0
             };
         let right = surface.right() - 17.0;
+        let dictated = self.dictated_send(draft, mode);
+        let spoken = dictated.is_some() || normal && self.dictating_here(draft);
         let actions_left = match mode {
             Mode::Question(input) => {
                 self.question_actions(ui, right, bar_top, input, &thread_id, submit)
             }
-            // A plan's own buttons would send what cannot leave.
-            Mode::Plan(plan) if blocked.is_none() => {
+            // A plan's own buttons would send what cannot leave, or take what is spoken for an
+            // answer to the plan.
+            Mode::Plan(plan) if blocked.is_none() && !spoken => {
                 self.plan_actions(ui, right, bar_top, plan, submit)
             }
-            _ => self.send_actions(ui, right, bar_top, draft, submit),
+            _ => self.send_actions(ui, right, bar_top, draft, submit, dictated),
         };
         // The context window meter sits between the attach button and the actions.
         let meter = Rect::from_min_size(
@@ -775,6 +791,11 @@ impl App {
         );
         let actions_left = if matches!(mode, Mode::Normal) && self.context_meter(ui, meter, draft) {
             meter.left() + 4.0
+        } else {
+            actions_left
+        };
+        let actions_left = if normal {
+            self.dictation_button(ui, actions_left, bar_top)
         } else {
             actions_left
         };
@@ -1194,7 +1215,8 @@ impl App {
     /// The primary action (`ComposerPrimaryActions.tsx`): Stop while a turn
     /// runs and the composer is empty, Resume for a stopped thread, else
     /// the send button (queue or steer during a turn, update while a
-    /// queued message is edited). Returns the left edge.
+    /// queued message is edited). `dictated` is a send that waited for the text. Returns the left
+    /// edge.
     fn send_actions(
         &mut self,
         ui: &mut Ui,
@@ -1202,6 +1224,7 @@ impl App {
         bar_top: f32,
         draft: bool,
         submit: bool,
+        dictated: Option<crate::ui::voice::Send>,
     ) -> f32 {
         let send = Rect::from_min_size(Pos2::new(right - 32.0, bar_top - 2.0), Vec2::splat(32.0));
         let editing = !draft && self.editing_queued();
@@ -1211,6 +1234,7 @@ impl App {
             !self.composer.trim().is_empty()
                 || !self.composer_images.is_empty()
                 || !self.composer_files.is_empty()
+                || self.dictating_here(draft)
         };
         let running = !draft && self.running();
         if running && !has_content && !editing {
@@ -1332,13 +1356,25 @@ impl App {
             if response.clicked() {
                 self.resume_thread();
             }
-        } else if (response.clicked() || submit) && can_send {
-            if editing {
+        } else if (response.clicked() || submit || dictated.is_some()) && can_send {
+            // The keys that were held when it was sent, not those of this frame.
+            let alternate = match dictated {
+                Some(sent) => {
+                    self.send_intent = sent.intent;
+                    sent.alternate
+                }
+                None => ui.input(|i| i.modifiers.command),
+            };
+            if self.send_once_dictated(draft, alternate) {
+                // It goes once what is being said is written.
+            } else if editing {
                 self.save_queued_edit(ui.ctx());
             } else {
-                let alternate = ui.input(|i| i.modifiers.command);
                 self.submit_message(draft, alternate);
             }
+        } else if dictated.is_some() {
+            let why = status.unwrap_or("Send it when you are ready.").to_owned();
+            self.dictation_not_sent(why);
         } else if let Some(reason) = blocked.filter(|_| submit && has_content) {
             // The prompt hides the reason, and the button's tooltip is out of the keyboard's reach.
             self.notify(crate::ui::toasts::Kind::Warning, reason);

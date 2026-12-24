@@ -156,6 +156,8 @@ pub mod usage_access;
 pub mod usage_prices;
 pub mod usage_summary;
 pub mod video;
+pub(crate) mod voice;
+pub(crate) mod voice_settings;
 pub mod widgets;
 pub mod workflows;
 pub mod worktree_setup;

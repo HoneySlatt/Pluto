@@ -177,17 +177,8 @@ type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 impl Connection {
     pub fn open(server: &str, token: Zeroizing<String>, repaint: Repaint) -> Result<Self, String> {
         let url = socket_url(server)?;
-        let mut origin = url.clone();
-        origin
-            .set_scheme(if url.scheme() == "wss" {
-                "https"
-            } else {
-                "http"
-            })
-            .map_err(|_| "Invalid URL scheme")?;
-        origin.set_query(None);
         let api = Arc::new(Api {
-            origin,
+            origin: http_origin(server)?,
             token: token.clone(),
         });
         let (actions, inbox) = mpsc::channel();
@@ -401,6 +392,21 @@ pub fn socket_url(server: &str) -> Result<url::Url, String> {
     }
     url.set_path("/ws");
     url.set_query(Some("orchestrationProtocol=2"));
+    Ok(url)
+}
+
+/// Where the server's HTTP API answers, by the socket's own rules: the token and what goes with it
+/// cross no public network in clear. The caller sets the path.
+pub fn http_origin(server: &str) -> Result<url::Url, String> {
+    let mut url = socket_url(server)?;
+    let scheme = if url.scheme() == "wss" {
+        "https"
+    } else {
+        "http"
+    };
+    url.set_scheme(scheme).map_err(|()| "Invalid URL scheme")?;
+    url.set_path("/");
+    url.set_query(None);
     Ok(url)
 }
 

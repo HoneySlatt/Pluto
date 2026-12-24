@@ -1,0 +1,1 @@
+- Dictate in the composer: press the microphone or Ctrl+Shift+D, or hold the keys while you speak. The text goes where the cursor is; Esc discards the recording. While you speak, Pluto says where the sound goes when it leaves this computer.

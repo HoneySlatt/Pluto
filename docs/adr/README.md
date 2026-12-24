@@ -117,3 +117,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0092](0092-workflows-issues-and-webhooks-before-uwui.md) | Everything but 1Password before uwui | Accepted; supersedes 0091; amends 0087; amended by 0093 |
 | [0093](0093-no-guest-links.md) | No guest links | Accepted; amends 0092 |
 | [0094](0094-the-android-app-moves-to-uwui-too.md) | The Android app moves to uwui too | Accepted; amends 0090 |
+| [0095](0095-dictation-follows-the-languages-spoken.md) | Dictation follows the languages spoken, and says where the sound goes | Accepted |

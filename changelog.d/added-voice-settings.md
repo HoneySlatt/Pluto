@@ -1,0 +1,1 @@
+- Settings → Voice chooses where speech is turned into text: on your server, with a model downloaded only when you ask, or by a cloud service with your own key. Nothing is sent to another computer before you choose it. It also has the language, your dictionary and an optional clean-up.

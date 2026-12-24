@@ -205,6 +205,7 @@ impl App {
                 command if self.panel_thread_active() && of_the_composer(command) => false,
                 "thread.steerQueuedMessage" => self.steer_next_queued(),
                 "thread.editQueuedMessage" => self.edit_latest_queued(ui.ctx()),
+                "composer.dictation" => self.dictation_shortcut(key, modifiers),
                 // Even where the server cannot search the thread: the diff is searched here.
                 "chat.find" if self.diff_has_focus(ui.ctx()) => {
                     self.open_diff_find();

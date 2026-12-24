@@ -988,6 +988,7 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("mod+shift+f", "projectSearch.toggle", "!terminalFocus"),
     ("mod+u", "usage.open", "!terminalFocus"),
     ("mod+s", "composer.stash", "!terminalFocus"),
+    ("mod+shift+d", "composer.dictation", "!terminalFocus"),
     (
         "mod+shift+enter",
         "thread.steerQueuedMessage",

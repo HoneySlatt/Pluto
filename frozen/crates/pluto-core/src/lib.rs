@@ -44,6 +44,7 @@ pub mod tool_presentation;
 pub mod undrawn;
 pub mod usage_access;
 pub mod version;
+pub mod voice;
 pub mod workflows;
 pub mod worktree_setup;
 

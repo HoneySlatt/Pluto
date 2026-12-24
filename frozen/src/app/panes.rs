@@ -491,6 +491,7 @@ impl App {
             access: _,
             diagnostics: _,
             text_generators: _,
+            voice: _,
             unsaved_settings: _,
             organize: _,
             projects: _,

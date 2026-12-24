@@ -90,6 +90,7 @@ fn catalog() -> Vec<(Item, String)> {
             AFTER
                 .iter()
                 .chain(SERVER)
+                .chain(crate::ui::voice_settings::page::SEARCHED)
                 .map(|item| (item.clone(), format!("{}\0{}", item.title, item.terms))),
         )
         .collect()
@@ -444,7 +445,12 @@ impl App {
 }
 
 /// A setting whose row has its id.
-const fn setting(id: &'static str, title: &'static str, page: usize, terms: &'static str) -> Item {
+pub(super) const fn setting(
+    id: &'static str,
+    title: &'static str,
+    page: usize,
+    terms: &'static str,
+) -> Item {
     Item {
         id,
         title,
@@ -1416,6 +1422,7 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("projectSearch.toggle", &["mod+shift+f"]),
     ("usage.open", &["mod+u"]),
     ("composer.stash", &["mod+s"]),
+    ("composer.dictation", &["mod+shift+d"]),
     ("composer.host", &["mod+shift+h"]),
     ("composer.effort", &["mod+shift+e"]),
     ("composer.mode", &["mod+shift+a"]),
