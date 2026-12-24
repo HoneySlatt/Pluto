@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod agent_requests;
 pub mod change_request;
 pub mod chat_requests;
 pub mod commands;
@@ -23,6 +24,7 @@ pub mod model;
 pub mod notifications;
 pub mod protocol;
 pub mod requests;
+pub mod secret_requests;
 pub mod spaces;
 pub mod timeline;
 pub mod tool_presentation;

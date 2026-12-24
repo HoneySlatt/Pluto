@@ -231,41 +231,32 @@ impl App {
         pending
             .user_inputs
             .retain(|i| !held.contains(&i.request_id));
-        // Requests that are no longer pending stop counting as in flight.
-        let open: std::collections::HashSet<&str> = pending
-            .approvals
-            .iter()
-            .map(|a| a.request_id.as_str())
-            .chain(pending.user_inputs.iter().map(|i| i.request_id.as_str()))
-            .collect();
-        self.responding.retain(|id| open.contains(id.as_str()));
+        self.forget_ended_requests(&detail);
         if !pending.approvals.is_empty() || !pending.user_inputs.is_empty() {
             self.tasks_open = false;
         }
         if let Some(approval) = pending.approvals.first() {
+            self.drafts.questions.hide();
             return Mode::Approval(approval.clone(), pending.approvals.len());
         }
         if let Some(input) = pending.user_inputs.first() {
-            if self.question_request.as_deref() != Some(input.request_id.as_str()) {
-                self.question_request = Some(input.request_id.clone());
-                self.question_drafts.clear();
-                self.question_index = 0;
-                self.question_collapsed = None;
-            }
-            self.question_index = self
-                .question_index
-                .min(input.questions.len().saturating_sub(1));
-            return Mode::Question(input.clone());
+            self.open_question(input, &thread.id);
+            return Mode::Question(self.for_this_server(input));
         }
-        self.question_request = None;
+        self.drafts.questions.hide();
         match self.plan_follow_up(&thread, &detail) {
             Some(plan) => Mode::Plan(Box::new(plan)),
             None => Mode::Normal,
         }
     }
 
-    fn composer_text_height(&self, ui: &Ui, width: f32) -> f32 {
-        let collapsed = cite::collapse(&self.composer);
+    /// The height of the field's text: the question's answer, or the prompt.
+    fn composer_text_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
+        let answer = self.active_question(mode).map(|q| self.question_draft(q));
+        let text = answer
+            .as_ref()
+            .map_or(&self.composer, |draft| &draft.custom);
+        let collapsed = cite::collapse(text);
         let chips: Vec<cite::Chip> = collapsed.tokens.iter().map(|(c, _)| c.clone()).collect();
         let galley = cite::composer_galley(ui, &collapsed.display, &chips, width - 34.0);
         galley.size().y.clamp(MIN_TEXT_HEIGHT, MAX_TEXT_HEIGHT)
@@ -306,11 +297,10 @@ impl App {
         } else {
             0.0
         };
+        let text = self.composer_text_height(ui, width, mode);
         match mode {
-            Mode::Normal | Mode::Plan(_) => {
-                17.0 + strip + self.composer_text_height(ui, width) + alert + 10.0 + 28.0 + 19.0
-            }
-            Mode::Question(_) => 17.0 + self.composer_text_height(ui, width) + 16.0 + 28.0 + 17.0,
+            Mode::Normal | Mode::Plan(_) => 17.0 + strip + text + alert + 10.0 + 28.0 + 19.0,
+            Mode::Question(_) => 17.0 + text + 16.0 + 28.0 + 17.0,
             Mode::Approval(..) => 17.0 + 32.0 + 17.0,
         }
     }
@@ -345,7 +335,7 @@ impl App {
                 .composer_tasks()
                 .map_or(0.0, |plan| self.tasks_banner_height(ui, &plan, width)),
             Mode::Plan(_) => crate::ui::plan_card::PLAN_BANNER,
-            Mode::Approval(approval, _) => self.approval_banner_height(approval),
+            Mode::Approval(approval, _) => self.approval_banner_height(ui, approval, width),
             Mode::Question(input) => self.question_banner_height(ui, input, width),
         }
     }
@@ -378,7 +368,7 @@ impl App {
         let height = self.surface_height(ui, width, mode);
         let text_height = match mode {
             Mode::Approval(..) => 32.0,
-            _ => self.composer_text_height(ui, width),
+            _ => self.composer_text_height(ui, width, mode),
         };
         let surface = Rect::from_min_size(top_left, Vec2::new(width, height));
         self.composer_rect = Some(surface);
@@ -494,11 +484,16 @@ impl App {
             Vec2::new(width - 34.0, text_height),
         );
         // `ChatComposer`'s placeholder, by state.
-        let choice_only = matches!(mode, Mode::Question(input)
-            if input
-                .questions
-                .get(self.question_index)
-                .is_some_and(|q| !q.allow_custom_answer));
+        let question = self.active_question(mode);
+        let choice_only = question.is_some_and(|q| !q.allow_custom_answer);
+        let text_only = question.is_some_and(|q| q.options.is_empty());
+        // An answer on its way is no longer edited.
+        let asked = match mode {
+            Mode::Question(input) if question.is_some() => Some(&input.request_id),
+            _ => None,
+        };
+        let locked = choice_only || asked.is_some_and(|id| self.responding.contains(id));
+        let waiting = self.lend_field(mode);
         // The selected provider is gone from the catalog.
         let provider_unavailable =
             !self.providers().is_empty() && self.composer_provider(draft).is_none();
@@ -506,7 +501,9 @@ impl App {
         let never_ran = draft || self.current_thread().is_none_or(|t| t.runtime.is_none());
         let placeholder = match mode {
             Mode::Approval(..) => "Resolve this approval request to continue",
+            Mode::Question(_) if question.is_none() => "This question cannot be answered here",
             Mode::Question(_) if choice_only => "Choose an option above",
+            Mode::Question(_) if text_only => "Type your answer",
             Mode::Question(_) => {
                 "Type your own answer, or leave this blank to use the selected option"
             }
@@ -549,8 +546,7 @@ impl App {
             "composer-editor",
             &self.connect.server,
             self.selected.as_deref().unwrap_or(&self.draft_key),
-            &self.question_request,
-            self.question_index,
+            asked.map(|request| (request, self.question_index)),
         ));
         self.cite.editor_id = Some(editor_id);
         let focused = ui.memory(|m| m.has_focus(editor_id));
@@ -558,7 +554,7 @@ impl App {
             self.typing_guard.focus(focused);
         }
         let rich = normal && self.client_setting("composerRichTextEnabled") != false;
-        self.prompt_editor_keys(ui, editor_id, rich, focused && !choice_only);
+        self.prompt_editor_keys(ui, editor_id, rich, focused && !locked);
         // The suggestion menu takes its keys after code-block editing.
         if normal {
             self.refresh_skill_metas(draft);
@@ -649,7 +645,7 @@ impl App {
             .show(&mut editor_ui, |ui| {
                 let output = egui::TextEdit::multiline(&mut display)
                     .id(editor_id)
-                    .interactive(!choice_only)
+                    .interactive(!locked)
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     .font(theme::composer_font())
@@ -669,6 +665,7 @@ impl App {
                 }
                 self.composer_chips(ui, &output.galley, output.galley_pos, &collapsed);
             });
+        self.take_field_back(mode, waiting);
 
         // An image paste: egui only pastes text, and drops a paste the text
         // clipboard cannot serve, but still reports the V key's release.
@@ -1365,7 +1362,7 @@ impl App {
             );
             theme::paint_icon(ui, "chevron-left", previous, 14.0, theme::foreground());
             if response.on_hover_text("Previous question").clicked() && !responding {
-                self.previous_question(input);
+                self.previous_question();
             }
             left = previous.left();
         }

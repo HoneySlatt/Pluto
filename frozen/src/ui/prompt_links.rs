@@ -95,7 +95,7 @@ pub(crate) fn plain_prompt(text: &str) -> String {
 }
 
 /// The `HIDDEN_CHARACTERS` class (zero-width joiners are judged apart).
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     let code = c as u32;
     (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
         || matches!(

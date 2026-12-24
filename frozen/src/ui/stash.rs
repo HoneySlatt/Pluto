@@ -114,7 +114,7 @@ impl App {
 
     /// `composer.stash` (Mod+S).
     pub(crate) fn stash_shortcut(&mut self) {
-        if self.refuse_stash_during_queued_edit() {
+        if self.refuse_stash() {
             return;
         }
         let empty = self.composer.trim().is_empty()
@@ -163,20 +163,24 @@ impl App {
     }
 
     /// The stash holds the thread's drafts, and a queued message open in the composer is not
-    /// one: a restore would land in the edit and go with it. Whether one is open, said so.
-    fn refuse_stash_during_queued_edit(&mut self) -> bool {
-        let editing = self.editing_queued();
-        if editing {
-            self.toasts
-                .status("Save or cancel the queued message's edit to use the stash.".into());
-        }
-        editing
+    /// one: a restore would land in the edit and go with it. While a question is shown, the
+    /// draft is out of sight (`refuseRestoreDuringQuestion`). Whether it was refused, said so.
+    fn refuse_stash(&mut self) -> bool {
+        let refusal = if self.editing_queued() {
+            "Save or cancel the queued message's edit to use the stash."
+        } else if self.question_shown() {
+            "Answer the agent's question to use the stash."
+        } else {
+            return false;
+        };
+        self.toasts.status(refusal.into());
+        true
     }
 
     /// Brings entry `index` back: its text after the composer's, its
     /// attachments up to the limit.
     fn restore_stash(&mut self, index: usize) {
-        if index >= self.stash.entries.len() || self.refuse_stash_during_queued_edit() {
+        if index >= self.stash.entries.len() || self.refuse_stash() {
             return;
         }
         let entry = self.stash.entries.remove(index);

@@ -41,6 +41,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - An answer's row in `pluto-core`'s timeline holds its changed files twice: `changes`, the old shape,
   which `pluto-ffi` reads, and `run_changes`, by repository. The old one goes with the Android app's
   next change, or with the app.
+- The answers typed for a question of a deleted thread stay in `drafts.json`, like its draft.
+- The JSON sent with a secret answer is not erased from memory after sending, where the typed value is.
+- An approval's command is drawn whole, however long: one of a megabyte slows its frames. T3 cuts the
+  middle of a text past 100,000 characters.
 - `checkpoint_rollback_row` in the desktop client's `ui/chat.rs` is dead: the timeline skips every
   checkpoint item.
 - `frozen/deny.toml` ignores eight advisories of unmaintained crates with no maintained release

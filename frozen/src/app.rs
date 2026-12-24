@@ -234,6 +234,8 @@ pub struct App {
     pub(crate) background_launches: std::collections::HashSet<String>,
     /// Secret request cards' fields (`ui/secret_request.rs`).
     pub(crate) secrets: crate::ui::secret_request::Secrets,
+    /// Link, move and report requests' cards (`ui/agent_requests.rs`).
+    pub(crate) agent_requests: crate::ui::agent_requests::AgentRequests,
     /// The sign-in to an MCP server under way (`ui/chat/mcp_sign_in.rs`).
     pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
     /// Prompts put aside (`ui/stash.rs`).
@@ -417,14 +419,15 @@ pub struct App {
     pub(crate) diff_split: bool,
     pub(crate) diff_ignore_whitespace: bool,
     pub(crate) diff_reveal: Option<String>,
-    pub(crate) question_request: Option<String>,
-    pub(crate) question_drafts: std::collections::BTreeMap<String, crate::requests::DraftAnswer>,
+    /// The question shown of the request in front (`ui/question_answers.rs`).
     pub(crate) question_index: usize,
     /// A single-select pick waiting its 200 ms before the next question.
     pub(crate) question_advance: Option<(String, std::time::Instant)>,
     pub(crate) question_collapsed: Option<String>,
+    /// Where a question or an approval scrolls, over the timeline.
+    pub(crate) request_scroll: Option<Rect>,
     pub(crate) responding: std::collections::HashSet<String>,
-    reply_commands: std::collections::HashMap<String, String>,
+    pub(crate) reply_commands: std::collections::HashMap<String, String>,
     pub(crate) search: String,
     /// The open settings page (index into `settings::PAGES`), if any.
     pub(crate) settings_page: Option<usize>,
@@ -804,6 +807,7 @@ impl App {
             stash: crate::ui::stash::load(options.client_settings_path.as_deref()),
             send_intent: None,
             secrets: Default::default(),
+            agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
             background_launches: Default::default(),
             restoring_branch: None,
@@ -915,10 +919,9 @@ impl App {
             diff_split: false,
             diff_ignore_whitespace: true,
             diff_reveal: None,
-            question_request: None,
-            question_drafts: Default::default(),
             question_index: 0,
             question_collapsed: None,
+            request_scroll: None,
             responding: Default::default(),
             settings_page: None,
             settings_picker: None,
@@ -1043,6 +1046,7 @@ impl App {
                                 "This thread was deleted elsewhere.",
                             );
                         }
+                        self.forget_ended_secrets();
                     }
                     Route::Thread(id) => {
                         if self
@@ -1055,13 +1059,14 @@ impl App {
                         if let Err(error) = self.state.thread(&id, &value) {
                             self.notify(crate::ui::toasts::Kind::Error, error);
                         }
+                        self.forget_ended_secrets();
                     }
                     Route::Vcs(cwd) => self.vcs_event(cwd, &value),
                     Route::Lifecycle => self.lifecycle_event(&value),
                     Route::Command(id) => {
                         self.link_pull_request_settled(&id, None);
                         self.command_settled(&id, None);
-                        self.finish_reply(&id);
+                        self.finish_reply(&id, true);
                         self.rewind_done(&id, None);
                         self.sent_done(&format!("command:{id}"));
                         self.turn_command_done(&id, true);
@@ -1101,7 +1106,7 @@ impl App {
                 Event::Failed(Route::Command(id), message)
                     if self.command_settled(&id, Some(&message)) => {}
                 Event::Failed(Route::Command(id), message) => {
-                    self.finish_reply(&id);
+                    self.finish_reply(&id, false);
                     self.rewind_done(&id, Some(&message));
                     let waiting = self.turn_command_done(&id, false);
                     let text = if waiting || self.give_back(&format!("command:{id}")) {
@@ -1150,6 +1155,7 @@ impl App {
                     "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",
                 );
             }
+            self.answers_lost();
             self.mcp_sign_ins.connection_lost();
             self.connection = None;
             self.synced = false;
@@ -1896,6 +1902,7 @@ impl App {
     /// Another server: nothing of the last one's shell stays, and the
     /// streams the sidebar and the preview keep open are asked for again.
     pub(crate) fn forget_server(&mut self) {
+        self.forget_requests();
         self.shell_server = None;
         self.state = State::default();
         self.selected = None;
@@ -2343,14 +2350,6 @@ impl App {
 }
 
 impl App {
-    fn finish_reply(&mut self, command_id: &str) {
-        if let Some(request_id) = self.reply_commands.remove(command_id) {
-            self.responding.remove(&request_id);
-        }
-    }
-}
-
-impl App {
     /// Opens the diff panel on a run's changes, revealing (expanding) `file`.
     pub(crate) fn open_diff(&mut self, run_id: &str, file: Option<String>) {
         let count = self.current_detail().and_then(|d| {
@@ -2440,6 +2439,7 @@ impl App {
             || self.file_upload_result(&key, &result)
             || self.notice_result(&key, &result)
             || self.secret_result(&key, &result)
+            || self.agent_request_result(&key, &result)
             || self.mcp_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
             || self.clone_result(&key, &result)

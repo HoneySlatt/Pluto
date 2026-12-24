@@ -110,7 +110,9 @@ impl App {
             // The timeline keeps 26px gutters (the composer 20px) on narrow columns.
             let timeline_width = max_width.min(body.width() - 52.0);
             let timeline_left = (body.center().x - timeline_width / 2.0).round();
+            let wheel = self.take_request_wheel(ui);
             self.timeline(ui, body, timeline_left, timeline_width, overlay);
+            ui.input_mut(|i| i.smooth_scroll_delta += wheel);
             self.cite_selection(ui, body);
             ui.painter().rect_filled(
                 Rect::from_min_max(
@@ -904,7 +906,9 @@ impl App {
         };
         let history_height = history_control_height(&detail.history) + subagent_header;
         let status_line = self.thread_status_line(&thread);
-        let footer = if status_line.is_some() { 24.0 } else { 0.0 };
+        let waiting = pluto_core::agent_requests::pending(&detail);
+        let footer =
+            self.agent_requests.height(&waiting) + if status_line.is_some() { 24.0 } else { 0.0 };
         let content_height =
             24.0 + history_height + guesses.iter().sum::<f32>() + footer + bottom_padding;
         // Older turns loaded above keep what is on screen in place
@@ -1059,6 +1063,9 @@ impl App {
                             shift += height - guess;
                             cut_changed |= top + guess > viewport.top();
                         }
+                    }
+                    if !waiting.is_empty() {
+                        self.agent_request_cards(ui, &waiting, column);
                     }
                     if let Some(line) = &status_line {
                         self.paint_thread_status_line(ui, &thread.id, line, column);

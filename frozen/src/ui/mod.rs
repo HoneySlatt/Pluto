@@ -1,5 +1,6 @@
 pub mod accent_picker;
 pub mod action_editor;
+pub mod agent_requests;
 pub mod attachments;
 pub mod backdrop;
 pub mod branch_picker;
@@ -73,8 +74,12 @@ pub mod prompt_links;
 pub mod providers;
 pub mod publish;
 pub mod pull_requests;
+pub mod question_answers;
 pub mod queue;
 pub mod quit_hold;
+pub mod request_card;
+#[cfg(test)]
+mod request_tests;
 pub mod requests_panel;
 pub mod rewind;
 pub mod scheduled_tasks;
@@ -113,6 +118,7 @@ pub mod tool_images;
 pub mod typing_guard;
 pub mod typography;
 pub mod undo;
+mod undrawn;
 pub mod usage;
 pub mod usage_access;
 pub mod usage_prices;

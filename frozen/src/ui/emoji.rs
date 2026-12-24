@@ -194,7 +194,7 @@ fn paint_with(ui: &Ui, center: Pos2, size: f32, emoji: &str, alpha: f32, graysca
 }
 
 /// `\p{Extended_Pictographic}`, by its Unicode ranges.
-fn pictographic(c: char) -> bool {
+pub(crate) fn pictographic(c: char) -> bool {
     matches!(c as u32,
         0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x2199 | 0x21A9..=0x21AA
         | 0x231A..=0x231B | 0x2328 | 0x2388 | 0x23CF | 0x23E9..=0x23F3 | 0x23F8..=0x23FA

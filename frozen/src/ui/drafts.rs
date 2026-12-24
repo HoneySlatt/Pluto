@@ -4,6 +4,8 @@
 //! (`drafts.json` beside the client settings, upstream's local storage),
 //! by server. A message on its way keeps its draft until the server took
 //! it: refused, or lost with the connection, it comes back to its composer.
+//! The same file keeps the answers to the agents' questions
+//! (`ui/question_answers.rs`).
 //!
 //! New-thread drafts are sessions (`DraftSessionState`): starting a new
 //! thread leaves a draft with content behind under its own key, with its
@@ -131,6 +133,8 @@ pub(crate) struct Drafts {
     written: u64,
     /// Encoded images, by id, so a write does not encode them again.
     encoded: HashMap<String, String>,
+    /// The answers to the agents' questions, saved with the drafts.
+    pub(crate) questions: crate::ui::question_answers::Questions,
 }
 
 /// `drafts.json` beside the client settings file.
@@ -248,6 +252,7 @@ pub(crate) fn load(settings: Option<&std::path::Path>) -> Drafts {
     Drafts {
         stored,
         sessions,
+        questions: crate::ui::question_answers::Questions::read(&value["answers"]),
         ..Default::default()
     }
 }
@@ -299,7 +304,7 @@ fn preview_text(prompt: &str, attachments: usize) -> String {
 }
 
 impl App {
-    fn draft_scope(&self, key: &str) -> String {
+    pub(crate) fn draft_scope(&self, key: &str) -> String {
         format!("{}\n{key}", self.connect.server.trim())
     }
 
@@ -597,6 +602,17 @@ impl App {
         self.composer = prompt;
     }
 
+    /// `text` joins the open thread's draft, after what it already holds: the composer, or the
+    /// draft a queued message open in it set aside.
+    pub(crate) fn add_to_draft(&mut self, text: String) {
+        let composer = self.composer_key(false);
+        let draft = ComposerDraft {
+            text,
+            ..Default::default()
+        };
+        self.return_to_composer(&composer, draft);
+    }
+
     /// The connection dropped: every message still on its way comes back.
     pub(crate) fn give_back_all(&mut self) -> usize {
         let keys: Vec<String> = self.drafts.sent.keys().cloned().collect();
@@ -638,6 +654,7 @@ impl App {
         }
         self.composer_key(false).hash(&mut hasher);
         self.drafts.revision.hash(&mut hasher);
+        self.drafts.questions.revision.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -674,7 +691,7 @@ impl App {
     }
 
     /// The drafts file's path and contents, marking them written.
-    fn drafts_text(&mut self) -> Option<(std::path::PathBuf, String)> {
+    pub(crate) fn drafts_text(&mut self) -> Option<(std::path::PathBuf, String)> {
         let path = drafts_path(self.client_settings_path.as_deref())?;
         self.drafts.written = self.drafts_fingerprint();
         let mut entries = serde_json::Map::new();
@@ -720,7 +737,10 @@ impl App {
         if self.selected.is_none() && entries.contains_key(&open_scope) {
             sessions.insert(open_scope, self.open_session().entry());
         }
-        let text = json!({"version": 1, "drafts": entries, "sessions": sessions}).to_string();
+        let answers = self.drafts.questions.saved();
+        let text = json!({"version": 1, "drafts": entries, "sessions": sessions,
+            "answers": answers})
+        .to_string();
         Some((path, text))
     }
 }

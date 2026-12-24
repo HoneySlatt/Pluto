@@ -674,6 +674,9 @@ const TURN_ITEM_TYPES: &[&str] = &[
     "fork",
     "thread_created",
     "secret_request",
+    "link_request",
+    "handoff_request",
+    "feedback_request",
     "subagent",
     "dynamic_tool",
 ];

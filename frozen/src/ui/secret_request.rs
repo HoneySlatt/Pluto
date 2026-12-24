@@ -1,211 +1,218 @@
-//! A secret an agent asks for (`SecretRequestCard.tsx`,
-//! `client-runtime/secretRequest.ts`): while pending in this thread, a card
-//! with a masked field, "Save securely" and "Decline"; otherwise one row
-//! saying how it ended. The value stays in memory, zeroed when dropped, is
-//! sent once with `secrets.answerRequest`, and never goes to the drafts,
-//! toasts or logs.
+//! What an agent asks to keep secret (`SecretRequestCard.tsx`): while pending
+//! in this thread, a card with a field per value, "Save securely" and
+//! "Decline"; otherwise one row saying how it ended. The values stay in
+//! memory, zeroed when dropped, are sent once with `secrets.answerRequest`,
+//! and never go to the drafts, toasts or logs. What is asked and answered is
+//! the core's (`secret_requests`).
 
 use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{
+    self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    text_edit::TextEditState,
+};
+use pluto_core::secret_requests::{self as requests, Input, Page, Values};
 use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::app::App;
 use crate::model::TurnItem;
 use crate::theme::{self, Weight, font};
+use crate::ui::request_card::Stack;
+use crate::ui::requests_panel::ANSWER_LOST;
 use crate::ui::widgets;
 
-/// The cards' fields, failures and answers on their way, by item id.
+/// What was typed in a card, and the thread that asks for it.
+struct Typed {
+    thread_id: String,
+    values: Values,
+}
+
+/// The cards' values, failures and answers on their way, by item id.
 #[derive(Default)]
 pub(crate) struct Secrets {
-    values: HashMap<String, Zeroizing<String>>,
+    values: HashMap<String, Typed>,
     errors: HashMap<String, String>,
     busy: HashSet<String>,
 }
 
+impl Secrets {
+    /// The connection dropped: no answer on its way gets a receipt. The
+    /// values stay, in memory only, to be sent again.
+    pub(crate) fn answers_lost(&mut self) {
+        for id in self.busy.drain() {
+            self.errors.insert(id, ANSWER_LOST.into());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_values(&self) -> bool {
+        !self.values.is_empty()
+    }
+}
+
 const KEY: &str = "secret-answer:";
+const SAVE: &str = "Save securely";
+const FIELD: f32 = 32.0;
+
+enum Click {
+    Save,
+    Decline,
+}
+
+/// Whether the item is a request still to answer in the open thread.
+fn is_pending(item: &TurnItem) -> bool {
+    item.str("secretStatus").unwrap_or("pending") == "pending"
+}
 
 impl App {
     /// The card (pending here) or its outcome row, in `width`.
     pub(crate) fn secret_request(&mut self, ui: &mut Ui, item: &TurnItem, width: f32) {
-        let label = item.str("label").unwrap_or("Secret").to_owned();
-        let status = item.str("secretStatus").unwrap_or("pending");
         let local = self.selected.as_deref() == Some(item.thread_id.as_str());
-        if status != "pending" || !local {
-            self.secrets.values.remove(&item.id);
-            let (icon, outcome) = match status {
-                "pending" => ("lock", "Waiting for an answer in the original thread"),
-                "saved" => ("check", "Saved securely and kept private"),
-                "declined" => ("minus", "Declined"),
-                _ => ("minus", "Request ended"),
-            };
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
-            theme::paint_icon(
-                ui,
-                icon,
-                Rect::from_center_size(
-                    Pos2::new(rect.left() + 8.0, rect.center().y),
-                    Vec2::splat(14.0),
-                ),
-                14.0,
-                theme::muted_foreground(),
-            );
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.top()), rect.max),
-                &format!("{label} · {outcome}"),
-                font(14.0, Weight::Regular),
-                theme::muted_foreground(),
-            );
+        if !is_pending(item) || !local {
+            secret_outcome(ui, item, width);
             return;
         }
-        let reason = item.str("reason").map(str::trim).filter(|r| !r.is_empty());
-        let error = self.secrets.errors.get(&item.id).cloned();
-        let height = 16.0
-            + 20.0
-            + reason.map_or(0.0, |_| 4.0 + 20.0)
-            + 12.0
-            + 32.0
-            + error.as_ref().map_or(0.0, |_| 12.0 + 16.0)
-            + 12.0
-            + 20.0
-            + 16.0;
-        let (card, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-        ui.painter().rect(
-            card,
-            CornerRadius::same(14),
-            theme::card(),
-            Stroke::new(1.0, theme::alpha(theme::border(), 0.6)),
-            StrokeKind::Inside,
-        );
-        let left = card.left() + 16.0;
-        let inner = card.width() - 32.0;
-        let mut y = card.top() + 16.0;
-        widgets::text_in(
-            ui,
-            Rect::from_min_size(Pos2::new(left, y), Vec2::new(inner, 20.0)),
-            &label,
-            font(14.0, Weight::Medium),
-            theme::foreground(),
-        );
-        y += 20.0;
-        if let Some(reason) = reason {
-            y += 4.0;
-            widgets::text_in(
-                ui,
-                Rect::from_min_size(Pos2::new(left, y), Vec2::new(inner, 20.0)),
-                reason,
-                font(14.0, Weight::Regular),
-                theme::muted_foreground(),
-            );
-            y += 20.0;
+        match self.secret_card(ui, item, width) {
+            Some(Click::Save) => {
+                let typed = self.secrets.values.get(&item.id);
+                if let Some(answer) = typed.and_then(|t| requests::answer(item, &t.values)) {
+                    self.answer_secret(item, answer);
+                }
+            }
+            Some(Click::Decline) => self.answer_secret(item, json!({"type": "decline"})),
+            None => {}
         }
-        y += 12.0;
-        // The masked field and "Save securely".
+    }
+
+    fn secret_card(&mut self, ui: &mut Ui, item: &TurnItem, width: f32) -> Option<Click> {
+        let muted = theme::muted_foreground();
+        let small = font(12.0, Weight::Regular);
+        let body = font(14.0, Weight::Regular);
         let busy = self.secrets.busy.contains(&item.id);
-        let button_label = "Save securely";
-        let button_width = widgets::text_width(ui, button_label, font(14.0, Weight::Medium)) + 22.0;
-        let field = Rect::from_min_size(
-            Pos2::new(left, y + 1.0),
-            Vec2::new(inner - 8.0 - button_width, 30.0),
-        );
-        ui.painter().rect(
-            field,
-            CornerRadius::same(8),
-            theme::background(),
-            Stroke::new(1.0, theme::input()),
-            StrokeKind::Inside,
-        );
-        let placeholder = item
-            .str("placeholder")
-            .unwrap_or("Paste the secret")
-            .to_owned();
-        let value = self.secrets.values.entry(item.id.clone()).or_default();
-        let mut text = std::mem::take(&mut **value);
-        // In its own child: the card's height alone moves the timeline on.
-        let mut field_ui =
-            ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(11.0, 5.0))));
-        let edit = field_ui.add(
-            egui::TextEdit::singleline(&mut text)
-                .password(true)
-                .frame(egui::Frame::NONE)
-                .hint_text(placeholder)
-                .interactive(!busy)
-                .font(font(14.0, Weight::Regular)),
-        );
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let ready = !text.trim().is_empty() && !busy;
-        **value = text;
-        let button = Rect::from_min_size(
-            Pos2::new(field.right() + 8.0, y),
-            Vec2::new(button_width, 32.0),
-        );
-        let save =
-            widgets::primary_button(ui, button, ("secret-save", &item.id), button_label, ready)
-                .clicked();
-        y += 32.0;
-        if let Some(error) = &error {
-            y += 12.0;
-            widgets::text_in(
-                ui,
-                Rect::from_min_size(Pos2::new(left, y), Vec2::new(inner, 16.0)),
-                error,
-                font(12.0, Weight::Regular),
-                theme::error(),
-            );
-            y += 16.0;
+        // Without fields it can read, the card can only refuse.
+        let inputs = requests::inputs(item);
+        let several = inputs.as_ref().is_some_and(|inputs| inputs.len() > 1);
+        let button_font = font(12.0, Weight::Medium);
+        let button_width = |ui: &Ui, label: &str, padding: f32| {
+            (widgets::text_width(ui, label, button_font.clone()) + padding).ceil()
+        };
+        let save_width = button_width(ui, SAVE, 28.0);
+        let decline_width = button_width(ui, "Decline", 14.0);
+
+        let mut card = Stack::in_card(width);
+        let label = item.str("label").unwrap_or("Secret");
+        card.line(ui, label, font(14.0, Weight::Medium), theme::foreground());
+        if let Some(reason) = item.str("reason").map(str::trim).filter(|r| !r.is_empty()) {
+            card.y += 4.0;
+            card.line(ui, reason, body.clone(), muted);
         }
-        y += 12.0;
+        let page = requests::page(item).map(|page| {
+            card.y += 4.0;
+            let top = card.y;
+            card.y += 20.0;
+            (page, top)
+        });
+        card.y += 12.0;
+        // One field shares its line with the button; several have a line each
+        // under their label.
+        let named = several || !item.get("fields").is_null();
+        let mut fields = Vec::new();
+        for input in inputs.iter().flatten() {
+            if named {
+                card.line(ui, &input.label, small.clone(), muted);
+                card.y += 4.0;
+            }
+            let field_width = if several {
+                card.width
+            } else {
+                card.width - 8.0 - save_width
+            };
+            let min = Pos2::new(0.0, card.y);
+            fields.push(Rect::from_min_size(min, Vec2::new(field_width, FIELD)));
+            card.y += FIELD + 8.0;
+        }
+        let unreadable = inputs
+            .is_none()
+            .then_some("Pluto cannot read what this request asks for. Answer it in T3 Code.");
+        let error = self.secrets.errors.get(&item.id).map(String::as_str);
+        for (text, color) in [(unreadable, muted), (error, theme::error())] {
+            if let Some(text) = text {
+                card.line(ui, text, small.clone(), color);
+                card.y += 8.0;
+            }
+        }
+        card.y += 4.0;
+        // The note, and right of it what the fields' line does not hold.
+        let actions_width = decline_width + if several { 8.0 + save_width } else { 0.0 };
+        let footer = card.y;
+        let whole = card.width;
+        card.width -= actions_width + 12.0;
+        card.y += 4.0;
+        let note = card.place(ui, 20.0, requests::privacy_note(item), small, muted);
+        card.width = whole;
+        let footer_height = (note + 8.0).max(24.0);
+        card.y = footer + footer_height;
+
+        let content = card.show_card(ui);
+        let at = |rect: Rect| rect.translate(content.min.to_vec2());
         theme::paint_icon(
             ui,
             "shield-check",
-            Rect::from_center_size(Pos2::new(left + 7.0, y + 10.0), Vec2::splat(14.0)),
+            at(Rect::from_min_size(
+                Pos2::new(0.0, footer + 5.0),
+                Vec2::splat(14.0),
+            )),
             14.0,
-            theme::muted_foreground(),
+            muted,
         );
-        widgets::text_in(
-            ui,
-            Rect::from_min_size(
-                Pos2::new(left + 20.0, y + 2.0),
-                Vec2::new(inner - 100.0, 16.0),
-            ),
-            "Stored securely, never shown to the agent",
-            font(12.0, Weight::Regular),
-            theme::muted_foreground(),
-        );
-        let decline_width = widgets::text_width(ui, "Decline", font(12.0, Weight::Medium)) + 14.0;
-        let decline_rect = Rect::from_min_size(
-            Pos2::new(card.right() - 16.0 - decline_width, y - 2.0),
+        if let Some((page, top)) = &page {
+            page_link(ui, item, page, content.min + Vec2::new(0.0, *top));
+        }
+
+        let mut submitted = false;
+        let mut ready = false;
+        if let Some(inputs) = &inputs {
+            let typed = self.secrets.values.entry(item.id.clone());
+            let typed = typed.or_insert_with(|| Typed {
+                thread_id: item.thread_id.clone(),
+                values: Values::new(),
+            });
+            let values = &mut typed.values;
+            for (index, (input, rect)) in inputs.iter().zip(&fields).enumerate() {
+                let id = egui::Id::new(("secret-field", &item.id, index));
+                let value = values.entry(input.key.clone()).or_default();
+                submitted |= secret_field(ui, id, at(*rect), input, value, !busy);
+            }
+            ready = !busy && requests::is_ready(inputs, values);
+        }
+
+        let mut clicked = None;
+        let middle = content.bottom() - footer_height / 2.0;
+        let decline = Rect::from_center_size(
+            Pos2::new(content.right() - decline_width / 2.0, middle),
             Vec2::new(decline_width, 24.0),
         );
-        let decline = ui.interact(
-            decline_rect,
-            ui.id().with(("secret-decline", &item.id)),
-            if busy { Sense::hover() } else { Sense::click() },
-        );
-        if decline.hovered() && !busy {
-            ui.painter()
-                .rect_filled(decline_rect, CornerRadius::same(6), theme::accent());
+        if decline_button(ui, item, decline, !busy) {
+            clicked = Some(Click::Decline);
         }
-        widgets::text_in(
-            ui,
-            decline_rect.shrink2(Vec2::new(7.0, 0.0)),
-            "Decline",
-            font(12.0, Weight::Medium),
-            theme::muted_foreground(),
-        );
-        if (save || enter) && ready {
-            let secret = self
-                .secrets
-                .values
-                .get(&item.id)
-                .map(|v| v.trim().to_owned())
-                .unwrap_or_default();
-            self.answer_secret(item, json!({"type": "save", "secret": secret}));
-        } else if decline.clicked() && !busy {
-            self.answer_secret(item, json!({"type": "decline"}));
+        if inputs.is_some() {
+            let save = match fields.first() {
+                Some(field) if !several => Rect::from_min_size(
+                    at(*field).right_top() + Vec2::new(8.0, 0.0),
+                    Vec2::new(save_width, FIELD),
+                ),
+                _ => Rect::from_center_size(
+                    Pos2::new(decline.left() - 8.0 - save_width / 2.0, middle),
+                    Vec2::new(save_width, 24.0),
+                ),
+            };
+            let id = ("secret-save", &item.id);
+            if widgets::primary_button(ui, save, id, SAVE, ready).clicked() || submitted && ready {
+                clicked = Some(Click::Save);
+            }
         }
+        clicked
     }
 
     fn answer_secret(&mut self, item: &TurnItem, answer: serde_json::Value) {
@@ -220,7 +227,7 @@ impl App {
         );
     }
 
-    /// The answer's receipt: the field empties, or the failure shows.
+    /// The answer's receipt: the fields empty, or the failure shows.
     pub(crate) fn secret_result(
         &mut self,
         key: &str,
@@ -235,9 +242,165 @@ impl App {
                 self.secrets.values.remove(id);
             }
             Err(error) => {
-                self.secrets.errors.insert(id.to_owned(), error.clone());
+                // A failure that repeats what was typed must not show it.
+                let repeats = self.secrets.values.get(id).is_some_and(|typed| {
+                    let mut typed = typed.values.values().map(|value| value.trim());
+                    typed.any(|value| !value.is_empty() && error.contains(value))
+                });
+                let error = if repeats {
+                    "Could not answer the request. Try again.".to_owned()
+                } else {
+                    error.clone()
+                };
+                self.secrets.errors.insert(id.to_owned(), error);
             }
         }
         true
     }
+
+    /// Drops what was typed for the requests that ended, here or in another
+    /// client, or whose thread is gone. Called when the server says something
+    /// new of the threads, whatever is on screen.
+    pub(crate) fn forget_ended_secrets(&mut self) {
+        let open = self.state.detail.as_deref();
+        let open = open.filter(|detail| Some(detail.id()) == self.selected.as_deref());
+        let threads = &self.state.threads;
+        self.secrets.values.retain(|id, typed| {
+            let detail = open.filter(|detail| detail.id() == typed.thread_id);
+            let item = detail.and_then(|d| d.turn_items.iter().rev().find(|item| item.id == *id));
+            if let Some(item) = item {
+                return is_pending(item);
+            }
+            // Of a thread that is not open, its row tells only the request in
+            // front: another one there may hide this one, none means it ended.
+            let thread = threads.iter().find(|thread| thread.id == typed.thread_id);
+            thread.is_some_and(|thread| thread.pending_runtime_request.is_some())
+        });
+    }
+}
+
+/// The row of a request answered, ended, or asked in another thread.
+fn secret_outcome(ui: &mut Ui, item: &TurnItem, width: f32) {
+    let label = item.str("label").unwrap_or("Secret");
+    let (icon, outcome) = match item.str("secretStatus").unwrap_or("pending") {
+        "pending" => ("lock", "Waiting for an answer in the original thread"),
+        "saved" => ("check", "Saved securely and kept private"),
+        "declined" => ("minus", "Declined"),
+        _ => ("minus", "Request ended"),
+    };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    theme::paint_icon(
+        ui,
+        icon,
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 8.0, rect.center().y),
+            Vec2::splat(14.0),
+        ),
+        14.0,
+        theme::muted_foreground(),
+    );
+    widgets::text_in(
+        ui,
+        Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.top()), rect.max),
+        &format!("{label} · {outcome}"),
+        font(14.0, Weight::Regular),
+        theme::muted_foreground(),
+    );
+}
+
+/// The request's page (`HostLink`): the host it leads to, and the whole
+/// address on hover. Only a click opens it.
+fn page_link(ui: &mut Ui, item: &TurnItem, page: &Page, pos: Pos2) {
+    let color = ui.visuals().hyperlink_color;
+    let host = widgets::text(
+        ui,
+        pos,
+        &page.host,
+        font(14.0, Weight::Regular),
+        color,
+        20.0,
+    );
+    let icon = Rect::from_min_size(pos + Vec2::new(host.x + 2.0, 0.0), Vec2::new(14.0, 20.0));
+    theme::paint_icon(ui, "arrow-up-right", icon, 14.0, color);
+    let id = ui.id().with(("secret-page", &item.id));
+    let response = ui
+        .interact(Rect::from_min_max(pos, icon.max), id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&page.href);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, &page.href));
+    if response.hovered() {
+        ui.painter().hline(
+            pos.x..=pos.x + host.x,
+            pos.y + 18.0,
+            Stroke::new(1.0, color),
+        );
+    }
+    if response.clicked() {
+        widgets::open_external(&page.href);
+    }
+}
+
+/// One value's field; true when Enter submits the card.
+fn secret_field(
+    ui: &mut Ui,
+    id: egui::Id,
+    rect: Rect,
+    input: &Input,
+    value: &mut Zeroizing<String>,
+    enabled: bool,
+) -> bool {
+    ui.painter().rect(
+        rect.shrink2(Vec2::new(0.0, 1.0)),
+        CornerRadius::same(8),
+        theme::background(),
+        Stroke::new(1.0, theme::input()),
+        StrokeKind::Inside,
+    );
+    // In its own child: the card's height alone moves the timeline on.
+    let inner = rect.shrink2(Vec2::new(11.0, 6.0));
+    let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    let text: &mut String = value;
+    let edit = field_ui.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .password(input.masked)
+            .frame(egui::Frame::NONE)
+            .hint_text(input.placeholder.as_str())
+            .desired_width(inner.width())
+            .interactive(enabled)
+            .font(font(14.0, Weight::Regular)),
+    );
+    // egui keeps a field's past texts in clear for undo, long after the field
+    // is gone: a secret is not undone.
+    if let Some(mut state) = TextEditState::load(ui.ctx(), id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), id);
+    }
+    edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
+fn decline_button(ui: &mut Ui, item: &TurnItem, rect: Rect, enabled: bool) -> bool {
+    let response = ui.interact(
+        rect,
+        ui.id().with(("secret-decline", &item.id)),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Decline"));
+    if response.hovered() && enabled {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), theme::accent());
+    }
+    widgets::text_in(
+        ui,
+        rect.shrink2(Vec2::new(7.0, 0.0)),
+        "Decline",
+        font(12.0, Weight::Medium),
+        theme::muted_foreground(),
+    );
+    response.clicked()
 }

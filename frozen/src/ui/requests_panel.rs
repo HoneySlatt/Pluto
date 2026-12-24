@@ -6,9 +6,14 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Strok
 use serde_json::json;
 
 use crate::app::App;
-use crate::requests::{self, PendingApproval, PendingUserInput, Question};
+use crate::requests::{self, ApprovalOption, PendingApproval, PendingUserInput, Question};
 use crate::theme::{self, Weight, font};
+use crate::ui::request_card::Stack;
+use crate::ui::toasts::Kind;
 use crate::ui::widgets;
+
+/// Said of an answer whose connection dropped before its receipt.
+pub(crate) const ANSWER_LOST: &str = "The connection dropped while answering. If the request is still here once it is back, answer it again.";
 
 /// Banners slide 17px under the composer surface (`--chat-composer-attachment-overlap`).
 pub const OVERLAP: f32 = 17.0;
@@ -28,18 +33,26 @@ fn neutral_surface() -> Color32 {
 fn neutral_outline() -> Color32 {
     theme::shade(28)
 }
-/// The question body's scroll limit (`ComposerBanner.Scroll`:
-/// `max-h-[min(24rem,40dvh)]`).
+/// The scroll limit of a question's body and of an approval's text
+/// (`ComposerBanner.Scroll`: `max-h-[min(24rem,40dvh)]`).
 fn max_body_height(ui: &Ui) -> f32 {
     (ui.ctx().content_rect().height() * 0.4).min(384.0)
 }
 
 /// One option's wrapped label and description (`px-2.5 py-2`, the text
-/// column beside the 20px shortcut slot) and its row height.
+/// column beside the 20px shortcut slot) and its row height, then what
+/// choosing it would give, under the row.
 struct OptionLayout {
     label: std::sync::Arc<egui::Galley>,
     description: Option<std::sync::Arc<egui::Galley>>,
     height: f32,
+    preview: Option<std::sync::Arc<egui::Galley>>,
+}
+
+impl OptionLayout {
+    fn height_with_preview(&self) -> f32 {
+        self.height + self.preview.as_ref().map_or(0.0, |p| p.size().y + 8.0)
+    }
 }
 
 fn option_layouts(ui: &Ui, question: &Question, width: f32) -> Vec<OptionLayout> {
@@ -72,10 +85,22 @@ fn option_layouts(ui: &Ui, question: &Question, width: f32) -> Vec<OptionLayout>
                 });
             let height =
                 8.0 + label.size().y + description.as_ref().map_or(0.0, |d| 2.0 + d.size().y) + 8.0;
+            // Monospace: agents draw layouts and code there.
+            let preview = option.preview.as_ref().map(|preview| {
+                widgets::galley(
+                    ui,
+                    preview.trim_end(),
+                    theme::mono(12.0),
+                    theme::alpha(theme::foreground(), 0.7),
+                    16.0,
+                    width - 20.0,
+                )
+            });
             OptionLayout {
                 label,
                 description,
                 height,
+                preview,
             }
         })
         .collect()
@@ -94,7 +119,7 @@ fn body_height(ui: &Ui, question: &Question, width: f32) -> f32 {
     );
     let options: f32 = option_layouts(ui, question, width)
         .iter()
-        .map(|o| o.height)
+        .map(OptionLayout::height_with_preview)
         .sum::<f32>()
         + 2.0 * question.options.len().saturating_sub(1) as f32;
     text.size().y + if question.multi_select { 20.0 } else { 0.0 } + 8.0 + options + 4.0
@@ -163,16 +188,118 @@ pub(crate) fn plan_banner_surface(ui: &Ui, rect: Rect) {
     banner_surface(ui, rect, neutral_surface(), neutral_outline());
 }
 
-fn detail_lines(approval: &PendingApproval) -> usize {
-    approval
-        .detail
-        .as_deref()
-        .map_or(1, |d| d.lines().count().clamp(1, 5))
+/// The two answers with a button of their own; the others are in the menu.
+fn is_primary(option: &ApprovalOption) -> bool {
+    option.decision == "decline" || option.decision == "accept"
+}
+
+fn approval_button_width(ui: &Ui, option: &ApprovalOption) -> f32 {
+    (widgets::text_width(ui, &option.label, font(12.0, Weight::Medium)) + 16.0).ceil()
+}
+
+/// The room an approval's text has beside its icon and its buttons, in a
+/// banner `width` wide.
+fn approval_text_width(ui: &Ui, approval: &PendingApproval, width: f32) -> f32 {
+    let options = approval.options();
+    let menu = if options.iter().all(is_primary) {
+        0.0
+    } else {
+        24.0 + 6.0
+    };
+    let buttons: f32 = options
+        .iter()
+        .filter(|option| is_primary(option))
+        .map(|option| approval_button_width(ui, option) + 6.0)
+        .sum();
+    (width - 44.0 - 12.0 - menu - buttons - 8.0).max(80.0)
+}
+
+/// Everything an approval says, wrapped, never cut and with nothing unseen:
+/// what would run, why the agent asks, and why it asks despite full access.
+fn approval_text(ui: &Ui, approval: &PendingApproval, width: f32) -> Stack {
+    let regular = font(12.0, Weight::Regular);
+    let mono = theme::mono(12.0);
+    let muted = theme::muted_foreground();
+    let mut text = Stack::exact(width);
+    if !approval.resumable {
+        let gone = "Provider process is gone — interrupt or restart the run to respond.";
+        text.line(ui, gone, regular.clone(), theme::warning_foreground());
+        text.y += 4.0;
+    }
+    if approval.push_hooks.is_empty() {
+        let detail = approval.detail.as_deref().unwrap_or(approval.label());
+        let detail_font = if approval.request_kind == "mcp-elicitation" {
+            regular.clone()
+        } else {
+            mono
+        };
+        text.line(ui, detail, detail_font, theme::foreground());
+    } else {
+        let question = requests::PUSH_HOOKS_QUESTION;
+        text.line(ui, question, regular.clone(), theme::foreground());
+        text.y += 4.0;
+        let mut rows = Vec::new();
+        for row in &approval.push_hooks {
+            let mut label = row.label.as_str();
+            // A configured hook's name sits over its command.
+            if let Some(name) = &row.name {
+                rows.push((label, name.as_str(), regular.clone()));
+                label = "";
+            }
+            rows.push((label, row.code.as_str(), mono.clone()));
+        }
+        text.fields(ui, &regular, &rows);
+    }
+    if let Some(reason) = &approval.reason {
+        text.y += 4.0;
+        text.line(ui, reason, regular.clone(), muted);
+    }
+    if let Some(explanation) = approval.full_access_explanation() {
+        text.y += 4.0;
+        let why = "Why am I being asked this?";
+        text.line(ui, why, font(12.0, Weight::Medium), muted);
+        text.line(ui, &explanation, regular, muted);
+    }
+    text
+}
+
+/// An approval's text in a banner `width` wide, and the height it shows: past
+/// the scroll limit it scrolls, clear of the scrollbar.
+fn approval_body(ui: &Ui, approval: &PendingApproval, width: f32) -> (f32, Stack) {
+    let max = max_body_height(ui);
+    let width = approval_text_width(ui, approval, width);
+    let text = approval_text(ui, approval, width);
+    if text.y <= max {
+        return (text.y, text);
+    }
+    (max, approval_text(ui, approval, width - 8.0))
 }
 
 impl App {
-    pub(crate) fn approval_banner_height(&self, approval: &PendingApproval) -> f32 {
-        12.0 + 16.0 + 4.0 + 16.0 * detail_lines(approval) as f32 + 12.0 + OVERLAP
+    /// The wheel's move when the pointer is over a request's text that
+    /// scrolls, taken so that the timeline drawn first under it leaves it.
+    /// The place holds for one frame: a banner drawn again gives it anew, and
+    /// where none is drawn, whatever the reason, the wheel is the timeline's.
+    pub(crate) fn take_request_wheel(&mut self, ui: &Ui) -> Vec2 {
+        let over = self
+            .request_scroll
+            .take()
+            .is_some_and(|body| ui.rect_contains_pointer(body));
+        if over {
+            ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta))
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    pub(crate) fn approval_banner_height(
+        &self,
+        ui: &Ui,
+        approval: &PendingApproval,
+        width: f32,
+    ) -> f32 {
+        let (visible, _) = approval_body(ui, approval, width - 2.0 * INSET);
+        12.0 + 16.0 + 4.0 + visible + 12.0 + OVERLAP
     }
 
     pub(crate) fn question_banner_height(
@@ -181,11 +308,10 @@ impl App {
         input: &PendingUserInput,
         width: f32,
     ) -> f32 {
-        let Some(question) = input.questions.get(self.question_index) else {
-            return 0.0;
-        };
         let mut height = 4.0 + 24.0;
-        if self.question_collapsed.as_deref() != Some(question.id.as_str()) {
+        if let Some(question) = input.questions.get(self.question_index)
+            && self.question_collapsed.as_deref() != Some(question.id.as_str())
+        {
             height += body_metrics(ui, question, width - 2.0 * INSET - 40.0).0;
         }
         height + 4.0 + OVERLAP
@@ -200,7 +326,8 @@ impl App {
         count: usize,
         thread_id: &str,
     ) {
-        let height = self.approval_banner_height(approval);
+        let (visible, text) = approval_body(ui, approval, surface.width() - 2.0 * INSET);
+        let height = 12.0 + 16.0 + 4.0 + visible + 12.0 + OVERLAP;
         let rect = Rect::from_min_max(
             Pos2::new(surface.left() + INSET, surface.top() + OVERLAP - height),
             Pos2::new(surface.right() - INSET, surface.top() + OVERLAP),
@@ -215,7 +342,7 @@ impl App {
             warning(),
         );
         let content_left = rect.left() + 12.0 + 24.0 + 8.0;
-        let content_height = 16.0 + 4.0 + 16.0 * detail_lines(approval) as f32;
+        let content_height = 16.0 + 4.0 + visible;
 
         // Actions: primary decline/accept, the rest behind "…".
         let responding = self.responding.contains(&approval.request_id);
@@ -223,14 +350,7 @@ impl App {
         // primary buttons wait, the menu (Cancel…) stays.
         let can_respond = approval.resumable;
         let options = approval.options();
-        let primary: Vec<_> = options
-            .iter()
-            .filter(|o| o.decision == "decline" || o.decision == "accept")
-            .collect();
-        let more: Vec<_> = options
-            .iter()
-            .filter(|o| o.decision != "decline" && o.decision != "accept")
-            .collect();
+        let (primary, more): (Vec<_>, Vec<_>) = options.iter().partition(|o| is_primary(o));
         let button_top = (top + (content_height - 24.0) / 2.0).round();
         let mut x = rect.right() - 12.0;
         let mut decision = None;
@@ -275,8 +395,7 @@ impl App {
             x = button.left() - 6.0;
         }
         for option in primary.iter().rev() {
-            let label_width = widgets::text_width(ui, &option.label, font(12.0, Weight::Medium));
-            let button_width = (label_width + 16.0).ceil();
+            let button_width = approval_button_width(ui, option);
             let button = Rect::from_min_size(
                 Pos2::new(x - button_width, button_top),
                 Vec2::new(button_width, 24.0),
@@ -350,37 +469,21 @@ impl App {
                 theme::muted_foreground(),
             );
         }
-        let detail = if can_respond {
-            approval.detail.as_deref().unwrap_or(label)
-        } else {
-            "Provider process is gone — interrupt or restart the run to respond."
-        };
-        let clip = Rect::from_min_max(
+        let body = Rect::from_min_size(
             Pos2::new(content_left, top + 20.0),
-            Pos2::new(x - 8.0, top + content_height),
+            Vec2::new(approval_text_width(ui, approval, rect.width()), visible),
         );
-        let detail_galley = if approval.request_kind == "mcp-elicitation" {
-            widgets::galley(
-                ui,
-                detail,
-                font(12.0, Weight::Regular),
-                theme::foreground(),
-                16.0,
-                clip.width(),
-            )
-        } else {
-            widgets::galley(
-                ui,
-                detail,
-                theme::mono(12.0),
-                theme::foreground(),
-                16.0,
-                f32::INFINITY,
-            )
-        };
-        ui.painter()
-            .with_clip_rect(clip)
-            .galley(clip.min, detail_galley, theme::foreground());
+        self.request_scroll = (text.y > visible).then_some(body);
+        let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        egui::ScrollArea::vertical()
+            .id_salt(("approval-body", &approval.request_id))
+            .max_height(visible)
+            .auto_shrink([false, true])
+            .show(&mut body_ui, |ui| {
+                let size = Vec2::new(text.width, text.y);
+                let (content, _) = ui.allocate_exact_size(size, Sense::hover());
+                text.paint(ui, content.min);
+            });
 
         if let Some(decision) = decision {
             let mut command = crate::model::command("runtime-request.respond", thread_id);
@@ -398,16 +501,12 @@ impl App {
         input: &PendingUserInput,
         thread_id: &str,
     ) {
-        let Some(question) = input.questions.get(self.question_index).cloned() else {
-            return;
-        };
         let height = self.question_banner_height(ui, input, surface.width());
         let rect = Rect::from_min_max(
             Pos2::new(surface.left() + INSET, surface.top() + OVERLAP - height),
             Pos2::new(surface.right() - INSET, surface.top() + OVERLAP),
         );
         banner_surface(ui, rect, neutral_surface(), neutral_outline());
-        let collapsed = self.question_collapsed.as_deref() == Some(question.id.as_str());
         // A question the provider can no longer take reads as answered.
         let responding = self.responding.contains(&input.request_id) || !input.resumable;
 
@@ -416,6 +515,7 @@ impl App {
             rect.min + Vec2::new(4.0, 4.0),
             Vec2::new(rect.width() - 8.0, 24.0),
         );
+        let content_left = header.left() + 28.0;
         let mut right = header.right();
         let mut dismissed = false;
         if input.dismissible {
@@ -436,6 +536,30 @@ impl App {
             }
             right = dismiss.left() - 4.0;
         }
+        if dismissed && !responding {
+            let mut command = crate::model::command("thread.user-input.dismiss", thread_id);
+            command["requestId"] = json!(input.request_id);
+            self.dispatch_reply(command, &input.request_id);
+        }
+        let Some(question) = input.questions.get(self.question_index).cloned() else {
+            let notice = if input.dismissible {
+                "Pluto cannot read this question. Answer it in T3 Code, or dismiss it."
+            } else {
+                "Pluto cannot read this question. Answer it in T3 Code, or stop the agent."
+            };
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(content_left, header.top()),
+                    Pos2::new(right, header.bottom()),
+                ),
+                notice,
+                font(12.0, Weight::Regular),
+                theme::muted_foreground(),
+            );
+            return;
+        };
+        let collapsed = self.question_collapsed.as_deref() == Some(question.id.as_str());
         let toggle = Rect::from_min_size(Pos2::new(right - 24.0, header.top()), Vec2::splat(24.0));
         theme::paint_icon(
             ui,
@@ -469,7 +593,6 @@ impl App {
             ui.id().with("question-header"),
             Sense::click(),
         );
-        let content_left = header.left() + 28.0;
         let header_width = widgets::text_in(
             ui,
             Rect::from_min_max(
@@ -510,12 +633,9 @@ impl App {
                 Pos2::new(content_left, header.bottom()),
                 Vec2::new(rect.right() - 4.0 - content_left, visible),
             );
-            let draft = self
-                .question_drafts
-                .get(&question.id)
-                .cloned()
-                .unwrap_or_default();
-            let custom_active = !draft.custom.trim().is_empty() || !self.composer.trim().is_empty();
+            self.request_scroll = (content_height > visible).then_some(body);
+            let draft = self.question_draft(&question);
+            let custom_active = !draft.custom.trim().is_empty();
             let layouts = option_layouts(ui, &question, body_width);
             let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
             egui::ScrollArea::vertical()
@@ -538,11 +658,11 @@ impl App {
                     ui.painter()
                         .galley(Pos2::new(content_left, y), text, theme::foreground());
                     y += text_height;
-                    if question.multi_select {
+                    if let Some(hint) = question.selection_hint() {
                         widgets::text(
                             ui,
                             Pos2::new(content_left, y + 4.0),
-                            "Select one or more options.",
+                            &hint,
                             font(12.0, Weight::Regular),
                             theme::secondary_label(),
                             16.0,
@@ -625,6 +745,11 @@ impl App {
                             selected_value = Some(option.value.clone());
                         }
                         y = row.bottom();
+                        if let Some(preview) = layout.preview {
+                            let at = Pos2::new(row.left() + 10.0, y);
+                            y += preview.size().y + 8.0;
+                            ui.painter().galley(at, preview, theme::foreground());
+                        }
                     }
                 });
             // Number keys pick options while the prompt editor is not
@@ -654,9 +779,7 @@ impl App {
         }
 
         if let Some(value) = selected_value {
-            let draft = self.question_drafts.entry(question.id.clone()).or_default();
-            requests::toggle_option(&question, draft, &value);
-            self.composer.clear();
+            self.pick_answer(&question, &value);
             // The check mark shows, then the next question after 200 ms.
             if !question.multi_select {
                 self.question_advance = Some((question.id.clone(), std::time::Instant::now()));
@@ -675,79 +798,49 @@ impl App {
                 }
             }
         }
-        if dismissed && !responding {
-            let mut command = crate::model::command("thread.user-input.dismiss", thread_id);
-            command["requestId"] = json!(input.request_id);
-            self.dispatch_reply(command, &input.request_id);
+    }
+
+    /// The receipt of a reply. A request whose reply was taken stays
+    /// "responding" until its thread shows it ended
+    /// (`forget_ended_requests`): shown again before that, it asks nothing.
+    pub(crate) fn finish_reply(&mut self, command_id: &str, taken: bool) {
+        if let Some(request_id) = self.reply_commands.remove(command_id)
+            && !taken
+        {
+            self.reply_not_taken(&request_id);
         }
     }
 
-    /// Whether the active question has an answer (options or composer text).
-    pub(crate) fn question_can_advance(&self, input: &PendingUserInput) -> bool {
-        let Some(question) = input.questions.get(self.question_index) else {
-            return false;
-        };
-        let mut draft = self
-            .question_drafts
-            .get(&question.id)
-            .cloned()
-            .unwrap_or_default();
-        if !self.composer.trim().is_empty() {
-            draft.custom = self.composer.clone();
-        }
-        requests::resolve_answer(question, Some(&draft)).is_some()
+    /// The request can be answered again, with what was picked and typed.
+    fn reply_not_taken(&mut self, request_id: &str) {
+        self.responding.remove(request_id);
+        self.drafts.questions.not_sent(request_id);
     }
 
-    /// Next question, or submits every answer on the last one.
-    pub(crate) fn advance_question(&mut self, input: &PendingUserInput, thread_id: &str) {
-        let Some(question) = input.questions.get(self.question_index) else {
-            return;
-        };
-        if !self.composer.trim().is_empty() {
-            let draft = self.question_drafts.entry(question.id.clone()).or_default();
-            draft.custom = std::mem::take(&mut self.composer);
+    /// The connection dropped: the answers on their way get no receipt. Their
+    /// requests say so and can be answered again.
+    pub(crate) fn answers_lost(&mut self) {
+        self.secrets.answers_lost();
+        self.agent_requests.answers_lost();
+        let lost = std::mem::take(&mut self.reply_commands);
+        if !lost.is_empty() {
+            lost.values().for_each(|id| self.reply_not_taken(id));
+            // Beside the notice of a message given back, not in its place.
+            self.toasts.notice(Kind::Warning, ANSWER_LOST.into());
         }
-        if !self.question_can_advance_with_drafts(question) {
-            return;
-        }
-        if self.question_index + 1 < input.questions.len() {
-            self.question_index += 1;
-            let next = &input.questions[self.question_index];
-            self.composer = self
-                .question_drafts
-                .get(&next.id)
-                .map(|d| d.custom.clone())
-                .unwrap_or_default();
-            return;
-        }
-        let Some(answers) = requests::build_answers(&input.questions, &self.question_drafts) else {
-            return;
-        };
-        let mut command = crate::model::command("runtime-request.respond", thread_id);
-        command["requestId"] = json!(input.request_id);
-        command["answers"] = serde_json::Value::Object(answers);
-        self.dispatch_reply(command, &input.request_id);
-        self.composer.clear();
     }
 
-    pub(crate) fn previous_question(&mut self, input: &PendingUserInput) {
-        if self.question_index == 0 {
-            return;
-        }
-        if let Some(question) = input.questions.get(self.question_index) {
-            let draft = self.question_drafts.entry(question.id.clone()).or_default();
-            draft.custom = std::mem::take(&mut self.composer);
-        }
-        self.question_index -= 1;
-        let previous = &input.questions[self.question_index];
-        self.composer = self
-            .question_drafts
-            .get(&previous.id)
-            .map(|d| d.custom.clone())
-            .unwrap_or_default();
-    }
-
-    fn question_can_advance_with_drafts(&self, question: &Question) -> bool {
-        requests::resolve_answer(question, self.question_drafts.get(&question.id)).is_some()
+    /// Another server: an answer on its way is given up, and what was typed
+    /// for the last one's requests is out of reach. A request there may have
+    /// the same id.
+    pub(crate) fn forget_requests(&mut self) {
+        self.secrets = Default::default();
+        self.agent_requests = Default::default();
+        let lost = std::mem::take(&mut self.reply_commands);
+        lost.values().for_each(|id| self.reply_not_taken(id));
+        self.responding.clear();
+        self.question_advance = None;
+        // Its answers are kept with its drafts, for when it is back.
+        self.drafts.questions.hide();
     }
 }
