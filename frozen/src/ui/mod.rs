@@ -45,6 +45,7 @@ pub mod group_icon;
 pub mod html_render;
 pub mod icon_picker;
 pub mod inspector;
+pub mod key_order;
 pub mod keybindings;
 pub mod lifecycle;
 pub mod lightbox;

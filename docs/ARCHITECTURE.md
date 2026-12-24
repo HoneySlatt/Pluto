@@ -118,6 +118,9 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **The keyboard.** egui's focus is its only owner: the composer (`composer_focus.rs`), a field, or a
   terminal (`terminal_surface/focus.rs`). A key that acts on the thread first asks that no one holds
   it.
+- **One deciding key for each frame.** A slow frame receives several presses at once. What follows a
+  shortcut, Enter, Escape or Tab waits for the next frame (`ui/key_order.rs`), where the keyboard is
+  where that press put it: words typed after Ctrl+K never reach the composer.
 - **Two threads on screen.** A tab of the right panel may show a subagent or another thread beside
   the main one (`frozen/src/app/panes.rs`). `App` has one set of fields for the thread it draws; the
   panel's wait aside and are exchanged with them for the time it is drawn, so both threads share the

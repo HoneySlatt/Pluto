@@ -771,6 +771,8 @@ impl App {
         theme::install(&cc.egui_ctx);
         cc.egui_ctx
             .add_plugin(crate::ui::widgets::CopyCleanup::default());
+        cc.egui_ctx
+            .add_plugin(crate::ui::key_order::KeyOrder::default());
         let drafts = crate::ui::drafts::saved(options.client_settings_path.as_deref());
         let mut app = Self {
             panes: Default::default(),

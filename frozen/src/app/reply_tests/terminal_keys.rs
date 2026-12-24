@@ -476,6 +476,47 @@ fn a_terminal_has_the_keyboard_back_after_the_palette() {
     assert_eq!(keyboard(&mut desk), "default");
 }
 
+/// A slow frame hands over several presses at once.
+#[test]
+fn what_follows_a_shortcut_in_the_same_frame_goes_where_it_leads() {
+    let mut desk = Desk::new();
+    desk.app().state.config["keybindings"] = json!([
+        {"command": "commandPalette.toggle", "shortcut": {"key": "k", "modKey": true}}]);
+    desk.click_composer();
+    desk.steps(3);
+    desk.sent();
+    let press = |key, modifiers| {
+        [true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+    };
+    let events = &mut desk.harness.input_mut().events;
+    events.extend(press(
+        egui::Key::K,
+        egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+    ));
+    events.push(egui::Event::Text("open usage".into()));
+    events.extend(press(egui::Key::Enter, NONE));
+    desk.steps(6);
+    assert_eq!(desk.app().composer, "");
+    let sent = desk.sent();
+    assert!(
+        !sent
+            .iter()
+            .any(|action| matches!(action, Action::Dispatch(_))),
+        "a message went to the agent"
+    );
+    assert_eq!(
+        desk.app().page,
+        Some(crate::app::Page::Usage),
+        "the palette's answer opened"
+    );
+}
+
 #[test]
 fn an_open_terminal_draws_nothing_at_rest() {
     let mut desk = with_a_drawer();

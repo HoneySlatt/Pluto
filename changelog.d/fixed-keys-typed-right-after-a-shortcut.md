@@ -1,0 +1,1 @@
+- What you type right after a shortcut goes where it leads. While the client was slow, words typed after Ctrl+K went to the composer, and Enter sent them to the agent.
