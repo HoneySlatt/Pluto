@@ -6,13 +6,15 @@
 //! `handoffRequest.ts` and `feedbackRequest.ts`.
 //!
 //! Linking takes a pairing code and moving takes a choice of machine and
-//! project: this client asks for neither yet, so both can only be declined.
+//! project. A client that asks for them accepts through `peer_links` and
+//! `thread_handoff`; one that does not says why (`Card::limit`), and declines.
 
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use crate::model::{Detail, TurnItem};
+use crate::peer_links::{access_label, origin};
 
 /// The words of a card.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,7 +24,7 @@ pub struct Card {
     pub text: String,
     /// What is asked, field by field.
     pub rows: Vec<Row>,
-    /// Why the card cannot accept, when it cannot.
+    /// Why the card cannot accept, in a client that has no way to.
     pub limit: Option<&'static str>,
     /// The button that refuses.
     pub decline: &'static str,
@@ -116,14 +118,17 @@ fn link_card(item: &TurnItem) -> Card {
     );
     Card {
         title: match address {
-            Some(address) => format!("Link {} to this environment", origin(address)),
+            Some(address) => {
+                let leads_to = origin(address).unwrap_or_else(|| address.to_owned());
+                format!("Link {leads_to} to this environment")
+            }
             None => "Link a machine to this environment".into(),
         },
         text: filled(item, "reason").unwrap_or_default().to_owned(),
         rows,
         limit: Some(
-            "Linking takes a pairing code from the other machine, which Pluto cannot ask for \
-             yet. To accept, open this thread in T3 Code.",
+            "Linking takes a pairing code from the other machine. To accept, open this thread in \
+             Pluto on a computer.",
         ),
         decline: "Decline",
     }
@@ -148,7 +153,9 @@ fn handoff_card(item: &TurnItem) -> Card {
                copy becomes read-only."
             .into(),
         rows,
-        limit: Some("Pluto cannot choose the machine yet. To move the thread, open it in T3 Code."),
+        limit: Some(
+            "To choose the machine and move this thread there, open it in Pluto on a computer.",
+        ),
         decline: "Not now",
     }
 }
@@ -219,32 +226,8 @@ fn kind_label(kind: &str) -> &str {
     }
 }
 
-/// `AuthMcpClientAccess`, as upstream names it.
-fn access_label(access: &str) -> &str {
-    match access {
-        "read-only" => "Read only",
-        "approval-required" => "Supervised",
-        "auto-accept-edits" => "Auto-accept edits",
-        "auto" => "Auto",
-        "full-access" => "Full access",
-        unknown => unknown,
-    }
-}
-
-/// `linkDestination`: where a link to `address` sends its pairing code, which
-/// a username or a path in it can hide.
-fn origin(address: &str) -> String {
-    url::Url::parse(address)
-        .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
-        .map_or_else(
-            || address.to_owned(),
-            |url| url.origin().ascii_serialization(),
-        )
-}
-
 /// A text field that says something, trimmed.
-fn filled<'a>(item: &'a TurnItem, key: &str) -> Option<&'a str> {
+pub fn filled<'a>(item: &'a TurnItem, key: &str) -> Option<&'a str> {
     item.str(key).map(str::trim).filter(|text| !text.is_empty())
 }
 
@@ -653,6 +636,16 @@ mod tests {
             answer(&request, Reply::Decline).1["answer"],
             json!("decline")
         );
+    }
+
+    /// The phone accepts neither. The client on a computer does.
+    #[test]
+    fn a_client_that_cannot_accept_says_which_one_can() {
+        for kind in ["link_request", "handoff_request"] {
+            let limit = card(&item(kind, json!({}))).limit.expect("a reason");
+            assert!(limit.contains("in Pluto on a computer"), "{limit}");
+            assert!(!limit.contains("T3 Code"), "{limit}");
+        }
     }
 
     /// A report that cannot be shown cannot be sent, only refused.

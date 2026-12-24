@@ -1,0 +1,1 @@
+- Continue a thread on a linked machine from its menu or from its agent's request. The thread says how the move goes and where it continues, and copies its address there.

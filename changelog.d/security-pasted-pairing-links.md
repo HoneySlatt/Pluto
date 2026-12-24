@@ -1,0 +1,1 @@
+- The connection screen no longer shows the code of a pairing link pasted there.

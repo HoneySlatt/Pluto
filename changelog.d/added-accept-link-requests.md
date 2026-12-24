@@ -1,0 +1,1 @@
+- Accept an agent's request to link a machine from its card, with a new link or one you already have.

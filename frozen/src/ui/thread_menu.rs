@@ -273,6 +273,12 @@ impl App {
                 ..Item::new("auto-settle", "Auto-settle behavior").icon("timer")
             });
         }
+        if self.can_offer_move(thread) {
+            items.push(Item {
+                disabled: self.move_waits(thread),
+                ..Item::new("continue-elsewhere", "Continue on another machine…").icon("monitor")
+            });
+        }
         let mut copy = vec![Item::new("copy-path", "Path").icon("folder")];
         if thread.branch.is_some() {
             copy.push(Item::new("copy-branch", "Branch").icon("git-branch"));
@@ -386,6 +392,7 @@ impl App {
                 self.dispatch(cmd);
             }
             "mark-unread" => self.mark_unread(&thread),
+            "continue-elsewhere" => self.open_move(id, None, None),
             "move-workspace" => self.ask_to_move(id, false),
             "turn-into-project" => self.become_project(&thread),
             "filter-by-project" => {

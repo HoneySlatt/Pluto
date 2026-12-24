@@ -12,6 +12,7 @@ use eframe::egui::{
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::diagnostics_settings::DIAGNOSTICS_PAGE;
+use crate::ui::links_settings::LINKS_TARGET;
 use crate::ui::providers::TEXT_GENERATORS;
 use crate::ui::settings::{
     PAGES, PROVIDERS_PAGE, SOURCE_CONTROL_PAGE, STORAGE_PAGE, command_label,
@@ -170,6 +171,7 @@ impl App {
         let mut found = search(query, self.auto_settlement_available());
         found.retain(|found| match found.target.as_str() {
             TEXT_GENERATORS => self.has_text_generators(),
+            LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
             id if SERVER.iter().any(|item| item.id == id) => self.shows_server_row(id),
             id => self.has_organize_row(id),
         });
@@ -1320,6 +1322,15 @@ const AFTER: &[Item] = &[
         target: "authorized-clients",
         terms: "pairing links create share device phone sessions revoke access permissions scope \
                 connections server backend administrative this machine",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: LINKS_TARGET,
+        title: "Linked environments",
+        page: 8,
+        target: LINKS_TARGET,
+        terms: "link peer another machine vps agents work there handoff pairing code",
         secondary: false,
         auto_settlement: false,
     },

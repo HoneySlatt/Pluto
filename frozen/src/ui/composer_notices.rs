@@ -12,9 +12,10 @@
 //! (Resume at reset, Snooze until reset), a provider goal (Resume, Clear),
 //! background work left running (Stop), and a local checkout whose branch
 //! changed since the thread ran there (Restore branch, once the composer
-//! holds a draft), and a project being cloned (Cancel; failed or cancelled,
-//! Remove project and Retry). Not ported yet: the usage-limits command and
-//! feedback notices.
+//! holds a draft), a project being cloned (Cancel; failed or cancelled,
+//! Remove project and Retry), and the thread's move to another machine
+//! (`thread_handoff`). Not ported yet: the usage-limits command and feedback
+//! notices.
 
 use std::sync::Arc;
 
@@ -47,7 +48,7 @@ pub(crate) enum Variant {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Priority {
+pub(crate) enum Priority {
     Activity,
     Urgent,
     Notice,
@@ -71,6 +72,8 @@ pub(crate) enum NoticeAction {
         project: String,
         action: &'static str,
     },
+    /// About the thread's move to another machine (`thread_handoff`).
+    Move(crate::ui::thread_handoff::Act),
 }
 
 /// What Cancel deletes.
@@ -99,16 +102,16 @@ pub(crate) struct Notice {
     priority: Priority,
     icon: &'static str,
     title: String,
-    description: Option<String>,
+    pub(super) description: Option<String>,
     /// The title's hover text.
-    tooltip: Option<String>,
-    actions: Vec<(String, NoticeAction)>,
-    dismissable: bool,
+    pub(super) tooltip: Option<String>,
+    pub(super) actions: Vec<(String, NoticeAction)>,
+    pub(super) dismissable: bool,
     dismiss_label: &'static str,
 }
 
 impl Notice {
-    fn new(
+    pub(super) fn new(
         id: String,
         variant: Variant,
         priority: Priority,
@@ -459,6 +462,7 @@ impl App {
             notices.push(notice);
         }
         if let Some(thread) = &thread {
+            notices.extend(self.move_notice(thread));
             let children = self.child_inputs(&thread.id);
             let parent_waits = thread.has_pending_approvals || thread.has_pending_user_input;
             if let Some(first) = children.first()
@@ -846,6 +850,7 @@ impl App {
             if notice.id.starts_with("server-version:") {
                 crate::app::save_ui_state(self);
             }
+            self.move_notice_dismissed(&notice.id);
         }
         if let Some(action) = clicked {
             self.notice_action(notice, action);
@@ -894,6 +899,7 @@ impl App {
             NoticeAction::Reconnect => self.reconnect_now(),
             NoticeAction::Clone { project, action } => self.clone_action(&project, action),
             NoticeAction::OpenThread(id) => self.select_thread(Some(id)),
+            NoticeAction::Move(act) => self.move_act(&thread, act),
             NoticeAction::RestoreBranch(branch) => {
                 if self.restoring_branch.is_some() {
                     return;

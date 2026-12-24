@@ -75,7 +75,8 @@ impl App {
 
     /// Why what is typed in the composer cannot leave.
     pub(crate) fn composer_block(&self, draft: bool) -> Option<&str> {
-        self.folder_block().or_else(|| self.composer_retired(draft))
+        let place = self.move_send_block().or_else(|| self.folder_block());
+        place.or_else(|| self.composer_retired(draft))
     }
 
     /// Draws the card at the top of `body`; `false` when there is nothing to say.

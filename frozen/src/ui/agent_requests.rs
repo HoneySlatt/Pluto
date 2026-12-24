@@ -2,7 +2,8 @@
 //! timeline's last row: to link a machine (`LinkRequestCard.tsx`), to move the
 //! thread (`HandoffRequestCard.tsx`), to send a report to the T3 team
 //! (`FeedbackRequestCard.tsx`). A card goes once the server says it was
-//! answered, here or in another client.
+//! answered, here or in another client. A link and a move are accepted in
+//! dialogs of their own (`links_settings`, `thread_handoff`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use serde_json::Value;
 use crate::app::App;
 use crate::model::TurnItem;
 use crate::theme::{self, Weight, font};
+use crate::ui::links_settings::Acceptance;
 use crate::ui::request_card::Stack;
 use crate::ui::requests_panel::ANSWER_LOST;
 use crate::ui::widgets;
@@ -51,6 +53,8 @@ impl AgentRequests {
 
 enum Click {
     Answer(Reply),
+    /// Opens the dialog that accepts.
+    Review,
     Unfold,
     Conversation,
 }
@@ -82,10 +86,36 @@ impl App {
         requests::asker(self.providers(), instance)
     }
 
+    /// How the card of `item` accepts it, beside a report's Send.
+    fn acceptance(&self, item: &TurnItem) -> Acceptance {
+        match item.kind.as_str() {
+            "link_request" => self.link_acceptance(item),
+            "handoff_request" => self.move_acceptance(),
+            _ => Acceptance::InCard,
+        }
+    }
+
+    /// Whether an answer to `item` is on its way.
+    fn is_answered(&self, item: &TurnItem) -> bool {
+        self.agent_requests.busy.contains(&item.id)
+            || match item.kind.as_str() {
+                "link_request" => self.link_accepted(item),
+                "handoff_request" => self.handoffs.is_starting(&item.thread_id),
+                _ => false,
+            }
+    }
+
     fn agent_request_card(&self, ui: &mut Ui, item: &TurnItem, width: f32) -> Option<Click> {
         let words = requests::card(item);
+        let acceptance = self.acceptance(item);
+        let note = match acceptance {
+            Acceptance::InCard => words.limit,
+            Acceptance::Impossible(note)
+            | Acceptance::Refused(note)
+            | Acceptance::Offered { note, .. } => Some(note),
+        };
         let state = &self.agent_requests;
-        let busy = state.busy.contains(&item.id);
+        let busy = self.is_answered(item);
         let with_conversation = state.with_conversation.contains(&item.id);
         let conversation = requests::conversation(item);
         let outline = requests::outline(item, with_conversation);
@@ -146,13 +176,16 @@ impl App {
             }
         }
         let error = state.errors.get(&item.id).map(String::as_str);
-        for (text, color) in [(words.limit, muted), (error, theme::error())] {
+        for (text, color) in [(note, muted), (error, theme::error())] {
             if let Some(text) = text {
                 card.y += 12.0;
                 card.line(ui, text, small.clone(), color);
             }
         }
-        card.y += 12.0 + 24.0;
+        let answers = !matches!(acceptance, Acceptance::Refused(_));
+        if answers {
+            card.y += 12.0 + 24.0;
+        }
         let content = card.show_card(ui);
 
         let mut clicked = None;
@@ -183,6 +216,9 @@ impl App {
             }
         }
 
+        if !answers {
+            return clicked;
+        }
         let button = |ui: &Ui, right: f32, label: &str| {
             let label_width = widgets::text_width(ui, label, font(12.0, Weight::Medium));
             let size = Vec2::new((label_width + 16.0).ceil(), 24.0);
@@ -209,10 +245,18 @@ impl App {
                 }));
             }
         }
+        if let Acceptance::Offered { label, .. } = acceptance {
+            let review = button(ui, decline.left() - 6.0, label);
+            let id = ("agent-request-review", &item.id);
+            let free = !busy && self.connected();
+            if widgets::primary_button(ui, review, id, label, free).clicked() {
+                clicked = Some(Click::Review);
+            }
+        }
         clicked
     }
 
-    fn agent_request_clicked(&mut self, item: &TurnItem, click: Click) {
+    fn agent_request_clicked(&mut self, item: &Arc<TurnItem>, click: Click) {
         let state = &mut self.agent_requests;
         let toggle = |set: &mut HashSet<String>| {
             if !set.remove(&item.id) {
@@ -222,6 +266,8 @@ impl App {
         match click {
             Click::Unfold => toggle(&mut state.unfolded),
             Click::Conversation => toggle(&mut state.with_conversation),
+            Click::Review if item.kind == "link_request" => self.review_link_request(item),
+            Click::Review => self.open_move(&item.thread_id, None, Some(item.clone())),
             Click::Answer(reply) => {
                 if !state.busy.insert(item.id.clone()) {
                     return;

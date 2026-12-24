@@ -93,7 +93,7 @@ pub struct App {
     shell_server: Option<String>,
     /// Whether the window had the focus last frame: coming back checks the
     /// connection (`Action::Ping`).
-    focused: bool,
+    pub(crate) focused: bool,
     /// The window's size when not maximized, and whether it is: written at
     /// exit for the next start (`saved_window`).
     window: Option<([f32; 2], bool)>,
@@ -102,9 +102,9 @@ pub struct App {
     pub(crate) reconnect: Option<Reconnect>,
     /// The streams open, by key, opened again after a reconnection.
     pub(crate) streams: Vec<(String, &'static str, Value)>,
-    /// Failures of what was sent without a synchronized connection, handled
-    /// with the server's events.
-    offline_failures: Vec<Event>,
+    /// Failures of what was not sent: without a synchronized connection, or to
+    /// a thread that left. Handled with the server's events.
+    local_failures: Vec<Event>,
     pub(crate) state: State,
     pub(crate) selected: Option<String>,
     /// The open and followed threads whose subscription failed before the
@@ -257,6 +257,10 @@ pub struct App {
     pub(crate) projects: crate::ui::project_requests::ProjectRequests,
     /// Settings → Connections: who may use the server (`ui/access_settings.rs`).
     pub(crate) access: crate::ui::access_settings::AccessSettings,
+    /// Settings → Connections: the linked machines (`ui/links_settings.rs`).
+    pub(crate) links: crate::ui::links_settings::PeerLinks,
+    /// The threads that move to another machine (`ui/thread_handoff.rs`).
+    pub(crate) handoffs: crate::ui::thread_handoff::Handoffs,
     /// Settings → Diagnostics (`ui/diagnostics_settings.rs`).
     pub(crate) diagnostics: crate::ui::diagnostics_settings::DiagnosticsSettings,
     /// Settings → Providers: the text generators (`ui/providers/text_generators.rs`).
@@ -761,7 +765,7 @@ impl App {
             window: None,
             reconnect: None,
             streams: Vec::new(),
-            offline_failures: Vec::new(),
+            local_failures: Vec::new(),
             state: State::default(),
             selected: None,
             thread_retry: Default::default(),
@@ -857,6 +861,8 @@ impl App {
             organize: Default::default(),
             projects: Default::default(),
             access: Default::default(),
+            links: Default::default(),
+            handoffs: Default::default(),
             diagnostics: Default::default(),
             text_generators: Default::default(),
             unsaved_settings: Default::default(),
@@ -1045,7 +1051,7 @@ impl App {
     }
 
     pub(crate) fn poll_events(&mut self) {
-        let mut events = std::mem::take(&mut self.offline_failures);
+        let mut events = std::mem::take(&mut self.local_failures);
         let mut disconnected = None;
         if let Some(connection) = &self.connection {
             while let Ok(event) = connection.events.try_recv() {
@@ -1214,6 +1220,8 @@ impl App {
             self.diagnostics.connection_lost();
             self.text_generators_lost();
             self.server_settings_lost();
+            self.links_connection_lost();
+            self.moves_connection_lost();
             self.connection = None;
             self.synced = false;
             if self.screen == Screen::Main && !self.connect.busy {
@@ -1899,22 +1907,30 @@ impl App {
         if session {
             self.note_asked(&action);
         }
-        if !self.synced {
-            match action {
-                _ if !session => {}
+        // What is for the agent of a thread that left for another machine fails here too,
+        // whatever sends it.
+        let refusal = match &action {
+            _ if !self.synced => Some(NOT_CONNECTED),
+            Action::Dispatch(command) => self.departure_refusal(command),
+            _ => None,
+        };
+        if let Some(reason) = refusal {
+            let route = match action {
+                _ if !session => None,
                 Action::Dispatch(command) => {
-                    if let Some(id) = command["commandId"].as_str() {
-                        self.offline_failures.push(Event::Failed(
-                            Route::Command(id.to_owned()),
-                            NOT_CONNECTED.into(),
-                        ));
-                    }
+                    let id = command["commandId"].as_str();
+                    id.map(|id| Route::Command(id.to_owned()))
                 }
-                Action::Request { key, .. } => {
-                    self.offline_failures
-                        .push(Event::Failed(Route::Rpc(key), NOT_CONNECTED.into()));
+                Action::Request { key, .. } => Some(Route::Rpc(key)),
+                _ => None,
+            };
+            if let Some(route) = route {
+                self.local_failures
+                    .push(Event::Failed(route, reason.into()));
+                // They are handled as the next frame begins.
+                if let Some(ctx) = &self.egui_ctx {
+                    ctx.request_repaint();
                 }
-                _ => {}
             }
             return;
         }
@@ -2049,6 +2065,8 @@ impl App {
         self.organize = Default::default();
         self.forget_projects();
         self.access.forget_server();
+        self.links.forget_server();
+        self.handoffs.forget_server();
         self.diagnostics.forget_server();
         self.text_generators.forget_server();
         self.unsaved_settings = Default::default();
@@ -2205,6 +2223,14 @@ impl eframe::App for App {
         }
         self.watch_access();
         self.watch_diagnostics();
+        self.watch_links();
+        self.watch_move();
+        // The dialogs about other machines take their keys before the rest of the window.
+        let over_window = self.links.dialog_open() || self.handoffs.dialog_open();
+        if self.screen == Screen::Main {
+            self.links_dialog(ui, rect);
+            self.handoff_dialog(ui, rect);
+        }
         match self.screen {
             Screen::Connect => self.connect_screen(ui, rect),
             Screen::Main if self.settings_page.is_some() => {
@@ -2228,7 +2254,9 @@ impl eframe::App for App {
                 // window; its layer stays on top.
                 self.lightbox_dialog(ui, rect);
                 self.video_dialog(ui, rect);
-                self.palette_shortcuts(ui);
+                if !over_window {
+                    self.palette_shortcuts(ui);
+                }
                 // Below `md` the sidebar leaves the layout and opens as a sheet.
                 self.mobile = rect.width() < 768.0;
                 if !self.mobile {
@@ -2596,6 +2624,8 @@ impl App {
             || self.tools_result(&key, &result)
             || self.organize_settings_result(&key, &result)
             || self.access_result(&key, &result)
+            || self.links_result(&key, &result)
+            || self.move_result(&key, &result)
             || self.diagnostics_result(&key, &result)
             || self.text_generators_result(&key, &result)
             || self.server_settings_result(&key, &result)
@@ -3189,7 +3219,7 @@ mod thread_retry_tests {
             method: "server.getSettings",
             payload: serde_json::json!({}),
         });
-        assert_eq!(app.offline_failures.len(), 1);
+        assert_eq!(app.local_failures.len(), 1);
 
         // The next connection synchronizes: the stream and the thread come back.
         let (connection, actions, events) = Connection::fake(crate::repaint(&ctx));

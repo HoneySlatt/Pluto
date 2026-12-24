@@ -240,6 +240,13 @@ pub struct Thread {
     #[serde(deserialize_with = "present")]
     pub last_visited_at: Option<Option<String>>,
     pub title_regeneration: Option<Value>,
+    /// The thread's move to another machine, kept as sent (`thread_handoff`).
+    pub handoff: Option<Value>,
+    /// The linked machine whose agent started this thread, or that it was moved from.
+    pub link_origin: Option<Value>,
+    /// What runs here holds a move back.
+    #[serde(deserialize_with = "readable")]
+    pub handoff_blocked: Option<bool>,
     pub deleted_at: Option<String>,
     #[serde(skip)]
     pub latest_run: Option<RunSummary>,

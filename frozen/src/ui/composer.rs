@@ -1231,10 +1231,10 @@ impl App {
             return send.left();
         }
         let resume = !draft && !has_content && !editing && self.can_resume();
-        // A queued message can still be changed.
+        // A queued message can still be changed, unless its thread left.
         let blocked = self
             .composer_block(draft)
-            .filter(|_| !editing)
+            .filter(|_| !editing || self.move_send_block().is_some())
             .map(str::to_owned);
         // `submitStatus`: why the button is off, shown as its tooltip.
         let status = if !self.connected() {
@@ -2406,12 +2406,15 @@ impl App {
     }
 
     /// Sends a message: persists its images, then each command it waits on,
-    /// then the message (`startThreadTurn`). False when nothing leaves, as its
-    /// agent takes no message (`may_start_turn`), its folder is missing or
-    /// turns may not start in this run: what was typed for it stays, or comes
-    /// back.
+    /// then the message (`startThreadTurn`). False when nothing leaves, as the
+    /// thread left for another machine, its agent takes no message
+    /// (`may_start_turn`), its folder is missing or turns may not start in this
+    /// run: what was typed for it stays, or comes back.
     pub(crate) fn start_turn(&mut self, mut send: TurnSend) -> bool {
-        if !self.may_start_in_folder(&send.thread_id) || !self.may_start_turn(&send.instance_id()) {
+        if !self.may_send_to(&send.thread_id)
+            || !self.may_start_in_folder(&send.thread_id)
+            || !self.may_start_turn(&send.instance_id())
+        {
             self.give_back(&send.send_key());
             return false;
         }

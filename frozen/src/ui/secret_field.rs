@@ -57,6 +57,21 @@ pub(crate) fn field_id(row: &str) -> egui::Id {
     egui::Id::new(("settings-secret", row))
 }
 
+/// Keeps from the text fields `ids`, about to be drawn, the text just pasted that `takes` keeps
+/// for itself: a field shows what it receives in the frame that receives it.
+pub(crate) fn take_pasted(ui: &egui::Ui, ids: &[&str], mut takes: impl FnMut(&str) -> bool) {
+    let focused = ui.memory(|memory| memory.focused());
+    if !ids.iter().any(|id| focused == Some(egui::Id::new(*id))) {
+        return;
+    }
+    ui.input_mut(|input| {
+        let pasted = |event: &egui::Event| matches!(event, egui::Event::Paste(text) if takes(text));
+        if let Some(at) = input.events.iter().position(pasted) {
+            input.events.remove(at);
+        }
+    });
+}
+
 /// Drops what egui keeps of the text field `id`: the texts it can undo to.
 pub(crate) fn forget_undo(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|data| data.remove::<TextEditState>(id));

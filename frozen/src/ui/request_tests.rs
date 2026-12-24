@@ -299,7 +299,8 @@ fn a_link_request_can_be_declined() {
         "Codex asks",
         "Link https://studio.example:3773 to this environment",
         "Deploy from the studio",
-        "pairing code",
+        // This one links none.
+        "This server does not link machines: the request can only be declined.",
     ] {
         assert!(scene.shows(text), "{text}: {:?}", scene.texts());
     }

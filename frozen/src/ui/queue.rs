@@ -811,9 +811,9 @@ impl App {
     }
 
     /// The thread can resume (`canResume`): its last run stopped, or its
-    /// queue is held, and its folder is there.
+    /// queue is held, and it is still here with its folder.
     pub(crate) fn can_resume(&self) -> bool {
-        if self.folder_block().is_some() {
+        if self.move_send_block().is_some() || self.folder_block().is_some() {
             return false;
         }
         let (Some(thread), Some(detail)) = (self.current_thread(), self.current_detail()) else {
@@ -1007,6 +1007,11 @@ impl App {
         let Some(edit) = self.queue.editing.as_ref() else {
             return;
         };
+        // Sent and refused as the thread left, the text would be lost.
+        if let Some(reason) = self.move_send_block() {
+            self.notify(crate::ui::toasts::Kind::Warning, reason);
+            return;
+        }
         if !self.composer_images.is_empty() || !self.composer_files.is_empty() {
             self.toasts.status(
                 "A queued message's attachments can't be changed here; remove the new ones to save."

@@ -68,7 +68,8 @@ struct Page<'a> {
 }
 
 impl App {
-    /// The section, from `top`. Returns where the next one begins.
+    /// The section, from `top`, and the linked machines after it. Returns where the next one
+    /// begins.
     pub(crate) fn access_page(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
         let mut page = Page {
             access: &self.access,
@@ -85,7 +86,7 @@ impl App {
         for act in acts {
             self.do_in_access(ui, act);
         }
-        bottom
+        self.links_page(ui, left, bottom, width)
     }
 
     fn do_in_access(&mut self, ui: &Ui, act: Act) {

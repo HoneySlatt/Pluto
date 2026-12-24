@@ -1,11 +1,18 @@
 //! Connection screen, styled after the upstream pairing card (`pair.tsx`).
 //! A native client cannot use browser pairing cookies, so it asks for the
 //! server address and a bearer token (`t3 auth session issue`).
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
+use pluto_core::peer_links::pairing_link;
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
+use crate::ui::secret_field::{forget_typing, take_pasted};
 use crate::ui::widgets;
+
+const SERVER: &str = "connect-server";
+const TOKEN: &str = "connect-token";
 
 impl App {
     pub(crate) fn connect_screen(&mut self, ui: &mut Ui, rect: Rect) {
@@ -51,6 +58,21 @@ impl App {
             20.0,
         );
 
+        // The code of a pairing link is not shown, and only its address serves here.
+        take_pasted(ui, &[SERVER, TOKEN], |text| {
+            let Some(link) = pairing_link(text) else {
+                return false;
+            };
+            if let Some(origin) = link.origin {
+                self.connect.server = origin;
+            }
+            self.connect.error = Some(
+                "This is a pairing link, whose code this screen cannot use. Issue a token on the \
+                 server with `t3 auth session issue`."
+                    .into(),
+            );
+            true
+        });
         let mut y = card.top() + 152.0;
         for (label, secret) in [("Server", false), ("Access token", true)] {
             widgets::text(
@@ -73,15 +95,19 @@ impl App {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
             let edit = if secret {
                 egui::TextEdit::singleline(&mut *self.connect.token)
+                    .id(Id::new(TOKEN))
                     .password(true)
                     .hint_text(
                         egui::RichText::new("Paste a bearer token")
                             .color(theme::muted_foreground()),
                     )
             } else {
-                egui::TextEdit::singleline(&mut self.connect.server).hint_text(
-                    egui::RichText::new("http://127.0.0.1:3774").color(theme::muted_foreground()),
-                )
+                egui::TextEdit::singleline(&mut self.connect.server)
+                    .id(Id::new(SERVER))
+                    .hint_text(
+                        egui::RichText::new("http://127.0.0.1:3774")
+                            .color(theme::muted_foreground()),
+                    )
             };
             child.add(
                 edit.frame(egui::Frame::NONE)
@@ -92,6 +118,7 @@ impl App {
             );
             y += 76.0;
         }
+        forget_typing(ui.ctx(), Id::new(TOKEN));
 
         let button_font = font(14.0, Weight::Medium);
         let label = if self.connect.busy {
@@ -155,5 +182,69 @@ impl App {
         );
         ui.painter()
             .galley(note.min + Vec2::new(13.0, 12.0), galley, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::settings_parts::testing::Client;
+
+    const CODE: &str = "PAIRCODE7Q2X";
+
+    fn client() -> Client {
+        let mut client = Client::new("connect", Vec2::new(1440.0, 900.0), None);
+        client.app().change_server();
+        client.app().connect.server.clear();
+        client.app().connect.token.clear();
+        client.steps(2);
+        client
+    }
+
+    fn focus(client: &mut Client, field: &str) {
+        let field = Id::new(field);
+        client
+            .harness
+            .ctx
+            .memory_mut(|memory| memory.request_focus(field));
+        client.steps(1);
+    }
+
+    #[test]
+    fn a_pairing_link_never_shows_its_code() {
+        for field in [SERVER, TOKEN] {
+            let mut client = client();
+            focus(&mut client, field);
+            let link = format!("http://192.168.1.4:3773/pair#token={CODE}");
+            client.harness.event(egui::Event::Paste(link));
+            for _ in 0..3 {
+                client.steps(1);
+                assert!(!client.mentions(CODE), "{:?}", client.texts());
+            }
+            assert!(client.shows("http://192.168.1.4:3773"));
+            assert!(client.mentions("This is a pairing link"));
+            assert!(client.app().connect.token.is_empty());
+        }
+    }
+
+    /// egui keeps it in plain text to undo to.
+    #[test]
+    fn a_token_that_was_erased_is_gone() {
+        let mut client = client();
+        focus(&mut client, TOKEN);
+        client.type_text("a-token");
+        client.pass(5.0);
+        assert_eq!(*client.app().connect.token, "a-token");
+        for key in [egui::Key::A, egui::Key::Backspace, egui::Key::Z] {
+            let control = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+            let modifiers = if key == egui::Key::Backspace {
+                egui::Modifiers::NONE
+            } else {
+                control
+            };
+            client.harness.key_press_modifiers(modifiers, key);
+            client.steps(2);
+        }
+        assert!(client.app().connect.token.is_empty());
     }
 }

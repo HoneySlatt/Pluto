@@ -1,0 +1,1 @@
+- Settings → Connections lists the machines linked to your server and whether they answer. Link one with a pairing code, choose what agents here may do there, starting at read only, and forget it.

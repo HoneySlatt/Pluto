@@ -114,7 +114,11 @@ fn slow_threshold(method: &str) -> Option<Duration> {
     Some(Duration::from_secs(
         if matches!(
             method,
-            "server.updateProvider" | "server.refreshProviders" | "server.updateServer"
+            "server.updateProvider"
+                | "server.refreshProviders"
+                | "server.updateServer"
+                // It sends the thread's code to the other machine before it answers.
+                | "threadHandoff.start"
         ) {
             120
         } else {
@@ -953,13 +957,17 @@ pub fn remote_error(exit: &Value) -> String {
             .flatten()
             .map(|cause| &cause["error"])
     };
-    // A secret request's failure carries a reason, its message being a
-    // client-side getter (`SecretRequestError`).
-    if let Some(reason) = errors()
-        .find(|e| e["_tag"] == "SecretRequestError")
-        .and_then(|e| e["reason"].as_str())
-    {
-        return secret_request_error(reason).to_owned();
+    // The failure of a request answered here carries a reason, its message being a client-side
+    // getter.
+    for error in errors() {
+        let worded = match error["_tag"].as_str() {
+            Some("SecretRequestError") => secret_request_error,
+            Some("PeerLinkRequestError") => link_request_error,
+            _ => continue,
+        };
+        if let Some(reason) = error["reason"].as_str() {
+            return worded(reason).to_owned();
+        }
     }
     // Most errors make their message on the client too, from their other fields. Those with a
     // `detail` build it around that text, which the contract means to be shown.
@@ -984,6 +992,17 @@ fn secret_request_error(reason: &str) -> &'static str {
     }
 }
 
+/// `PeerLinkRequestError`'s.
+fn link_request_error(reason: &str) -> &'static str {
+    match reason {
+        "load_failed" => "Could not load the link request.",
+        "not_found" => "This link request no longer exists.",
+        "already_answered" => "This link request was already answered.",
+        "record_failed" => "Could not update the link request.",
+        _ => "Could not answer the link request. Try again.",
+    }
+}
+
 #[cfg(test)]
 mod following_tests;
 
@@ -991,6 +1010,25 @@ mod following_tests;
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// T3's own long methods, and the start of a move: it sends the thread's code to the other
+    /// machine before it answers, and passed for a stalled request after 15 seconds.
+    #[test]
+    fn a_request_that_works_before_it_answers_has_longer_to_do_it() {
+        let after = |method| slow_threshold(method).map(|threshold| threshold.as_secs());
+        for long in [
+            "server.updateProvider",
+            "server.refreshProviders",
+            "server.updateServer",
+            "threadHandoff.start",
+        ] {
+            assert_eq!(after(long), Some(120), "{long}");
+        }
+        for short in ["threadHandoff.options", "threadHandoff.cancel"] {
+            assert_eq!(after(short), Some(15), "{short}");
+        }
+        assert_eq!(after("subscribeThread"), None);
+    }
 
     /// Errors as the server encodes them: their `message` is a getter, so it is often not sent.
     #[test]
@@ -1040,6 +1078,17 @@ mod tests {
             refused(&[json!({"_tag": "SecretRequestError", "reason": "not_found"})]),
             "This secret request no longer exists."
         );
+        // So is the request of a link, whatever comes before it.
+        for (reason, words) in [
+            (
+                "already_answered",
+                "This link request was already answered.",
+            ),
+            ("later", "Could not answer the link request. Try again."),
+        ] {
+            let error = json!({"_tag": "PeerLinkRequestError", "reason": reason});
+            assert_eq!(refused(&[json!({}), error]), words);
+        }
     }
 
     #[test]
