@@ -14,8 +14,6 @@ use crate::ui::widgets;
 /// Between a card's edge and its content.
 pub(super) const PAD: f32 = 16.0;
 pub(super) const BUTTON: f32 = 24.0;
-/// The narrowest a page is drawn: in a window that is narrower still, its end is cut.
-const NARROWEST: f32 = 280.0;
 const DIALOG_PAD: f32 = 24.0;
 
 /// A page of cards, drawn from the top down.
@@ -31,7 +29,7 @@ impl Sheet {
     pub fn new(left: f32, top: f32, width: f32) -> Self {
         Self {
             left,
-            width: width.max(NARROWEST),
+            width,
             y: top,
             first: true,
         }
@@ -47,7 +45,8 @@ impl Sheet {
             Vec2::new(self.width - PAD, 28.0),
         );
         let color = theme::alpha(theme::foreground(), 0.7);
-        widgets::text_in(ui, line, title, regular, color);
+        let id = ui.id().with(("sheet-title", title));
+        told(ui, line, id, title, regular, color, None);
         let under = actions > 0.0 && words + 2.0 * PAD + actions > self.width;
         let top = if under { self.y + 32.0 } else { self.y };
         self.y = top + 38.0;
@@ -124,20 +123,54 @@ pub(super) fn wrapped(ui: &Ui, at: Pos2, text: &str, size: f32, color: Color32, 
     height
 }
 
-/// Shows the control at `rect` that has the keyboard, by a ring around it (`focus-visible:ring-2`),
-/// and brings it into view as the keyboard comes to it.
+/// Shows the control at `rect` that has the keyboard, by a ring around it (`focus-visible:ring-2`).
 pub(super) fn show_focus(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
     if response.has_focus() {
         ring(ui, rect, radius);
-    }
-    if response.gained_focus() {
-        bring(ui, rect);
     }
 }
 
 /// Scrolls as little as it takes to have `rect` in view, at once: the keyboard may go on.
 pub(super) fn bring(ui: &Ui, rect: Rect) {
     ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+}
+
+/// Draws the content of a part that scrolls, which shows in `view`, and brings into view the control
+/// that the keyboard has just come to. A part may scroll within another: both follow.
+pub(super) fn follow_keyboard<R>(ui: &mut Ui, view: Rect, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let before = ctx.viewport(|viewport| viewport.this_pass.widgets.get_layer(layer).count());
+    let result = draw(ui);
+    let focused = ctx.memory(|memory| memory.focused());
+    let control = focused.and_then(|id| ctx.read_response(id));
+    // The pointer comes to a control where it is: it does not make it move.
+    let pointed = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    let Some(control) = control.filter(|control| control.gained_focus() && !pointed) else {
+        return result;
+    };
+    let own = ctx.viewport(|viewport| {
+        let mut drawn = viewport.this_pass.widgets.get_layer(layer).skip(before);
+        drawn.any(|widget| widget.id == control.id)
+    });
+    if !own {
+        return result;
+    }
+    // Where a part within this one leaves the control, once it has scrolled in this very pass.
+    let (left_at, pass) = (Id::new("keyboard-left-at"), ctx.cumulative_pass_nr());
+    let left: Option<(u64, Rect)> = ctx.data(|data| data.get_temp(left_at));
+    let place = left.filter(|(when, _)| *when == pass);
+    let place = place.map_or(control.rect, |(_, place)| place);
+    bring(ui, place);
+    let place = place.translate(shift_into(place, view));
+    ctx.data_mut(|data| data.insert_temp(left_at, (pass, place)));
+    result
+}
+
+/// The least move that puts `rect` in `view`, or its start when it is larger.
+fn shift_into(rect: Rect, view: Rect) -> Vec2 {
+    let before = (rect.max - view.max).max(Vec2::ZERO);
+    let start = rect.min - before;
+    -before + (view.min - start).max(Vec2::ZERO)
 }
 
 fn ring(ui: &Ui, rect: Rect, radius: u8) {
@@ -396,7 +429,7 @@ pub(super) fn dialog(
             .show(&mut child, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.set_max_width(inner);
-                content(ui)
+                follow_keyboard(ui, place, content)
             });
         let height = drawn.content_size.y;
         if (height - known).abs() > 0.5 {

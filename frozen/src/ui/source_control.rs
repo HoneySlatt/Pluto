@@ -6,15 +6,19 @@
 //! Not ported: the scan button's tooltip. Accounts stay redacted (blurred
 //! placeholder) until clicked.
 use std::collections::HashSet;
+use std::sync::Arc;
 
-use eframe::egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{
+    Color32, CornerRadius, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
+use crate::ui::settings::{Flow, split};
+use crate::ui::settings_parts::told;
 use crate::ui::widgets;
 
-const CARD_WIDTH: f32 = 848.0;
 /// `bg-card/40` over the page.
 fn card_fill() -> Color32 {
     theme::mix(theme::background(), theme::card(), 0.4)
@@ -28,8 +32,14 @@ fn row_divider() -> Color32 {
     theme::mix(theme::background(), theme::border(), 0.5)
 }
 const SUCCESS: Color32 = Color32::from_rgb(0, 188, 125); // --success
-/// The summary column: the row minus padding, the switch and its gap.
-const SUMMARY_WIDTH: f32 = CARD_WIDTH - 2.0 - 32.0 - 30.0 - 12.0;
+/// Where the text of the rows starts and ends in their card, and the read-only switch.
+const PAD: f32 = 16.0;
+const SWITCH: f32 = 30.0;
+/// The field of the fetch interval, without its unit.
+const INTERVAL: f32 = 128.0;
+/// The words before an account, and what is after each.
+const AUTHENTICATED: [&str; 2] = ["Authenticated", "as"];
+const WORD_GAP: f32 = 4.0;
 
 /// Discovery state shared by the settings page.
 #[derive(Default)]
@@ -139,11 +149,55 @@ fn summary_color() -> Color32 {
     theme::alpha(theme::muted_foreground(), 0.8)
 }
 
-/// The height of a row's expanded details (`px-4 pb-4 pt-1`).
-fn details_height(item: &Value) -> f32 {
+/// The summary's room in a row `width` wide: without the padding, the switch and its gap, and
+/// the details' button.
+fn summary_width(item: &Value, width: f32) -> f32 {
+    let details = if has_details(item) { 32.0 } else { 0.0 };
+    width - 2.0 * PAD - SWITCH - 12.0 - details
+}
+
+/// The height of a row's expanded details (`px-4 pb-4 pt-1`) in a row `width` wide.
+fn details_height(ui: &Ui, item: &Value, width: f32) -> f32 {
     match item["kind"].as_str() {
-        Some("git") => 4.0 + 43.5 + 16.0,
+        Some("git") => 4.0 + FetchLayout::of(ui, width - 2.0 * PAD).height + 16.0,
         _ => 0.0,
+    }
+}
+
+/// The Git fetch interval's row in the width that it is drawn in.
+struct FetchLayout {
+    description: Arc<Galley>,
+    unit: f32,
+    /// The top of the field: beside the title, or under the description.
+    field: f32,
+    height: f32,
+}
+
+impl FetchLayout {
+    fn of(ui: &Ui, width: f32) -> Self {
+        let small = font(12.0, Weight::Regular);
+        let unit = widgets::text_width(ui, "seconds", small.clone());
+        let shared = split(width, INTERVAL + 8.0 + unit);
+        let description = widgets::galley(
+            ui,
+            "Refresh remote branches in the background. Set to 0 to avoid automatic Git prompts.",
+            small,
+            theme::muted_foreground(),
+            19.5,
+            shared.text,
+        );
+        let text = 24.0 + description.size().y;
+        let (field, height) = if shared.under {
+            (text + 8.0, text + 8.0 + 28.0)
+        } else {
+            (0.0, text)
+        };
+        Self {
+            description,
+            unit,
+            field,
+            height,
+        }
     }
 }
 
@@ -266,16 +320,19 @@ impl App {
         );
     }
 
-    fn row_height(&self, ui: &Ui, item: &Value, first: bool) -> f32 {
-        let lines = summary(item).map_or(18.0, |text| {
-            let width = SUMMARY_WIDTH - if has_details(item) { 32.0 } else { 0.0 };
-            widgets::galley(ui, &text, summary_font(), summary_color(), 18.0, width)
-                .size()
-                .y
-        });
+    fn row_height(&self, ui: &Ui, item: &Value, width: f32, first: bool) -> f32 {
+        let room = summary_width(item, width);
+        let lines = match summary(item) {
+            Some(text) => {
+                widgets::galley(ui, &text, summary_font(), summary_color(), 18.0, room)
+                    .size()
+                    .y
+            }
+            None => self.account_offset(ui, item, room).y + 18.0,
+        };
         let kind = item["kind"].as_str().unwrap_or_default();
         let details = if has_details(item) && self.source_control_expanded.contains(kind) {
-            details_height(item)
+            details_height(ui, item, width)
         } else {
             0.0
         };
@@ -284,7 +341,13 @@ impl App {
 
     /// The Version Control and Source Control Providers sections from
     /// `top`; returns the top of the next section.
-    pub(crate) fn discovery_sections(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
+    pub(crate) fn discovery_sections(
+        &mut self,
+        ui: &mut Ui,
+        left: f32,
+        top: f32,
+        width: f32,
+    ) -> f32 {
         let result = self.discovery.result.clone();
         let Some(Ok(result)) = result else {
             let (title, text) = match &self.discovery.result {
@@ -292,18 +355,22 @@ impl App {
                 _ if self.discovery.pending => ("Version Control", "Scanning…".to_owned()),
                 _ => ("Version Control", String::new()),
             };
-            self.discovery_header(ui, left, top, title, true);
-            let card =
-                Rect::from_min_size(Pos2::new(left, top + 38.0), Vec2::new(CARD_WIDTH, 68.0));
-            paint_card(ui, card);
-            widgets::text(
+            self.discovery_header(ui, Pos2::new(left, top), width, title, true);
+            let text = widgets::galley(
                 ui,
-                Pos2::new(card.left() + 16.0, card.top() + 24.0),
                 &text,
                 font(14.0, Weight::Regular),
                 theme::muted_foreground(),
                 20.0,
+                width - 2.0 * PAD,
             );
+            let card = Rect::from_min_size(
+                Pos2::new(left, top + 38.0),
+                Vec2::new(width, 48.0 + text.size().y),
+            );
+            paint_card(ui, card);
+            let at = card.min + Vec2::new(PAD, 24.0);
+            ui.painter().galley(at, text, theme::muted_foreground());
             return card.bottom() + 32.0;
         };
         let systems: Vec<Value> = result["versionControlSystems"]
@@ -313,13 +380,14 @@ impl App {
         let providers = kept_providers(&result["sourceControlProviders"]);
         let mut y = top;
         if !systems.is_empty() {
-            y = self.discovery_section(ui, left, y, "Version Control", true, &systems);
+            let at = Pos2::new(left, y);
+            y = self.discovery_section(ui, at, width, "Version Control", true, &systems);
         }
         if !providers.is_empty() {
             y = self.discovery_section(
                 ui,
-                left,
-                y,
+                Pos2::new(left, y),
+                width,
                 "Source Control Providers",
                 systems.is_empty(),
                 &providers,
@@ -330,19 +398,22 @@ impl App {
 
     /// A section title with the optional rescan button (`ghost-muted`
     /// `icon-xs`).
-    fn discovery_header(&mut self, ui: &mut Ui, left: f32, top: f32, title: &str, scan: bool) {
-        widgets::text_in(
+    fn discovery_header(&mut self, ui: &mut Ui, at: Pos2, width: f32, title: &str, scan: bool) {
+        let line = at + Vec2::new(PAD, 0.0);
+        let line = Rect::from_min_size(line, Vec2::new(width - PAD - 40.0, 28.0));
+        let color = theme::alpha(theme::foreground(), 0.7);
+        let id = ui.id().with(("discovery", title));
+        told(
             ui,
-            Rect::from_min_size(Pos2::new(left + 16.0, top), Vec2::new(CARD_WIDTH, 28.0)),
+            line,
+            id,
             title,
             font(14.0, Weight::Regular),
-            theme::alpha(theme::foreground(), 0.7),
+            color,
+            None,
         );
         if scan {
-            let button = Rect::from_min_size(
-                Pos2::new(left + CARD_WIDTH - 40.0, top + 2.0),
-                Vec2::splat(24.0),
-            );
+            let button = Rect::from_min_size(at + Vec2::new(width - 40.0, 2.0), Vec2::splat(24.0));
             if widgets::icon_button(
                 ui,
                 button,
@@ -363,28 +434,28 @@ impl App {
     fn discovery_section(
         &mut self,
         ui: &mut Ui,
-        left: f32,
-        top: f32,
+        at: Pos2,
+        width: f32,
         title: &str,
         scan: bool,
         items: &[Value],
     ) -> f32 {
-        self.discovery_header(ui, left, top, title, scan);
+        self.discovery_header(ui, at, width, title, scan);
         let heights: Vec<f32> = items
             .iter()
             .enumerate()
-            .map(|(i, item)| self.row_height(ui, item, i == 0))
+            .map(|(i, item)| self.row_height(ui, item, width - 2.0, i == 0))
             .collect();
         let card = Rect::from_min_size(
-            Pos2::new(left, top + 38.0),
-            Vec2::new(CARD_WIDTH, heights.iter().sum::<f32>() + 2.0),
+            at + Vec2::new(0.0, 38.0),
+            Vec2::new(width, heights.iter().sum::<f32>() + 2.0),
         );
         paint_card(ui, card);
         let mut row_top = card.top() + 1.0;
         for (index, (item, height)) in items.iter().zip(&heights).enumerate() {
             let rect = Rect::from_min_size(
                 Pos2::new(card.left() + 1.0, row_top),
-                Vec2::new(CARD_WIDTH - 2.0, *height),
+                Vec2::new(width - 2.0, *height),
             );
             self.discovery_row(ui, rect, item, index, items.len());
             row_top += height;
@@ -437,17 +508,17 @@ impl App {
         let dot = Pos2::new(left + 2.0, line + 2.0);
         painter.circle_filled(dot, 6.0, theme::alpha(theme::background(), fade));
         painter.circle_filled(dot, 4.0, theme::alpha(status_dot(item), fade));
-        let label = item["label"].as_str().unwrap_or_default();
+        let name = item["label"].as_str().unwrap_or_default();
         let label_font = font(14.0, Weight::Medium);
         widgets::text(
             ui,
             Pos2::new(left + 28.0, line),
-            label,
+            name,
             label_font.clone(),
             theme::alpha(theme::foreground(), fade),
             20.0,
         );
-        let mut x = left + 28.0 + widgets::text_width(ui, label, label_font) + 8.0;
+        let mut x = left + 28.0 + widgets::text_width(ui, name, label_font) + 8.0;
         if let Some(version) = some(&item["version"]) {
             widgets::text(
                 ui,
@@ -469,7 +540,7 @@ impl App {
         let summary_top = line + 24.0;
         match summary(item) {
             Some(text) => {
-                let width = SUMMARY_WIDTH - if has_details(item) { 32.0 } else { 0.0 };
+                let width = summary_width(item, rect.width());
                 let galley = widgets::galley(
                     ui,
                     &text,
@@ -480,12 +551,21 @@ impl App {
                 );
                 painter.galley(Pos2::new(left, summary_top), galley, summary_color());
             }
-            None => self.account_line(ui, Pos2::new(left, summary_top), item, &kind),
+            None => {
+                let width = summary_width(item, rect.width());
+                let line =
+                    Rect::from_min_size(Pos2::new(left, summary_top), Vec2::new(width, 18.0));
+                self.account_line(ui, line, item, &kind);
+            }
         }
 
         // Controls: the details chevron and the read-only availability switch.
         let expanded = has_details(item) && self.source_control_expanded.contains(&kind);
-        let details = if expanded { details_height(item) } else { 0.0 };
+        let details = if expanded {
+            details_height(ui, item, rect.width())
+        } else {
+            0.0
+        };
         let center_y = rect.center().y - details / 2.0 + if index > 0 { 0.5 } else { 0.0 };
         let right = rect.right() - 16.0;
         if has_details(item) {
@@ -504,7 +584,7 @@ impl App {
                 },
                 14.0,
                 theme::muted_foreground(),
-                "",
+                &format!("{name} settings"),
             )
             .clicked()
                 && !self.source_control_expanded.remove(&kind)
@@ -599,27 +679,23 @@ impl App {
                 next = Some(None);
             }
         }
-        widgets::text(
-            ui,
+        let layout = FetchLayout::of(ui, right - left);
+        ui.painter().galley(
             Pos2::new(left, top + 24.0),
-            "Refresh remote branches in the background. Set to 0 to avoid automatic Git prompts.",
-            font(12.0, Weight::Regular),
+            layout.description,
             theme::muted_foreground(),
-            19.5,
         );
-        let unit_width = widgets::text_width(ui, "seconds", font(12.0, Weight::Regular));
         let field = Rect::from_min_size(
-            Pos2::new(right - unit_width - 8.0 - 128.0, top),
-            Vec2::new(128.0, 28.0),
+            Pos2::new(right - layout.unit - 8.0 - INTERVAL, top + layout.field),
+            Vec2::new(INTERVAL, 28.0),
         );
-        if let Some(value) =
-            self.interval_field(ui, field, seconds, "git-fetch-interval", GIT_FETCH_STEP)
-        {
+        let named = ("git-fetch-interval", "the seconds between two Git fetches");
+        if let Some(value) = self.interval_field(ui, field, seconds, named, GIT_FETCH_STEP) {
             next = Some(Some(value));
         }
         widgets::text(
             ui,
-            Pos2::new(field.right() + 8.0, top + 6.0),
+            Pos2::new(field.right() + 8.0, field.top() + 6.0),
             "seconds",
             font(12.0, Weight::Regular),
             theme::muted_foreground(),
@@ -635,20 +711,26 @@ impl App {
         }
     }
 
-    /// "Authenticated as <account>", the account redacted until clicked.
-    fn account_line(&mut self, ui: &mut Ui, pos: Pos2, item: &Value, kind: &str) {
+    /// Where the account is from the start of "Authenticated as", whose room is `width`: after the
+    /// words, or on the next line.
+    fn account_offset(&self, ui: &Ui, item: &Value, width: f32) -> Vec2 {
+        let mut flow = Flow::new(Pos2::ZERO, width, 18.0);
+        for word in AUTHENTICATED {
+            flow.place(widgets::text_width(ui, word, summary_font()), WORD_GAP);
+        }
+        let account = some(&item["auth"]["account"]).map_or(0.0, |account| {
+            widgets::text_width(ui, &redacted_placeholder(account), theme::mono(11.0))
+        });
+        flow.place(account, 0.0).to_vec2()
+    }
+
+    /// "Authenticated as <account>" from the start of `line`, the account redacted until clicked.
+    fn account_line(&mut self, ui: &mut Ui, line: Rect, item: &Value, kind: &str) {
         let small = summary_font();
-        let mut x = pos.x;
-        for word in ["Authenticated", "as"] {
-            widgets::text(
-                ui,
-                Pos2::new(x, pos.y),
-                word,
-                small.clone(),
-                summary_color(),
-                18.0,
-            );
-            x += widgets::text_width(ui, word, small.clone()) + 4.0;
+        let mut at = line.min;
+        for word in AUTHENTICATED {
+            widgets::text(ui, at, word, small.clone(), summary_color(), 18.0);
+            at.x += widgets::text_width(ui, word, small.clone()) + WORD_GAP;
             if some(&item["auth"]["account"]).is_none() {
                 return;
             }
@@ -656,9 +738,11 @@ impl App {
         let Some(account) = some(&item["auth"]["account"]) else {
             return;
         };
+        let offset = self.account_offset(ui, item, line.width());
         self.redacted_text(
             ui,
-            Pos2::new(x, pos.y + 1.0),
+            line.min + offset + Vec2::new(0.0, 1.0),
+            line.width(),
             account,
             kind,
             ("Click to reveal account", "Click to hide account"),
@@ -666,28 +750,43 @@ impl App {
     }
 
     /// `RedactedSensitiveText`: a stable placeholder of `value`'s shape,
-    /// blurred, until clicked; returns its width. `key` names the reveal
-    /// state, `tips` the (reveal, hide) tooltips.
+    /// blurred, until clicked; returns its width. One longer than `room`
+    /// ends on an ellipsis. `key` names the reveal state, `tips` the
+    /// (reveal, hide) tooltips.
     pub(crate) fn redacted_text(
         &mut self,
         ui: &mut Ui,
         pos: Pos2,
+        room: f32,
         value: &str,
         key: &str,
         tips: (&str, &str),
     ) -> f32 {
         let revealed = self.discovery.revealed.contains(key);
-        let shown = if revealed {
+        let mut shown = if revealed {
             value.to_owned()
         } else {
             redacted_placeholder(value)
         };
         let mono = theme::mono(11.0);
+        let advance = widgets::text_width(ui, "0", mono.clone()).max(1.0);
+        let most = (room / advance).max(1.0) as usize;
+        let cut = shown.char_indices().nth(most);
+        let tip = if revealed { tips.1 } else { tips.0 };
+        if let Some((end, _)) = cut {
+            shown.truncate(end);
+            shown.pop();
+            shown.push('…');
+        }
         let width = widgets::text_width(ui, &shown, mono.clone());
         let button = Rect::from_min_size(pos, Vec2::new(width, 17.0));
-        let response = ui
-            .interact(button, ui.id().with(("reveal", key)), Sense::click())
-            .on_hover_text(if revealed { tips.1 } else { tips.0 });
+        let response = ui.interact(button, ui.id().with(("reveal", key)), Sense::click());
+        widgets::name_button(&response, tip);
+        let response = if revealed && cut.is_some() {
+            response.on_hover_text(format!("{value}\n{tip}"))
+        } else {
+            response.on_hover_text(tip)
+        };
         let color = if response.hovered() {
             theme::foreground()
         } else {

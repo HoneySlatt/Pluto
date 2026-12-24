@@ -210,6 +210,7 @@ impl App {
                 )
                 .desired_width(170.0),
         );
+        widgets::name_field(&response, "Search settings");
         if self.settings_search != before {
             self.settings_search_active = 0;
         }
@@ -225,6 +226,7 @@ impl App {
             let clear = Rect::from_min_size(Pos2::new(left + 219.0, 66.0), Vec2::splat(20.0));
             let clear_response =
                 ui.interact(clear, ui.id().with("settings-search-clear"), Sense::click());
+            widgets::name_button(&clear_response, "Clear the search");
             if clear_response.hovered() {
                 ui.painter()
                     .rect_filled(clear, CornerRadius::same(6), theme::accent());
@@ -326,6 +328,7 @@ impl App {
                         ui.id().with(("settings-result", index)),
                         Sense::click(),
                     );
+                    widgets::name_button(&response, title);
                     if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                         hovered = Some(index);
                     }

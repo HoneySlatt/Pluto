@@ -295,7 +295,7 @@ impl App {
                     "x",
                     16.0,
                     theme::muted_foreground(),
-                    "",
+                    "Close",
                 )
                 .clicked()
                     && !locked

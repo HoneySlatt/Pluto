@@ -251,7 +251,7 @@ impl App {
                     "x",
                     16.0,
                     theme::muted_foreground(),
-                    "",
+                    "Close",
                 )
                 .clicked()
                 {
@@ -941,6 +941,7 @@ fn summary_step(
     let label = format!("Open on {}", provider.1);
     let response =
         widgets::outline_button(ui, button, "publish-open", None, "", CornerRadius::same(8));
+    widgets::name_button(&response, &label);
     let w = widgets::text_width(ui, &label, font(14.0, Weight::Medium));
     widgets::text_in(
         ui,

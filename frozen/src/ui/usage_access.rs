@@ -165,7 +165,7 @@ impl App {
             );
             let on = !self.usage.declined.contains(&request.instance);
             let id = format!("usage-access:{}", request.instance);
-            if crate::ui::settings::switch(ui, row.right(), row.center().y, on, &id) {
+            if crate::ui::settings::switch(ui, row.right(), row.center().y, on, &id, &name) {
                 if on {
                     self.usage.declined.insert(request.instance.clone());
                 } else {

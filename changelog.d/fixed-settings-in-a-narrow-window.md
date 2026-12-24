@@ -1,0 +1,1 @@
+- Settings: every page fits a narrow window, with nothing cut and every control within reach. A page opens at its top and follows the keyboard, and each control has a name for screen readers.

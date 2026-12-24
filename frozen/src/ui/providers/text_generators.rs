@@ -20,7 +20,7 @@ use eframe::egui::{Pos2, Rect, Ui, Vec2};
 use pluto_core::text_generators::{self as wire, Brand, Draft, Kind, Model};
 use serde_json::{Value, json};
 
-use super::{DRIVERS, GUTTER, WIDTH, ghost_button, section_title};
+use super::{DRIVERS, ghost_button, section_title};
 use crate::app::App;
 use crate::model::ModelSelection;
 use crate::theme::{Weight, font};
@@ -507,22 +507,19 @@ impl App {
     }
 
     /// The text generators, then the settings of `server_settings.rs` that belong to this page,
-    /// under a page that ends at `bottom`; returns the new end. `left` is that of a page as wide
-    /// as `WIDTH`.
-    pub(crate) fn provider_page_sections(&mut self, ui: &mut Ui, left: f32, bottom: f32) -> f32 {
-        let width = (ui.max_rect().width() - 2.0 * GUTTER).min(WIDTH);
-        let left = left + (WIDTH - width) / 2.0;
+    /// under a page that ends at `bottom`; returns the new end.
+    pub(crate) fn provider_page_sections(
+        &mut self,
+        ui: &mut Ui,
+        left: f32,
+        bottom: f32,
+        width: f32,
+    ) -> f32 {
         let mut bottom = bottom;
         if self.has_text_generators() {
             bottom = self.generator_rows(ui, Pos2::new(left, bottom + 32.0), width);
         }
-        let mut rows = self.server_rows(Place::Providers);
-        for row in &mut rows {
-            // In a narrow page the description keeps the larger half.
-            if let Control::Select { width: select, .. } = &mut row.control {
-                *select = select.min(width * 0.45);
-            }
-        }
+        let rows = self.server_rows(Place::Providers);
         if !rows.is_empty() {
             let top = bottom + 32.0;
             section_title(ui, Pos2::new(left + 16.0, top), "Advanced");
@@ -543,7 +540,7 @@ impl App {
         let wide = widgets::text_width(ui, label, font(12.0, Weight::Medium)).ceil() + 28.0;
         let place = Pos2::new(at.x + width - 16.0 - wide, at.y + 2.0);
         let add = Rect::from_min_size(place, Vec2::new(wide, 24.0));
-        if ghost_button(ui, add, "add-generator", Some("plus"), label) {
+        if ghost_button(ui, add, "add-generator", Some(("plus", 12.0)), label) {
             self.open_generator_form(None);
         }
         let rows = self.generator_list();

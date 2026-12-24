@@ -133,6 +133,7 @@ impl App {
                 se: 8,
             },
         );
+        widgets::name_button(&menu, "More actions");
         theme::paint_icon(ui, "chevron-down", chevron, 16.0, theme::muted_foreground());
         ui.painter().rect_filled(
             Rect::from_min_size(Pos2::new(main.right(), 14.0), Vec2::new(1.0, 24.0)),
@@ -259,7 +260,7 @@ impl App {
                         "settings",
                         14.0,
                         theme::muted_foreground(),
-                        "",
+                        &format!("Edit {}", labels[index]),
                     )
                     .clicked();
                 } else if let Some(shortcut) = &shortcuts[index] {

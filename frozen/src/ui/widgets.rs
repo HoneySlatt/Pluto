@@ -146,7 +146,46 @@ pub fn radius(r: f32) -> CornerRadius {
     CornerRadius::same(r.round() as u8)
 }
 
-/// Ghost icon button (`variant="ghost"`): transparent until hovered.
+/// Says to a screen reader what the button drawn at `response` does.
+pub fn name_button(response: &Response, name: &str) {
+    let kind = egui::WidgetType::Button;
+    response.widget_info(|| egui::WidgetInfo::labeled(kind, response.enabled(), name));
+}
+
+/// Says what the switch drawn at `response` is for, and whether it is on.
+pub fn name_switch(response: &Response, on: bool, name: &str) {
+    let kind = egui::WidgetType::Checkbox;
+    response.widget_info(|| egui::WidgetInfo::selected(kind, response.enabled(), on, name));
+}
+
+/// Says what the select drawn at `response` chooses, and what is chosen.
+pub fn name_select(response: &Response, name: &str, chosen: &str) {
+    response.widget_info(|| egui::WidgetInfo {
+        current_text_value: Some(chosen.to_owned()),
+        ..egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, response.enabled(), name)
+    });
+}
+
+/// Says what the text field at `response` holds: the words beside a field are not part of it.
+pub fn name_field(response: &Response, name: &str) {
+    let named = |node: &mut egui::accesskit::Node| node.set_label(name);
+    response.ctx.accesskit_node_builder(response.id, named);
+}
+
+/// Paints the placeholder of the empty field `response` in `line`, and tells it whole in a tip
+/// where it is cut: egui's hint text renders lighter than the same muted color elsewhere.
+pub fn placeholder(ui: &Ui, response: Response, line: Rect, words: &str, font: FontId) -> Response {
+    let whole = text_width(ui, words, font.clone());
+    text_in(ui, line, words, font, theme::muted_foreground());
+    if whole > line.width() {
+        response.on_hover_text(words)
+    } else {
+        response
+    }
+}
+
+/// Ghost icon button (`variant="ghost"`): transparent until hovered. `tooltip` is its name too:
+/// an icon alone says nothing to a screen reader.
 pub fn icon_button(
     ui: &mut Ui,
     rect: Rect,
@@ -156,11 +195,9 @@ pub fn icon_button(
     tint: Color32,
     tooltip: &str,
 ) -> Response {
+    debug_assert!(!tooltip.is_empty(), "{icon} has no name");
     let response = ui.interact(rect, ui.id().with(id), Sense::click());
-    // Screen readers name an icon by its tooltip.
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
-    });
+    name_button(&response, tooltip);
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, radius(theme::CONTROL_RADIUS as f32), theme::accent());
@@ -171,11 +208,29 @@ pub fn icon_button(
         tint
     };
     theme::paint_icon(ui, icon, rect, icon_size, tint);
-    if tooltip.is_empty() {
-        response
-    } else {
-        response.on_hover_text(tooltip)
+    response.on_hover_text(tooltip)
+}
+
+/// An `icon_button` drawn only while `shown`, or while it has the keyboard, which always
+/// reaches it.
+pub fn icon_button_while(
+    shown: bool,
+    ui: &mut Ui,
+    rect: Rect,
+    id: impl egui::AsIdSalt,
+    icon: &str,
+    icon_size: f32,
+    tooltip: &str,
+) -> Response {
+    let salt = egui::Id::new(id);
+    let place = ui.id().with(salt);
+    if shown || ui.memory(|memory| memory.has_focus(place)) {
+        let tint = theme::muted_foreground();
+        return icon_button(ui, rect, salt, icon, icon_size, tint, tooltip);
     }
+    let response = ui.interact(rect, place, Sense::click());
+    name_button(&response, tooltip);
+    response
 }
 
 /// A galley whose text the pointer selects (drag, double click) and Ctrl+C

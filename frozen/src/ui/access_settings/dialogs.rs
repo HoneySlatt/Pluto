@@ -188,8 +188,7 @@ fn label_field(ui: &mut Ui, create: &mut Create) -> Response {
         widgets::text_in(ui, inner, "e.g. Living room iPad", regular, muted);
     }
     // A screen reader hears the words above the field.
-    let named = |node: &mut egui::accesskit::Node| node.set_label("Client label");
-    ui.ctx().accesskit_node_builder(response.id, named);
+    widgets::name_field(&response, "Client label");
     show_focus(ui, &response, rect, 10);
     response
 }

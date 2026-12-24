@@ -182,7 +182,7 @@ impl TagsDialog {
                 place.disable();
             }
             let (right, middle) = (line.right() - 3.0, line.center().y);
-            if switch(&place, right, middle, shown.hiding, "tag-filter") {
+            if switch(&place, right, middle, shown.hiding, "tag-filter", text) {
                 ask = Some(Ask::Filter(!shown.hiding));
             }
         }

@@ -620,7 +620,7 @@ impl App {
             } else {
                 theme::muted_foreground()
             },
-            "",
+            "Add a tab",
         )
         .clicked()
         {

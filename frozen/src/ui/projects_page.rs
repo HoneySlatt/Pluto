@@ -8,10 +8,12 @@
 //! mode; the desktop app's "Open in <file manager>" image picker is not
 //! ported.
 
+use std::sync::Arc;
+
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
-    WidgetType,
+    Align, CornerRadius, Galley, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo, WidgetType,
 };
 use pluto_core::projects;
 use serde_json::{Value, json};
@@ -21,21 +23,29 @@ use crate::model::Project;
 use crate::theme::{self, Weight, font};
 use crate::ui::palette::View;
 use crate::ui::settings::{
-    Control, Row, RowAction, card_border, card_fill, row_divider, row_height,
+    Control, Flow, Row, RowAction, TEXT_MIN, card_border, card_fill, row_divider, row_height,
 };
+use crate::ui::settings_parts::told;
 use crate::ui::thread_menu::Confirm;
 use crate::ui::{project_icon, widgets};
 
 /// The page index, after the entries of `PAGES`.
 pub const PROJECT_PAGE: usize = 10;
-const CARD_WIDTH: f32 = 848.0;
+
+/// A `ProjectActionsList` row in the width that it is drawn in, its places from the row's corner.
+struct ActionLayout {
+    script: Value,
+    name: Arc<Galley>,
+    badges: Vec<(&'static str, Rect)>,
+    shortcut: Option<Arc<Galley>>,
+    /// The top of the command's line, and where it ends.
+    command: Pos2,
+    /// The row's, but for the divider above it.
+    height: f32,
+}
+
 /// A project to choose.
 const ITEM: f32 = 45.0;
-
-/// The cards' width in a window that may be narrow.
-fn card_width(ui: &Ui) -> f32 {
-    CARD_WIDTH.min(ui.max_rect().width() - 40.0)
-}
 
 /// `renderChoices` of `SettingsScopeNotice.tsx`, for a project.
 fn project_item(ui: &mut Ui, row: Rect, project: &Project) -> Response {
@@ -64,7 +74,9 @@ fn project_item(ui: &mut Ui, row: Rect, project: &Project) -> Response {
         Pos2::new(end.left() - 12.0, row.bottom()),
     );
     let medium = font(14.0, Weight::Medium);
-    let title = widgets::text_in(ui, text, &project.title, medium, theme::foreground());
+    let color = theme::foreground();
+    let id = ui.id().with(("choose-project-name", &project.id));
+    let title = told(ui, text, id, &project.title, medium, color, None);
     text.min.x += title + 8.0;
     let root = &project.workspace_root;
     let place = match &project.archived_at {
@@ -103,6 +115,67 @@ fn icon_description(project: &Project) -> String {
     }
 }
 
+/// A `ProjectActionsList` row: icon, name and badges, the command in mono, the shortcut, and the
+/// edit gear (shown on hover); returns whether the gear was clicked.
+fn action_row(ui: &mut Ui, rect: Rect, row: &Row, action: &ActionLayout, divided: bool) -> bool {
+    let origin = rect.min + Vec2::new(0.0, if divided { 1.0 } else { 0.0 });
+    let top = origin.y + 8.0;
+    let left = origin.x + 16.0;
+    let muted = theme::muted_foreground();
+    let icon = action.script["icon"].as_str().unwrap_or("play");
+    theme::paint_icon(
+        ui,
+        crate::ui::action_editor::script_icon(icon),
+        Rect::from_min_size(Pos2::new(left, top + 2.0), Vec2::splat(16.0)),
+        16.0,
+        muted,
+    );
+    ui.painter().galley(
+        Pos2::new(left + 24.0, top),
+        action.name.clone(),
+        theme::foreground(),
+    );
+    for (badge, place) in &action.badges {
+        let chip = place.translate(origin.to_vec2());
+        ui.painter().rect_stroke(
+            chip,
+            CornerRadius::same(4),
+            Stroke::new(1.0, theme::alpha(theme::border(), 0.6)),
+            StrokeKind::Inside,
+        );
+        widgets::text(
+            ui,
+            Pos2::new(chip.left() + 6.0, chip.top() + 0.5),
+            badge,
+            font(11.0, Weight::Regular),
+            muted,
+            16.0,
+        );
+    }
+    let end = origin + action.command.to_vec2();
+    told(
+        ui,
+        Rect::from_min_max(Pos2::new(left, end.y), end + Vec2::new(0.0, 18.0)),
+        ui.id().with(("action-command", &row.id)),
+        &row.description,
+        theme::mono(12.0),
+        theme::alpha(muted, 0.8),
+        None,
+    );
+    let right = rect.right() - 16.0;
+    let center = rect.center().y + if divided { 0.5 } else { 0.0 };
+    let gear = Rect::from_min_size(Pos2::new(right - 24.0, center - 12.0), Vec2::splat(24.0));
+    let hovered = ui.rect_contains_pointer(rect);
+    let (id, name) = (("action-edit", &row.id), format!("Edit {}", row.title));
+    let clicked =
+        widgets::icon_button_while(hovered, ui, gear, id, "settings", 14.0, &name).clicked();
+    if let Some(label) = action.shortcut.clone() {
+        let at = Pos2::new(gear.left() - 8.0 - label.size().x, center - 8.0);
+        ui.painter().galley(at, label, muted);
+    }
+    clicked
+}
+
 impl App {
     /// Opens the Project page for `project_id` (`/projects/$projectKey`).
     pub(crate) fn open_project_settings(&mut self, project_id: &str) {
@@ -111,17 +184,15 @@ impl App {
     }
 
     /// The page body from `top`; returns its bottom.
-    pub(crate) fn projects_page(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
+    pub(crate) fn projects_page(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
         let Some(project) = self.settings_project() else {
             // A removed project leaves for the app (`navigate({ to: "/" })`).
             if self.settings_scope.project.take().is_some() {
                 self.settings_page = None;
                 return top;
             }
-            return self.choose_project(ui, left, top);
+            return self.choose_project(ui, left, top, width);
         };
-        let width = card_width(ui);
-        let left = left + (CARD_WIDTH - width) / 2.0;
         // `Alert variant="info"`.
         let hint = widgets::galley(
             ui,
@@ -129,10 +200,10 @@ impl App {
             font(14.0, Weight::Regular),
             theme::muted_foreground(),
             20.0,
-            width - 54.0,
+            width - 39.0 - 15.0,
         );
-        let height = 26.0 + hint.size().y;
-        let alert = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height));
+        let alert =
+            Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, 26.0 + hint.size().y));
         ui.painter().rect(
             alert,
             CornerRadius::same(14),
@@ -150,8 +221,11 @@ impl App {
             16.0,
             theme::primary(),
         );
-        let at = alert.min + Vec2::new(39.0, 13.0);
-        ui.painter().galley(at, hint, theme::muted_foreground());
+        ui.painter().galley(
+            Pos2::new(alert.left() + 39.0, (alert.top() + 13.0).round()),
+            hint,
+            theme::muted_foreground(),
+        );
         let mut y = alert.bottom() + 24.0;
         let mut actions: Vec<(String, RowAction)> = Vec::new();
 
@@ -217,7 +291,7 @@ impl App {
                 Control::Button(label),
             ));
         }
-        y = self.project_card(ui, left, y, None, &overview, &mut actions) + 24.0;
+        y = self.project_card(ui, (left, width), y, None, &overview, &mut actions) + 24.0;
 
         // `ProjectDefaultsSettings category="project"`: model and workspace.
         let defaults: Vec<Row> = self
@@ -225,7 +299,14 @@ impl App {
             .into_iter()
             .filter(|row| row.id == "default-model" || row.id == "default-workspace")
             .collect();
-        y = self.project_card(ui, left, y, Some("New threads"), &defaults, &mut actions) + 24.0;
+        y = self.project_card(
+            ui,
+            (left, width),
+            y,
+            Some("New threads"),
+            &defaults,
+            &mut actions,
+        ) + 24.0;
 
         // `ProjectActionsSettings`: the project's actions (read-only here).
         let scripts: Vec<Value> = self.scoped_settings()["defaultProjectScripts"]
@@ -266,7 +347,7 @@ impl App {
                 control: Control::None,
             });
         }
-        y = self.project_card(ui, left, y, Some("Actions"), &rows, &mut actions) + 24.0;
+        y = self.project_card(ui, (left, width), y, Some("Actions"), &rows, &mut actions) + 24.0;
 
         // Danger.
         let danger = vec![Row {
@@ -282,7 +363,7 @@ impl App {
                 icon: "trash-2",
             },
         }];
-        y = self.project_card(ui, left, y, Some("Danger"), &danger, &mut actions);
+        y = self.project_card(ui, (left, width), y, Some("Danger"), &danger, &mut actions);
 
         for (id, action) in actions {
             self.apply_project(&project, &id, action);
@@ -292,9 +373,7 @@ impl App {
 
     /// The page without a project (`ProjectsSettings`): one to add, or one of those there are,
     /// where an archived one is found again.
-    fn choose_project(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
-        let width = card_width(ui);
-        let left = left + (CARD_WIDTH - width) / 2.0;
+    fn choose_project(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
         let (strong, muted) = (theme::foreground(), theme::muted_foreground());
         let title = font(18.0, Weight::SemiBold);
         let regular = font(14.0, Weight::Regular);
@@ -338,7 +417,7 @@ impl App {
         if projects.is_empty() {
             return y;
         }
-        let heading = Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width, 28.0));
+        let heading = Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width - 32.0, 28.0));
         let color = theme::alpha(strong, 0.7);
         widgets::text_in(ui, heading, "Your projects", regular, color);
         y = heading.bottom() + 10.0;
@@ -381,32 +460,35 @@ impl App {
     fn project_card(
         &mut self,
         ui: &mut Ui,
-        left: f32,
+        (left, width): (f32, f32),
         mut y: f32,
         title: Option<&str>,
         rows: &[Row],
         actions: &mut Vec<(String, RowAction)>,
     ) -> f32 {
-        let width = card_width(ui);
         if let Some(title) = title {
             widgets::text_in(
                 ui,
-                Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width, 28.0)),
+                Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width - 32.0, 28.0)),
                 title,
                 font(14.0, Weight::Regular),
                 theme::alpha(theme::foreground(), 0.7),
             );
             y += 28.0 + 10.0;
         }
+        let laid: Vec<Option<ActionLayout>> = rows
+            .iter()
+            .map(|row| self.action_layout(ui, row, width - 2.0))
+            .collect();
         let heights: Vec<f32> = rows
             .iter()
+            .zip(&laid)
             .enumerate()
-            .map(|(i, row)| {
+            .map(|(i, (row, action))| {
                 let base = if row.id == "project-actions-empty" {
                     37.0
-                } else if row.id.starts_with("project-action:") {
-                    // `ProjectActionsList` rows: `py-2`.
-                    8.0 + 20.0 + 4.0 + 18.0 + 8.0 + 1.0
+                } else if let Some(action) = action {
+                    action.height + 1.0
                 } else {
                     row_height(ui, row, width)
                 };
@@ -425,7 +507,7 @@ impl App {
             StrokeKind::Inside,
         );
         let mut row_top = card.top() + 1.0;
-        for (index, (row, height)) in rows.iter().zip(&heights).enumerate() {
+        for (index, ((row, height), action)) in rows.iter().zip(&heights).zip(&laid).enumerate() {
             let rect = Rect::from_min_size(
                 Pos2::new(card.left() + 1.0, row_top),
                 Vec2::new(width - 2.0, *height),
@@ -445,8 +527,8 @@ impl App {
                     font(14.0, Weight::Regular),
                     theme::muted_foreground(),
                 );
-            } else if row.id.starts_with("project-action:") {
-                if self.action_row(ui, rect, row, index > 0) {
+            } else if let Some(action) = action {
+                if action_row(ui, rect, row, action, index > 0) {
                     actions.push((row.id.clone(), RowAction::Click));
                 }
             } else {
@@ -459,117 +541,64 @@ impl App {
         card.bottom()
     }
 
-    /// A `ProjectActionsList` row: icon, name and badges, the command in mono,
-    /// the shortcut, and the edit gear (shown on hover); returns whether the
-    /// gear was clicked.
-    fn action_row(&mut self, ui: &mut Ui, rect: Rect, row: &Row, divided: bool) -> bool {
-        let Some(project) = self.settings_project() else {
-            return false;
-        };
-        let script_id = &row.id["project-action:".len()..];
-        let script = self
-            .project_scripts(&project.id)
-            .into_iter()
-            .find(|s| s["id"] == script_id)
-            .unwrap_or(Value::Null);
-        let top = rect.top() + if divided { 1.0 } else { 0.0 } + 8.0;
-        let left = rect.left() + 16.0;
+    /// The row of a project's action; none for another row.
+    fn action_layout(&self, ui: &Ui, row: &Row, width: f32) -> Option<ActionLayout> {
+        let script_id = row.id.strip_prefix("project-action:")?;
+        let project = self.settings_project()?;
+        let scripts = self.project_scripts(&project.id);
+        let script = scripts.into_iter().find(|s| s["id"] == script_id)?;
+        let shortcut = crate::ui::action_editor::script_command(script_id).and_then(|command| {
+            let keybindings = &self.state.config["keybindings"];
+            crate::ui::action_editor::shortcut_label_for(keybindings, &command)
+        });
         let muted = theme::muted_foreground();
-        theme::paint_icon(
+        let shortcut = shortcut.map(|label| {
+            let small = font(12.0, Weight::Regular);
+            widgets::galley(ui, &label, small, muted, 16.0, f32::INFINITY)
+        });
+        // The gear, the shortcut, then the text, which keeps clear of a usual shortcut where that
+        // leaves it a line.
+        let shortcut_width = shortcut.as_ref().map_or(0.0, |label| label.size().x);
+        let left = 16.0 + 24.0;
+        let taken = 24.0 + 8.0 + shortcut_width + 12.0;
+        let usual = width - 16.0 - taken.max(120.0);
+        let end = if usual - left < TEXT_MIN {
+            width - 16.0 - taken
+        } else {
+            usual
+        };
+
+        let name = widgets::galley(
             ui,
-            crate::ui::action_editor::script_icon(script["icon"].as_str().unwrap_or("play")),
-            Rect::from_min_size(Pos2::new(left, top + 2.0), Vec2::splat(16.0)),
-            16.0,
-            muted,
-        );
-        let mut x = left + 24.0;
-        let name_width = widgets::text_width(ui, &row.title, font(14.0, Weight::Medium));
-        widgets::text(
-            ui,
-            Pos2::new(x, top),
             &row.title,
             font(14.0, Weight::Medium),
             theme::foreground(),
             20.0,
+            end - left,
         );
-        x += name_width + 8.0;
-        let mut badges = Vec::new();
-        if script["runOnWorktreeCreate"] == true {
-            badges.push("setup");
-        }
-        if script["previewUrl"].is_string() {
-            badges.push("preview · desktop only");
-        }
-        for badge in badges {
+        // The badges follow the last line of the name.
+        let last_line = name.rows.last().map_or(0.0, |line| line.size.x);
+        let last_top = 8.0 + name.size().y - 20.0;
+        let mut flow = Flow::new(Pos2::new(left, last_top), end, 20.0);
+        flow.place(last_line, 8.0);
+        let setup = (script["runOnWorktreeCreate"] == true).then_some("setup");
+        let preview = script["previewUrl"].is_string();
+        let preview = preview.then_some("preview · desktop only");
+        let badges = setup.into_iter().chain(preview).map(|badge| {
             let width = widgets::text_width(ui, badge, font(11.0, Weight::Regular)) + 12.0;
-            let chip = Rect::from_min_size(Pos2::new(x, top + 1.5), Vec2::new(width, 17.0));
-            ui.painter().rect_stroke(
-                chip,
-                CornerRadius::same(4),
-                Stroke::new(1.0, theme::alpha(theme::border(), 0.6)),
-                StrokeKind::Inside,
-            );
-            widgets::text(
-                ui,
-                Pos2::new(chip.left() + 6.0, chip.top() + 0.5),
-                badge,
-                font(11.0, Weight::Regular),
-                muted,
-                16.0,
-            );
-            x = chip.right() + 8.0;
-        }
-        let right = rect.right() - 16.0;
-        widgets::text_in(
-            ui,
-            Rect::from_min_max(
-                Pos2::new(left, top + 24.0),
-                Pos2::new(right - 120.0, top + 42.0),
-            ),
-            &row.description,
-            theme::mono(12.0),
-            theme::alpha(muted, 0.8),
-        );
-        let center = rect.center().y + if divided { 0.5 } else { 0.0 };
-        let gear = Rect::from_min_size(Pos2::new(right - 24.0, center - 12.0), Vec2::splat(24.0));
-        let mut shortcut_right = gear.left() - 8.0;
-        let hovered = ui.rect_contains_pointer(rect);
-        let clicked = if hovered {
-            widgets::icon_button(
-                ui,
-                gear,
-                ("action-edit", script_id),
-                "settings",
-                14.0,
-                muted,
-                "",
-            )
-            .clicked()
-        } else {
-            false
-        };
-        if !hovered {
-            shortcut_right = gear.left() - 8.0;
-        }
-        if let Some(label) =
-            crate::ui::action_editor::script_command(script_id).and_then(|command| {
-                crate::ui::action_editor::shortcut_label_for(
-                    &self.state.config["keybindings"],
-                    &command,
-                )
-            })
-        {
-            let width = widgets::text_width(ui, &label, font(12.0, Weight::Regular));
-            widgets::text(
-                ui,
-                Pos2::new(shortcut_right - width, center - 8.0),
-                &label,
-                font(12.0, Weight::Regular),
-                muted,
-                16.0,
-            );
-        }
-        clicked
+            let at = flow.place(width, 8.0) + Vec2::new(0.0, 1.5);
+            (badge, Rect::from_min_size(at, Vec2::new(width, 17.0)))
+        });
+        let badges = badges.collect();
+        let command = Pos2::new(end, flow.top() + 24.0);
+        Some(ActionLayout {
+            script,
+            name,
+            badges,
+            shortcut,
+            command,
+            height: command.y + 18.0 + 8.0,
+        })
     }
 
     fn apply_project(&mut self, project: &Project, id: &str, action: RowAction) {

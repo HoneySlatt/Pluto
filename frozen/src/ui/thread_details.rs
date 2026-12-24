@@ -873,6 +873,7 @@ fn automation_row(
         rect.center().y,
         enabled,
         &format!("automation-{id}"),
+        task["title"].as_str().unwrap_or("Automation"),
     ) {
         pick = Some(Pick::ToggleTask(id.clone(), !enabled));
     }

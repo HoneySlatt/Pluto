@@ -21,7 +21,9 @@ use crate::protocol::{Action, UNKNOWN_REQUEST, UNNAMED_ERROR};
 use crate::theme::{self, Weight, font};
 use crate::timeline::notices::web_url;
 use crate::ui::secret_field::forget_undo;
-use crate::ui::settings::{Control, Row, RowAction, row_divider, row_height};
+use crate::ui::settings::{
+    Control, Flow, Row, RowAction, Split, TEXT_MAX, row_divider, row_height, split,
+};
 use crate::ui::thread_menu::Confirm;
 use crate::ui::widgets;
 
@@ -35,11 +37,6 @@ const FAILED: &str = "Provider sign-in failed. Try again.";
 const PAD: Vec2 = Vec2::new(16.0, 12.0);
 const BUTTON: f32 = 28.0;
 const GAP: f32 = 6.0;
-/// Between the text and the buttons beside it; they go under it when it would keep less than
-/// `TEXT_MIN`.
-const BESIDE: f32 = 32.0;
-const TEXT_MIN: f32 = 200.0;
-const TEXT_MAX: f32 = 576.0;
 
 /// The sign-in of the instance on screen.
 #[derive(Default)]
@@ -661,30 +658,31 @@ impl App {
         }
         let inner = width - 2.0 * PAD.x;
         let controls = sizes.iter().sum::<f32>() + GAP * sizes.len().saturating_sub(1) as f32;
-        let beside = inner - controls - BESIDE;
-        let stacked = beside < TEXT_MIN && !sizes.is_empty();
-        let text_width = if stacked { inner } else { beside }.min(TEXT_MAX);
+        let mut shared = split(inner, controls);
+        // An account that does not fit beside the buttons has the whole line.
+        let email = account.email.as_deref().map_or(0.0, |email| {
+            let shown = crate::ui::source_control::redacted_placeholder(email);
+            widgets::text_width(ui, &shown, theme::mono(11.0))
+        });
+        if !sizes.is_empty() && email > shared.text {
+            shared = Split {
+                text: inner.min(TEXT_MAX),
+                under: true,
+            };
+        }
         let at = min + PAD;
-        let text_bottom = self.account_text(ui, row, account, at, text_width);
+        let text_bottom = self.account_text(ui, row, account, at, shared.text);
 
-        // The buttons flow from `x`, to the next line when they reach the right edge.
         let right = min.x + width - PAD.x;
-        let (left, mut y) = if stacked {
-            (at.x, text_bottom + 8.0)
+        let start = if shared.under {
+            Pos2::new(at.x, text_bottom + 8.0)
         } else {
             let middle = (at.y + text_bottom) / 2.0;
-            (right - controls, (middle - BUTTON / 2.0).round())
+            Pos2::new(right - controls, (middle - BUTTON / 2.0).round())
         };
-        let mut x = left;
-        let mut place = |size: f32| {
-            if x > left && x + size > right + 0.5 {
-                x = left;
-                y += BUTTON + GAP;
-            }
-            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(size, BUTTON));
-            x += size + GAP;
-            rect
-        };
+        let mut flow = Flow::new(start, right, BUTTON + GAP);
+        let mut place =
+            |size: f32| Rect::from_min_size(flow.place(size, GAP), Vec2::new(size, BUTTON));
         let mut act = None;
         for button in &account.buttons {
             let rect = place(button_width(ui, button.label));
@@ -701,7 +699,7 @@ impl App {
         let bottom = if account.buttons.is_empty() {
             text_bottom
         } else {
-            text_bottom.max(y + BUTTON)
+            text_bottom.max(flow.top() + BUTTON)
         };
         (bottom + PAD.y, act)
     }
@@ -736,7 +734,7 @@ impl App {
             };
             let key = format!("provider-account-{}", row.id);
             let tips = ("Click to reveal email", "Click to hide email");
-            self.redacted_text(ui, place, email, &key, tips);
+            self.redacted_text(ui, place, width, email, &key, tips);
         }
         if let Some(status) = &account.status {
             y += 4.0 + paragraph(ui, status, muted, Pos2::new(at.x, y + 4.0), width);

@@ -525,7 +525,7 @@ impl App {
                     Pos2::new(d.right() - 41.0, d.top() + 9.0),
                     Vec2::splat(32.0),
                 );
-                if widgets::icon_button(ui, close, "plan-save-close", "x", 16.0, muted, "")
+                if widgets::icon_button(ui, close, "plan-save-close", "x", 16.0, muted, "Close")
                     .clicked()
                     && !dialog.saving
                 {

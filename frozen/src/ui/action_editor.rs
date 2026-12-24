@@ -366,7 +366,7 @@ impl App {
                     "x",
                     16.0,
                     theme::muted_foreground(),
-                    "",
+                    "Close",
                 )
                 .clicked()
                 {
@@ -1009,6 +1009,7 @@ fn toggle_row(ui: &mut Ui, rect: Rect, index: usize, text: &str, on: bool, enabl
         rect.center().y,
         on,
         &format!("action-toggle-{index}"),
+        text,
     );
     clicked && enabled
 }

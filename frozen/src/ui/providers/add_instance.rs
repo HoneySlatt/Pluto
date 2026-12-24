@@ -190,7 +190,7 @@ impl App {
                     "x",
                     16.0,
                     theme::muted_foreground(),
-                    "",
+                    "Close",
                 )
                 .clicked()
                 {
@@ -961,6 +961,7 @@ pub(crate) fn dialog_button_enabled(
             Sense::hover()
         },
     );
+    widgets::name_button(&response, label);
     let hovered = response.hovered();
     let text = match kind {
         Kind::Primary => {
@@ -1014,13 +1015,16 @@ pub(crate) fn dialog_button_enabled(
         );
         x = rect.left() + 32.0;
     }
-    widgets::text_in(
-        ui,
-        Rect::from_min_max(Pos2::new(x, rect.top()), rect.max),
-        label,
-        font(14.0, Weight::Medium),
-        text,
-    );
+    let medium = font(14.0, Weight::Medium);
+    if rect.height() < 2.0 * 20.0 {
+        let line = Rect::from_min_max(Pos2::new(x, rect.top()), rect.max);
+        widgets::text_in(ui, line, label, medium, text);
+    } else {
+        // A higher button holds the lines of a label longer than the page is wide.
+        let label = widgets::galley(ui, label, medium, text, 20.0, rect.right() - 11.0 - x);
+        let top = rect.center().y - label.size().y / 2.0;
+        ui.painter().galley(Pos2::new(x, top), label, text);
+    }
     response.clicked()
 }
 

@@ -11,7 +11,7 @@ use crate::protocol::Action;
 use crate::theme;
 use crate::ui::providers::testing::Client;
 use crate::ui::secret_field::REDACTED;
-use crate::ui::settings::SOURCE_CONTROL_PAGE;
+use crate::ui::settings::{PROVIDERS_PAGE, SOURCE_CONTROL_PAGE, page_width};
 
 const WRITE: &str = "server.updateSettings";
 const KEY_TYPED: &str = "sk-Typed-1";
@@ -127,7 +127,7 @@ fn open_menu(client: &mut Client, name: &str) {
 fn click_switch(client: &mut Client, name: &str) {
     let row = client.find(name).expect("the generator's row");
     let main = client.harness.ctx.content_rect().width() - theme::SIDEBAR_WIDTH;
-    let right = theme::SIDEBAR_WIDTH + main / 2.0 + WIDTH.min(main - 2.0 * GUTTER) / 2.0;
+    let right = theme::SIDEBAR_WIDTH + main / 2.0 + page_width(PROVIDERS_PAGE, main) / 2.0;
     let menu = 28.0 + 8.0;
     client.click_at(Pos2::new(right - 16.0 - menu - 15.0, row.center().y + 11.0));
 }

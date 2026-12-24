@@ -81,6 +81,7 @@ enum Control {
     },
     Switch {
         on: bool,
+        name: String,
         act: Option<Act>,
     },
     Text(Side),
@@ -538,12 +539,13 @@ impl<'a> Page<'a> {
                     let response = icon_button(ui, place, icon, &name, act.is_some());
                     self.acts.extend(act.filter(|_| response.clicked()));
                 }
-                Control::Switch { on, act } => {
+                Control::Switch { on, name, act } => {
                     let mut child = ui.new_child(UiBuilder::new().max_rect(place));
                     if act.is_none() {
                         child.disable();
                     }
-                    let clicked = switch(&child, place.right(), place.center().y, on, "server");
+                    let at = place.right_center();
+                    let clicked = switch(&child, at.x, at.y, on, "server", &name);
                     self.acts.extend(act.filter(|_| clicked));
                 }
                 Control::Text(side) => side.show(ui, place, id.with("text")),
@@ -901,12 +903,13 @@ impl<'a> Page<'a> {
         }
         if !replaced {
             let act = Act::Switch {
-                server: name,
+                server: name.clone(),
                 project: self.project.map(|project| project.id.clone()),
                 on: !on,
             };
             controls.push(Control::Switch {
                 on,
+                name,
                 act: (self.write && free).then_some(act),
             });
         }
@@ -1077,7 +1080,9 @@ impl<'a> Page<'a> {
             let about = "Agents reach HTTP MCP servers through Pluto, which signs them in and \
                 keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in \
                 again here. Open threads switch over when their agent restarts.";
-            page.row(ui, "MCP gateway", about, vec![Control::Switch { on, act }]);
+            let title = "MCP gateway";
+            let name = title.to_owned();
+            page.row(ui, title, about, vec![Control::Switch { on, name, act }]);
         });
     }
 

@@ -436,6 +436,7 @@ impl App {
                 "",
                 CornerRadius::same(8),
             );
+            widgets::name_button(&response, "More options");
             theme::paint_icon(ui, "ellipsis", button, 14.0, theme::foreground());
             if response.clicked() && !responding {
                 self.open_menu = Some("approval-more".into());

@@ -23,6 +23,8 @@ use crate::ui::widgets;
 const KEY: &str = "agent-request:";
 /// Under each card, as under the timeline's rows.
 const GAP: f32 = 16.0;
+/// What a report's switch does.
+const INCLUDE: &str = "Include the conversation";
 
 /// The cards' state, by item id.
 #[derive(Default)]
@@ -143,8 +145,7 @@ impl App {
             let top = card.y;
             let whole = card.width;
             card.width -= 46.0;
-            let label = "Include the conversation";
-            card.line(ui, label, body.clone(), theme::foreground());
+            card.line(ui, INCLUDE, body.clone(), theme::foreground());
             let hint = requests::conversation_hint(trace);
             card.line(ui, &hint, small.clone(), muted);
             card.width = whole;
@@ -196,7 +197,8 @@ impl App {
         if let Some(y) = switch_y {
             let id = format!("feedback-conversation:{}", item.id);
             let center = content.top() + y;
-            if crate::ui::settings::switch(ui, content.right(), center, with_conversation, &id)
+            let right = content.right();
+            if crate::ui::settings::switch(ui, right, center, with_conversation, &id, INCLUDE)
                 && !busy
             {
                 clicked = Some(Click::Conversation);

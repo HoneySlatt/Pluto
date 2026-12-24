@@ -656,7 +656,7 @@ impl App {
                 "ellipsis",
                 14.0,
                 theme::muted_foreground(),
-                "",
+                "More actions",
             );
             if more.clicked() {
                 self.linked_prs.menu = Some((

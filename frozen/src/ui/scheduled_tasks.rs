@@ -846,7 +846,7 @@ impl App {
                                     font(14.0, Weight::Regular),
                                     theme::foreground(),
                                 );
-                                if crate::ui::settings::switch(ui, right, y + 16.0, draft.start_from_origin, "scheduled-origin") {
+                                if crate::ui::settings::switch(ui, right, y + 16.0, draft.start_from_origin, "scheduled-origin", "Start from origin") {
                                     draft.start_from_origin = !draft.start_from_origin;
                                 }
                                 y += 32.0 + 20.0;
@@ -983,7 +983,7 @@ impl App {
                         // Enabled.
                         label(ui, Pos2::new(left, y), "Enabled");
                         widgets::text(ui, Pos2::new(left, y + 20.0), "Disabled tasks stay saved but do not run.", font(14.0, Weight::Regular), muted, 20.0);
-                        if crate::ui::settings::switch(ui, right, y + 18.0, draft.enabled, "scheduled-enabled") {
+                        if crate::ui::settings::switch(ui, right, y + 18.0, draft.enabled, "scheduled-enabled", "Enabled") {
                             draft.enabled = !draft.enabled;
                         }
                         y += 40.0;

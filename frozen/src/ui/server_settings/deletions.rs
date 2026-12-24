@@ -4,7 +4,9 @@
 //! more than before, waits for a button that says what goes; one that deletes less is saved at
 //! once. T3's `RetentionControl` holds an age in the same way, but saves it as its row is left.
 
-use eframe::egui::{Pos2, Rect, Ui, Vec2};
+use std::sync::Arc;
+
+use eframe::egui::{Galley, Pos2, Rect, Ui, Vec2};
 use serde_json::{Value, json};
 
 use super::{UNLIMITED, at};
@@ -345,33 +347,81 @@ impl App {
         id: &str,
         confirm: &str,
     ) -> Option<RowAction> {
-        let medium = font(14.0, Weight::Medium);
-        let mut line = Rect::from_min_size(area.min, Vec2::new(area.width(), CONFIRM));
-        let mut ui = ui.new_child(eframe::egui::UiBuilder::new().max_rect(line).id_salt(id));
-        let mut button = |label: &str, kind: Kind| {
-            let width = (widgets::text_width(&ui, label, medium.clone()) + 24.0).ceil();
-            let min = Pos2::new(line.right() - width, line.top());
-            line.set_right(min.x - 8.0);
-            let rect = Rect::from_min_size(min, Vec2::new(width, CONFIRM));
-            dialog_button(&mut ui, rect, label, None, kind)
+        let line = Confirm::of(ui, area.width(), confirm);
+        let mut ui = ui.new_child(eframe::egui::UiBuilder::new().max_rect(area).id_salt(id));
+        let mut button = |place: Rect, label: &str, kind: Kind| {
+            dialog_button(
+                &mut ui,
+                place.translate(area.min.to_vec2()),
+                label,
+                None,
+                kind,
+            )
         };
-        let saved = button(confirm, Kind::Primary);
-        if button("Cancel", Kind::Outline) {
+        let saved = button(line.save, confirm, Kind::Primary);
+        if button(line.cancel, "Cancel", Kind::Outline) {
             self.unsaved_settings.deletions.remove(id);
         }
-        widgets::text(
-            &ui,
-            Pos2::new(line.left(), line.top() + 8.0),
-            "Once this is saved, the server may delete at once.",
-            font(12.0, Weight::Regular),
+        ui.painter().galley(
+            area.min + Vec2::new(0.0, line.warning_top),
+            line.warning,
             theme::warning(),
-            16.0,
         );
         saved.then_some(RowAction::Click)
     }
 }
 
-/// What the line of a rule that waits adds to its row's height.
-pub(crate) const fn confirm_height() -> f32 {
-    CONFIRM + CONFIRM_GAP
+/// The line under a rule that waits, laid out from its corner: the warning beside the buttons, or
+/// above them, and one button above the other, where there is no room.
+struct Confirm {
+    warning: Arc<Galley>,
+    warning_top: f32,
+    save: Rect,
+    cancel: Rect,
+    height: f32,
+}
+
+impl Confirm {
+    fn of(ui: &Ui, width: f32, confirm: &str) -> Self {
+        let warning = widgets::galley(
+            ui,
+            "Once this is saved, the server may delete at once.",
+            font(12.0, Weight::Regular),
+            theme::warning(),
+            16.0,
+            width,
+        );
+        let medium = font(14.0, Weight::Medium);
+        let label = |label: &str| {
+            let color = theme::foreground();
+            widgets::galley(ui, label, medium.clone(), color, 20.0, width - 24.0).size()
+        };
+        let size = |label: Vec2| Vec2::new((label.x + 24.0).ceil(), label.y + CONFIRM - 20.0);
+        let (save, cancel) = (size(label(confirm)), size(label("Cancel")));
+        let buttons = cancel.x + 8.0 + save.x;
+        let (warning_top, top) = if warning.size().x + 8.0 + buttons <= width {
+            (8.0, 0.0)
+        } else {
+            (0.0, warning.size().y + 8.0)
+        };
+        let save = Rect::from_min_size(Pos2::new(width - save.x, top), save);
+        let cancel_at = if buttons <= width {
+            Pos2::new(save.left() - 8.0 - cancel.x, top)
+        } else {
+            Pos2::new(width - cancel.x, save.bottom() + 8.0)
+        };
+        let cancel = Rect::from_min_size(cancel_at, cancel);
+        Self {
+            warning,
+            warning_top,
+            save,
+            cancel,
+            height: save.bottom().max(cancel.bottom()),
+        }
+    }
+}
+
+/// What the line of a rule that waits adds to its row, `width` wide.
+pub(crate) fn confirm_height(ui: &Ui, width: f32, confirm: &str) -> f32 {
+    Confirm::of(ui, width, confirm).height + CONFIRM_GAP
 }

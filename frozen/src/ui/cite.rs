@@ -1459,6 +1459,7 @@ impl App {
                         "",
                         CornerRadius::same(8),
                     );
+                    widgets::name_button(&response, label);
                     widgets::text_in(
                         ui,
                         Rect::from_min_max(

@@ -805,6 +805,7 @@ impl App {
                     row.center().y,
                     from_origin,
                     "branch-origin",
+                    "Start from origin",
                 );
                 flip_origin = switched || response.clicked();
                 bottom = row.bottom();

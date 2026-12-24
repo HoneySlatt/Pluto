@@ -519,7 +519,7 @@ impl App {
             "refresh-cw",
             14.0,
             theme::muted_foreground(),
-            "",
+            "Refresh usage",
         )
         .clicked()
         {
@@ -885,6 +885,7 @@ impl App {
                     self.redacted_text(
                         ui,
                         Pos2::new(left, y),
+                        f32::INFINITY,
                         email,
                         &key,
                         ("Click to reveal email", "Click to hide email"),
@@ -1085,6 +1086,10 @@ pub(crate) fn segmented(
             Sense::click()
         };
         let response = ui.interact(button, ui.id().with((id, index)), sense);
+        response.widget_info(|| {
+            let kind = egui::WidgetType::SelectableLabel;
+            egui::WidgetInfo::selected(kind, !disabled, index == active, *label)
+        });
         let hovered = !disabled && response.hovered();
         if index == active {
             ui.painter().rect_filled(

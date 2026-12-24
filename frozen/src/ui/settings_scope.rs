@@ -11,13 +11,14 @@
 //! This client talks to one environment, so the environment axis only
 //! switches between "across All environments" and "on <machine>".
 
-use eframe::egui::{CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{CornerRadius, Pos2, Rangef, Rect, Sense, Ui, Vec2};
 use pluto_core::text_generators;
 use serde_json::{Map, Value, json};
 
 use crate::app::App;
 use crate::model::Project;
 use crate::theme::{self, Weight, font};
+use crate::ui::settings::Flow;
 use crate::ui::{project_icon, widgets};
 
 /// `PROJECT_SCOPED_SERVER_SETTING_KEYS`.
@@ -358,40 +359,23 @@ impl App {
 
     /// "Applying settings for <project ▾> across <environments ▾>"; returns
     /// the top of the page content.
-    pub(crate) fn scope_sentence(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
-        let y = top + 23.0;
-        let mut x = left + 16.0;
-        let muted = theme::muted_foreground();
-        let text = |ui: &Ui, x: &mut f32, value: &str, weight: Weight, color| {
-            let width = widgets::text_width(ui, value, font(16.0, weight));
-            widgets::text(ui, Pos2::new(*x, y), value, font(16.0, weight), color, 24.0);
-            *x += width;
-        };
-        text(ui, &mut x, "Applying settings for", Weight::Regular, muted);
-        x += 6.0;
+    pub(crate) fn scope_sentence(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
+        let mut sentence = Sentence::new(left, top, width);
+        sentence.words(ui, "Applying settings for");
         let project = self.settings_project();
         let project_label = project
             .as_ref()
             .map_or("All projects".to_owned(), |p| p.title.clone());
         let project_trigger = self.scope_trigger(
             ui,
-            &mut x,
-            y,
+            &mut sentence,
             PROJECT_MENU,
             &project_label,
             project.as_ref(),
             None,
         );
-        x += 6.0;
         let machine = self.settings_scope.machine;
-        text(
-            ui,
-            &mut x,
-            if machine { "on" } else { "across" },
-            Weight::Regular,
-            muted,
-        );
-        x += 6.0;
+        sentence.words(ui, if machine { "on" } else { "across" });
         let environment = self.state.config["environment"]["label"]
             .as_str()
             .unwrap_or("This machine")
@@ -403,8 +387,7 @@ impl App {
         };
         let environment_trigger = self.scope_trigger(
             ui,
-            &mut x,
-            y,
+            &mut sentence,
             ENVIRONMENT_MENU,
             &environment_label,
             None,
@@ -473,57 +456,35 @@ impl App {
         ) {
             self.settings_scope.machine = index == 2;
         }
-        y + 25.0 + 32.0
+        sentence.bottom()
     }
 
-    /// An `InlineButton tone="picker"`: optional icon, label, chevron;
-    /// toggles its menu and returns its rect.
-    #[allow(clippy::too_many_arguments)]
+    /// An `InlineButton tone="picker"`: a value of the sentence that toggles
+    /// its menu; returns its rect.
     fn scope_trigger(
         &mut self,
         ui: &Ui,
-        x: &mut f32,
-        y: f32,
+        sentence: &mut Sentence,
         menu: &str,
         label: &str,
         project: Option<&Project>,
         icon: Option<&str>,
     ) -> Rect {
-        let start = *x;
-        if let Some(project) = project {
-            project_icon::paint(
-                ui,
-                Rect::from_min_size(Pos2::new(*x, y + 5.0), Vec2::splat(14.0)),
-                project,
-            );
-            *x += 20.0;
-        } else if let Some(icon) = icon {
-            theme::paint_icon(
-                ui,
-                icon,
-                Rect::from_min_size(Pos2::new(*x, y + 5.0), Vec2::splat(14.0)),
-                14.0,
-                theme::foreground(),
-            );
-            *x += 20.0;
-        }
-        let width = widgets::text_width(ui, label, font(16.0, Weight::Medium));
-        widgets::text(
-            ui,
-            Pos2::new(*x, y),
-            label,
-            font(16.0, Weight::Medium),
-            theme::foreground(),
-            24.0,
-        );
+        let (rect, shown, cut) = sentence.value(ui, label, project, icon);
         let open = self.open_menu.as_deref() == Some(menu);
-        let rect = Rect::from_min_max(Pos2::new(start, y), Pos2::new(*x + width + 20.0, y + 24.0));
         let response = ui.interact(rect, ui.id().with(("scope-trigger", menu)), Sense::click());
+        let axis = if menu == PROJECT_MENU {
+            "Project"
+        } else {
+            "Environment"
+        };
+        widgets::name_select(&response, axis, label);
         // `tone="picker"`: a dotted `foreground/30` underline, solid while
         // hovered or open.
+        let line = rect.top() + 22.0;
         if open || response.hovered() {
             ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(*x, y + 22.0), Vec2::new(width, 1.0)),
+                Rect::from_min_size(Pos2::new(shown.min, line), Vec2::new(shown.span(), 1.0)),
                 0.0,
                 theme::foreground(),
             );
@@ -532,29 +493,91 @@ impl App {
             // (epaint feathers 1px shapes away).
             let mut mesh = eframe::egui::Mesh::default();
             let color = theme::alpha(theme::foreground(), 0.3);
-            let mut dot = x.round();
-            while dot < *x + width {
+            let mut dot = shown.min.round();
+            while dot < shown.max {
                 mesh.add_colored_rect(
-                    Rect::from_min_size(Pos2::new(dot, (y + 22.0).round()), Vec2::splat(1.0)),
+                    Rect::from_min_size(Pos2::new(dot, line.round()), Vec2::splat(1.0)),
                     color,
                 );
                 dot += 2.0;
             }
             ui.painter().add(eframe::egui::Shape::mesh(mesh));
         }
-        *x += width;
-        theme::paint_icon(
-            ui,
-            "chevron-down",
-            Rect::from_min_size(Pos2::new(*x + 6.0, y + 5.0), Vec2::splat(14.0)),
-            14.0,
-            theme::muted_foreground(),
-        );
-        *x += 20.0;
         if response.clicked() {
             self.open_menu = if open { None } else { Some(menu.to_owned()) };
         }
+        if cut {
+            response.on_hover_text(label);
+        }
         rect
+    }
+}
+
+/// `SettingsScopeSentence` at the top of a page: its words, and its values with their chevron, on
+/// as many lines as the page's width asks for.
+pub(crate) struct Sentence {
+    flow: Flow,
+}
+
+impl Sentence {
+    pub(crate) fn new(left: f32, top: f32, width: f32) -> Self {
+        let start = Pos2::new(left + 16.0, top + 23.0);
+        Self {
+            flow: Flow::new(start, left + width - 16.0, 28.0),
+        }
+    }
+
+    pub(crate) fn words(&mut self, ui: &Ui, text: &str) {
+        let regular = font(16.0, Weight::Regular);
+        let width = widgets::text_width(ui, text, regular.clone());
+        let at = self.flow.place(width, 6.0);
+        widgets::text(ui, at, text, regular, theme::muted_foreground(), 24.0);
+    }
+
+    /// A value, after its project's icon or the one named `icon`; returns where it is, its label
+    /// in it, and whether that ends on an ellipsis: a tip then has it whole.
+    pub(crate) fn value(
+        &mut self,
+        ui: &Ui,
+        label: &str,
+        project: Option<&Project>,
+        icon: Option<&str>,
+    ) -> (Rect, Rangef, bool) {
+        let lead = if project.is_some() || icon.is_some() {
+            20.0
+        } else {
+            0.0
+        };
+        let room = self.flow.room() - lead - 20.0;
+        let medium = font(16.0, Weight::Medium);
+        let color = theme::foreground();
+        let label = widgets::galley_truncated(ui, label, medium, color, 24.0, room);
+        let cut = label.elided;
+        let size = Vec2::new(lead + label.size().x + 20.0, 24.0);
+        let rect = Rect::from_min_size(self.flow.place(size.x, 6.0), size);
+        let mark = Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::splat(14.0));
+        if let Some(project) = project {
+            project_icon::paint(ui, mark, project);
+        } else if let Some(icon) = icon {
+            theme::paint_icon(ui, icon, mark, 14.0, color);
+        }
+        let shown = Rangef::new(rect.left() + lead, rect.left() + lead + label.size().x);
+        ui.painter()
+            .galley(Pos2::new(shown.min, rect.top()), label, color);
+        let chevron = Pos2::new(shown.max + 6.0, rect.top() + 5.0);
+        theme::paint_icon(
+            ui,
+            "chevron-down",
+            Rect::from_min_size(chevron, Vec2::splat(14.0)),
+            14.0,
+            theme::muted_foreground(),
+        );
+        (rect, shown, cut)
+    }
+
+    /// The top of what follows the sentence.
+    pub(crate) fn bottom(&self) -> f32 {
+        self.flow.top() + 25.0 + 32.0
     }
 }
 
@@ -662,6 +685,7 @@ fn scope_menu(
                         ui.id().with(("scope-menu", id, index)),
                         Sense::click(),
                     );
+                    widgets::name_button(&response, label);
                     if response.hovered() || *checked {
                         ui.painter()
                             .rect_filled(item, CornerRadius::same(6), theme::overlay(0.08));

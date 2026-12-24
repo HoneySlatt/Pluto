@@ -21,7 +21,7 @@ use crate::theme::{self, Weight, font};
 use crate::ui::content_search::grouped;
 use crate::ui::settings::{format_bytes, relative_time_label};
 use crate::ui::settings_parts::{
-    BUTTON, Button, Look, PAD, Sheet, Tone, bring, hairline, icon_button, told, wrapped,
+    BUTTON, Button, Look, PAD, Sheet, Tone, follow_keyboard, hairline, icon_button, told, wrapped,
 };
 use crate::ui::usage::segmented;
 use crate::ui::widgets;
@@ -206,8 +206,6 @@ struct Page<'a> {
     logs: Result<(), &'static str>,
     /// The most a table of processes takes.
     tallest: f32,
-    /// The keyboard has just come to the row being drawn.
-    reached: bool,
     acts: Vec<Act>,
 }
 
@@ -246,7 +244,6 @@ impl App {
             maintain: self.access.may(ENVIRONMENT_MAINTAIN),
             logs,
             tallest: (ui.ctx().content_rect().height() * 0.64).min(TALLEST),
-            reached: false,
             acts: Vec::new(),
         };
         let mut sheet = Sheet::new(left, top, width);
@@ -364,7 +361,10 @@ impl Page<'_> {
             },
         };
         let checked = widgets::text_width(ui, &words, small.clone());
-        let width = top.before + checked + 6.0 + BUTTON;
+        let own = checked + 6.0 + BUTTON;
+        // What stands before them goes under them where a line does not hold both.
+        let apart = top.before > 0.0 && top.before + own > sheet.width;
+        let width = if apart { own } else { top.before + own };
         let end = sheet.heading(ui, top.title, width);
         let icon = Rect::from_min_size(Pos2::new(end.x - BUTTON, end.y + 2.0), Vec2::splat(BUTTON));
         let (name, act) = top.refresh;
@@ -376,6 +376,10 @@ impl Page<'_> {
         let left = icon.left() - 6.0 - checked;
         let line = Rect::from_min_max(Pos2::new(left, end.y), Pos2::new(icon.left(), end.y + 28.0));
         widgets::text_in(ui, line, &words, small, muted);
+        if apart {
+            sheet.y += 32.0;
+            return Pos2::new(end.x, end.y + 32.0);
+        }
         Pos2::new(left - 6.0, end.y)
     }
 
@@ -481,7 +485,7 @@ impl Page<'_> {
 
     /// `count` rows of one height, in an area of its own when they are many. Only those on screen
     /// are drawn, and one more on each side, which the keyboard can go on to: it comes into view
-    /// as it does.
+    /// as it does. Above the screen that is the last one, for the keyboard that comes back.
     fn rows(
         &mut self,
         sheet: &mut Sheet,
@@ -496,36 +500,29 @@ impl Page<'_> {
         let area = Rect::from_min_max(Pos2::new(left, sheet.y), Pos2::new(right, sheet.y + shown));
         sheet.y += shown;
         let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(id));
-        let mut reached = false;
+        let mut content = |ui: &mut Ui| {
+            let top = ui.max_rect().top();
+            let seen = ui.clip_rect();
+            let first = ((seen.top() - top) / ROW).floor().max(0.0) as usize;
+            let last = ((seen.bottom() - top) / ROW).ceil().max(0.0) as usize;
+            let first = first.saturating_sub(1).min(count.saturating_sub(1));
+            for index in first..(last + 1).min(count) {
+                let y = top + index as f32 * ROW;
+                let row = Rect::from_min_max(Pos2::new(left, y), Pos2::new(right, y + ROW));
+                if ui.rect_contains_pointer(row) {
+                    ui.painter().rect_filled(row, 0.0, theme::overlay(0.02));
+                }
+                hairline(ui, left, right, y);
+                draw(self, ui, index, y);
+            }
+            let corner = Pos2::new(left, top);
+            let size = Vec2::new(right - left, whole);
+            ui.allocate_rect(Rect::from_min_size(corner, size), Sense::hover());
+        };
         egui::ScrollArea::vertical()
             .id_salt(id)
             .auto_shrink([false, false])
-            .show(&mut child, |ui| {
-                let top = ui.max_rect().top();
-                let seen = ui.clip_rect();
-                let first = ((seen.top() - top) / ROW).floor().max(0.0) as usize;
-                let last = ((seen.bottom() - top) / ROW).ceil().max(0.0) as usize;
-                for index in first.saturating_sub(1)..(last + 1).min(count) {
-                    let y = top + index as f32 * ROW;
-                    let row = Rect::from_min_max(Pos2::new(left, y), Pos2::new(right, y + ROW));
-                    if ui.rect_contains_pointer(row) {
-                        ui.painter().rect_filled(row, 0.0, theme::overlay(0.02));
-                    }
-                    hairline(ui, left, right, y);
-                    draw(self, ui, index, y);
-                    if std::mem::take(&mut self.reached) {
-                        bring(ui, row);
-                        reached = true;
-                    }
-                }
-                let corner = Pos2::new(left, top);
-                let size = Vec2::new(right - left, whole);
-                ui.allocate_rect(Rect::from_min_size(corner, size), Sense::hover());
-            });
-        // The table itself may be partly out of the page's view.
-        if reached {
-            bring(ui, area);
-        }
+            .show(&mut child, |ui| follow_keyboard(ui, area, &mut content));
     }
 
     fn processes(&mut self, sheet: &mut Sheet, ui: &mut Ui) -> Rect {
@@ -629,7 +626,6 @@ impl Page<'_> {
                 let label = format!("{verb} {name}");
                 let id = cells.id.with("fold");
                 let response = icon_button(ui, fold, id, icon, &label, true);
-                self.reached |= response.gained_focus();
                 if response.clicked() {
                     self.acts.push(Act::Fold(process.pid));
                 }
@@ -673,7 +669,6 @@ impl Page<'_> {
             right -= button.width(ui);
             let at = Pos2::new(right, place.center().y - BUTTON / 2.0);
             let response = button.show(ui, at, cells.id.with(label));
-            self.reached |= response.gained_focus();
             if response.clicked() {
                 self.acts.push(Act::Signal(process.clone(), signal));
             }

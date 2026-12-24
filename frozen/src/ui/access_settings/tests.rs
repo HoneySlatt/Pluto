@@ -13,7 +13,7 @@ use crate::ui::settings_parts::testing::{Client, Sent};
 
 const CODE: &str = "PAIRCODE7Q2X";
 const TOKEN: &str = "session-token-1f3a";
-const ALL: &[&str] = &[
+pub(in crate::ui) const ALL: &[&str] = &[
     "orchestration:read",
     "orchestration:operate",
     "terminal:read",
@@ -47,7 +47,7 @@ fn client(id: &str, label: &str, connected: bool, current: bool) -> Value {
         "connected": connected, "current": current})
 }
 
-fn snapshot() -> Value {
+pub(in crate::ui) fn snapshot() -> Value {
     json!({"version": 1, "revision": 1, "type": "snapshot", "payload": {
         "pairingLinks": [link("tablet", Some("Kitchen tablet"))],
         "clientSessions": [client("me", "Workshop desk", true, true),

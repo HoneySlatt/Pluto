@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
-use crate::ui::settings::default_server_setting;
+use crate::ui::settings::{Row, default_server_setting};
 use crate::ui::settings_scope::{built_in_project_default, is_project_scoped};
 use crate::ui::widgets;
 
@@ -196,7 +196,7 @@ impl App {
         &mut self,
         ui: &mut Ui,
         slot: Rect,
-        row_id: &str,
+        row: &Row,
         keys: &[&str],
         overridden: bool,
     ) {
@@ -259,9 +259,10 @@ impl App {
             n => format!("{summary} · {n} project overrides"),
         };
 
-        let menu_id = format!("setting-inheritance:{row_id}");
+        let menu_id = format!("setting-inheritance:{}", row.id);
         let open = self.open_menu.as_deref() == Some(menu_id.as_str());
         let response = ui.interact(slot, ui.id().with(&menu_id), Sense::click());
+        widgets::name_button(&response, &format!("{}: {summary}", row.title));
         let active = response.hovered() || open;
         if active {
             ui.painter()

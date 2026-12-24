@@ -904,9 +904,8 @@ fn model_list(ui: &mut Ui, models: &[Model], open: &mut Models) {
         let id = Id::new(("text-generator-models", open.number));
         let first = !ui.ctx().memory(|memory| memory.had_focus_last_frame(id));
         let nothing = ui.ctx().memory(|memory| memory.focused().is_none());
-        let search = text_input(ui, rect, &mut open.query, "Search models", |edit| {
-            edit.id(id)
-        });
+        let named = ("Search models", "Search models");
+        let search = text_input(ui, rect, &mut open.query, named, |edit| edit.id(id));
         if first && nothing {
             search.request_focus();
         }
@@ -1012,7 +1011,7 @@ fn labelled(
     let room = Vec2::new(ui.available_width(), FIELD);
     let (rect, _) = ui.allocate_exact_size(room, Sense::hover());
     let mut child = part(ui, rect, id, enabled);
-    let response = text_input(&mut child, rect, text, placeholder, |edit| {
+    let response = text_input(&mut child, rect, text, (label, placeholder), |edit| {
         edit.id(id).password(secret)
     });
     if secret {

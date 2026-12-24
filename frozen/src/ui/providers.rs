@@ -22,8 +22,10 @@
 //! redaction, and a typed value is saved, then dropped. The others (the
 //! Antigravity API key, the OpenCode server password) are not editable here.
 //! None is ever read or shown.
+use std::sync::Arc;
+
 use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    self, Color32, CornerRadius, Galley, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use pluto_core::usage_access::{DEFAULT_DISABLED_DRIVERS, saved_instance};
 use serde_json::{Value, json};
@@ -34,9 +36,11 @@ use crate::theme::{self, Weight, font};
 use crate::ui::accent_picker::{self, AccentPicker, PickerEvent};
 use crate::ui::custom_model_editor::{CustomModelEditor, EditorEvent};
 use crate::ui::settings::{
-    Control, Row, RowAction, Store, card_border, card_fill, number_or_text_field, row_divider,
-    row_height, switch,
+    Control, Flow, Row, RowAction, Store, card_border, card_fill, number_or_text_field,
+    row_divider, row_height, split, switch,
 };
+use crate::ui::settings_parts::{follow_keyboard, told};
+use crate::ui::settings_scope::Sentence;
 use crate::ui::widgets;
 
 pub(crate) mod add_instance;
@@ -56,9 +60,6 @@ pub(crate) use saving::ProviderSaves;
 pub(crate) use sign_in::{ProviderSignIn, SIGN_OUT_COMMAND};
 pub(crate) use text_generators::{GENERATOR_ROW, TEXT_GENERATORS, TextGenerators};
 
-const WIDTH: f32 = 976.0;
-/// The page's margin in a window too narrow for `WIDTH`.
-const GUTTER: f32 = 20.0;
 /// `@min-[48rem]/providers:grid`: under it the list stands above the editor.
 const SIDE_BY_SIDE: f32 = 768.0;
 /// `providerCardHeightClassName`: the list and editor share a fixed height.
@@ -66,6 +67,10 @@ const CARD_HEIGHT: f32 = 704.0;
 /// `grid-cols-[17rem_…]`.
 const LIST_WIDTH: f32 = 272.0;
 const FIELD_WIDTH: f32 = 224.0;
+/// The narrowest line that holds the field of a new model and its buttons, and what a second line
+/// takes.
+const NEW_MODEL: f32 = 320.0;
+const NEW_MODEL_LINE: f32 = 36.0;
 const ACCENT_DEFAULT: Color32 = Color32::from_rgb(37, 99, 235); // blue-600
 
 /// A select field of a driver's settings schema (`control: "select"`): key,
@@ -427,6 +432,148 @@ fn summary(provider: Option<&Value>, enabled: bool) -> (String, Option<String>) 
     ("Available".into(), message(p))
 }
 
+/// The label of the button that opens the field of a new model.
+const ADD_MODEL: &str = "Add custom model";
+
+/// `editorStatusNode`: "Authenticated as <account> · <plan>", or the status headline, wrapped like
+/// `flex-wrap gap-x-1.5`. Its words and its account stand from its corner.
+struct StatusLine {
+    words: Vec<(Vec2, Arc<Galley>)>,
+    account: Option<(Vec2, String)>,
+    room: f32,
+    /// The account alone is longer than a line.
+    overflows: bool,
+    height: f32,
+}
+
+impl StatusLine {
+    fn of(ui: &Ui, row: &InstanceRow, live: Option<&Value>, room: f32) -> Self {
+        let words = |text: &str| {
+            let small = font(12.0, Weight::Regular);
+            widgets::galley(ui, text, small, theme::muted_foreground(), 16.0, room)
+        };
+        let enabled = row.enabled(live);
+        let email = live
+            .and_then(|p| p["auth"]["email"].as_str())
+            .map(str::trim)
+            .filter(|e| !e.is_empty());
+        let authenticated = enabled && live.is_some_and(|p| p["auth"]["status"] == "authenticated");
+        let (true, Some(email)) = (authenticated, email) else {
+            let headline = words(&summary(live, enabled).0);
+            let height = headline.size().y + 1.0;
+            return Self {
+                words: vec![(Vec2::ZERO, headline)],
+                account: None,
+                room,
+                overflows: false,
+                height,
+            };
+        };
+        let mut flow = Flow::new(Pos2::ZERO, room, 17.0);
+        let mut place = |width: f32| flow.place(width, 6.0).to_vec2();
+        let lead = words("Authenticated as");
+        let mut placed = vec![(place(lead.size().x), lead)];
+        let shown = crate::ui::source_control::redacted_placeholder(email);
+        let shown = widgets::text_width(ui, &shown, theme::mono(11.0));
+        let account = Some((place(shown), email.to_owned()));
+        let plan = live.and_then(|p| p["auth"]["label"].as_str().or(p["auth"]["type"].as_str()));
+        if let Some(plan) = plan {
+            let plan = words(&format!("· {plan}"));
+            placed.push((place(plan.size().x), plan));
+        }
+        Self {
+            words: placed,
+            account,
+            room,
+            overflows: shown > room,
+            height: flow.top() + 17.0,
+        }
+    }
+}
+
+/// Where the names of the models start in their rows (`grid-cols-[1.5rem_…] gap-2`), and what
+/// their switch and their buttons take at the end: 26px, then a column at least 5.5rem wide.
+const MODEL_NAME: f32 = 32.0;
+const MODEL_ACTIONS: f32 = 26.0 + 8.0 + 88.0 + 8.0;
+/// Where they leave less than this to the words, they go under them.
+const MODEL_WORDS: f32 = 120.0;
+
+/// What a model's row says, from the row's corner: its name, its slug, whether it is a custom one
+/// and what it can do, on one line, or one under the other where they do not fit.
+struct ModelText {
+    words: Vec<(Vec2, Arc<Galley>)>,
+    /// The middle of the words, and of the switch and the buttons.
+    middle: f32,
+    actions: f32,
+    height: f32,
+}
+
+impl ModelText {
+    /// The row is `width` wide, its switch and its buttons included.
+    fn of(ui: &Ui, model: &Value, width: f32) -> Self {
+        let slug = model["slug"].as_str().unwrap_or_default();
+        let name = model["name"].as_str().unwrap_or(slug);
+        let beside = width - MODEL_ACTIONS - MODEL_NAME;
+        let under = beside < MODEL_WORDS;
+        let room = if under { width - MODEL_NAME } else { beside };
+        let small = font(11.0, Weight::Regular);
+        let words = |text: &str, font, line: f32, room: f32| {
+            widgets::galley(ui, text, font, Color32::PLACEHOLDER, line, room)
+        };
+        let named = |room| words(name, font(12.0, Weight::Regular), 16.0, room);
+        let after = |room| {
+            let slug = (name != slug).then(|| words(slug, theme::mono(11.0), 16.0, room));
+            let custom = model["isCustom"] == true;
+            let custom = custom.then(|| words("custom", small.clone(), 16.0, room));
+            slug.into_iter().chain(custom).collect::<Vec<_>>()
+        };
+        let abilities = capabilities(model);
+        let able = |line, room| {
+            (!abilities.is_empty()).then(|| words(&abilities, small.clone(), line, room))
+        };
+
+        let whole = f32::INFINITY;
+        let (name_line, rest, abilities_line) = (named(whole), after(whole), able(14.0, whole));
+        let taken = name_line.size().x
+            + rest.iter().map(|part| 8.0 + part.size().x).sum::<f32>()
+            + abilities_line.as_ref().map_or(0.0, |a| 4.0 + a.size().x);
+        let mut placed = Vec::new();
+        if taken <= beside {
+            let mut at = Vec2::new(MODEL_NAME, 14.0 - 8.0);
+            for part in std::iter::once(name_line).chain(rest) {
+                let next = part.size().x + 8.0;
+                placed.push((at, part));
+                at.x += next;
+            }
+            if let Some(abilities) = abilities_line {
+                let left = MODEL_NAME + room - abilities.size().x;
+                placed.push((Vec2::new(left, 14.0 - 7.0), abilities));
+            }
+            return Self {
+                words: placed,
+                middle: 14.0,
+                actions: 14.0,
+                height: 28.0,
+            };
+        }
+        let mut top = 6.0;
+        let parts = std::iter::once(named(room)).chain(after(room));
+        for part in parts.chain(able(16.0, room)) {
+            let next = part.size().y;
+            placed.push((Vec2::new(MODEL_NAME, top), part));
+            top += next;
+        }
+        let middle = (top + 6.0) / 2.0;
+        // The buttons are 20px high.
+        Self {
+            words: placed,
+            middle,
+            actions: if under { top + 4.0 + 10.0 } else { middle },
+            height: top + 6.0 + if under { 4.0 + 20.0 } else { 0.0 },
+        }
+    }
+}
+
 /// `describeModelCapabilities`.
 fn capabilities(model: &Value) -> String {
     let descriptors: Vec<&Value> = model["capabilities"]["optionDescriptors"]
@@ -521,12 +668,21 @@ fn strings(value: &Value) -> Vec<String> {
 
 /// Section title (`SettingsSection`): 14px at 70%, 28px tall.
 fn section_title(ui: &Ui, pos: Pos2, text: &str) {
-    widgets::text_in(
+    section_title_in(ui, pos, 600.0, text);
+}
+
+fn section_title_in(ui: &Ui, pos: Pos2, room: f32, text: &str) {
+    let place = Rect::from_min_size(pos, Vec2::new(room, 28.0));
+    let color = theme::alpha(theme::foreground(), 0.7);
+    let id = ui.id().with(("section-title", text));
+    told(
         ui,
-        Rect::from_min_size(pos, Vec2::new(600.0, 28.0)),
+        place,
+        id,
         text,
         font(14.0, Weight::Regular),
-        theme::alpha(theme::foreground(), 0.7),
+        color,
+        None,
     );
 }
 
@@ -567,6 +723,7 @@ fn custom_model_entries(value: &Value) -> Vec<(String, String)> {
 /// `Button size="sm"`: outline (Add) or ghost (Cancel); returns whether clicked.
 fn ghost_outline_button(ui: &Ui, rect: Rect, id: &str, label: &str, outline: bool) -> bool {
     let response = ui.interact(rect, ui.id().with(("small-button", id)), Sense::click());
+    widgets::name_button(&response, label);
     if outline {
         ui.painter().rect(
             rect,
@@ -597,8 +754,10 @@ fn ghost_outline_button(ui: &Ui, rect: Rect, id: &str, label: &str, outline: boo
     response.clicked()
 }
 
-fn ghost_button(ui: &Ui, rect: Rect, id: &str, icon: Option<&str>, label: &str) -> bool {
+/// `Button size="xs" variant="ghost-muted"`, its icon 12 or 14 wide; returns whether clicked.
+fn ghost_button(ui: &Ui, rect: Rect, id: &str, icon: Option<(&str, f32)>, label: &str) -> bool {
     let response = ui.interact(rect, ui.id().with(("ghost", id)), Sense::click());
+    widgets::name_button(&response, label);
     let color = if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(8), theme::accent());
@@ -608,18 +767,18 @@ fn ghost_button(ui: &Ui, rect: Rect, id: &str, icon: Option<&str>, label: &str) 
     };
     // `px-[7px]` inside a 1px border.
     let mut x = rect.left() + 8.0;
-    if let Some(icon) = icon {
+    if let Some((icon, size)) = icon {
         theme::paint_icon(
             ui,
             icon,
             Rect::from_min_size(
-                Pos2::new(rect.left() + 6.0, rect.center().y - 6.0),
-                Vec2::splat(12.0),
+                Pos2::new(rect.left() + 6.0, rect.center().y - size / 2.0),
+                Vec2::splat(size),
             ),
-            12.0,
+            size,
             color,
         );
-        x = rect.left() + 20.0;
+        x = rect.left() + 8.0 + size;
     }
     widgets::text_in(
         ui,
@@ -761,11 +920,8 @@ impl App {
 
     /// The Providers page from `top` (the scope sentence's top); returns the
     /// bottom of its last card.
-    pub(crate) fn providers_page(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
-        // The caller centers `WIDTH`; a narrower window gets the page it has room for.
-        let width = (ui.max_rect().width() - 2.0 * GUTTER).min(WIDTH);
-        let left = left + (WIDTH - width) / 2.0;
-        let y = self.providers_scope_sentence(ui, left, top);
+    pub(crate) fn providers_page(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
+        let y = self.providers_scope_sentence(ui, left, top, width);
         let rows = self.provider_rows();
         let selected = self
             .providers_selected
@@ -811,7 +967,10 @@ impl App {
             Pos2::new(add.left() - 8.0 - (label_width + 30.0).round(), y + 2.0),
             Vec2::new((label_width + 30.0).round(), 24.0),
         );
-        if ghost_button(ui, refresh, "refresh-providers", None, "") && !self.providers_refreshing {
+        let icon = Some(("refresh-cw", 14.0));
+        if ghost_button(ui, refresh, "refresh-providers", icon, &label)
+            && !self.providers_refreshing
+        {
             self.providers_refreshing = true;
             self.send_request(
                 "providers-refresh".into(),
@@ -819,23 +978,6 @@ impl App {
                 json!({}),
             );
         }
-        theme::paint_icon(
-            ui,
-            "refresh-cw",
-            Rect::from_min_size(
-                Pos2::new(refresh.left() + 6.0, refresh.center().y - 7.0),
-                Vec2::splat(14.0),
-            ),
-            14.0,
-            theme::muted_foreground(),
-        );
-        widgets::text_in(
-            ui,
-            Rect::from_min_max(Pos2::new(refresh.left() + 22.0, refresh.top()), refresh.max),
-            &label,
-            font(12.0, Weight::Medium),
-            theme::muted_foreground(),
-        );
 
         let row = rows
             .iter()
@@ -891,16 +1033,18 @@ impl App {
                 .id_salt(("provider-editor", &row.id))
                 .auto_shrink([false, false])
                 .show(&mut child, |ui| {
-                    let inner_left = editor.left() + 16.0;
-                    let content = Pos2::new(inner_left, ui.max_rect().top() + 16.0);
-                    let bottom = self.provider_editor(ui, &row, content, editor.width() - 32.0);
-                    ui.allocate_rect(
-                        Rect::from_min_max(
-                            Pos2::new(inner_left, ui.max_rect().top()),
-                            Pos2::new(editor.right() - 16.0, bottom + 16.0),
-                        ),
-                        Sense::hover(),
-                    );
+                    follow_keyboard(ui, editor, |ui| {
+                        let inner_left = editor.left() + 16.0;
+                        let content = Pos2::new(inner_left, ui.max_rect().top() + 16.0);
+                        let bottom = self.provider_editor(ui, &row, content, editor.width() - 32.0);
+                        ui.allocate_rect(
+                            Rect::from_min_max(
+                                Pos2::new(inner_left, ui.max_rect().top()),
+                                Pos2::new(editor.right() - 16.0, bottom + 16.0),
+                            ),
+                            Sense::hover(),
+                        );
+                    });
                 });
         } else {
             widgets::text(
@@ -941,71 +1085,20 @@ impl App {
     }
 
     /// `SettingsScopeSentence` with one environment: "on" and its machine.
-    fn providers_scope_sentence(&self, ui: &Ui, left: f32, top: f32) -> f32 {
-        let y = top + 23.0;
-        let mut x = left + 16.0;
+    fn providers_scope_sentence(&self, ui: &Ui, left: f32, top: f32, width: f32) -> f32 {
         let label = self.state.config["environment"]["label"]
             .as_str()
-            .unwrap_or("This machine")
-            .to_owned();
-        let parts: [(&str, Weight, Color32, Option<&str>, bool); 4] = [
-            (
-                "Applying settings for",
-                Weight::Regular,
-                theme::muted_foreground(),
-                None,
-                false,
-            ),
-            (
-                "All projects",
-                Weight::Medium,
-                theme::foreground(),
-                None,
-                true,
-            ),
-            (
-                "on",
-                Weight::Regular,
-                theme::muted_foreground(),
-                None,
-                false,
-            ),
-            (
-                &label,
-                Weight::Medium,
-                theme::foreground(),
-                Some("monitor"),
-                true,
-            ),
-        ];
-        for (text, weight, color, icon, chevron) in parts {
-            if let Some(icon) = icon {
-                theme::paint_icon(
-                    ui,
-                    icon,
-                    Rect::from_min_size(Pos2::new(x, y + 5.0), Vec2::splat(14.0)),
-                    14.0,
-                    theme::foreground(),
-                );
-                x += 20.0;
-            }
-            let width = widgets::text_width(ui, text, font(16.0, weight));
-            widgets::text(ui, Pos2::new(x, y), text, font(16.0, weight), color, 24.0);
-            x += width;
-            if chevron {
-                theme::paint_icon(
-                    ui,
-                    "chevron-down",
-                    Rect::from_min_size(Pos2::new(x + 6.0, y + 5.0), Vec2::splat(14.0)),
-                    14.0,
-                    theme::muted_foreground(),
-                );
-                x += 26.0;
-            } else {
-                x += 6.0;
-            }
+            .unwrap_or("This machine");
+        let mut sentence = Sentence::new(left, top, width);
+        sentence.words(ui, "Applying settings for");
+        sentence.value(ui, "All projects", None, None);
+        sentence.words(ui, "on");
+        let (place, _, cut) = sentence.value(ui, label, None, Some("monitor"));
+        if cut {
+            let id = ui.id().with("providers-machine");
+            ui.interact(place, id, Sense::hover()).on_hover_text(label);
         }
-        y + 25.0 + 32.0
+        sentence.bottom()
     }
 
     /// A provider in the list (`mode === "list"`); returns its height.
@@ -1040,6 +1133,8 @@ impl App {
             ui.id().with(("provider-row", &row.id)),
             Sense::click(),
         );
+        let name = row.display_name();
+        widgets::name_button(&response, &name);
         if selected {
             ui.painter()
                 .rect_filled(rect, 0.0, theme::alpha(theme::muted(), 0.45));
@@ -1064,18 +1159,22 @@ impl App {
         // `min-h-18 items-center`: short rows center their content.
         let line = top + 12.0 + ((height - natural) / 2.0).ceil();
         self.paint_provider_mark(ui, &row.driver, Pos2::new(left + 16.0, line), fade);
-        let name = row.display_name();
         let name_font = font(14.0, Weight::Medium);
-        widgets::text(
-            ui,
+        let version = version_label(live.as_ref().and_then(|p| p["version"].as_str()));
+        let version_width = version.as_ref().map_or(0.0, |version| {
+            8.0 + widgets::text_width(ui, version, theme::mono(12.0))
+        });
+        // A long name keeps clear of the version and the switch.
+        let name_right = switch_left - 4.0 - version_width;
+        let name_place = Rect::from_min_max(
             Pos2::new(text_left, line),
-            &name,
-            name_font.clone(),
-            theme::alpha(theme::foreground(), fade),
-            20.0,
+            Pos2::new(name_right, line + 20.0),
         );
-        let x = text_left + widgets::text_width(ui, &name, name_font) + 8.0;
-        if let Some(version) = version_label(live.as_ref().and_then(|p| p["version"].as_str())) {
+        let name_color = theme::alpha(theme::foreground(), fade);
+        let name_id = ui.id().with(("provider-name", &row.id));
+        let name_width = told(ui, name_place, name_id, &name, name_font, name_color, None);
+        let x = text_left + name_width + 8.0;
+        if let Some(version) = version {
             widgets::text(
                 ui,
                 Pos2::new(x, line + 2.0),
@@ -1109,6 +1208,7 @@ impl App {
             rect.center().y,
             enabled,
             &format!("provider-enable-{}", row.id),
+            &name,
         ) {
             let mut instance = row.instance.clone();
             instance["enabled"] = json!(!enabled);
@@ -1141,13 +1241,17 @@ impl App {
         Pos2 { x: left, y: top }: Pos2,
         width: f32,
     ) -> f32 {
+        // The same in both layouts of the page: what has the keyboard keeps it, and what was
+        // typed, as the page goes from one to the other.
+        let id = egui::Id::new(("provider-editor", &row.id));
+        let place = egui::UiBuilder::new().id(id);
+        let ui = &mut ui.new_child(place.max_rect(ui.max_rect()));
         let live = self.live_provider(&row.id);
         let right = left + width;
         let name = row.display_name();
 
         // Title: mark, name and version.
         self.paint_provider_mark(ui, &row.driver, Pos2::new(left + 16.0, top + 4.0), 1.0);
-        section_title(ui, Pos2::new(left + 44.0, top), &name);
         let mut x = right - 16.0;
         // Custom instances can be deleted (`Trash2Icon`, ghost-destructive).
         if row.id != row.driver {
@@ -1158,6 +1262,7 @@ impl App {
                 ui.id().with(("delete-instance", &row.id)),
                 Sense::click(),
             );
+            widgets::name_button(&response, &format!("Delete {name}"));
             let color = if response.hovered() {
                 let destructive = Color32::from_rgb(251, 65, 74);
                 ui.painter().rect_filled(
@@ -1205,11 +1310,29 @@ impl App {
                 theme::warning_foreground(),
                 10.0,
             );
+            x = rect.left() - 6.0;
         }
+        let title = Pos2::new(left + 44.0, top);
+        section_title_in(ui, title, (x - title.x).min(600.0), &name);
 
-        // Display name: the status line, the accent color and the name input;
-        // then usage access, in the same card.
-        let card = Rect::from_min_size(Pos2::new(left, top + 38.0), Vec2::new(width, 85.0));
+        // Display name: the status line, the accent color and the name input beside it or under
+        // it; then usage access, in the same card.
+        let room = width - 34.0;
+        let field_width = FIELD_WIDTH.min(room - 28.0 - 8.0);
+        let mut shared = split(room, 28.0 + 8.0 + field_width);
+        let mut status = StatusLine::of(ui, row, live.as_ref(), shared.text);
+        // An account is longer than what is left beside the input.
+        if shared.under || status.overflows {
+            shared.under = true;
+            status = StatusLine::of(ui, row, live.as_ref(), room);
+        }
+        let text_bottom = 39.0 + status.height;
+        let card_height = if shared.under {
+            text_bottom + 8.0 + 28.0 + 13.0
+        } else {
+            (text_bottom + 12.0).max(85.0)
+        };
+        let card = Rect::from_min_size(Pos2::new(left, top + 38.0), Vec2::new(width, card_height));
         let access = crate::ui::usage_access::reads_in_full(&row.driver)
             .filter(|_| self.server_asks_usage_access())
             .map(|description| Row {
@@ -1235,12 +1358,14 @@ impl App {
             theme::foreground(),
             20.0,
         );
+        let input_top = if shared.under {
+            card.bottom() - 13.0 - 28.0
+        } else {
+            (card.center().y - 14.0).floor()
+        };
         let input = Rect::from_min_size(
-            Pos2::new(
-                card.right() - 17.0 - FIELD_WIDTH,
-                (card.center().y - 14.0).floor(),
-            ),
-            Vec2::new(FIELD_WIDTH, 28.0),
+            Pos2::new(card.right() - 17.0 - field_width, input_top),
+            Vec2::new(field_width, 28.0),
         );
         let pipette = Rect::from_min_size(
             Pos2::new(input.left() - 8.0 - 28.0, input.top()),
@@ -1255,6 +1380,7 @@ impl App {
             .and_then(|hex| accent_picker::parse(&hex))
             .unwrap_or(ACCENT_DEFAULT);
         let pick = ui.interact(pipette, ui.id().with(("accent", &row.id)), Sense::click());
+        widgets::name_button(&pick, "Accent color");
         let scale = if pick.is_pointer_button_down_on() {
             0.95
         } else if pick.hovered() {
@@ -1306,7 +1432,8 @@ impl App {
             .settings_edits
             .entry(edit_key.clone())
             .or_insert_with(|| current.clone());
-        let (_, done, buffer) = number_or_text_field(ui, input, &edit_key, text, placeholder);
+        let named = ("Display name", placeholder);
+        let (_, done, buffer) = number_or_text_field(ui, input, &edit_key, text, named);
         *self
             .settings_edits
             .get_mut(&edit_key)
@@ -1327,13 +1454,17 @@ impl App {
                 self.save_instance(row, instance);
             }
         }
-        self.provider_status_line(
-            ui,
-            row,
-            live.as_ref(),
-            Pos2::new(inner, card.top() + 39.0),
-            pipette.left() - 32.0,
-        );
+        let at = Pos2::new(inner, card.top() + 39.0);
+        for (offset, words) in &status.words {
+            let place = at + *offset;
+            ui.painter()
+                .galley(place, words.clone(), theme::muted_foreground());
+        }
+        if let Some((offset, email)) = &status.account {
+            let key = format!("provider-email-{}", row.id);
+            let tips = ("Click to reveal email", "Click to hide email");
+            self.redacted_text(ui, at + *offset, status.room, email, &key, tips);
+        }
         if let Some(access) = access {
             let place = Rect::from_min_size(
                 Pos2::new(left + 1.0, card.bottom() - 1.0),
@@ -1475,70 +1606,6 @@ impl App {
         self.provider_models(ui, row, live.as_ref(), left, y + 38.0, width)
     }
 
-    /// `editorStatusNode`: "Authenticated as <account> · <plan>", or the
-    /// status headline, wrapped like `flex-wrap gap-x-1.5`.
-    fn provider_status_line(
-        &mut self,
-        ui: &mut Ui,
-        row: &InstanceRow,
-        live: Option<&Value>,
-        pos: Pos2,
-        max_right: f32,
-    ) {
-        let small = font(12.0, Weight::Regular);
-        let color = theme::muted_foreground();
-        let enabled = row.enabled(live);
-        let email = live
-            .and_then(|p| p["auth"]["email"].as_str())
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(str::to_owned);
-        let authenticated = enabled && live.is_some_and(|p| p["auth"]["status"] == "authenticated");
-        let mut x = pos.x;
-        let mut y = pos.y;
-        let place = |width: f32, x: &mut f32, y: &mut f32| {
-            if *x > pos.x && *x + width > max_right {
-                *x = pos.x;
-                *y += 17.0;
-            }
-            let at = Pos2::new(*x, *y);
-            *x += width + 6.0;
-            at
-        };
-        if let (true, Some(email)) = (authenticated, email) {
-            let text = "Authenticated as";
-            let w = widgets::text_width(ui, text, small.clone());
-            let at = place(w, &mut x, &mut y);
-            widgets::text(ui, at, text, small.clone(), color, 16.0);
-            let redacted_width = widgets::text_width(
-                ui,
-                &crate::ui::source_control::redacted_placeholder(&email),
-                theme::mono(11.0),
-            );
-            let at = place(redacted_width, &mut x, &mut y);
-            self.redacted_text(
-                ui,
-                at,
-                &email,
-                &format!("provider-email-{}", row.id),
-                ("Click to reveal email", "Click to hide email"),
-            );
-            if let Some(plan) =
-                live.and_then(|p| p["auth"]["label"].as_str().or(p["auth"]["type"].as_str()))
-            {
-                let text = format!("· {plan}");
-                let w = widgets::text_width(ui, &text, small.clone());
-                let at = place(w, &mut x, &mut y);
-                widgets::text(ui, at, &text, small.clone(), color, 16.0);
-            }
-        } else {
-            let (headline, _) = summary(live, enabled);
-            let w = widgets::text_width(ui, &headline, small.clone());
-            let at = place(w, &mut x, &mut y);
-            widgets::text(ui, at, &headline, small, color, 16.0);
-        }
-    }
-
     fn rows_height(&self, ui: &Ui, rows: &[Row], width: f32) -> f32 {
         rows.iter()
             .enumerate()
@@ -1670,13 +1737,18 @@ impl App {
             })
             .cloned()
             .collect();
+        let room = width - 34.0;
         let editor_height = editor
             .as_ref()
-            .map_or(0.0, |e| e.height(!candidates.is_empty()));
+            .map_or(0.0, |e| e.height(ui, !candidates.is_empty(), room));
+        let texts: Vec<ModelText> = display
+            .iter()
+            .map(|(model, _)| ModelText::of(ui, model, room))
+            .collect();
         let list_height = if display.is_empty() {
             32.0
         } else {
-            display.len() as f32 * 28.0 + labels + editor_height
+            texts.iter().map(|text| text.height).sum::<f32>() + labels + editor_height
         };
         let caption = widgets::galley(
             ui,
@@ -1684,78 +1756,9 @@ impl App {
             font(12.0, Weight::Regular),
             theme::muted_foreground(),
             16.0,
-            width - 34.0,
+            room,
         );
         let caption_height = caption.size().y;
-        let card = Rect::from_min_size(
-            Pos2::new(left, top),
-            Vec2::new(
-                width,
-                1.0 + 12.0
-                    + caption_height
-                    + 12.0
-                    + 24.0
-                    + 8.0
-                    + list_height
-                    + 12.0
-                    + 1.0
-                    + adding.as_ref().map_or(0.0, |(_, error)| {
-                        12.0 + 28.0 + if error.is_some() { 24.0 } else { 0.0 }
-                    }),
-            ),
-        );
-        paint_card(ui, card);
-        let inner_left = card.left() + 17.0;
-        let inner_right = card.right() - 17.0;
-        ui.painter().galley(
-            Pos2::new(inner_left, card.top() + 13.0),
-            caption,
-            theme::muted_foreground(),
-        );
-        let toolbar = card.top() + 13.0 + caption_height + 12.0;
-        let built_in: Vec<String> = models
-            .iter()
-            .filter(|m| m["isCustom"] != true)
-            .filter_map(|m| m["slug"].as_str().map(str::to_owned))
-            .collect();
-        let mut x = inner_left;
-        let mut new_hidden: Option<Vec<String>> = None;
-        let mut new_order: Option<Vec<String>> = None;
-        let mut toggle_favorite: Option<String> = None;
-        if !built_in.is_empty() {
-            let all_hidden = built_in.iter().all(|s| hidden.contains(s));
-            let label = if all_hidden {
-                "Enable all"
-            } else {
-                "Disable all"
-            };
-            let w = (widgets::text_width(ui, label, font(12.0, Weight::Medium)) + 16.0).round();
-            if ghost_button(
-                ui,
-                Rect::from_min_size(Pos2::new(x, toolbar), Vec2::new(w, 24.0)),
-                "models-bulk",
-                None,
-                label,
-            ) {
-                // `nextHiddenModelsForBulkToggle`.
-                new_hidden = Some(if all_hidden {
-                    hidden
-                        .iter()
-                        .filter(|s| !built_in.contains(s))
-                        .cloned()
-                        .collect()
-                } else {
-                    let mut next = hidden.clone();
-                    for slug in &built_in {
-                        if !next.contains(slug) {
-                            next.push(slug.clone());
-                        }
-                    }
-                    next
-                });
-            }
-            x += w + 8.0;
-        }
         let mut count = format!(
             "{} model{}",
             models.len(),
@@ -1770,31 +1773,108 @@ impl App {
         if hidden_count > 0 {
             count.push_str(&format!(" · {hidden_count} hidden"));
         }
+        let built_in: Vec<String> = models
+            .iter()
+            .filter(|m| m["isCustom"] != true)
+            .filter_map(|m| m["slug"].as_str().map(str::to_owned))
+            .collect();
+        let all_hidden = built_in.iter().all(|s| hidden.contains(s));
+        let bulk = if all_hidden {
+            "Enable all"
+        } else {
+            "Disable all"
+        };
+        let small = font(12.0, Weight::Medium);
+        let bulk_width = (widgets::text_width(ui, bulk, small.clone()) + 16.0).round();
+        let add_width = (widgets::text_width(ui, ADD_MODEL, small) + 34.0).round();
+        let can_add = row.driver != "antigravity" && adding.is_none();
+        // The count has a line of its own where it does not fit between the buttons.
+        let before = if built_in.is_empty() {
+            0.0
+        } else {
+            bulk_width + 8.0
+        };
+        let after = if can_add { add_width } else { 0.0 };
+        let count_width = widgets::text_width(ui, &count, font(12.0, Weight::Regular));
+        let count_below = before + count_width + after > room;
+        // So have the buttons of a new model where its field would show a few letters.
+        let buttons_under = room < NEW_MODEL;
+        let toolbar_height = if count_below { 24.0 + 20.0 } else { 24.0 };
+        let card = Rect::from_min_size(
+            Pos2::new(left, top),
+            Vec2::new(
+                width,
+                1.0 + 12.0
+                    + caption_height
+                    + 12.0
+                    + toolbar_height
+                    + 8.0
+                    + list_height
+                    + 12.0
+                    + 1.0
+                    + adding.as_ref().map_or(0.0, |(_, error)| {
+                        12.0 + 28.0
+                            + if buttons_under { NEW_MODEL_LINE } else { 0.0 }
+                            + if error.is_some() { 24.0 } else { 0.0 }
+                    }),
+            ),
+        );
+        paint_card(ui, card);
+        let inner_left = card.left() + 17.0;
+        let inner_right = card.right() - 17.0;
+        ui.painter().galley(
+            Pos2::new(inner_left, card.top() + 13.0),
+            caption,
+            theme::muted_foreground(),
+        );
+        let toolbar = card.top() + 13.0 + caption_height + 12.0;
+        let mut new_hidden: Option<Vec<String>> = None;
+        let mut new_order: Option<Vec<String>> = None;
+        let mut toggle_favorite: Option<String> = None;
+        let bulk_place = Pos2::new(inner_left, toolbar);
+        let bulk_place = Rect::from_min_size(bulk_place, Vec2::new(bulk_width, 24.0));
+        if !built_in.is_empty() && ghost_button(ui, bulk_place, "models-bulk", None, bulk) {
+            // `nextHiddenModelsForBulkToggle`.
+            new_hidden = Some(if all_hidden {
+                hidden
+                    .iter()
+                    .filter(|s| !built_in.contains(s))
+                    .cloned()
+                    .collect()
+            } else {
+                let mut next = hidden.clone();
+                for slug in &built_in {
+                    if !next.contains(slug) {
+                        next.push(slug.clone());
+                    }
+                }
+                next
+            });
+        }
+        let count_place = if count_below {
+            Pos2::new(inner_left, toolbar + 24.0 + 4.0)
+        } else {
+            Pos2::new(inner_left + before, toolbar + 4.0)
+        };
         widgets::text(
             ui,
-            Pos2::new(x, toolbar + 4.0),
+            count_place,
             &count,
             font(12.0, Weight::Regular),
             theme::muted_foreground(),
             16.0,
         );
-        if row.driver != "antigravity" && adding.is_none() {
-            let label = "Add custom model";
-            let w = (widgets::text_width(ui, label, font(12.0, Weight::Medium)) + 34.0).round();
-            if ghost_button(
-                ui,
-                Rect::from_min_size(Pos2::new(inner_right - w, toolbar), Vec2::new(w, 24.0)),
-                "add-custom-model",
-                Some("plus"),
-                label,
-            ) {
+        if can_add {
+            let place = Pos2::new(inner_right - add_width, toolbar);
+            let add = Rect::from_min_size(place, Vec2::new(add_width, 24.0));
+            if ghost_button(ui, add, "add-custom-model", Some(("plus", 12.0)), ADD_MODEL) {
                 self.custom_model_input = Some((row.id.clone(), String::new(), None));
             }
         }
         let mut remove_custom: Option<String> = None;
         let mut save_custom: Option<Value> = None;
 
-        let mut y = toolbar + 32.0;
+        let mut y = toolbar + toolbar_height + 8.0;
         if display.is_empty() {
             widgets::text(
                 ui,
@@ -1810,7 +1890,7 @@ impl App {
             .map(|(m, _)| m["slug"].as_str().unwrap_or_default().to_owned())
             .collect();
         let mut previous: Option<Group> = None;
-        for (index, (model, group)) in display.iter().enumerate() {
+        for (index, ((model, group), text)) in display.iter().zip(&texts).enumerate() {
             if previous != Some(*group) && (favorite_count > 0 || *group == Group::Hidden) {
                 y += if index == 0 { 4.0 } else { 20.0 };
                 let label = match group {
@@ -1835,7 +1915,7 @@ impl App {
             let fade = if is_hidden { 0.5 } else { 1.0 };
             let rect = Rect::from_min_max(
                 Pos2::new(card.left() + 9.0, y),
-                Pos2::new(card.right() - 9.0, y + 28.0),
+                Pos2::new(card.right() - 9.0, y + text.height),
             );
             if ui.rect_contains_pointer(rect) {
                 ui.painter().rect_filled(
@@ -1844,15 +1924,22 @@ impl App {
                     theme::alpha(theme::muted(), 0.3),
                 );
             }
-            let center = y + 14.0;
             // Star (favorite).
-            let star = Rect::from_min_size(Pos2::new(inner_left, center - 10.0), Vec2::splat(20.0));
+            let star = Pos2::new(inner_left, y + text.middle - 10.0);
+            let star = Rect::from_min_size(star, Vec2::splat(20.0));
             let favorite = *group == Group::Favorite;
             let response = ui.interact(
                 star,
                 ui.id().with(("model-star", &row.id, slug)),
                 Sense::click(),
             );
+            let shown_name = model["name"].as_str().unwrap_or(slug);
+            let star_tip = if favorite {
+                "Remove from favorites"
+            } else {
+                "Add to favorites"
+            };
+            widgets::name_button(&response, &format!("{shown_name}: {star_tip}"));
             theme::paint_icon(
                 ui,
                 if favorite { "star-filled" } else { "star" },
@@ -1867,57 +1954,28 @@ impl App {
                     fade,
                 ),
             );
-            if response
-                .on_hover_text(if favorite {
-                    "Remove from favorites"
-                } else {
-                    "Add to favorites"
-                })
-                .clicked()
-            {
+            if response.on_hover_text(star_tip).clicked() {
                 toggle_favorite = Some(slug.clone());
             }
-            // Name and slug.
-            let name = model["name"].as_str().unwrap_or(slug);
             let name_color = if is_hidden {
                 theme::muted_foreground()
             } else {
                 theme::alpha(theme::foreground(), 0.9)
             };
-            // `grid-cols-[1.5rem_…] gap-2`.
-            let name_x = inner_left + 32.0;
-            widgets::text(
-                ui,
-                Pos2::new(name_x, center - 8.0),
-                name,
-                font(12.0, Weight::Regular),
-                theme::alpha(name_color, fade),
-                16.0,
-            );
-            let mut text_x =
-                name_x + widgets::text_width(ui, name, font(12.0, Weight::Regular)) + 8.0;
-            if name != slug {
-                widgets::text(
-                    ui,
-                    Pos2::new(text_x, center - 8.0),
-                    slug,
-                    theme::mono(11.0),
-                    theme::alpha(theme::muted_foreground(), 0.7 * fade),
-                    16.0,
-                );
-                text_x += widgets::text_width(ui, slug, theme::mono(11.0)) + 8.0;
-            }
-            if custom {
-                widgets::text(
-                    ui,
-                    Pos2::new(text_x, center - 8.0),
-                    "custom",
-                    font(11.0, Weight::Regular),
-                    theme::alpha(theme::muted_foreground(), 0.7 * fade),
-                    16.0,
-                );
+            let faint = theme::alpha(theme::muted_foreground(), 0.7 * fade);
+            for (part, (offset, words)) in text.words.iter().enumerate() {
+                // The name comes first.
+                let color = if part == 0 {
+                    theme::alpha(name_color, fade)
+                } else {
+                    faint
+                };
+                let place = Pos2::new(inner_left, y) + *offset;
+                ui.painter()
+                    .galley_with_override_text_color(place, words.clone(), color);
             }
             // Switch (shown in picker), arrows, capabilities, right to left.
+            let center = y + text.actions;
             let switch_rect = Rect::from_min_size(
                 Pos2::new(inner_right - 26.0, center - 8.0),
                 Vec2::new(26.0, 16.0),
@@ -1932,6 +1990,7 @@ impl App {
                     Sense::click()
                 },
             );
+            widgets::name_switch(&switch_response, shown, &format!("{shown_name}: in picker"));
             let track = if shown {
                 theme::primary()
             } else {
@@ -2044,6 +2103,8 @@ impl App {
                             Sense::hover()
                         },
                     );
+                    let way = if direction > 0 { "down" } else { "up" };
+                    widgets::name_button(&response, &format!("Move {shown_name} {way}"));
                     if enabled && response.hovered() {
                         ui.painter()
                             .rect_filled(button, CornerRadius::same(6), theme::accent());
@@ -2062,23 +2123,9 @@ impl App {
                     }
                 }
             }
-            let caps = capabilities(model);
-            if !caps.is_empty() {
-                // The actions column is at least 5.5rem wide.
-                let caps_right = switch_rect.left() - 8.0 - 88.0 - 8.0;
-                let w = widgets::text_width(ui, &caps, font(11.0, Weight::Regular));
-                widgets::text(
-                    ui,
-                    Pos2::new(caps_right - w, center - 7.0),
-                    &caps,
-                    font(11.0, Weight::Regular),
-                    theme::alpha(theme::muted_foreground(), 0.7 * fade),
-                    14.0,
-                );
-            }
-            y += 28.0;
+            y += text.height;
             if let Some(open) = editor.as_mut().filter(|e| e.slug == *slug) {
-                let height = open.height(!candidates.is_empty());
+                let height = open.height(ui, !candidates.is_empty(), room);
                 let rect = Rect::from_min_max(
                     Pos2::new(card.left() + 17.0, y + 4.0),
                     Pos2::new(card.right() - 17.0, y + height - 8.0),
@@ -2098,7 +2145,7 @@ impl App {
         // The add row: slug input, Add and Cancel, and the error below.
         let mut add_custom: Option<String> = None;
         if let Some((mut text, error)) = adding {
-            let top = y + 12.0;
+            let top = y + 12.0 + if buttons_under { NEW_MODEL_LINE } else { 0.0 };
             let add_label = "Add";
             let cancel_label = "Cancel";
             let add_w =
@@ -2113,10 +2160,14 @@ impl App {
                 Pos2::new(cancel.left() - 8.0 - add_w, top),
                 Vec2::new(add_w, 28.0),
             );
-            let input = Rect::from_min_max(
-                Pos2::new(inner_left, top),
-                Pos2::new(add.left() - 8.0, top + 28.0),
-            );
+            let input = if buttons_under {
+                Rect::from_min_size(Pos2::new(inner_left, y + 12.0), Vec2::new(room, 28.0))
+            } else {
+                Rect::from_min_max(
+                    Pos2::new(inner_left, top),
+                    Pos2::new(add.left() - 8.0, top + 28.0),
+                )
+            };
             ui.painter().rect(
                 input,
                 CornerRadius::same(8),
@@ -2151,6 +2202,7 @@ impl App {
                     )
                     .desired_width(field.width()),
             );
+            widgets::name_field(&response, "Model slug");
             if !response.has_focus() && !response.lost_focus() && text.is_empty() && error.is_none()
             {
                 response.request_focus();
@@ -2304,7 +2356,7 @@ impl App {
         ui: &mut Ui,
         rect: Rect,
         value: i64,
-        key: &str,
+        (key, name): (&str, &str),
         step: i64,
     ) -> Option<i64> {
         ui.painter().rect(
@@ -2325,6 +2377,8 @@ impl App {
                 )
             };
             let response = ui.interact(button, ui.id().with((key, "step", index)), Sense::click());
+            let verb = ["Decrease", "Increase"][index];
+            widgets::name_button(&response, &format!("{verb} {name}"));
             if response.hovered() {
                 let radius = if index == 0 {
                     CornerRadius {
@@ -2371,6 +2425,7 @@ impl App {
                 .vertical_align(egui::Align::Center)
                 .desired_width(digits.width()),
         );
+        widgets::name_field(&response, name);
         if response.changed() {
             buffer.retain(|c| c.is_ascii_digit());
             self.settings_edits.insert(key.clone(), buffer.clone());

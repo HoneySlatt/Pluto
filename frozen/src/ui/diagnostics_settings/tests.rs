@@ -6,7 +6,7 @@ use super::*;
 use crate::protocol::{NO_RECEIPT, UNKNOWN_REQUEST};
 use crate::ui::settings_parts::testing::{Client, Sent};
 
-const ALL: &[&str] = &[
+pub(in crate::ui) const ALL: &[&str] = &[
     DIAGNOSTICS_READ,
     ENVIRONMENT_MAINTAIN,
     "orchestration:operate",
@@ -37,7 +37,7 @@ fn process(pid: u64, depth: u64, command: &str, children: &[u64]) -> Value {
         "depth": depth, "childPids": children})
 }
 
-fn processes() -> Value {
+pub(in crate::ui) fn processes() -> Value {
     json!({"serverPid": 4100, "readAt": ago(0), "processCount": 4, "totalRssBytes": 734_003_200,
     "totalCpuPercent": 37.02, "error": none(), "processes": [
         process(4210, 0, "/nix/store/abc-codex/bin/codex app-server --listen stdio", &[4211]),
@@ -47,7 +47,7 @@ fn processes() -> Value {
     ]})
 }
 
-fn history() -> Value {
+pub(in crate::ui) fn history() -> Value {
     let used = |key: &str, command: &str, depth: u64, root: bool| {
         json!({"processKey": key, "pid": 4100 + depth, "ppid": 1, "command": command,
             "depth": depth, "isServerRoot": root, "firstSeenAt": ago(9), "lastSeenAt": ago(0),
@@ -68,7 +68,7 @@ fn history() -> Value {
             used("cargo", "cargo test --workspace", 3, false)]})
 }
 
-fn traces() -> Value {
+pub(in crate::ui) fn traces() -> Value {
     let cause = "Error: spawn git ENOENT\n    at ChildProcess._handle.onexit (node:internal)\n    \
                  at onErrorNT (node:internal/child_process:484:16)\n    at processTicks";
     let trace = "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7";

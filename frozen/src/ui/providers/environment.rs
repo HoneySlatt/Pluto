@@ -203,6 +203,56 @@ fn published(rows: &[EnvRow]) -> Option<Vec<Value>> {
 
 const ROW_STEP: f32 = 36.0;
 
+/// Where the parts of a variable are, from the corner of its row.
+struct VariableLayout {
+    name: Rect,
+    equals: Pos2,
+    value: Rect,
+    lock: Rect,
+    remove: Rect,
+    height: f32,
+}
+
+impl VariableLayout {
+    /// The name is this wide at most, and at least so for the value to stand beside it.
+    const NAME_MAX: f32 = 176.0;
+    const NAME_MIN: f32 = 120.0;
+
+    /// In a row `room` wide, with a sign `equals` wide.
+    fn of(room: f32, equals: f32) -> Self {
+        let field = |from: f32, to: f32, line: f32| {
+            Rect::from_min_max(Pos2::new(from, line), Pos2::new(to, line + 28.0))
+        };
+        let icon = |right: f32, line: f32| {
+            Rect::from_min_size(Pos2::new(right - 20.0, line + 4.0), Vec2::splat(20.0))
+        };
+        let remove = icon(room, 0.0);
+        // The name and the value share what the sign, the lock and the cross leave.
+        let shared = room - (6.0 + equals + 6.0) - 2.0 * (6.0 + 20.0);
+        if shared / 2.0 < Self::NAME_MIN {
+            let lock = icon(room, ROW_STEP);
+            return Self {
+                name: field(0.0, remove.left() - 6.0, 0.0),
+                equals: Pos2::new(0.0, ROW_STEP + 6.0),
+                value: field(equals + 6.0, lock.left() - 6.0, ROW_STEP),
+                lock,
+                remove,
+                height: 2.0 * ROW_STEP,
+            };
+        }
+        let name = field(0.0, (shared / 2.0).min(Self::NAME_MAX), 0.0);
+        let lock = icon(remove.left() - 6.0, 0.0);
+        Self {
+            name,
+            equals: Pos2::new(name.right() + 6.0, 6.0),
+            value: field(name.right() + 6.0 + equals + 6.0, lock.left() - 6.0, 0.0),
+            lock,
+            remove,
+            height: ROW_STEP,
+        }
+    }
+}
+
 impl App {
     /// The Variables card, without the one that has a field of its own
     /// ([`dedicated_variable`]); returns its height.
@@ -249,10 +299,12 @@ impl App {
             },
         };
         let header_height = self.rows_height(ui, std::slice::from_ref(&header), width);
+        let equals = widgets::text_width(ui, "=", font(12.0, Weight::Regular));
+        let places = VariableLayout::of(width - 34.0, equals);
         let height = if count == 0 {
             header_height
         } else {
-            header_height + count as f32 * ROW_STEP + footer.size().y + 12.0
+            header_height + count as f32 * places.height + footer.size().y + 12.0
         };
         let card = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height));
         paint_card(ui, card);
@@ -270,17 +322,16 @@ impl App {
         let mut changed = false;
         let mut remove: Option<usize> = None;
         let inner_left = card.left() + 17.0;
-        let inner_right = card.right() - 17.0;
         let mut y = card.top() + header_height - 1.0;
         for (index, variable) in draft.rows.iter_mut().enumerate() {
-            let name_rect = Rect::from_min_size(Pos2::new(inner_left, y), Vec2::new(176.0, 28.0));
+            let corner = Vec2::new(inner_left, y);
             let locked = locked(variable);
             if field(
                 ui,
-                name_rect,
+                places.name.translate(corner),
                 field_id(&row.id, variable.key, NAME),
                 &mut variable.name_edit,
-                "VARIABLE_NAME",
+                ("Name of the variable", "VARIABLE_NAME"),
                 false,
                 connected && !locked,
             ) {
@@ -289,24 +340,13 @@ impl App {
                 variable.name_edit = name.clone();
                 variable.name = name;
             }
-            let equals = widgets::text_width(ui, "=", font(12.0, Weight::Regular));
             widgets::text(
                 ui,
-                Pos2::new(name_rect.right() + 6.0, y + 6.0),
+                places.equals + corner,
                 "=",
                 font(12.0, Weight::Regular),
                 theme::muted_foreground(),
                 16.0,
-            );
-            let close =
-                Rect::from_min_size(Pos2::new(inner_right - 20.0, y + 4.0), Vec2::splat(20.0));
-            let lock = Rect::from_min_size(
-                Pos2::new(close.left() - 6.0 - 20.0, y + 4.0),
-                Vec2::splat(20.0),
-            );
-            let value_rect = Rect::from_min_max(
-                Pos2::new(name_rect.right() + 6.0 + equals + 6.0, y),
-                Pos2::new(lock.left() - 6.0, y + 28.0),
             );
             let value = &variable.stored["value"];
             let placeholder = if locked && self.is_saving_variable(&row.id, &variable.name) {
@@ -322,10 +362,10 @@ impl App {
             };
             if field(
                 ui,
-                value_rect,
+                places.value.translate(corner),
                 field_id(&row.id, variable.key, VALUE),
                 &mut variable.value_edit,
-                placeholder,
+                (&format!("Value of {}", variable.name), placeholder),
                 variable.sensitive,
                 connected,
             ) {
@@ -350,6 +390,7 @@ impl App {
             };
             // A reference is always one to a secret.
             if !is_reference(&variable.stored) {
+                let lock = places.lock.translate(corner);
                 let mut place = ui.new_child(egui::UiBuilder::new().max_rect(lock));
                 if locked || !connected {
                     place.disable();
@@ -361,10 +402,12 @@ impl App {
                     changed = true;
                 }
             }
-            if remove_button(ui, close, (&row.id, variable.key)) {
+            let remove_name = format!("Remove {}", variable.name);
+            let remove_place = places.remove.translate(corner);
+            if remove_button(ui, remove_place, (&row.id, variable.key), &remove_name) {
                 remove = Some(index);
             }
-            y += ROW_STEP;
+            y += places.height;
         }
         if count > 0 {
             ui.painter().galley(Pos2::new(inner_left, y), footer, muted);
@@ -437,14 +480,14 @@ fn field_id(instance: &str, row: u64, what: &str) -> egui::Id {
     egui::Id::new(("provider-env", instance, row, what))
 }
 
-/// A mono `Input size="sm"` that commits on Enter or blur; masked when
-/// `password`. Whether its text is committed.
+/// A mono `Input size="sm"`, with its name and its placeholder, that commits on Enter or blur;
+/// masked when `password`. Whether its text is committed.
 fn field(
     ui: &mut Ui,
     rect: Rect,
     id: egui::Id,
     text: &mut String,
-    placeholder: &str,
+    (name, placeholder): (&str, &str),
     password: bool,
     enabled: bool,
 ) -> bool {
@@ -474,26 +517,23 @@ fn field(
             .desired_width(inner.width())
             .min_size(Vec2::new(0.0, inner.height())),
     );
-    // Painted like the settings fields: egui's hint text renders lighter.
+    widgets::name_field(&response, name);
+    let commits = enabled && response.lost_focus();
     if text.is_empty() {
-        widgets::text_in(
-            ui,
-            inner,
-            placeholder,
-            theme::mono(14.0),
-            theme::muted_foreground(),
-        );
+        widgets::placeholder(ui, response, inner, placeholder, theme::mono(14.0));
     }
-    enabled && response.lost_focus()
+    commits
 }
 
-/// `Button size="icon-micro" variant="ghost-destructive"` with an X.
+/// `Button size="icon-micro" variant="ghost-destructive"` with an X, called `name`.
 pub(super) fn remove_button(
     ui: &Ui,
     rect: Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
 ) -> bool {
     let response = ui.interact(rect, ui.id().with(("env-remove", id)), Sense::click());
+    widgets::name_button(&response, name);
     let color = if response.hovered() {
         let destructive = Color32::from_rgb(251, 65, 74);
         ui.painter()

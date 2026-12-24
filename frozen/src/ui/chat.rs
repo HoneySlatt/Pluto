@@ -371,6 +371,7 @@ impl App {
         )
         .clicked();
         let menu = widgets::outline_button(ui, chevron, (id, "menu"), None, "", right_corners);
+        widgets::name_button(&menu, "More options");
         theme::paint_icon(ui, "chevron-down", chevron, 16.0, theme::muted_foreground());
         // Shared 1px divider between the halves.
         ui.painter().rect_filled(

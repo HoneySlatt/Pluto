@@ -267,6 +267,7 @@ fn outline_button(
     large: bool,
 ) -> egui::Response {
     let response = ui.interact(rect, ui.id().with(("pr-button", id)), Sense::click());
+    widgets::name_button(&response, label);
     ui.painter().rect(
         rect,
         CornerRadius::same(8),
@@ -393,11 +394,9 @@ impl App {
     fn pull_requests_toolbar(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) {
         let right = left + width;
         let refresh = Rect::from_min_size(Pos2::new(right - 32.0, top + 1.0), Vec2::splat(32.0));
-        if outline_button(ui, refresh, "refresh", Some(("refresh-cw", 16.0)), "", true)
-            .on_hover_text("Refresh pull requests")
-            .clicked()
-            && !self.prs.refreshing
-        {
+        let again = outline_button(ui, refresh, "refresh", Some(("refresh-cw", 16.0)), "", true);
+        widgets::name_button(&again, "Refresh pull requests");
+        if again.on_hover_text("Refresh pull requests").clicked() && !self.prs.refreshing {
             self.prs.refreshing = true;
             self.request_pull_requests(true);
         }

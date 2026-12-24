@@ -6,10 +6,15 @@
 //!
 //! The draft stays local until Save; Escape or Cancel drops it.
 
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Color32, CornerRadius, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use serde_json::{Map, Value, json};
 
 use crate::theme::{self, Weight, font};
+use crate::ui::settings::Flow;
 use crate::ui::widgets;
 
 /// `ProviderOptionChoice` being edited; `key` keeps text fields stable.
@@ -66,6 +71,151 @@ const fn toggle(id: &'static str, label: &'static str) -> Preset {
         label,
         boolean: true,
         choices: &[],
+    }
+}
+
+/// What the box of the editor and that of an option leave on each side.
+const PAD: f32 = 13.0;
+const BOX_PAD: f32 = 11.0;
+const LINE: f32 = 36.0;
+const NO_OPTIONS: &str = "No custom options. The composer uses the provider's default options.";
+const SHOWN: &str = "Options shown in the composer";
+const COPY_WIDTH: f32 = 176.0;
+const CHOICE_VALUE: f32 = 112.0;
+
+/// The narrowest that a field for a label is: a few letters show.
+const FEW_LETTERS: f32 = 48.0;
+
+/// An option in the width that it is drawn in, its places from its box's corner: the fields of its
+/// header on one line, on two or three where they do not fit, or each on its own, then its choices.
+struct OptionLayout {
+    close: Rect,
+    kind: Rect,
+    /// The select of the options that the agent knows, and the field of another's id.
+    known: Option<Rect>,
+    id: Option<Rect>,
+    label: Rect,
+    /// The top of the first choice.
+    choices: f32,
+    choice: ChoiceLayout,
+    height: f32,
+}
+
+/// A choice, its places from the left of its option's box and from its own top.
+struct ChoiceLayout {
+    value: Rect,
+    label: Rect,
+    /// The switch before "Default".
+    default: Rect,
+    remove: Rect,
+    /// Down to the next choice.
+    height: f32,
+}
+
+impl OptionLayout {
+    fn of(ui: &Ui, descriptor: &Descriptor, presets: &[Preset], width: f32) -> Self {
+        let (left, right) = (BOX_PAD, width - BOX_PAD);
+        // "Option 1".
+        let after_number = left + 56.0 + 8.0;
+        let small = |from: f32, to: f32, line: f32| {
+            Rect::from_min_max(Pos2::new(from, line + 1.0), Pos2::new(to, line + 29.0))
+        };
+        let field = |from: f32, to: f32, line: f32| {
+            Rect::from_min_max(Pos2::new(from, line), Pos2::new(to, line + 30.0))
+        };
+        let top = BOX_PAD;
+        let close = Rect::from_min_size(Pos2::new(right - 20.0, top + 5.0), Vec2::splat(20.0));
+        let has_known = !presets.is_empty();
+        let has_id = !presets.iter().any(|preset| preset.id == descriptor.id);
+
+        let mut x = after_number;
+        let mut known = has_known.then(|| small(x, x + 160.0, top));
+        x += if has_known { 160.0 + 8.0 } else { 0.0 };
+        let mut id = has_id.then(|| field(x, x + 144.0, top));
+        x += if has_id { 144.0 + 8.0 } else { 0.0 };
+        let mut kind = small(close.left() - 8.0 - 144.0, close.left() - 8.0, top);
+        let mut label = field(x, kind.left() - 8.0, top);
+        let first = known.or(id).map_or(0.0, |first| first.right());
+        if first > close.left() - 8.0 {
+            let mut line = top;
+            let mut next = || {
+                line += LINE;
+                line
+            };
+            known = has_known.then(|| small(left, right, next()));
+            id = has_id.then(|| field(left, right, next()));
+            kind = small(left, right, next());
+            label = field(left, right, next());
+        } else if label.width() < FEW_LETTERS {
+            let second = top + LINE;
+            kind = small(right - 144.0, right, second);
+            let before_kind = kind.left() - 8.0;
+            label = if has_known && has_id {
+                id = Some(field(left, (left + 144.0).min(before_kind), second));
+                field(left, right, second + LINE)
+            } else {
+                field(left, before_kind, second)
+            };
+        }
+        let header = label.bottom().max(top + 30.0);
+        let default = 26.0 + 6.0 + widgets::text_width(ui, "Default", font(11.0, Weight::Regular));
+        // The choices stand under the first field, or at the left edge.
+        let taken = CHOICE_VALUE + 8.0 + 8.0 + default + 8.0 + 20.0;
+        let indent = if right - after_number - taken < 80.0 {
+            left
+        } else {
+            after_number
+        };
+        let choice = ChoiceLayout::of(indent, right, default, taken);
+        let choices = if descriptor.boolean {
+            0.0
+        } else {
+            8.0 + descriptor.choices.len() as f32 * choice.height + 24.0
+        };
+        Self {
+            close,
+            kind,
+            known,
+            id,
+            label,
+            choices: header + 8.0,
+            choice,
+            height: header + choices + 10.0 + 1.0,
+        }
+    }
+}
+
+impl ChoiceLayout {
+    /// From `left` to `right`, where "Default" and its switch are `default` wide, and all but the
+    /// label `taken`.
+    fn of(left: f32, right: f32, default: f32, taken: f32) -> Self {
+        let field = |from: f32, to: f32, line: f32| {
+            Rect::from_min_max(Pos2::new(from, line), Pos2::new(to, line + 30.0))
+        };
+        let switch = |left: f32, line: f32| {
+            Rect::from_min_size(Pos2::new(left, line), Vec2::new(26.0, 16.0))
+        };
+        let remove = Rect::from_min_size(Pos2::new(right - 20.0, 5.0), Vec2::splat(20.0));
+        if right - left - taken < FEW_LETTERS {
+            // The label and the switch go under the value.
+            let default = switch(right - default, LINE + 7.0);
+            return Self {
+                value: field(left, remove.left() - 8.0, 0.0),
+                label: field(left, default.left() - 8.0, LINE),
+                default,
+                remove,
+                height: 2.0 * LINE,
+            };
+        }
+        let default = switch(remove.left() - 8.0 - default, 7.0);
+        let value = field(left, left + CHOICE_VALUE, 0.0);
+        Self {
+            value,
+            label: field(value.right() + 8.0, default.left() - 8.0, 0.0),
+            default,
+            remove,
+            height: LINE,
+        }
     }
 }
 
@@ -373,36 +523,51 @@ impl CustomModelEditor {
         Value::Object(setting)
     }
 
-    fn descriptor_height(descriptor: &Descriptor) -> f32 {
-        let choices = if descriptor.boolean {
-            0.0
-        } else {
-            let n = descriptor.choices.len() as f32;
-            8.0 + if n > 0.0 {
-                n * 30.0 + (n - 1.0) * 6.0 + 6.0
-            } else {
-                0.0
-            } + 24.0
-        };
-        1.0 + 10.0 + 30.0 + choices + 10.0 + 1.0
-    }
-
-    /// The editor's height, including its `mt-1 mb-2` margins.
-    pub(crate) fn height(&self, has_candidates: bool) -> f32 {
-        let mut options = if has_candidates { 28.0 } else { 16.0 } + 8.0;
+    /// The editor's height in `width`, including its `mt-1 mb-2` margins.
+    pub(crate) fn height(&self, ui: &Ui, has_candidates: bool, width: f32) -> f32 {
+        let room = width - 2.0 * PAD;
+        let presets = presets(&self.driver);
+        let mut options = shown_height(ui, has_candidates, room) + 8.0;
         if self.descriptors.is_empty() {
-            options += 16.0 + 8.0;
+            options += no_options(ui, room).size().y + 8.0;
         }
         for descriptor in &self.descriptors {
-            options += Self::descriptor_height(descriptor) + 8.0;
+            options += OptionLayout::of(ui, descriptor, presets, room).height + 8.0;
         }
-        options += 24.0;
-        let error = if self.error.is_some() {
-            16.0 + 12.0
-        } else {
-            0.0
+        options += match self.additions(ui, room).last() {
+            Some((_, place)) => place.bottom(),
+            None => 0.0,
         };
+        let error = self.error_text(ui, room);
+        let error = error.map_or(0.0, |error| error.size().y + 12.0);
         4.0 + 13.0 + 48.0 + 12.0 + options + 12.0 + error + 28.0 + 13.0 + 8.0
+    }
+
+    /// The buttons that add an option, from the corner of the first: the options that the agent
+    /// knows and the model lacks, by their index, then one of another id.
+    fn additions(&self, ui: &Ui, room: f32) -> Vec<(Option<usize>, Rect)> {
+        let presets = presets(&self.driver).iter().enumerate();
+        let lacking = presets.filter(|(_, p)| !self.descriptors.iter().any(|d| d.id == p.id));
+        let mut buttons: Vec<(Option<usize>, &str, f32)> = lacking
+            .map(|(index, preset)| (Some(index), preset.label, 0.0))
+            .collect();
+        if let Some(last) = buttons.last_mut() {
+            last.2 = 8.0;
+        }
+        buttons.push((None, CUSTOM_OPTION, 0.0));
+        let mut flow = Flow::new(Pos2::ZERO, room, 24.0);
+        let places = buttons.into_iter().map(|(index, label, gap)| {
+            let width = ghost_xs_width(ui, label);
+            let at = flow.place(width, gap);
+            (index, Rect::from_min_size(at, Vec2::new(width, 24.0)))
+        });
+        places.collect()
+    }
+
+    fn error_text(&self, ui: &Ui, room: f32) -> Option<Arc<Galley>> {
+        let small = font(12.0, Weight::Regular);
+        let error = self.error.as_ref()?;
+        Some(widgets::galley(ui, error, small, DESTRUCTIVE, 16.0, room))
     }
 
     /// Paints the editor at `rect` (its border box) and handles its input.
@@ -417,9 +582,9 @@ impl CustomModelEditor {
             Stroke::new(1.0, theme::border()),
             StrokeKind::Inside,
         );
-        let left = rect.left() + 13.0;
-        let right = rect.right() - 13.0;
-        let mut y = rect.top() + 13.0;
+        let left = rect.left() + PAD;
+        let right = rect.right() - PAD;
+        let mut y = rect.top() + PAD;
         let muted = theme::muted_foreground();
 
         widgets::text(
@@ -431,14 +596,17 @@ impl CustomModelEditor {
             16.0,
         );
         y += 20.0;
-        let name_rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(288.0, 28.0));
+        let name_rect = Rect::from_min_size(
+            Pos2::new(left, y),
+            Vec2::new((right - left).min(288.0), 28.0),
+        );
         let slug = self.slug.clone();
         let response = input(
             ui,
             name_rect,
             (&self.row, &self.slug, "name"),
             &mut self.name,
-            &slug,
+            ("Display name", &slug),
             font(14.0, Weight::Regular),
         );
         if !self.focused {
@@ -449,27 +617,24 @@ impl CustomModelEditor {
 
         // "Options shown in the composer" and "Copy from…".
         let mut copy_from: Option<usize> = None;
-        if candidates.is_empty() {
-            widgets::text(
-                ui,
-                Pos2::new(left, y),
-                "Options shown in the composer",
-                font(12.0, Weight::Regular),
-                muted,
-                16.0,
+        let shown = shown_height(ui, !candidates.is_empty(), right - left);
+        // Beside the button that copies them, or above it.
+        let words = if shown == 28.0 { y + 6.0 } else { y };
+        widgets::text(
+            ui,
+            Pos2::new(left, words),
+            SHOWN,
+            font(12.0, Weight::Regular),
+            muted,
+            16.0,
+        );
+        if !candidates.is_empty() {
+            let trigger = Rect::from_min_size(
+                Pos2::new(right - COPY_WIDTH, y + shown - 28.0),
+                Vec2::new(COPY_WIDTH, 28.0),
             );
-            y += 16.0 + 8.0;
-        } else {
-            widgets::text(
-                ui,
-                Pos2::new(left, y + 6.0),
-                "Options shown in the composer",
-                font(12.0, Weight::Regular),
-                muted,
-                16.0,
-            );
-            let trigger = Rect::from_min_size(Pos2::new(right - 176.0, y), Vec2::new(176.0, 28.0));
-            if select_trigger(ui, trigger, (&self.row, "copy"), "Copy from…", false) {
+            let named = ("Copy the options of a model", "Copy from…");
+            if select_trigger(ui, trigger, (&self.row, "copy"), named) {
                 toggle_select(&mut self.select, "copy");
             }
             let items: Vec<(Option<String>, String)> = candidates
@@ -486,18 +651,13 @@ impl CustomModelEditor {
                 })
                 .collect();
             copy_from = select_popup(ui, &mut self.select, "copy", trigger, &items, None, true);
-            y += 28.0 + 8.0;
         }
+        y += shown + 8.0;
         if self.descriptors.is_empty() {
-            widgets::text(
-                ui,
-                Pos2::new(left, y),
-                "No custom options. The composer uses the provider's default options.",
-                font(12.0, Weight::Regular),
-                theme::alpha(muted, 0.7),
-                16.0,
-            );
-            y += 16.0 + 8.0;
+            let words = no_options(ui, right - left);
+            let height = words.size().y;
+            ui.painter().galley(Pos2::new(left, y), words, muted);
+            y += height + 8.0;
         }
 
         let mut remove: Option<usize> = None;
@@ -509,8 +669,10 @@ impl CustomModelEditor {
         let mut edited = false;
         let row_id = self.row.clone();
         for index in 0..self.descriptors.len() {
-            let height = Self::descriptor_height(&self.descriptors[index]);
+            let layout = OptionLayout::of(ui, &self.descriptors[index], presets, right - left);
+            let height = layout.height;
             let boxed = Rect::from_min_size(Pos2::new(left, y), Vec2::new(right - left, height));
+            let within = |place: Rect| place.translate(boxed.min.to_vec2());
             ui.painter().rect(
                 boxed,
                 CornerRadius::same(8),
@@ -520,141 +682,121 @@ impl CustomModelEditor {
             );
             let descriptor = &mut self.descriptors[index];
             let key = descriptor.key;
-            let inner_left = boxed.left() + 11.0;
-            let inner_right = boxed.right() - 11.0;
-            let header = boxed.top() + 11.0;
-            let center = header + 15.0;
+            let number = format!("Option {}", index + 1);
             widgets::text(
                 ui,
-                Pos2::new(inner_left, center - 8.0),
-                &format!("Option {}", index + 1),
+                boxed.min + Vec2::new(BOX_PAD, BOX_PAD + 7.0),
+                &number,
                 font(11.0, Weight::Regular),
                 muted,
                 16.0,
             );
             // Remove, type select, label, then the id select and custom id.
-            let close = Rect::from_min_size(
-                Pos2::new(inner_right - 20.0, center - 10.0),
-                Vec2::splat(20.0),
-            );
-            if micro_x(ui, close, (&row_id, key, "remove")) {
+            let remove_option = format!("Remove option {}", index + 1);
+            if micro_x(
+                ui,
+                within(layout.close),
+                (&row_id, key, "remove"),
+                &remove_option,
+            ) {
                 remove = Some(index);
             }
-            let type_trigger = Rect::from_min_size(
-                Pos2::new(close.left() - 8.0 - 144.0, center - 14.0),
-                Vec2::new(144.0, 28.0),
-            );
+            let type_trigger = within(layout.kind);
             let type_label = if descriptor.boolean {
                 "Toggle"
             } else {
                 "Choices"
             };
             let type_id = format!("type:{key}");
-            if select_trigger(ui, type_trigger, (&row_id, key, "type"), type_label, false) {
+            let named = (format!("{number}, type"), type_label);
+            if select_trigger(
+                ui,
+                type_trigger,
+                (&row_id, key, "type"),
+                (&named.0, named.1),
+            ) {
                 toggle_select(&mut self.select, &type_id);
             }
-            let mut x = inner_left + 56.0 + 8.0;
             let preset_index = presets.iter().position(|p| p.id == descriptor.id);
             let id_id = format!("id:{key}");
-            let mut id_trigger = None;
-            if !presets.is_empty() {
-                let trigger =
-                    Rect::from_min_size(Pos2::new(x, center - 14.0), Vec2::new(160.0, 28.0));
+            let id_trigger = layout.known.map(within);
+            if let Some(trigger) = id_trigger {
                 let shown = preset_index.map_or("Custom…", |i| presets[i].id);
-                if select_trigger(ui, trigger, (&row_id, key, "id"), shown, false) {
+                if select_trigger(ui, trigger, (&row_id, key, "id"), (&number, shown)) {
                     toggle_select(&mut self.select, &id_id);
                 }
-                id_trigger = Some(trigger);
-                x = trigger.right() + 8.0;
             }
-            if preset_index.is_none() {
-                let field =
-                    Rect::from_min_size(Pos2::new(x, center - 15.0), Vec2::new(144.0, 30.0));
+            if let Some(field) = layout.id {
                 edited |= input(
                     ui,
-                    field,
+                    within(field),
                     (&row_id, key, "id"),
                     &mut descriptor.id,
-                    "optionId",
+                    (&format!("{number}, id"), "optionId"),
                     theme::mono(12.0),
                 )
                 .changed();
-                x = field.right() + 8.0;
             }
-            let label_field = Rect::from_min_max(
-                Pos2::new(x, center - 15.0),
-                Pos2::new((type_trigger.left() - 8.0).max(x), center + 15.0),
-            );
             edited |= input(
                 ui,
-                label_field,
+                within(layout.label),
                 (&row_id, key, "label"),
                 &mut descriptor.label,
-                "Label",
+                (&format!("{number}, label"), "Label"),
                 font(12.0, Weight::Regular),
             )
             .changed();
 
             if !descriptor.boolean {
-                let mut cy = header + 30.0 + 8.0;
-                let choice_left = inner_left + 64.0;
+                let mut cy = boxed.top() + layout.choices;
+                let places = &layout.choice;
+                let choice_left = boxed.left() + places.value.left();
                 for (choice_index, choice) in descriptor.choices.iter_mut().enumerate() {
                     let ckey = choice.key;
-                    let value =
-                        Rect::from_min_size(Pos2::new(choice_left, cy), Vec2::new(112.0, 30.0));
+                    let within = |place: Rect| place.translate(Vec2::new(boxed.left(), cy));
+                    let of = format!("{number}, choice {}", choice_index + 1);
                     edited |= input(
                         ui,
-                        value,
+                        within(places.value),
                         (&row_id, ckey, "value"),
                         &mut choice.id,
-                        "value",
+                        (&format!("{of}, value"), "value"),
                         theme::mono(12.0),
                     )
                     .changed();
-                    let remove_rect = Rect::from_min_size(
-                        Pos2::new(inner_right - 20.0, cy + 5.0),
-                        Vec2::splat(20.0),
-                    );
-                    if micro_x(ui, remove_rect, (&row_id, ckey, "remove")) {
+                    let (id, name) = ((&row_id, ckey, "remove"), format!("Remove {of}"));
+                    if micro_x(ui, within(places.remove), id, &name) {
                         remove_choice = Some((index, choice_index));
                     }
-                    let default_width = 26.0
-                        + 6.0
-                        + widgets::text_width(ui, "Default", font(11.0, Weight::Regular));
-                    let default_left = remove_rect.left() - 8.0 - default_width;
-                    let track = Rect::from_min_size(
-                        Pos2::new(default_left, cy + 7.0),
-                        Vec2::new(26.0, 16.0),
-                    );
-                    if small_switch(ui, track, (&row_id, ckey, "default"), choice.is_default) {
+                    let track = within(places.default);
+                    let (id, name) = ((&row_id, ckey, "default"), format!("{of}, default"));
+                    if small_switch(ui, track, id, choice.is_default, &name) {
                         make_default = Some((index, choice_index, !choice.is_default));
                     }
                     widgets::text(
                         ui,
-                        Pos2::new(track.right() + 6.0, cy + 7.0),
+                        track.right_top() + Vec2::new(6.0, 0.0),
                         "Default",
                         font(11.0, Weight::Regular),
                         muted,
                         16.0,
                     );
-                    let label = Rect::from_min_max(
-                        Pos2::new(value.right() + 8.0, cy),
-                        Pos2::new(default_left - 8.0, cy + 30.0),
-                    );
                     edited |= input(
                         ui,
-                        label,
+                        within(places.label),
                         (&row_id, ckey, "label"),
                         &mut choice.label,
-                        "Label",
+                        (&format!("{of}, label"), "Label"),
                         font(12.0, Weight::Regular),
                     )
                     .changed();
-                    cy += 36.0;
+                    cy += places.height;
                 }
-                let add =
-                    Rect::from_min_size(Pos2::new(choice_left - 8.0, cy), Vec2::new(0.0, 24.0));
-                if ghost_xs(ui, add, (&row_id, key, "add-choice"), "Add choice").1 {
+                let add = Rect::from_min_size(
+                    Pos2::new(choice_left - 8.0, cy),
+                    Vec2::new(ghost_xs_width(ui, "Add choice"), 24.0),
+                );
+                if ghost_xs(ui, add, (&row_id, key, "add-choice"), "Add choice") {
                     add_choice = Some(index);
                 }
             }
@@ -696,49 +838,25 @@ impl CustomModelEditor {
         // Presets not used yet, then "Custom option".
         let mut add_preset: Option<usize> = None;
         let mut add_custom = false;
-        let mut x = left;
-        let mut first = true;
-        for (index, preset) in presets.iter().enumerate() {
-            if self.descriptors.iter().any(|d| d.id == preset.id) {
-                continue;
+        let additions = self.additions(ui, right - left);
+        for (index, place) in &additions {
+            let place = place.translate(Vec2::new(left, y));
+            match *index {
+                Some(index) => {
+                    let id = (&row_id, "preset", index);
+                    if ghost_xs(ui, place, id, presets[index].label) {
+                        add_preset = Some(index);
+                    }
+                }
+                None => add_custom = ghost_xs(ui, place, (&row_id, "option"), CUSTOM_OPTION),
             }
-            if !first {
-                x -= 8.0;
-            }
-            first = false;
-            let (rect, clicked) = ghost_xs(
-                ui,
-                Rect::from_min_size(Pos2::new(x, y), Vec2::new(0.0, 24.0)),
-                (&row_id, "preset", index),
-                preset.label,
-            );
-            if clicked {
-                add_preset = Some(index);
-            }
-            x = rect.right() + 4.0;
         }
-        if ghost_xs(
-            ui,
-            Rect::from_min_size(Pos2::new(x, y), Vec2::new(0.0, 24.0)),
-            (&row_id, "custom-option"),
-            "Custom option",
-        )
-        .1
-        {
-            add_custom = true;
-        }
-        y += 24.0 + 12.0;
+        y += additions.last().map_or(0.0, |(_, place)| place.bottom()) + 12.0;
 
-        if let Some(error) = &self.error {
-            widgets::text(
-                ui,
-                Pos2::new(left, y),
-                error,
-                font(12.0, Weight::Regular),
-                Color32::from_rgb(251, 65, 74),
-                16.0,
-            );
-            y += 16.0 + 12.0;
+        if let Some(error) = self.error_text(ui, right - left) {
+            let height = error.size().y;
+            ui.painter().galley(Pos2::new(left, y), error, DESTRUCTIVE);
+            y += height + 12.0;
         }
         let save_w = (widgets::text_width(ui, "Save", font(14.0, Weight::Medium)) + 20.0).round();
         let save = Rect::from_min_size(Pos2::new(left, y), Vec2::new(save_w, 28.0));
@@ -869,7 +987,7 @@ fn input(
     rect: Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
     text: &mut String,
-    placeholder: &str,
+    (name, placeholder): (&str, &str),
     text_font: egui::FontId,
 ) -> egui::Response {
     ui.painter().rect(
@@ -899,6 +1017,7 @@ fn input(
             .desired_width(field.width())
             .min_size(Vec2::new(0.0, field.height())),
     );
+    widgets::name_field(&response, name);
     // Painted like the settings fields: egui's hint text renders lighter.
     if text.is_empty() {
         let clipped = ui.painter().with_clip_rect(field.intersect(ui.clip_rect()));
@@ -913,15 +1032,15 @@ fn input(
     response
 }
 
-/// `SelectTrigger size="compact"`: the value at 8px and a chevron.
+/// `SelectTrigger size="compact"`, with its name: the value at 8px and a chevron.
 fn select_trigger(
     ui: &Ui,
     rect: Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
-    label: &str,
-    _open: bool,
+    (name, label): (&str, &str),
 ) -> bool {
     let response = ui.interact(rect, ui.id().with(("cme-select", id)), Sense::click());
+    widgets::name_select(&response, name, label);
     ui.painter().rect(
         rect,
         CornerRadius::same(8),
@@ -1006,6 +1125,7 @@ fn select_popup(
             );
             let response =
                 ui.interact(row, ui.id().with(("cme-option", id, index)), Sense::click());
+            widgets::name_button(&response, label);
             if hovered.or(current) == Some(index) {
                 ui.painter()
                     .rect_filled(row, CornerRadius::same(6), theme::overlay(0.078));
@@ -1046,17 +1166,43 @@ fn select_popup(
     chosen
 }
 
-/// `Button size="xs" variant="ghost-muted"` with a plus: 24px tall, sized to
-/// its label; returns its rect and whether it was clicked.
-fn ghost_xs(
-    ui: &Ui,
-    at: Rect,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    label: &str,
-) -> (Rect, bool) {
-    let width = widgets::text_width(ui, label, font(12.0, Weight::Regular)) + 30.0;
-    let rect = Rect::from_min_size(at.min, Vec2::new(width.round(), 24.0));
+const CUSTOM_OPTION: &str = "Custom option";
+const DESTRUCTIVE: Color32 = Color32::from_rgb(251, 65, 74);
+
+/// The title of the options, and the button that copies them beside it or under it.
+fn shown_height(ui: &Ui, has_candidates: bool, room: f32) -> f32 {
+    let title = widgets::text_width(ui, SHOWN, font(12.0, Weight::Regular));
+    if !has_candidates {
+        16.0
+    } else if title + 8.0 + COPY_WIDTH <= room {
+        28.0
+    } else {
+        16.0 + 8.0 + 28.0
+    }
+}
+
+fn no_options(ui: &Ui, room: f32) -> Arc<Galley> {
+    let color = theme::alpha(theme::muted_foreground(), 0.7);
+    widgets::galley(
+        ui,
+        NO_OPTIONS,
+        font(12.0, Weight::Regular),
+        color,
+        16.0,
+        room,
+    )
+}
+
+/// What a `ghost_xs` button takes, up to the next one (`-ms-2`, `gap-1`).
+fn ghost_xs_width(ui: &Ui, label: &str) -> f32 {
+    (widgets::text_width(ui, label, font(12.0, Weight::Regular)) + 30.0).round() - 4.0
+}
+
+/// `Button size="xs" variant="ghost-muted"` with a plus, 24px tall; returns whether it was
+/// clicked.
+fn ghost_xs(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, label: &str) -> bool {
     let response = ui.interact(rect, ui.id().with(("cme-xs", id)), Sense::click());
+    widgets::name_button(&response, label);
     let color = if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), theme::accent());
@@ -1081,12 +1227,13 @@ fn ghost_xs(
         font(12.0, Weight::Regular),
         color,
     );
-    (rect, response.clicked())
+    response.clicked()
 }
 
-/// `Button size="icon-micro" variant="ghost-muted"` with an X.
-fn micro_x(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug) -> bool {
+/// `Button size="icon-micro" variant="ghost-muted"` with an X, called `name`.
+fn micro_x(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, name: &str) -> bool {
     let response = ui.interact(rect, ui.id().with(("cme-x", id)), Sense::click());
+    widgets::name_button(&response, name);
     let color = if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), theme::accent());
@@ -1104,14 +1251,16 @@ fn micro_x(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug) -> b
     response.clicked()
 }
 
-/// `Switch size="sm"`: a 26×16 track with a 12px thumb.
+/// `Switch size="sm"`, called `name`: a 26×16 track with a 12px thumb.
 fn small_switch(
     ui: &Ui,
     track: Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
     on: bool,
+    name: &str,
 ) -> bool {
     let response = ui.interact(track, ui.id().with(("cme-switch", id)), Sense::click());
+    widgets::name_switch(&response, on, name);
     ui.painter().rect_filled(
         track,
         CornerRadius::same(8),
@@ -1139,6 +1288,7 @@ fn small_button(
     outline: bool,
 ) -> bool {
     let response = ui.interact(rect, ui.id().with(("cme-button", id)), Sense::click());
+    widgets::name_button(&response, label);
     if outline {
         ui.painter().rect(
             rect,
@@ -1207,10 +1357,17 @@ mod tests {
             editor.validate().as_deref(),
             Some("Option 2 needs at least one choice.")
         );
-        // Two choices (156) and none (84) under "Copy from…".
+        // Two choices (156) and none (84) under "Copy from…", each option's fields on one line.
         let options = 28.0 + 8.0 + 156.0 + 8.0 + 84.0 + 8.0 + 24.0;
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            height = editor.height(ui, true, 800.0);
+        });
+        output.textures_delta.clear();
         assert_eq!(
-            editor.height(true),
+            height,
             4.0 + 13.0 + 48.0 + 12.0 + options + 12.0 + 28.0 + 13.0 + 8.0
         );
     }

@@ -372,6 +372,7 @@ impl App {
             Vec2::new(rect.width() - 17.0, 32.0),
         );
         let response = ui.interact(back, ui.id().with(id), Sense::click());
+        widgets::name_button(&response, "Back");
         if response.hovered() {
             ui.painter().rect_filled(
                 back,

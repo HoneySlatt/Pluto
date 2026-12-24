@@ -434,18 +434,19 @@ impl App {
         }
     }
 
-    /// A select of the settings, `width` wide.
+    /// A select of the settings, `width` wide, called `name`.
     fn snooze_select(
         &mut self,
         ui: &mut Ui,
         id: String,
+        name: &str,
         place: Rect,
         value: &str,
         options: Vec<(String, String)>,
     ) -> Option<String> {
         let row = Row {
             id,
-            title: String::new(),
+            title: name.to_owned(),
             description: String::new(),
             status: None,
             layers: false,
@@ -457,7 +458,7 @@ impl App {
                 icon: None,
             },
         };
-        match self.settings_control(ui, &row, place.right(), place.center().y)? {
+        match self.settings_control(ui, &row, place.right(), place.center().y, place.width())? {
             RowAction::Select(value) => Some(value),
             _ => None,
         }
@@ -482,7 +483,7 @@ impl App {
         let days = Day::ALL.map(|day| (day.wire().to_owned(), day_name(day)));
         let choices = std::iter::once((AFTER.to_owned(), "In".to_owned()));
         let choices = choices.chain(days).collect();
-        let chosen = self.snooze_select(ui, when_id, flow.place(128.0), when, choices);
+        let chosen = self.snooze_select(ui, when_id, "When", flow.place(128.0), when, choices);
         if let Some(chosen) = chosen.filter(|chosen| chosen != when) {
             return line.at(&chosen).map(Edit::To);
         }
@@ -501,7 +502,7 @@ impl App {
                 let field = stepper.shrink2(Vec2::new(CONTROL + 2.0, 0.0));
                 let mut text = line.typed.clone().unwrap_or_else(|| amount.to_string());
                 let (changed, left, text) =
-                    number_or_text_field(ui, field, &field_id, &mut text, "");
+                    number_or_text_field(ui, field, &field_id, &mut text, ("Snooze for", ""));
                 if changed {
                     line.typed = Some(text);
                 }
@@ -522,8 +523,14 @@ impl App {
                     (index.to_string(), name)
                 });
                 let place = flow.place(112.0);
-                let chosen =
-                    self.snooze_select(ui, unit_id, place, &unit.to_string(), units.collect());
+                let chosen = self.snooze_select(
+                    ui,
+                    unit_id,
+                    "Unit",
+                    place,
+                    &unit.to_string(),
+                    units.collect(),
+                );
                 let chosen = chosen.and_then(|chosen| chosen.parse().ok());
                 if let Some(chosen) = chosen.filter(|chosen| *chosen != unit) {
                     return Some(Edit::Unit(chosen));
@@ -537,7 +544,7 @@ impl App {
                 let shown = || time_text(hour, minute);
                 let mut text = line.typed.clone().unwrap_or_else(shown);
                 let (changed, left, text) =
-                    number_or_text_field(ui, field, &field_id, &mut text, "");
+                    number_or_text_field(ui, field, &field_id, &mut text, ("Snooze until", ""));
                 if changed {
                     line.typed = Some(text);
                 }

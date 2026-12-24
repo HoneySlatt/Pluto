@@ -30,6 +30,10 @@ pub(crate) struct KbRow {
     pub conflicts: Vec<String>,
 }
 
+/// The shortcut input, and the select of a new binding's command (`w-44`, `w-56`).
+const CAPTURE: f32 = 176.0;
+const COMMAND: f32 = 224.0;
+
 /// The id of the add-binding row.
 pub(crate) const NEW_ROW: &str = "new";
 
@@ -242,19 +246,51 @@ fn target(row: &KbRow) -> Value {
     target
 }
 
+/// How wide each chip of a shortcut is, and all of them with what is between them.
+fn chip_widths(ui: &Ui, parts: &[String]) -> (Vec<f32>, f32) {
+    let width = |part| widgets::text_width(ui, part, font(12.0, Weight::Medium));
+    let widths = parts
+        .iter()
+        .map(|part| (width(part) + 8.0).max(20.0).ceil());
+    let widths: Vec<f32> = widths.collect();
+    let total = widths.iter().sum::<f32>() + 4.0 * (widths.len().saturating_sub(1)) as f32;
+    (widths, total)
+}
+
+fn save_width(ui: &Ui) -> f32 {
+    (widgets::text_width(ui, "Save", font(14.0, Weight::Medium)) + 18.0).ceil()
+}
+
+/// The shortcut input at the end of a line of `room`, which leaves some for the row's actions, and
+/// for "Save" where it `saves`.
+fn capture_width(ui: &Ui, row: &KbRow, room: f32, saves: bool) -> f32 {
+    let save = if saves { 6.0 + save_width(ui) } else { 0.0 };
+    let actions = if row.custom { 6.0 + 28.0 } else { 0.0 };
+    CAPTURE.min(room - save - actions)
+}
+
+/// What a line of the control of a new binding takes.
+pub(crate) const NEW_BINDING_LINE: f32 = 36.0;
+
+/// On how many lines the row of a new binding stands in `room`: its title and the whole control,
+/// the control under the title, the command above the rest, or the shortcut above the buttons too.
+pub(crate) fn new_binding_lines(ui: &Ui, room: f32) -> u8 {
+    // The conflict's icon counts though it is not always there, for the row to stand still.
+    let keys = 28.0 + CAPTURE + 8.0 + save_width(ui) + 8.0 + 28.0;
+    let title = widgets::text_width(ui, "New keybinding", font(14.0, Weight::Medium));
+    match COMMAND + 8.0 + keys {
+        whole if title + 16.0 + whole <= room => 1,
+        whole if whole <= room => 2,
+        _ if keys <= room => 3,
+        _ => 4,
+    }
+}
+
 /// `KeybindingPill` chips ending at `right`; returns their left edge.
 pub(crate) fn paint_pill(ui: &Ui, key: &str, right: f32, center_y: f32) -> f32 {
     let chip_font = font(12.0, Weight::Medium);
     let parts = pill_parts(key);
-    let widths: Vec<f32> = parts
-        .iter()
-        .map(|k| {
-            (widgets::text_width(ui, k, chip_font.clone()) + 8.0)
-                .max(20.0)
-                .ceil()
-        })
-        .collect();
-    let total = widths.iter().sum::<f32>() + 4.0 * (widths.len().saturating_sub(1)) as f32;
+    let (widths, total) = chip_widths(ui, &parts);
     let mut chip_x = right - total;
     for (part, width) in parts.iter().zip(&widths) {
         let chip = Rect::from_min_size(Pos2::new(chip_x, center_y - 10.0), Vec2::new(*width, 20.0));
@@ -277,6 +313,20 @@ pub(crate) fn paint_pill(ui: &Ui, key: &str, right: f32, center_y: f32) -> f32 {
 }
 
 impl App {
+    /// What `keybinding_control` takes at the end of its row.
+    pub(crate) fn keybinding_width(&self, ui: &Ui, row: &KbRow) -> f32 {
+        let editing = self.keybinding_edit.as_ref();
+        let editing = editing.filter(|edit| edit.row == row.id);
+        let keys = match editing {
+            Some(edit) if edit.recording => CAPTURE,
+            Some(edit) if edit.dirty(row) => CAPTURE + 6.0 + save_width(ui),
+            _ => chip_widths(ui, &pill_parts(&row.key)).1 + 7.0,
+        };
+        let actions = if row.custom { 6.0 + 28.0 } else { 0.0 };
+        let warned = editing.is_none() && !row.conflicts.is_empty() && !row.key.is_empty();
+        keys + actions + if warned { 6.0 + 20.0 } else { 0.0 }
+    }
+
     /// The row's right side: conflict warning, hover menu and the shortcut
     /// pill, capture input and Save (`KeybindingSettingsRow`'s control).
     pub(crate) fn keybinding_control(
@@ -295,16 +345,18 @@ impl App {
         let mut x;
         match &editing {
             Some((draft, recording, dirty)) if *recording || *dirty => {
+                let saves = !*recording && *dirty;
+                // The row has the same margin on both sides.
+                let room = 2.0 * right - row_rect.left() - row_rect.right();
+                let width = capture_width(ui, row, room, saves);
                 let input = Rect::from_min_size(
-                    Pos2::new(right - 176.0, center_y - 14.0),
-                    Vec2::new(176.0, 28.0),
+                    Pos2::new(right - width, center_y - 14.0),
+                    Vec2::new(width, 28.0),
                 );
                 self.capture_input(ui, row, input, draft, *recording);
                 x = input.left() - 6.0;
-                if !*recording && *dirty {
-                    let label = "Save";
-                    let width =
-                        (widgets::text_width(ui, label, font(14.0, Weight::Medium)) + 18.0).ceil();
+                if saves {
+                    let width = save_width(ui);
                     let save = Rect::from_min_size(
                         Pos2::new(x - width, center_y - 14.0),
                         Vec2::new(width, 28.0),
@@ -314,6 +366,7 @@ impl App {
                         ui.id().with(("keybinding-save", &row.id)),
                         Sense::click(),
                     );
+                    widgets::name_button(&response, "Save");
                     let fill = if response.hovered() {
                         theme::primary_hover()
                     } else {
@@ -323,7 +376,7 @@ impl App {
                     widgets::text_in(
                         ui,
                         Rect::from_min_max(Pos2::new(save.left() + 9.0, save.top()), save.max),
-                        label,
+                        "Save",
                         font(14.0, Weight::Medium),
                         theme::primary_foreground(),
                     );
@@ -358,6 +411,9 @@ impl App {
                     ui.id().with(("keybinding-pill", &row.id)),
                     Sense::click(),
                 );
+                let keys = pill_parts(&row.key).join("+");
+                let name = format!("Shortcut for {}: {keys}", command_label(&row.command));
+                widgets::name_button(&response, &name);
                 if response.hovered() {
                     ui.painter().rect(
                         button,
@@ -377,7 +433,7 @@ impl App {
             }
         }
 
-        // Reset to default and Remove, shown while the row is hovered.
+        // Reset to default and Remove, shown while the row is hovered or they have the keyboard.
         let can_reset = row.custom && row.default_key.is_some();
         let can_remove = row.custom;
         let menu_id = format!("keybinding-menu:{}", row.id);
@@ -386,18 +442,16 @@ impl App {
                 Rect::from_min_size(Pos2::new(x - 28.0, center_y - 14.0), Vec2::splat(28.0));
             let menu_open = self.open_menu.as_deref() == Some(menu_id.as_str());
             let shown = ui.rect_contains_pointer(row_rect) || menu_open;
-            if shown
-                && widgets::icon_button(
-                    ui,
-                    button,
-                    ("keybinding-actions", &row.id),
-                    "ellipsis",
-                    14.0,
-                    theme::muted_foreground(),
-                    "",
-                )
-                .clicked()
-            {
+            let response = widgets::icon_button_while(
+                shown,
+                ui,
+                button,
+                ("keybinding-actions", &row.id),
+                "ellipsis",
+                14.0,
+                &format!("Actions for {}", command_label(&row.command)),
+            );
+            if response.clicked() {
                 self.open_menu = (!menu_open).then(|| menu_id.clone());
             }
             let mut entries = Vec::new();
@@ -507,15 +561,6 @@ impl App {
         draft: &str,
         recording: bool,
     ) {
-        let input_id = ui.id().with(("keybinding-capture", &row.id));
-        let response = ui.interact(input, input_id, Sense::click());
-        ui.painter().rect(
-            input,
-            CornerRadius::same(10),
-            theme::control_surface(),
-            Stroke::new(1.0, theme::input()),
-            StrokeKind::Inside,
-        );
         let (text, color) = if recording {
             ("Press shortcut", theme::muted_foreground())
         } else if draft.is_empty() {
@@ -523,6 +568,16 @@ impl App {
         } else {
             (draft, theme::foreground())
         };
+        let input_id = ui.id().with(("keybinding-capture", &row.id));
+        let response = ui.interact(input, input_id, Sense::click());
+        widgets::name_button(&response, &format!("Shortcut: {text}"));
+        ui.painter().rect(
+            input,
+            CornerRadius::same(10),
+            theme::control_surface(),
+            Stroke::new(1.0, theme::input()),
+            StrokeKind::Inside,
+        );
         widgets::text_in(
             ui,
             Rect::from_min_max(Pos2::new(input.left() + 11.0, input.top()), input.max),
@@ -536,6 +591,8 @@ impl App {
             edit.recording = true;
         }
         if !recording {
+            // Once the shortcut is recorded, the Tab key leaves the field for "Save".
+            ui.memory_mut(|m| m.set_focus_lock_filter(input_id, egui::EventFilter::default()));
             return;
         }
         ui.memory_mut(|m| {
@@ -566,13 +623,15 @@ impl App {
     }
 
     /// `NewKeybindingSettingsRow`'s control: command select, conflict
-    /// warning, shortcut input, Save and cancel, right to left from `right`.
+    /// warning, shortcut input, Save and cancel, right to left from `right`, on the `lines` of
+    /// `new_binding_lines`, the last of which is around `center_y`.
     pub(crate) fn new_keybinding_control(
         &mut self,
         ui: &mut Ui,
         rows: &[KbRow],
         right: f32,
         center_y: f32,
+        lines: u8,
     ) {
         let Some(edit) = &self.new_keybinding else {
             return;
@@ -602,8 +661,7 @@ impl App {
             self.new_keybinding = None;
             return;
         }
-        let label = "Save";
-        let width = (widgets::text_width(ui, label, font(14.0, Weight::Medium)) + 18.0).ceil();
+        let width = save_width(ui);
         let save = Rect::from_min_size(
             Pos2::new(cancel.left() - 8.0 - width, center_y - 14.0),
             Vec2::new(width, 28.0),
@@ -617,6 +675,7 @@ impl App {
                 Sense::hover()
             },
         );
+        widgets::name_button(&response, "Save");
         let fill = if response.hovered() && can_save {
             theme::primary_hover()
         } else {
@@ -634,7 +693,7 @@ impl App {
         widgets::text_in(
             ui,
             Rect::from_min_max(Pos2::new(save.left() + 9.0, save.top()), save.max),
-            label,
+            "Save",
             font(14.0, Weight::Medium),
             egui::Color32::from_white_alpha(if can_save { 255 } else { 163 }),
         );
@@ -646,15 +705,21 @@ impl App {
             self.new_keybinding = None;
             return;
         }
+        let input_end = if lines == 4 {
+            Pos2::new(right, center_y - NEW_BINDING_LINE)
+        } else {
+            Pos2::new(save.left() - 8.0, center_y)
+        };
         let input = Rect::from_min_size(
-            Pos2::new(save.left() - 8.0 - 176.0, center_y - 14.0),
-            Vec2::new(176.0, 28.0),
+            input_end - Vec2::new(CAPTURE, 14.0),
+            Vec2::new(CAPTURE, 28.0),
         );
         self.capture_input(ui, &row, input, &draft, recording);
         let mut x = input.left() - 8.0;
         let conflicts = conflict_labels(rows, NEW_ROW, &draft, "");
         if !conflicts.is_empty() {
-            let icon = Rect::from_min_size(Pos2::new(x - 20.0, center_y - 10.0), Vec2::splat(20.0));
+            let icon = Pos2::new(x - 20.0, input_end.y - 10.0);
+            let icon = Rect::from_min_size(icon, Vec2::splat(20.0));
             theme::paint_icon(
                 ui,
                 "triangle-alert",
@@ -671,9 +736,14 @@ impl App {
             x = icon.left() - 8.0;
         }
         // The command select (`SelectTrigger size="sm"`, w-56).
+        let end = if lines >= 3 {
+            Pos2::new(right, input_end.y - NEW_BINDING_LINE)
+        } else {
+            Pos2::new(x, center_y)
+        };
         let trigger = Rect::from_min_size(
-            Pos2::new(x - 224.0, center_y - 14.0),
-            Vec2::new(224.0, 28.0),
+            Pos2::new(end.x - COMMAND, end.y - 14.0),
+            Vec2::new(COMMAND, 28.0),
         );
         let response = ui.interact(
             trigger,
@@ -695,6 +765,7 @@ impl App {
             Some(command) => (command_label(command), theme::foreground()),
             None => ("Command".to_owned(), theme::muted_foreground()),
         };
+        widgets::name_select(&response, "Command", &text);
         widgets::text_in(
             ui,
             Rect::from_min_max(
@@ -777,6 +848,7 @@ impl App {
                                 ui.id().with(("command-option", index)),
                                 Sense::click(),
                             );
+                            widgets::name_button(&response, &command_label(command));
                             if response.hovered() {
                                 ui.painter().rect_filled(
                                     item,

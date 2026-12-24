@@ -18,14 +18,22 @@ use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu;
 use crate::ui::diagnostics_settings::DIAGNOSTICS_PAGE;
+use crate::ui::keybindings::{NEW_BINDING_LINE, new_binding_lines};
 use crate::ui::memory_settings::MEMORY_PAGE;
 use crate::ui::projects_page::PROJECT_PAGE;
-use crate::ui::providers::GENERATOR_ROW;
 use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::secret_field::{REDACTED, field_id};
-use crate::ui::server_settings::{Place, confirm_height, lines_height};
+use crate::ui::server_settings::Place;
+use crate::ui::settings_parts::{follow_keyboard, told};
 use crate::ui::tools_settings::TOOLS_PAGE;
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
+
+mod layout;
+
+pub(crate) use layout::{
+    Flow, Split, TEXT_MAX, TEXT_MIN, control_middle, page_width, row_height, split,
+};
+use layout::{GUTTER, RowLayout, SLOT, row_mark, scrolls_sideways, title_height, version_font};
 
 /// `SETTINGS_SECTION_LABELS` with their icons (`SETTINGS_SECTION_ICONS`). The sidebar gives a
 /// place of their own to those past Archive.
@@ -215,7 +223,6 @@ const SUBMODULES: [(&str, &str); 3] = [
     ("none", "Skip"),
 ];
 
-const CARD_WIDTH: f32 = 848.0;
 /// Index of the Keybindings page in `PAGES`.
 pub const KEYBINDINGS_PAGE: usize = 2;
 /// Index of the Storage page in `PAGES`.
@@ -247,9 +254,12 @@ pub const SNAP_SHOT_PAGE: usize = 3;
 pub const ARCHIVE_PAGE: usize = 9;
 /// A select trigger sized to its label (`w-auto`).
 const AUTO_WIDTH: f32 = 0.0;
+/// What the switch after a model's buttons takes, with the gap before it.
+const MODEL_SWITCH: f32 = 38.0;
 const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 12.0;
-const DESCRIPTION_MAX: f32 = 576.0; // max-w-xl
+/// Where the notice of an unavailable group starts, past its icon.
+const NOTICE_LEFT: f32 = 38.0;
 /// `bg-card/40` over the page.
 pub(crate) fn card_fill() -> Color32 {
     theme::mix(theme::background(), theme::card(), 0.4)
@@ -338,6 +348,10 @@ pub(crate) enum Control {
         label: &'static str,
         icon: &'static str,
     },
+    /// Drawn by the page itself, this wide, around `control_middle`.
+    Page(f32),
+    /// Words to read at the end of the row, such as a size.
+    Note(String),
     None,
 }
 
@@ -1612,6 +1626,7 @@ impl App {
             Vec2::new(button_width, 24.0),
         );
         let response = ui.interact(button, ui.id().with("add-environment"), Sense::click());
+        widgets::name_button(&response, "Add environment");
         let color = if response.hovered() {
             ui.painter()
                 .rect_filled(button, CornerRadius::same(8), theme::accent());
@@ -1643,7 +1658,30 @@ impl App {
             );
         }
 
-        let card = Rect::from_min_size(Pos2::new(left, top + 38.0), Vec2::new(width, 234.0));
+        // The words of the empty state, on as many lines as they need.
+        let words = [
+            (
+                "No saved remote environments",
+                font(20.0, Weight::SemiBold),
+                theme::foreground(),
+            ),
+            (
+                "Click \u{201c}Add environment\u{201d} to pair another environment.",
+                font(14.0, Weight::Regular),
+                theme::muted_foreground(),
+            ),
+        ]
+        .map(|(text, font, color)| {
+            let line = widgets::line_height_for(font.size);
+            let room = width - 2.0 * ROW_PAD_X;
+            let words = widgets::galley(ui, text, font.clone(), color, line, room);
+            (words, font, color, line)
+        });
+        let height: f32 = words.iter().map(|(words, ..)| words.size().y).sum();
+        let card = Rect::from_min_size(
+            Pos2::new(left, top + 38.0),
+            Vec2::new(width, 133.0 + height + 4.0 + 49.0),
+        );
         self.settings_target_row(ui, "remote-environments", card);
         ui.painter().rect(
             card,
@@ -1696,32 +1734,17 @@ impl App {
             18.0,
             theme::foreground(),
         );
-        for (text, size, weight, color, y) in [
-            (
-                "No saved remote environments",
-                20.0,
-                Weight::SemiBold,
-                theme::foreground(),
-                133.0,
-            ),
-            (
-                "Click \u{201c}Add environment\u{201d} to pair another environment.",
-                14.0,
-                Weight::Regular,
-                theme::muted_foreground(),
-                165.0,
-            ),
-        ] {
-            let text_font = font(size, weight);
-            let text_width = widgets::text_width(ui, text, text_font.clone());
-            widgets::text(
-                ui,
-                Pos2::new(card.center().x - text_width / 2.0, card.top() + y),
-                text,
-                text_font,
-                color,
-                widgets::line_height_for(size),
-            );
+        let mut y = card.top() + 133.0;
+        for (words, font, color, line) in words {
+            // Each line starts on a whole pixel, which a centered galley does not give.
+            for row in &words.rows {
+                let text = row.text();
+                let width = widgets::text_width(ui, text.trim_end(), font.clone());
+                let at = Pos2::new(card.center().x - width / 2.0, y);
+                widgets::text(ui, at, text.trim_end(), font.clone(), color, line);
+                y += line;
+            }
+            y += 4.0;
         }
         card.bottom()
     }
@@ -1974,7 +1997,7 @@ impl App {
                     format!("storage-entry-{index}"),
                     name,
                     description,
-                    size.map_or(Control::None, Control::Text),
+                    size.map_or(Control::None, Control::Note),
                 ));
             }
             let omitted = report["omittedCount"].as_u64().unwrap_or(0);
@@ -2066,6 +2089,8 @@ impl App {
                 ui.id().with(("retention", &row.id, index)),
                 Sense::click(),
             );
+            let verb = ["Decrease", "Increase"][index];
+            widgets::name_button(&response, &format!("{verb} the days of {}", row.title));
             if response.hovered() {
                 let radius = if index == 0 {
                     CornerRadius {
@@ -2109,6 +2134,7 @@ impl App {
                 .horizontal_align(egui::Align::Center)
                 .desired_width(digits.width() + 4.0),
         );
+        widgets::name_field(&response, &format!("{}, in days", row.title));
         if response.changed() {
             buffer.retain(|c| c.is_ascii_digit());
             self.settings_edits.insert(key.clone(), buffer.clone());
@@ -2267,57 +2293,49 @@ impl App {
             integrations,
             (SCHEDULED_TASKS_PAGE, PAGES[SCHEDULED_TASKS_PAGE]),
         );
-        for (slot, (index, (label, icon))) in entries.into_iter().enumerate().filter(|_| !searching)
-        {
-            let item = Rect::from_min_size(
-                Pos2::new(left + 8.0, 100.0 + slot as f32 * 36.0),
-                Vec2::new(239.0, 32.0),
-            );
-            let response = ui.interact(item, ui.id().with(("settings-nav", index)), Sense::click());
-            let active = index == page;
-            if active {
-                ui.painter().rect_filled(
-                    item,
-                    CornerRadius::same(8),
-                    theme::alpha(theme::sidebar_foreground(), 0.07),
-                );
-            } else if response.hovered() {
-                ui.painter()
-                    .rect_filled(item, CornerRadius::same(8), theme::accent());
-            }
-            let (icon_color, text_color) = if active || response.hovered() {
-                (theme::sidebar_foreground(), theme::sidebar_foreground())
-            } else {
-                (
-                    theme::sidebar_icon(),
-                    theme::alpha(theme::sidebar_muted(), 0.8),
-                )
-            };
-            theme::paint_icon(
-                ui,
-                icon,
-                Rect::from_min_size(
-                    Pos2::new(item.left() + 10.0, item.center().y - 8.0),
-                    Vec2::splat(16.0),
-                ),
-                16.0,
-                icon_color,
-            );
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(Pos2::new(item.left() + 34.0, item.top()), item.max),
-                label,
-                font(14.0, Weight::Medium),
-                text_color,
-            );
-            if response.clicked() {
-                self.open_settings_page(index);
-            }
+        if !searching {
+            self.settings_nav(ui, rect, page, &entries);
         }
 
         if self.sidebar_back(ui, rect, "settings-back") {
             self.settings_page = None;
         }
+    }
+
+    /// The names of the pages, which scroll where the window is lower than they are.
+    fn settings_nav(
+        &mut self,
+        ui: &mut Ui,
+        sidebar: Rect,
+        page: usize,
+        entries: &[(usize, (&str, &str))],
+    ) {
+        const STEP: f32 = 36.0;
+        // Down to "Back".
+        let list = Rect::from_min_max(
+            Pos2::new(sidebar.left(), 100.0),
+            Pos2::new(sidebar.right() - 1.0, sidebar.bottom() - 40.0),
+        );
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt("settings-nav")
+            .auto_shrink([false, false]);
+        scroll.show(&mut child, |ui| {
+            follow_keyboard(ui, list, |ui| {
+                let top = ui.max_rect().min;
+                for (slot, (index, (label, icon))) in entries.iter().enumerate() {
+                    let item = Rect::from_min_size(
+                        top + Vec2::new(8.0, slot as f32 * STEP),
+                        Vec2::new(239.0, 32.0),
+                    );
+                    if settings_nav_item(ui, item, *index, label, icon, *index == page) {
+                        self.open_settings_page(*index);
+                    }
+                }
+                let size = Vec2::new(247.0, entries.len() as f32 * STEP - 4.0);
+                ui.allocate_rect(Rect::from_min_size(top, size), Sense::hover());
+            });
+        });
     }
 
     /// Shows a settings page, loading what it lists.
@@ -2363,38 +2381,7 @@ impl App {
                     !KEPT_STATE.contains(&k.as_str()) && default_client_settings()[k] != *v
                 })
             });
-            let width =
-                (widgets::text_width(ui, "Restore device defaults", font(12.0, Weight::Medium))
-                    + 30.0)
-                    .ceil();
-            let button = Rect::from_min_size(
-                Pos2::new(main.right() - 20.0 - width, 14.0),
-                Vec2::new(width, 24.0),
-            );
-            let response = ui.interact(button, ui.id().with("restore-defaults"), Sense::click());
-            if response.hovered() && changed {
-                ui.painter()
-                    .rect_filled(button, CornerRadius::same(8), theme::accent());
-            }
-            let alpha = if changed { 1.0 } else { 0.64 };
-            theme::paint_icon(
-                ui,
-                "rotate-ccw",
-                Rect::from_min_size(
-                    Pos2::new(button.left() + 6.0, button.top()),
-                    Vec2::new(14.0, 24.0),
-                ),
-                14.0,
-                theme::alpha(theme::muted_foreground(), alpha),
-            );
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(Pos2::new(button.left() + 22.0, button.top()), button.max),
-                "Restore device defaults",
-                font(12.0, Weight::Medium),
-                theme::alpha(theme::foreground(), alpha),
-            );
-            if response.clicked() && changed {
+            if self.restore_button(ui, x, main.right() - 20.0, changed) && changed {
                 let mut defaults = default_client_settings();
                 for key in KEPT_STATE {
                     if let Some(value) = self.client_settings.get(key) {
@@ -2448,271 +2435,20 @@ impl App {
         };
         let mut actions: Vec<(String, RowAction)> = Vec::new();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
-        egui::ScrollArea::vertical()
-            .id_salt("settings-general")
+        let sideways = scrolls_sideways(body.width());
+        egui::ScrollArea::new([sideways, true])
+            .id_salt(("settings-page", page))
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
-                // `SettingsPageContainer width="wide"` on Connections.
-                let card_width = if page == PROVIDERS_PAGE {
-                    976.0
-                } else if page == CONNECTIONS_PAGE {
-                    976.0_f32.min(body.width() - 40.0)
-                } else if page == DIAGNOSTICS_PAGE {
-                    1216.0_f32.min(body.width() - 40.0)
-                } else if page == TOOLS_PAGE {
-                    CARD_WIDTH.min(body.width() - 40.0)
-                } else {
-                    CARD_WIDTH
-                };
-                let left = body.center().x - card_width / 2.0;
-                let top = ui.max_rect().top();
-                // `SETTINGS_DEVICE_ONLY_PATHS` (Appearance, SnapShots, Connections) skip the scope.
-                let mut y = if [
-                    1,
-                    SNAP_SHOT_PAGE,
-                    CONNECTIONS_PAGE,
-                    PROVIDERS_PAGE,
-                    MEMORY_PAGE,
-                    DIAGNOSTICS_PAGE,
-                ]
-                .contains(&page)
-                {
-                    top + 24.0
-                } else {
-                    self.scope_sentence(ui, left, top)
-                };
-                // The last card (or header) ends the content; `pb-12` follows.
-                let mut bottom = y;
-                if page == PROVIDERS_PAGE {
-                    // The page draws its own scope sentence ("on <machine>").
-                    let bottom = self.providers_page(ui, left, top);
-                    let bottom = self.provider_page_sections(ui, left, bottom);
-                    ui.allocate_rect(
-                        Rect::from_min_max(
-                            Pos2::new(left, top),
-                            Pos2::new(left + card_width, bottom + 48.0),
-                        ),
-                        Sense::hover(),
-                    );
-                    return;
-                }
-                if page == PROJECT_PAGE {
-                    // `SettingsPageContainer className="gap-6"`.
-                    y = self.projects_page(ui, left, y - 8.0);
-                    ui.allocate_rect(
-                        Rect::from_min_max(
-                            Pos2::new(left, top),
-                            Pos2::new(left + card_width, y + 48.0),
-                        ),
-                        Sense::hover(),
-                    );
-                    return;
-                }
-                if page == KEYBINDINGS_PAGE {
-                    y = self.keybindings_list(ui, left, y);
-                    ui.allocate_rect(
-                        Rect::from_min_max(
-                            Pos2::new(left, top),
-                            Pos2::new(left + card_width, y + 48.0),
-                        ),
-                        Sense::hover(),
-                    );
-                    return;
-                }
-                if page == TOOLS_PAGE || page == DIAGNOSTICS_PAGE {
-                    y = if page == TOOLS_PAGE {
-                        self.tools_page(ui, left, y, card_width)
-                    } else {
-                        self.diagnostics_page(ui, left, y, card_width)
-                    };
-                    ui.allocate_rect(
-                        Rect::from_min_max(
-                            Pos2::new(left, top),
-                            Pos2::new(left + card_width, y + 48.0),
-                        ),
-                        Sense::hover(),
-                    );
-                    return;
-                }
-                // Custom instructions lead the Personalization page.
-                if page == MEMORY_PAGE {
-                    y = self.instructions_card(ui, left, y, card_width);
-                }
-                for section in &sections {
-                    // Discovery sits between Repositories and Text generation.
-                    if page == SOURCE_CONTROL_PAGE && section.title == "Text generation" {
-                        y = self.discovery_sections(ui, left, y);
-                    }
-                    // Archive groups lead with the project icon (`gap-2`).
-                    let mut title_left = left + 16.0;
-                    if let Some(project) = &section.project {
-                        crate::ui::project_icon::paint(
-                            ui,
-                            Rect::from_min_size(Pos2::new(title_left, y + 6.0), Vec2::splat(16.0)),
-                            project,
-                        );
-                        title_left += 24.0;
-                    }
-                    widgets::text_in(
-                        ui,
-                        Rect::from_min_size(Pos2::new(title_left, y), Vec2::new(card_width, 28.0)),
-                        &section.title,
-                        font(14.0, Weight::Regular),
-                        theme::alpha(theme::foreground(), 0.7),
-                    );
-                    // `headerAction`: Scheduled Tasks' "New task".
-                    if page == SCHEDULED_TASKS_PAGE && self.connected() {
-                        let label = "New task";
-                        let width = widgets::text_width(ui, label, font(12.0, Weight::Medium))
-                            + 7.0 * 2.0
-                            + 12.0
-                            + 4.0;
-                        let button = Rect::from_min_size(
-                            Pos2::new(left + card_width - width, y + 2.0),
-                            Vec2::new(width, 24.0),
-                        );
-                        let response =
-                            ui.interact(button, ui.id().with("scheduled-new-task"), Sense::click());
-                        let color = if response.hovered() {
-                            ui.painter().rect_filled(
-                                button,
-                                CornerRadius::same(6),
-                                theme::accent(),
-                            );
-                            theme::foreground()
-                        } else {
-                            theme::muted_foreground()
-                        };
-                        theme::paint_icon(
-                            ui,
-                            "plus",
-                            Rect::from_center_size(
-                                Pos2::new(button.left() + 7.0 + 6.0, button.center().y),
-                                Vec2::splat(12.0),
-                            ),
-                            12.0,
-                            color,
-                        );
-                        widgets::text_in(
-                            ui,
-                            Rect::from_min_max(
-                                Pos2::new(button.left() + 7.0 + 16.0, button.top()),
-                                button.max,
-                            ),
-                            label,
-                            font(12.0, Weight::Medium),
-                            color,
-                        );
-                        if response.clicked() {
-                            self.new_scheduled_task();
-                        }
-                    }
-                    y += 28.0 + 10.0;
-                    // Every row but the first carries a 1px divider.
-                    let heights: Vec<f32> = section
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(i, row)| {
-                            // Rows inside an unavailable group carry no divider.
-                            let undivided = i == 0 || section.unavailable.is_some();
-                            row_height(ui, row, card_width) - if undivided { 1.0 } else { 0.0 }
-                        })
-                        .collect();
-                    // The unavailable group pads by 6 and leads with its notice.
-                    let notice = if section.unavailable.is_some() {
-                        6.0 + 35.5
-                    } else {
-                        0.0
-                    };
-                    let card = Rect::from_min_size(
-                        Pos2::new(left, y),
-                        Vec2::new(
-                            card_width,
-                            heights.iter().sum::<f32>()
-                                + 2.0
-                                + if notice > 0.0 { notice + 6.0 } else { 0.0 },
-                        ),
-                    );
-                    ui.painter().rect(
-                        card,
-                        CornerRadius::same(14),
-                        card_fill(),
-                        Stroke::new(1.0, card_border()),
-                        StrokeKind::Inside,
-                    );
-                    if let Some(message) = section.unavailable {
-                        let group = card.shrink(1.0);
-                        ui.painter().rect_filled(
-                            group,
-                            CornerRadius::same(13),
-                            theme::alpha(theme::muted(), 0.2),
-                        );
-                        theme::paint_icon(
-                            ui,
-                            "info",
-                            Rect::from_min_size(
-                                Pos2::new(group.left() + 16.0, group.top() + 16.0),
-                                Vec2::splat(14.0),
-                            ),
-                            14.0,
-                            theme::warning(),
-                        );
-                        widgets::text(
-                            ui,
-                            Pos2::new(group.left() + 38.0, group.top() + 14.0),
-                            message,
-                            font(12.0, Weight::Regular),
-                            theme::muted_foreground(),
-                            19.5,
-                        );
-                    }
-                    let mut row_top = card.top() + 1.0 + notice;
-                    for (index, (row, height)) in section.rows.iter().zip(&heights).enumerate() {
-                        let divided = index > 0 && section.unavailable.is_none();
-                        let rect = Rect::from_min_size(
-                            Pos2::new(card.left() + 1.0, row_top),
-                            Vec2::new(card_width - 2.0, *height),
-                        );
-                        if divided {
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(rect.min, Vec2::new(rect.width(), 1.0)),
-                                0.0,
-                                row_divider(),
-                            );
-                        }
-                        let action = ui
-                            .scope(|ui| {
-                                if section.unavailable.is_some() {
-                                    ui.visuals_mut().disabled_alpha = 0.64;
-                                    ui.disable();
-                                }
-                                self.settings_row(ui, rect, row, divided)
-                            })
-                            .inner;
-                        if let Some(action) = action {
-                            actions.push((row.id.clone(), action));
-                        }
-                        row_top += height;
-                    }
-                    bottom = card.bottom();
-                    y = bottom + 32.0;
-                }
-                if page == CONNECTIONS_PAGE {
-                    y = self.access_page(ui, left, y, card_width);
-                    bottom = self.remote_environments(ui, left, y, card_width);
-                }
-                // Typography closes the Appearance page.
-                if page == crate::ui::typography::APPEARANCE_PAGE {
-                    bottom = self.appearance_page(ui, left, y);
-                }
-                ui.allocate_rect(
-                    Rect::from_min_max(
-                        Pos2::new(left, top),
-                        Pos2::new(left + card_width, bottom + 48.0),
-                    ),
-                    Sense::hover(),
-                );
+                follow_keyboard(ui, body, |ui| {
+                    let width = page_width(page, body.width());
+                    let margin = ((body.width() - width) / 2.0).max(GUTTER);
+                    let min = ui.max_rect().min + Vec2::new(margin, 0.0);
+                    let bottom = self.page_content(ui, page, min, width, &sections, &mut actions);
+                    // The last card (or header) ends the content; `pb-12` follows.
+                    let end = Pos2::new(min.x + width + GUTTER, bottom + 48.0);
+                    ui.allocate_rect(Rect::from_min_max(min, end), Sense::hover());
+                });
             });
         for (id, action) in actions {
             match page {
@@ -2727,6 +2463,265 @@ impl App {
         }
     }
 
+    /// The button "Restore device defaults" that ends at `right`, its icon alone where the page's
+    /// name, which ends at `left`, does not leave room for its words. Returns whether it was
+    /// clicked.
+    fn restore_button(&self, ui: &mut Ui, left: f32, right: f32, changed: bool) -> bool {
+        let label = "Restore device defaults";
+        let medium = font(12.0, Weight::Medium);
+        let width = (widgets::text_width(ui, label, medium.clone()) + 30.0).ceil();
+        let whole = right - width >= left;
+        let size = Vec2::new(if whole { width } else { 26.0 }, 24.0);
+        let button = Rect::from_min_size(Pos2::new(right - size.x, 14.0), size);
+        let response = ui.interact(button, ui.id().with("restore-defaults"), Sense::click());
+        widgets::name_button(&response, label);
+        if response.hovered() && changed {
+            ui.painter()
+                .rect_filled(button, CornerRadius::same(8), theme::accent());
+        }
+        let alpha = if changed { 1.0 } else { 0.64 };
+        let icon = button.min + Vec2::new(6.0, 0.0);
+        theme::paint_icon(
+            ui,
+            "rotate-ccw",
+            Rect::from_min_size(icon, Vec2::new(14.0, 24.0)),
+            14.0,
+            theme::alpha(theme::muted_foreground(), alpha),
+        );
+        let clicked = response.clicked();
+        if whole {
+            let words = button.with_min_x(button.left() + 22.0);
+            let color = theme::alpha(theme::foreground(), alpha);
+            widgets::text_in(ui, words, label, medium, color);
+        } else {
+            response.on_hover_text(label);
+        }
+        clicked
+    }
+
+    /// What a page shows from `min`, `width` wide; returns its bottom. What was done to its rows is
+    /// added to `actions`.
+    fn page_content(
+        &mut self,
+        ui: &mut Ui,
+        page: usize,
+        Pos2 { x: left, y: top }: Pos2,
+        width: f32,
+        sections: &[Section],
+        actions: &mut Vec<(String, RowAction)>,
+    ) -> f32 {
+        // `SETTINGS_DEVICE_ONLY_PATHS` (Appearance, SnapShots, Connections) skip the scope.
+        let mut y = if [
+            1,
+            SNAP_SHOT_PAGE,
+            CONNECTIONS_PAGE,
+            PROVIDERS_PAGE,
+            MEMORY_PAGE,
+            DIAGNOSTICS_PAGE,
+        ]
+        .contains(&page)
+        {
+            top + 24.0
+        } else {
+            self.scope_sentence(ui, left, top, width)
+        };
+        // The last card (or header) ends the content.
+        let mut bottom = y;
+        if page == PROVIDERS_PAGE {
+            // The page draws its own scope sentence ("on <machine>").
+            let bottom = self.providers_page(ui, left, top, width);
+            return self.provider_page_sections(ui, left, bottom, width);
+        }
+        if page == PROJECT_PAGE {
+            // `SettingsPageContainer className="gap-6"`.
+            return self.projects_page(ui, left, y - 8.0, width);
+        }
+        if page == KEYBINDINGS_PAGE {
+            return self.keybindings_list(ui, left, y, width);
+        }
+        if page == TOOLS_PAGE {
+            return self.tools_page(ui, left, y, width);
+        }
+        if page == DIAGNOSTICS_PAGE {
+            return self.diagnostics_page(ui, left, y, width);
+        }
+        // Custom instructions lead the Personalization page.
+        if page == MEMORY_PAGE {
+            y = self.instructions_card(ui, left, y, width);
+        }
+        for section in sections {
+            // Discovery sits between Repositories and Text generation.
+            if page == SOURCE_CONTROL_PAGE && section.title == "Text generation" {
+                y = self.discovery_sections(ui, left, y, width);
+            }
+            // Archive groups lead with the project icon (`gap-2`).
+            let mut title_left = left + ROW_PAD_X;
+            let title_right = left + width - ROW_PAD_X;
+            if let Some(project) = &section.project {
+                crate::ui::project_icon::paint(
+                    ui,
+                    Rect::from_min_size(Pos2::new(title_left, y + 6.0), Vec2::splat(16.0)),
+                    project,
+                );
+                title_left += 24.0;
+            }
+            told(
+                ui,
+                Rect::from_min_max(Pos2::new(title_left, y), Pos2::new(title_right, y + 28.0)),
+                ui.id().with(("section-title", &section.title)),
+                &section.title,
+                font(14.0, Weight::Regular),
+                theme::alpha(theme::foreground(), 0.7),
+                None,
+            );
+            // `headerAction`: Scheduled Tasks' "New task".
+            if page == SCHEDULED_TASKS_PAGE && self.connected() {
+                let label = "New task";
+                let size = Vec2::new(
+                    widgets::text_width(ui, label, font(12.0, Weight::Medium))
+                        + 7.0 * 2.0
+                        + 12.0
+                        + 4.0,
+                    24.0,
+                );
+                let button = Rect::from_min_size(Pos2::new(left + width - size.x, y + 2.0), size);
+                let response =
+                    ui.interact(button, ui.id().with("scheduled-new-task"), Sense::click());
+                widgets::name_button(&response, label);
+                let color = if response.hovered() {
+                    ui.painter()
+                        .rect_filled(button, CornerRadius::same(6), theme::accent());
+                    theme::foreground()
+                } else {
+                    theme::muted_foreground()
+                };
+                theme::paint_icon(
+                    ui,
+                    "plus",
+                    Rect::from_center_size(
+                        Pos2::new(button.left() + 7.0 + 6.0, button.center().y),
+                        Vec2::splat(12.0),
+                    ),
+                    12.0,
+                    color,
+                );
+                widgets::text_in(
+                    ui,
+                    Rect::from_min_max(
+                        Pos2::new(button.left() + 7.0 + 16.0, button.top()),
+                        button.max,
+                    ),
+                    label,
+                    font(12.0, Weight::Medium),
+                    color,
+                );
+                if response.clicked() {
+                    self.new_scheduled_task();
+                }
+            }
+            y += 28.0 + 10.0;
+            // Every row but the first carries a 1px divider.
+            let heights: Vec<f32> = section
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    // Rows inside an unavailable group carry no divider.
+                    let undivided = i == 0 || section.unavailable.is_some();
+                    row_height(ui, row, width) - if undivided { 1.0 } else { 0.0 }
+                })
+                .collect();
+            // The unavailable group pads by 6 and leads with its notice.
+            let message = section.unavailable.map(|message| {
+                let color = theme::muted_foreground();
+                let room = width - 2.0 - NOTICE_LEFT - ROW_PAD_X;
+                let small = font(12.0, Weight::Regular);
+                widgets::galley(ui, message, small, color, 19.5, room)
+            });
+            let notice = message
+                .as_ref()
+                .map_or(0.0, |message| 6.0 + 16.0 + message.size().y);
+            let card = Rect::from_min_size(
+                Pos2::new(left, y),
+                Vec2::new(
+                    width,
+                    heights.iter().sum::<f32>()
+                        + 2.0
+                        + if notice > 0.0 { notice + 6.0 } else { 0.0 },
+                ),
+            );
+            ui.painter().rect(
+                card,
+                CornerRadius::same(14),
+                card_fill(),
+                Stroke::new(1.0, card_border()),
+                StrokeKind::Inside,
+            );
+            if let Some(message) = message {
+                let group = card.shrink(1.0);
+                ui.painter().rect_filled(
+                    group,
+                    CornerRadius::same(13),
+                    theme::alpha(theme::muted(), 0.2),
+                );
+                theme::paint_icon(
+                    ui,
+                    "info",
+                    Rect::from_min_size(
+                        Pos2::new(group.left() + 16.0, group.top() + 16.0),
+                        Vec2::splat(14.0),
+                    ),
+                    14.0,
+                    theme::warning(),
+                );
+                ui.painter().galley(
+                    group.min + Vec2::new(NOTICE_LEFT, 14.0),
+                    message,
+                    theme::muted_foreground(),
+                );
+            }
+            let mut row_top = card.top() + 1.0 + notice;
+            for (index, (row, height)) in section.rows.iter().zip(&heights).enumerate() {
+                let divided = index > 0 && section.unavailable.is_none();
+                let rect = Rect::from_min_size(
+                    Pos2::new(card.left() + 1.0, row_top),
+                    Vec2::new(width - 2.0, *height),
+                );
+                if divided {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(rect.min, Vec2::new(rect.width(), 1.0)),
+                        0.0,
+                        row_divider(),
+                    );
+                }
+                let action = ui
+                    .scope(|ui| {
+                        if section.unavailable.is_some() {
+                            ui.visuals_mut().disabled_alpha = 0.64;
+                            ui.disable();
+                        }
+                        self.settings_row(ui, rect, row, divided)
+                    })
+                    .inner;
+                if let Some(action) = action {
+                    actions.push((row.id.clone(), action));
+                }
+                row_top += height;
+            }
+            bottom = card.bottom();
+            y = bottom + 32.0;
+        }
+        if page == CONNECTIONS_PAGE {
+            y = self.access_page(ui, left, y, width);
+            bottom = self.remote_environments(ui, left, y, width);
+        }
+        // Typography closes the Appearance page.
+        if page == crate::ui::typography::APPEARANCE_PAGE {
+            bottom = self.appearance_page(ui, left, y, width);
+        }
+        bottom
+    }
+
     /// One `SettingsRow`: title (with the inheritance and reset slots),
     /// description and status on the left, the control on the right.
     pub(crate) fn settings_row(
@@ -2737,7 +2732,9 @@ impl App {
         divided: bool,
     ) -> Option<RowAction> {
         self.settings_target_row(ui, &row.id, rect);
-        let inner_top = rect.top() + if divided { 1.0 } else { 0.0 } + ROW_PAD_Y;
+        let layout = RowLayout::of(ui, row, rect.width());
+        let top = rect.top() + if divided { 1.0 } else { 0.0 };
+        let inner_top = top + ROW_PAD_Y;
         let mut left = rect.left() + ROW_PAD_X;
         if let Some(mark) = self.generator_row_mark(&row.id) {
             self.paint_provider_mark(ui, mark, Pos2::new(left, inner_top), 1.0);
@@ -2752,6 +2749,7 @@ impl App {
                 ui.id().with(("settings-row", &row.id)),
                 Sense::click(),
             );
+            widgets::name_button(&response, &row.title);
             if response.secondary_clicked() {
                 menu = response.interact_pointer_pos().map(RowAction::Menu);
             }
@@ -2767,35 +2765,32 @@ impl App {
             );
             left += 22.0;
         }
-        let title_width = widgets::text_width(ui, &row.title, font(14.0, Weight::Medium));
-        widgets::text_in(
-            ui,
-            Rect::from_min_size(
-                Pos2::new(left, inner_top),
-                Vec2::new(title_width + 1.0, 20.0),
-            ),
-            &row.title,
-            font(14.0, Weight::Medium),
+        ui.painter().galley(
+            Pos2::new(left, inner_top.round()),
+            layout.title.clone(),
             theme::foreground(),
         );
+        // The slots follow the last of its lines.
+        let last_line = layout.title.rows.last().map_or(0.0, |line| line.size.x);
+        let slot_top = inner_top + layout.title.size().y - 20.0;
         let mut action = None;
-        let mut slot_x = left + title_width + 6.0;
+        let mut slot_x = left + last_line + 6.0;
         // `AboutVersionTitle`: the version in small mono beside "Version".
         if row.id == "about-version" {
             widgets::text_in(
                 ui,
                 Rect::from_min_size(
-                    Pos2::new(left + title_width + 8.0, inner_top + 1.0),
+                    Pos2::new(left + last_line + 8.0, slot_top + 1.0),
                     Vec2::new(80.0, 20.0),
                 ),
                 env!("CARGO_PKG_VERSION"),
-                egui::FontId::monospace(10.0),
+                version_font(),
                 theme::muted_foreground(),
             );
         }
         // Background activity explains its shared policy in an info tooltip.
         if row.id == "background-activity" {
-            let slot = Rect::from_min_size(Pos2::new(slot_x, inner_top), Vec2::splat(20.0));
+            let slot = Rect::from_min_size(Pos2::new(slot_x, slot_top), Vec2::splat(20.0));
             widgets::icon_button(
                 ui,
                 slot,
@@ -2805,7 +2800,7 @@ impl App {
                 theme::muted_foreground(),
                 "This shared policy gates background work such as Git refreshes and provider health checks.",
             );
-            slot_x += 26.0;
+            slot_x += SLOT;
         }
         // At a project scope, scopable rows show and reset the project's
         // override; other server rows are environment-wide and inert.
@@ -2819,7 +2814,7 @@ impl App {
         let overridden = project_scope && self.project_overrides(&scoped);
         let environment_wide = project_scope && !keys.is_empty() && scoped.is_empty();
         if row.layers {
-            let slot = Rect::from_min_size(Pos2::new(slot_x, inner_top), Vec2::splat(20.0));
+            let slot = Rect::from_min_size(Pos2::new(slot_x, slot_top), Vec2::splat(20.0));
             if keys.is_empty() {
                 let tint = if overridden {
                     theme::primary()
@@ -2828,9 +2823,9 @@ impl App {
                 };
                 theme::paint_icon(ui, "layers", slot, 12.0, tint);
             } else {
-                self.setting_inheritance(ui, slot, &row.id, keys, overridden);
+                self.setting_inheritance(ui, slot, row, keys, overridden);
             }
-            slot_x += 26.0;
+            slot_x += SLOT;
         }
         let (show_reset, tooltip) = if project_scope && !scoped.is_empty() {
             (overridden, "Reset to inherited value")
@@ -2840,7 +2835,7 @@ impl App {
             (row.reset, "Reset to default")
         };
         if show_reset {
-            let slot = Rect::from_min_size(Pos2::new(slot_x, inner_top), Vec2::splat(20.0));
+            let slot = Rect::from_min_size(Pos2::new(slot_x, slot_top), Vec2::splat(20.0));
             if widgets::icon_button(
                 ui,
                 slot,
@@ -2859,16 +2854,7 @@ impl App {
                 }
             }
         }
-        // A title with an inline icon is 22px tall (`inline-flex` line box).
-        let title_height = if row.id == "archive-empty" {
-            22.0
-        } else {
-            20.0
-        };
-        let mut y = inner_top + title_height;
-        let control_width = control_width(ui, &row.control);
-        let text_width = (rect.width() - 2.0 * ROW_PAD_X - 32.0 - control_width - row_mark(row))
-            .min(DESCRIPTION_MAX);
+        let mut y = inner_top + title_height(row, &layout.title);
         // A lone emoji (the project icon's) is drawn in color.
         let lone_emoji = crate::ui::emoji::first_emoji(&row.description).as_deref()
             == Some(row.description.trim());
@@ -2881,45 +2867,32 @@ impl App {
                 0.8,
             );
             y += 4.0 + 18.0;
-        } else if !row.description.is_empty() {
-            let galley = widgets::galley(
-                ui,
-                &row.description,
-                font(12.0, Weight::Regular),
-                theme::alpha(theme::muted_foreground(), 0.8),
-                18.0,
-                text_width,
-            );
-            let height = galley.size().y;
+        } else if let Some(description) = layout.description.clone() {
+            let height = description.size().y;
             ui.painter().galley(
                 Pos2::new(base_left, y + 4.0),
-                galley,
-                theme::alpha(theme::muted_foreground(), 0.8),
+                description,
+                theme::muted_foreground(),
             );
             y += 4.0 + height;
         }
-        if let Some(status) = &row.status {
-            widgets::text(
-                ui,
+        if let Some(status) = layout.status.clone() {
+            ui.painter().galley(
                 Pos2::new(base_left, y + 6.0),
                 status,
-                font(12.0, Weight::Regular),
                 theme::muted_foreground(),
-                16.0,
             );
         }
         let right = rect.right() - ROW_PAD_X;
-        let extra = row_children_height(ui, row);
-        let center_y = rect.top()
-            + (if divided { 1.0 } else { 0.0 })
-            + (rect.height() - extra - if divided { 1.0 } else { 0.0 }) / 2.0;
+        let extra = layout.children;
+        let center_y = layout.control_middle(top, rect.bottom());
         if let Control::Lines { value, placeholder } = &row.control {
             let area = Rect::from_min_max(
                 Pos2::new(base_left, rect.bottom() - extra),
                 Pos2::new(right, rect.bottom()),
             );
             return self
-                .settings_lines(ui, area, &row.id, value, placeholder)
+                .settings_lines(ui, area, row, value, placeholder)
                 .or(action);
         }
         if let Control::Unconfirmed { confirm, .. } = &row.control {
@@ -2936,10 +2909,13 @@ impl App {
         if environment_wide {
             // `inertControl`: dimmed, inert, explained on hover.
             let control = Rect::from_min_max(
-                Pos2::new(right - control_width, rect.top()),
+                Pos2::new(
+                    right - control_width(ui, &row.control).min(layout.room),
+                    rect.top(),
+                ),
                 Pos2::new(right, rect.bottom()),
             );
-            self.settings_control(&mut inert(ui, rect), row, right, center_y);
+            self.settings_control(&mut inert(ui, rect), row, right, center_y, layout.room);
             ui.interact(
                 control,
                 ui.id().with(("inert-control", &row.id)),
@@ -2948,25 +2924,26 @@ impl App {
             .on_hover_text("Environment-wide setting. Select an environment to change it.");
             return menu;
         }
-        self.settings_control(ui, row, right, center_y)
+        self.settings_control(ui, row, right, center_y, layout.room)
             .or(action)
             .or(menu)
     }
 
-    /// The one-line field of the row `id`, at `value` until the user types: another client's
-    /// change shows, and is not undone as the field is left. Returns the text to save.
+    /// The one-line field of `row`, at `value` until the user types: another client's change
+    /// shows, and is not undone as the field is left. Returns the text to save.
     fn settings_field(
         &mut self,
         ui: &mut Ui,
         field: Rect,
-        id: &str,
+        row: &Row,
         value: &str,
         placeholder: &str,
     ) -> Option<String> {
-        let key = self.edit_key(id);
+        let key = self.edit_key(&row.id);
         let typed = self.settings_edits.remove(&key);
         let mut text = typed.unwrap_or_else(|| value.to_owned());
-        let (_, done, _) = number_or_text_field(ui, field, &key, &mut text, placeholder);
+        let named = (row.title.as_str(), placeholder);
+        let (_, done, _) = number_or_text_field(ui, field, &key, &mut text, named);
         if done {
             let text = text.trim();
             return (text != value).then(|| text.to_owned());
@@ -2977,16 +2954,24 @@ impl App {
         None
     }
 
+    /// The control of a row, ending at `right` and at most `room` wide.
     pub(crate) fn settings_control(
         &mut self,
         ui: &mut Ui,
         row: &Row,
         right: f32,
         center_y: f32,
+        room: f32,
     ) -> Option<RowAction> {
+        let (id, title) = (&row.id, &row.title);
+        // A control `width` wide, or as wide as there is room.
+        let place = |width: f32| {
+            let size = Vec2::new(width.min(room), 28.0);
+            Rect::from_min_size(Pos2::new(right - size.x, center_y - 14.0), size)
+        };
         match row.control.drawn() {
             Control::Switch(on) => {
-                switch(ui, right, center_y, *on, &row.id).then_some(RowAction::Toggle(!on))
+                switch(ui, right, center_y, *on, id, title).then_some(RowAction::Toggle(!on))
             }
             Control::SwitchMenu(on) => {
                 let button = Rect::from_min_size(
@@ -3005,11 +2990,11 @@ impl App {
                 if response.clicked() {
                     return Some(RowAction::Menu(button.left_bottom()));
                 }
-                switch(ui, button.left() - 8.0, center_y, *on, &row.id)
+                switch(ui, button.left() - 8.0, center_y, *on, id, title)
                     .then_some(RowAction::Toggle(!on))
             }
             Control::Retention(days) => {
-                if switch(ui, right, center_y, days.is_some(), &row.id) {
+                if switch(ui, right, center_y, days.is_some(), id, title) {
                     return Some(RowAction::Toggle(days.is_none()));
                 }
                 let control_right = right - 42.0;
@@ -3034,11 +3019,8 @@ impl App {
                 width,
                 icon,
             } => {
-                let width = select_width(ui, row.control.drawn()).unwrap_or(*width);
-                let trigger = Rect::from_min_size(
-                    Pos2::new(right - width, center_y - 14.0),
-                    Vec2::new(width, 28.0),
-                );
+                let label = chosen(value, options);
+                let trigger = place(select_width(ui, label, *width, icon.is_some()));
                 let menu_id = format!("settings-select:{}", row.id);
                 let open = self.open_menu.as_deref() == Some(menu_id.as_str());
                 let response = ui.interact(
@@ -3046,6 +3028,7 @@ impl App {
                     ui.id().with(("settings-select", &row.id)),
                     Sense::click(),
                 );
+                widgets::name_select(&response, title, label);
                 ui.painter().rect(
                     trigger,
                     CornerRadius::same(10),
@@ -3071,10 +3054,6 @@ impl App {
                     );
                     text_left += 20.0;
                 }
-                let label = options
-                    .iter()
-                    .find(|(v, _)| v == value)
-                    .map_or(value.as_str(), |(_, l)| l.as_str());
                 let galley = widgets::galley_truncated(
                     ui,
                     label,
@@ -3084,6 +3063,7 @@ impl App {
                     // The value slot stops `gap-1.5` before the chevron.
                     trigger.right() - 24.0 - text_left,
                 );
+                let cut = galley.elided;
                 ui.painter().galley(
                     Pos2::new(text_left, trigger.center().y - 10.0),
                     galley,
@@ -3101,6 +3081,9 @@ impl App {
                 );
                 if response.clicked() {
                     self.open_menu = if open { None } else { Some(menu_id.clone()) };
+                }
+                if cut {
+                    response.on_hover_text(label);
                 }
                 let entries: Vec<MenuEntry> = options
                     .iter()
@@ -3123,11 +3106,7 @@ impl App {
                 .map(|index| RowAction::Select(options[index].0.clone()))
             }
             Control::Number(value) => {
-                let field = Rect::from_min_size(
-                    Pos2::new(right - 96.0, center_y - 14.0),
-                    Vec2::new(96.0, 28.0),
-                );
-                let typed = self.settings_field(ui, field, &row.id, &value.to_string(), "")?;
+                let typed = self.settings_field(ui, place(96.0), row, &value.to_string(), "")?;
                 let typed = typed.parse().ok().filter(|typed| typed != value);
                 typed.map(RowAction::Number)
             }
@@ -3135,33 +3114,25 @@ impl App {
                 value,
                 placeholder,
                 width,
-            } => {
-                let field = Rect::from_min_size(
-                    Pos2::new(right - width, center_y - 14.0),
-                    Vec2::new(*width, 28.0),
-                );
-                self.settings_field(ui, field, &row.id, value, placeholder)
-                    .map(RowAction::Text)
-            }
+            } => self
+                .settings_field(ui, place(*width), row, value, placeholder)
+                .map(RowAction::Text),
             Control::Secret {
                 saved,
                 placeholder,
                 width,
             } => {
-                let field = Rect::from_min_size(
-                    Pos2::new(right - width, center_y - 14.0),
-                    Vec2::new(*width, 28.0),
-                );
+                let field = place(*width);
                 // A saved secret shows as the server's redaction, like upstream's input.
                 let hint = if *saved { REDACTED } else { placeholder };
                 // Without the server there is nowhere to send what would be typed.
                 let connected = self.connected();
-                let mut place = ui.new_child(egui::UiBuilder::new().max_rect(field));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
                 if !connected {
-                    place.disable();
+                    child.disable();
                 }
                 let text = self.secret_fields.draw(&row.id);
-                let response = text_input(&mut place, field, text, hint, |edit| {
+                let response = text_input(&mut child, field, text, (title, hint), |edit| {
                     edit.id(field_id(&row.id)).password(true)
                 });
                 if !(response.lost_focus() && connected) {
@@ -3171,13 +3142,14 @@ impl App {
                 let typed = typed.trim();
                 (!typed.is_empty()).then(|| RowAction::Text(typed.to_owned()))
             }
-            Control::Text(value) => {
-                let field = Rect::from_min_size(
-                    Pos2::new(right - 288.0, center_y - 14.0),
-                    Vec2::new(288.0, 28.0),
-                );
-                self.settings_field(ui, field, &row.id, value, "~/")
-                    .map(RowAction::Text)
+            Control::Text(value) => self
+                .settings_field(ui, place(288.0), row, value, "~/")
+                .map(RowAction::Text),
+            Control::Note(words) => {
+                let place = place(note_width(ui, words));
+                let small = font(12.0, Weight::Regular);
+                widgets::text_in(ui, place, words, small, theme::muted_foreground());
+                None
             }
             Control::Model {
                 label,
@@ -3187,29 +3159,25 @@ impl App {
             } => {
                 let mut x = right;
                 if let Some(on) = *trailing {
-                    if switch(ui, right, center_y, on, &row.id) {
+                    if switch(ui, right, center_y, on, id, title) {
                         return Some(RowAction::Toggle(!on));
                     }
                     if !on {
                         return None;
                     }
-                    x = right - 38.0;
+                    x = right - MODEL_SWITCH;
                 }
-                let mut clicked = false;
-                let mut buttons: Vec<(String, Option<&'static str>)> = Vec::new();
-                if let Some(traits) = traits {
-                    buttons.push((traits.clone(), None));
-                }
-                buttons.push((label.clone(), *icon));
+                let shown = traits.as_deref().map(|traits| (traits, None));
+                let buttons: Vec<_> = shown.into_iter().chain([(label.as_str(), *icon)]).collect();
+                // Where the row has no room for both labels, the traits give way first, to half.
+                let mut left_over = room - (right - x);
+                let model = model_button_width(ui, label, icon.is_some()).min(left_over / 2.0);
                 for (index, (text, icon)) in buttons.iter().enumerate() {
-                    let text_width = widgets::text_width(ui, text, font(14.0, Weight::Medium));
-                    let width = (10.0
-                        + if icon.is_some() { 22.0 } else { 0.0 }
-                        + text_width
-                        + 4.0
-                        + 14.0
-                        + 10.0)
-                        .ceil();
+                    let is_model = index + 1 == buttons.len();
+                    let kept = left_over - if is_model { 0.0 } else { model + 6.0 };
+                    let whole = model_button_width(ui, text, icon.is_some());
+                    let width = whole.min(kept);
+                    left_over -= width + 6.0;
                     let button = Rect::from_min_size(
                         Pos2::new(x - width, center_y - 14.0),
                         Vec2::new(width, 28.0),
@@ -3220,11 +3188,8 @@ impl App {
                         ui.id().with(("settings-model", &row.id, index)),
                         Sense::click(),
                     );
-                    let kind = if index + 1 == buttons.len() {
-                        "model"
-                    } else {
-                        "traits"
-                    };
+                    let kind = if is_model { "model" } else { "traits" };
+                    widgets::name_select(&response, &format!("{title}, {kind}"), text);
                     let menu_open = self.open_menu.as_deref()
                         == Some(format!("settings-{kind}:{}", row.id).as_str());
                     if response.hovered() || menu_open {
@@ -3245,9 +3210,12 @@ impl App {
                         );
                         tx += 23.0;
                     }
-                    widgets::text_in(
+                    let text_width = widgets::text_in(
                         ui,
-                        Rect::from_min_max(Pos2::new(tx, button.top()), button.max),
+                        Rect::from_min_max(
+                            Pos2::new(tx, button.top()),
+                            Pos2::new(button.right() - 23.0, button.bottom()),
+                        ),
                         text,
                         font(14.0, Weight::Medium),
                         theme::muted_foreground(),
@@ -3264,39 +3232,36 @@ impl App {
                     );
                     // The model button (the last one) opens the model picker,
                     // the traits button the traits menu.
-                    if response.clicked() {
-                        let kind = if index + 1 == buttons.len() {
-                            "model"
-                        } else {
-                            "traits"
-                        };
+                    let clicks = response.clicked();
+                    if width < whole {
+                        response.on_hover_text(*text);
+                    }
+                    if clicks {
                         let menu = format!("settings-{kind}:{}", row.id);
                         self.open_menu =
                             (self.open_menu.as_deref() != Some(menu.as_str())).then_some(menu);
                         self.settings_picker = Some((row.id.clone(), button));
-                    } else {
-                        clicked |= response.clicked();
                     }
                 }
-                clicked.then_some(RowAction::Click)
+                None
             }
-            // Drawn under the row.
-            Control::Lines { .. } | Control::Unconfirmed { .. } | Control::None => None,
+            // Drawn under the row, or by the page.
+            Control::Lines { .. }
+            | Control::Unconfirmed { .. }
+            | Control::Page(_)
+            | Control::None => None,
             Control::OutlineIcon {
                 label,
                 icon,
                 icon_size,
             } => {
-                let width = outline_icon_width(ui, label, *icon_size);
-                let button = Rect::from_min_size(
-                    Pos2::new(right - width, center_y - 14.0),
-                    Vec2::new(width, 28.0),
-                );
+                let button = place(outline_icon_width(ui, label, *icon_size));
                 let response = ui.interact(
                     button,
                     ui.id().with(("settings-outline", &row.id)),
                     Sense::click(),
                 );
+                name_row_button(&response, label, title);
                 ui.painter().rect(
                     button,
                     CornerRadius::same(10),
@@ -3345,6 +3310,7 @@ impl App {
                         ui.id().with(("project-icon-button", label)),
                         Sense::click(),
                     );
+                    widgets::name_button(&response, label);
                     ui.painter().rect(
                         button,
                         CornerRadius::same(10),
@@ -3380,15 +3346,13 @@ impl App {
             Control::Destructive { label, icon } => {
                 let destructive = theme::error_foreground();
                 let width = widgets::text_width(ui, label, font(14.0, Weight::Medium)) + 38.0;
-                let button = Rect::from_min_size(
-                    Pos2::new(right - width, center_y - 14.0),
-                    Vec2::new(width, 28.0),
-                );
+                let button = place(width);
                 let response = ui.interact(
                     button,
                     ui.id().with(("settings-destructive", &row.id)),
                     Sense::click(),
                 );
+                name_row_button(&response, label, title);
                 ui.painter().rect(
                     button,
                     CornerRadius::same(10),
@@ -3434,6 +3398,7 @@ impl App {
                     "",
                     CornerRadius::same(8),
                 );
+                name_row_button(&response, label, title);
                 widgets::text_in(
                     ui,
                     Rect::from_min_max(Pos2::new(button.left() + 22.0, button.top()), button.max),
@@ -3444,16 +3409,13 @@ impl App {
                 response.clicked().then_some(RowAction::Click)
             }
             Control::Button(label) => {
-                let width = widgets::outline_button_width(ui, false, label) + 6.0;
-                let button = Rect::from_min_size(
-                    Pos2::new(right - width, center_y - 14.0),
-                    Vec2::new(width, 28.0),
-                );
+                let button = place(widgets::outline_button_width(ui, false, label) + 6.0);
                 let response = ui.interact(
                     button,
                     ui.id().with(("settings-button", &row.id)),
                     Sense::click(),
                 );
+                name_row_button(&response, label, title);
                 ui.painter().rect(
                     button,
                     CornerRadius::same(10),
@@ -3482,51 +3444,105 @@ impl App {
     }
 }
 
-/// The width of an auto-sized select: its label, padding and chevron.
-fn select_width(ui: &Ui, control: &Control) -> Option<f32> {
-    let Control::Select {
-        value,
-        options,
-        width,
-        icon,
-    } = control
-    else {
-        return None;
-    };
-    if *width > AUTO_WIDTH {
-        return None;
+/// A page in the sidebar; returns whether it was clicked.
+fn settings_nav_item(
+    ui: &Ui,
+    item: Rect,
+    index: usize,
+    label: &str,
+    icon: &str,
+    active: bool,
+) -> bool {
+    let response = ui.interact(item, ui.id().with(("settings-nav", index)), Sense::click());
+    widgets::name_button(&response, label);
+    if active {
+        ui.painter().rect_filled(
+            item,
+            CornerRadius::same(8),
+            theme::alpha(theme::sidebar_foreground(), 0.07),
+        );
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(item, CornerRadius::same(8), theme::accent());
     }
-    let label = options
-        .iter()
-        .find(|(v, _)| v == value)
-        .map_or(value.as_str(), |(_, l)| l.as_str());
-    let icon = if icon.is_some() { 20.0 } else { 0.0 };
-    // `px-2.5`, the value, `gap-1.5` and the chevron slot.
-    Some((widgets::text_width(ui, label, font(14.0, Weight::Regular)) + icon + 34.0).ceil())
+    let (icon_color, text_color) = if active || response.hovered() {
+        (theme::sidebar_foreground(), theme::sidebar_foreground())
+    } else {
+        (
+            theme::sidebar_icon(),
+            theme::alpha(theme::sidebar_muted(), 0.8),
+        )
+    };
+    theme::paint_icon(
+        ui,
+        icon,
+        Rect::from_min_size(
+            Pos2::new(item.left() + 10.0, item.center().y - 8.0),
+            Vec2::splat(16.0),
+        ),
+        16.0,
+        icon_color,
+    );
+    widgets::text_in(
+        ui,
+        Rect::from_min_max(Pos2::new(item.left() + 34.0, item.top()), item.max),
+        label,
+        font(14.0, Weight::Medium),
+        text_color,
+    );
+    response.clicked()
 }
 
-/// A bordered single-line field; returns (changed, committed, text). Enter
-/// or losing focus commits.
+/// Says what a button at the end of a row does to a screen reader, which does not see its row.
+fn name_row_button(response: &egui::Response, label: &str, row: &str) {
+    if label == row {
+        widgets::name_button(response, label);
+    } else {
+        widgets::name_button(response, &format!("{label}, {row}"));
+    }
+}
+
+/// The label of the option that is chosen.
+fn chosen<'a>(value: &'a str, options: &'a [(String, String)]) -> &'a str {
+    let option = options.iter().find(|(v, _)| v == value);
+    option.map_or(value, |(_, label)| label)
+}
+
+/// The width of a select: at least `width`, and all that its label takes.
+fn select_width(ui: &Ui, label: &str, width: f32, icon: bool) -> f32 {
+    let icon = if icon { 20.0 } else { 0.0 };
+    // `px-2.5`, the value, `gap-1.5` and the chevron slot.
+    let whole = widgets::text_width(ui, label, font(14.0, Weight::Regular)) + icon + 34.0;
+    whole.ceil().max(width)
+}
+
+fn note_width(ui: &Ui, words: &str) -> f32 {
+    widgets::text_width(ui, words, font(12.0, Weight::Regular)).ceil()
+}
+
+/// A bordered single-line field with its name and its placeholder; returns (changed, committed,
+/// text). Enter or losing focus commits.
 pub(crate) fn number_or_text_field(
     ui: &mut Ui,
     rect: Rect,
     id: &str,
     text: &mut String,
-    placeholder: &str,
+    named: (&str, &str),
 ) -> (bool, bool, String) {
-    let response = text_input(ui, rect, text, placeholder, |edit| {
+    let response = text_input(ui, rect, text, named, |edit| {
         edit.id_salt(("settings-field", id))
     });
     (response.changed(), response.lost_focus(), text.clone())
 }
 
-/// The field itself; `named` gives the text edit its id, and what else sets it apart.
+/// The field itself, with its name and its placeholder; `apart` gives the text edit its id, and
+/// what else sets it apart.
 pub(crate) fn text_input(
     ui: &mut Ui,
     rect: Rect,
     text: &mut String,
-    placeholder: &str,
-    named: impl for<'t> FnOnce(egui::TextEdit<'t>) -> egui::TextEdit<'t>,
+    (name, placeholder): (&str, &str),
+    apart: impl for<'t> FnOnce(egui::TextEdit<'t>) -> egui::TextEdit<'t>,
 ) -> egui::Response {
     ui.painter().rect(
         rect,
@@ -3541,7 +3557,7 @@ pub(crate) fn text_input(
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     let response = child.add(
-        named(egui::TextEdit::singleline(text))
+        apart(egui::TextEdit::singleline(text))
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .font(font(14.0, Weight::Regular))
@@ -3549,19 +3565,22 @@ pub(crate) fn text_input(
             .desired_width(rect.width() - 20.0)
             .vertical_align(egui::Align::Center),
     );
-    // The placeholder goes through the shared text path: egui's hint text
-    // renders lighter than the same muted color elsewhere.
-    if text.is_empty() {
-        widgets::text(
-            ui,
-            Pos2::new(inner.left(), rect.top() + 4.0),
-            placeholder,
-            font(14.0, Weight::Regular),
-            theme::muted_foreground(),
-            20.0,
-        );
+    widgets::name_field(&response, name);
+    if !text.is_empty() {
+        return response;
     }
-    response
+    let line = Rect::from_min_size(
+        Pos2::new(inner.left(), rect.top() + 4.0),
+        Vec2::new(inner.width(), 20.0),
+    );
+    widgets::placeholder(ui, response, line, placeholder, font(14.0, Weight::Regular))
+}
+
+/// A button of the default model: its icon, its label and the chevron.
+fn model_button_width(ui: &Ui, label: &str, icon: bool) -> f32 {
+    let icon = if icon { 22.0 } else { 0.0 };
+    let label = widgets::text_width(ui, label, font(14.0, Weight::Medium));
+    (10.0 + icon + label + 4.0 + 14.0 + 10.0).ceil()
 }
 
 fn control_width(ui: &Ui, control: &Control) -> f32 {
@@ -3569,19 +3588,37 @@ fn control_width(ui: &Ui, control: &Control) -> f32 {
     match control {
         Control::Switch(_) => 30.0,
         Control::SwitchMenu(_) => 30.0 + 8.0 + 28.0,
-        Control::Select { width, .. } => select_width(ui, control).unwrap_or(*width),
+        Control::Select {
+            value,
+            options,
+            width,
+            icon,
+        } => select_width(ui, chosen(value, options), *width, icon.is_some()),
         Control::Number(_) => 96.0,
         Control::Retention(None) => {
             42.0 + widgets::text_width(ui, "Off", font(12.0, Weight::Regular))
         }
         Control::Retention(Some(days)) => 42.0 + retention_width(ui, &days.to_string()),
         Control::Text(_) => 288.0,
-        Control::Field { width, .. } | Control::Secret { width, .. } => *width,
+        Control::Field { width, .. } | Control::Secret { width, .. } | Control::Page(width) => {
+            *width
+        }
+        Control::Note(words) => note_width(ui, words),
         // Under the row.
         Control::Lines { .. } | Control::Unconfirmed { .. } => 0.0,
-        Control::Model { label, traits, .. } => {
+        Control::Model {
+            label,
+            traits,
+            switch,
+            ..
+        } => {
             let w = |t: &str| widgets::text_width(ui, t, font(14.0, Weight::Medium)) + 60.0;
-            w(label) + traits.as_deref().map_or(0.0, |t| w(t) + 8.0)
+            let switch = if *switch == Some(true) {
+                MODEL_SWITCH
+            } else {
+                0.0
+            };
+            w(label) + traits.as_deref().map_or(0.0, |t| w(t) + 8.0) + switch
         }
         Control::Button(label) => widgets::outline_button_width(ui, false, label) + 6.0,
         Control::OutlineXs { label, .. } => widgets::outline_button_width(ui, true, label) - 2.0,
@@ -3600,62 +3637,12 @@ fn control_width(ui: &Ui, control: &Control) -> f32 {
     }
 }
 
-/// What the mark of a text generator's service takes before its row's text.
-fn row_mark(row: &Row) -> f32 {
-    if row.id.starts_with(GENERATOR_ROW) {
-        30.0
-    } else {
-        0.0
-    }
-}
-
-/// Row height: padding, the 20px title line, the wrapped description and the
-/// optional status, plus the divider above every row but the first.
-pub(crate) fn row_height(ui: &Ui, row: &Row, card_width: f32) -> f32 {
-    let control = control_width(ui, &row.control);
-    let text_width =
-        (card_width - 2.0 - 2.0 * ROW_PAD_X - 32.0 - control - row_mark(row)).min(DESCRIPTION_MAX);
-    let title = if row.id == "archive-empty" {
-        22.0
-    } else {
-        20.0
-    };
-    let mut height = 2.0 * ROW_PAD_Y + title;
-    if !row.description.is_empty() {
-        let galley = widgets::galley(
-            ui,
-            &row.description,
-            font(12.0, Weight::Regular),
-            theme::muted_foreground(),
-            18.0,
-            text_width,
-        );
-        height += 4.0 + galley.size().y;
-    }
-    if row.status.is_some() {
-        height += 4.0 + 18.0;
-    }
-    height + row_children_height(ui, row) + 1.0
-}
-
 /// Where a setting shows that the chosen scope cannot change.
 fn inert(ui: &mut Ui, rect: Rect) -> Ui {
     let mut inert = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     inert.disable();
     inert.set_opacity(0.5);
     inert
-}
-
-/// Content under a row's header: a text area, what saves a rule that deletes, the browser
-/// profile list (`mt-2`, 42) or the snooze options.
-fn row_children_height(ui: &Ui, row: &Row) -> f32 {
-    match (&row.control, row.id.as_str()) {
-        (Control::Lines { .. }, _) => lines_height(),
-        (Control::Unconfirmed { .. }, _) => confirm_height(),
-        (_, "browser-profiles") => 8.0 + 42.0,
-        (_, crate::ui::snooze_settings::ROW) => crate::ui::snooze_settings::height(ui),
-        _ => 0.0,
-    }
 }
 
 /// An outline `sm` button: `px-[9px]`, the icon pulled in by `-mx-0.5`,
@@ -3970,7 +3957,7 @@ impl App {
     /// `KeybindingsSettings`: the bindings, sorted by command, with their
     /// keys; shortcuts edit in place (see `keybindings`).
     /// The JSON file action is not ported.
-    fn keybindings_list(&mut self, ui: &mut Ui, left: f32, mut y: f32) -> f32 {
+    fn keybindings_list(&mut self, ui: &mut Ui, left: f32, mut y: f32, width: f32) -> f32 {
         let mut rows =
             crate::ui::keybindings::build_rows(&self.state.config["keybindings"], when_expression);
         let order = |command: &str| -> (String, usize) {
@@ -4008,14 +3995,14 @@ impl App {
         let adding = self.new_keybinding.is_some();
 
         // Header: title, binding count, search, add and the (unported) file action.
-        widgets::text_in(
+        let title_width = widgets::text_in(
             ui,
             Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(200.0, 28.0)),
             "Keybindings",
             font(14.0, Weight::Regular),
             theme::alpha(theme::foreground(), 0.7),
         );
-        let mut x = left + CARD_WIDTH - 16.0;
+        let mut x = left + width - 16.0;
         let searching = self.keybinding_search.is_some();
         let actions: &[(&str, &str)] = if searching {
             &[
@@ -4060,8 +4047,15 @@ impl App {
             }
         }
         if searching {
-            // `ExpandableHeaderSearch` open: an input group, w-44.
-            let group = Rect::from_min_size(Pos2::new(x - 176.0, y), Vec2::new(176.0, 28.0));
+            // `ExpandableHeaderSearch` open: an input group, w-44, under the title where the line
+            // has no room for it.
+            let title_right = left + 16.0 + title_width;
+            let group = if x - 176.0 < title_right + 8.0 {
+                y += 32.0;
+                Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 28.0))
+            } else {
+                Rect::from_min_size(Pos2::new(x - 176.0, y), Vec2::new(176.0, 28.0))
+            };
             ui.painter().rect(
                 group,
                 CornerRadius::same(8),
@@ -4100,6 +4094,7 @@ impl App {
                     )
                     .desired_width(field.width()),
             );
+            widgets::name_field(&response, "Search keybindings");
             if !response.has_focus()
                 && !response.lost_focus()
                 && query.is_empty()
@@ -4130,12 +4125,19 @@ impl App {
         }
 
         let offset = usize::from(adding);
-        let body = if rows.is_empty() && !adding {
-            116.0
-        } else {
-            (rows.len() + offset) as f32 * 72.0 - 1.0
+        let room = width - 2.0 - 2.0 * ROW_PAD_X;
+        let new_lines = new_binding_lines(ui, room);
+        let new_height = match new_lines {
+            1 => 71.0,
+            2 => 80.0,
+            lines => 80.0 + f32::from(lines - 2) * NEW_BINDING_LINE,
         };
-        let card = Rect::from_min_size(Pos2::new(left, y), Vec2::new(CARD_WIDTH, body + 2.0));
+        let body = match (adding, rows.len()) {
+            (true, others) => new_height + others as f32 * 72.0,
+            (false, 0) => 116.0,
+            (false, all) => all as f32 * 72.0 - 1.0,
+        };
+        let card = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, body + 2.0));
         ui.painter().rect(
             card,
             CornerRadius::same(14),
@@ -4159,9 +4161,9 @@ impl App {
             // `NewKeybindingSettingsRow`: `bg-muted/15`, shaped like the rows.
             let row = Rect::from_min_size(
                 Pos2::new(card.left() + 1.0, top),
-                Vec2::new(CARD_WIDTH - 2.0, 71.0),
+                Vec2::new(width - 2.0, new_height),
             );
-            top += 71.0;
+            top += new_height;
             ui.painter().rect(
                 row,
                 CornerRadius {
@@ -4175,18 +4177,23 @@ impl App {
                 StrokeKind::Inside,
             );
             let text_left = row.left() + ROW_PAD_X;
-            let center_y = row.top() + 36.0 - 0.5;
+            let (title_y, center_y) = if new_lines == 1 {
+                (row.center().y, row.center().y)
+            } else {
+                (
+                    row.top() + ROW_PAD_Y + 10.0,
+                    row.bottom() - ROW_PAD_Y - 14.0,
+                )
+            };
             widgets::text_in(
                 ui,
-                Rect::from_min_size(
-                    Pos2::new(text_left, center_y - 10.0),
-                    Vec2::new(300.0, 20.0),
-                ),
+                Rect::from_min_size(Pos2::new(text_left, title_y - 10.0), Vec2::new(300.0, 20.0)),
                 "New keybinding",
                 font(14.0, Weight::Medium),
                 theme::foreground(),
             );
-            self.new_keybinding_control(ui, &all_rows, row.right() - ROW_PAD_X, center_y);
+            let right = row.right() - ROW_PAD_X;
+            self.new_keybinding_control(ui, &all_rows, right, center_y, new_lines);
         }
         let mut anchored = std::collections::HashSet::new();
         for (index, kb) in rows.iter().enumerate() {
@@ -4195,10 +4202,13 @@ impl App {
             let height = if index == 0 { 71.0 } else { 72.0 };
             let row = Rect::from_min_size(
                 Pos2::new(card.left() + 1.0, top),
-                Vec2::new(CARD_WIDTH - 2.0, height),
+                Vec2::new(width - 2.0, height),
             );
             top += height;
-            if !ui.is_rect_visible(row) {
+            // One more on each side of what shows, for the keyboard to go on to, and the last,
+            // which it goes to from the first.
+            let next = row.expand2(Vec2::new(0.0, height));
+            if !ui.is_rect_visible(next) && index + 1 < rows.len() + offset {
                 continue;
             }
             let center_y = row.top() + (if index == 0 { 0.0 } else { 1.0 }) + 36.0
@@ -4215,28 +4225,44 @@ impl App {
                 self.settings_target_row(ui, &format!("keybinding-{command}"), row);
             }
             let text_left = row.left() + ROW_PAD_X;
-            let title_width = widgets::text_in(
-                ui,
-                Rect::from_min_size(
-                    Pos2::new(text_left, center_y - 10.0),
-                    Vec2::new(600.0, 20.0),
-                ),
-                &command_label(command),
-                font(14.0, Weight::Medium),
-                theme::foreground(),
-            );
-            if kb.custom {
-                // `KeybindingSourceBadge`: an outline `sm` badge.
-                let label = if command.starts_with("script.") {
+            let label = command_label(command);
+            // `KeybindingSourceBadge`: an outline `sm` badge.
+            let source = kb.custom.then(|| {
+                if command.starts_with("script.") {
                     "Project"
                 } else {
                     "Custom"
-                };
-                let width =
-                    (widgets::text_width(ui, label, font(10.0, Weight::Medium)) + 8.0).ceil();
+                }
+            });
+            let source_width = source.map_or(0.0, |source| {
+                (widgets::text_width(ui, source, font(10.0, Weight::Medium)) + 8.0).ceil()
+            });
+            let badge_room = if kb.custom { 8.0 + source_width } else { 0.0 };
+            // Both lines of a row whose keys go under its title fit in the height of every row:
+            // the list places the rows that are not on the screen without measuring them.
+            let title_width = widgets::text_width(ui, &label, font(14.0, Weight::Medium));
+            let taken = title_width + badge_room + 16.0 + self.keybinding_width(ui, kb);
+            let (title_y, keys_y) = if taken > room {
+                (center_y - 16.0, center_y + 12.0)
+            } else {
+                (center_y, center_y)
+            };
+            let title_width = told(
+                ui,
+                Rect::from_min_size(
+                    Pos2::new(text_left, title_y - 10.0),
+                    Vec2::new((room - badge_room).min(600.0), 20.0),
+                ),
+                ui.id().with(("keybinding-title", &kb.id)),
+                &label,
+                font(14.0, Weight::Medium),
+                theme::foreground(),
+                None,
+            );
+            if let Some(label) = source {
                 let badge = Rect::from_min_size(
-                    Pos2::new(text_left + title_width + 8.0, center_y - 8.0),
-                    Vec2::new(width, 16.0),
+                    Pos2::new(text_left + title_width + 8.0, title_y - 8.0),
+                    Vec2::new(source_width, 16.0),
                 );
                 ui.painter().rect(
                     badge,
@@ -4255,19 +4281,20 @@ impl App {
             }
             // Keys: `KbdGroup` chips inside a 28px ghost button.
             let right = row.right() - ROW_PAD_X;
-            self.keybinding_control(ui, row, kb, right, center_y);
+            self.keybinding_control(ui, row, kb, right, keys_y);
         }
         card.bottom()
     }
 }
 
-/// A settings `Switch` ending at `right`; returns whether it was clicked.
-pub(crate) fn switch(ui: &Ui, right: f32, center_y: f32, on: bool, id: &str) -> bool {
+/// A settings `Switch` ending at `right`, called `name`; returns whether it was clicked.
+pub(crate) fn switch(ui: &Ui, right: f32, center_y: f32, on: bool, id: &str, name: &str) -> bool {
     let track = Rect::from_min_size(
         Pos2::new(right - 30.0, center_y - 9.0),
         Vec2::new(30.0, 18.0),
     );
     let response = ui.interact(track, ui.id().with(("settings-switch", id)), Sense::click());
+    widgets::name_switch(&response, on, name);
     ui.painter().rect_filled(
         track,
         CornerRadius::same(9),
@@ -4327,6 +4354,9 @@ fn rounded_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
     }
     points
 }
+
+#[cfg(test)]
+mod width_tests;
 
 #[cfg(test)]
 mod tests {

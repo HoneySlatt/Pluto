@@ -1465,6 +1465,7 @@ impl App {
     ) -> bool {
         let (row, _) = ui.allocate_exact_size(Vec2::new(width, FILE_HEADER), Sense::hover());
         let response = ui.interact(row, ui.id().with(("diff-file", &file.path)), Sense::click());
+        widgets::name_button(&response, &file.path);
         if open {
             ui.painter().rect_filled(
                 Rect::from_min_size(row.min, Vec2::new(3.0, row.height())),
@@ -1507,6 +1508,7 @@ impl App {
             16.0,
             status_color,
         );
+        let path_font = font(13.0, Weight::Regular);
         let path_width = widgets::text_in(
             ui,
             Rect::from_min_max(
@@ -1514,7 +1516,7 @@ impl App {
                 Pos2::new(row.right() - 110.0, row.bottom()),
             ),
             &file.path,
-            font(13.0, Weight::Regular),
+            path_font.clone(),
             theme::foreground(),
         );
         // `openDiffFilePrimaryAction`: the path opens the file in a tab, or in the editor when it
@@ -1524,12 +1526,17 @@ impl App {
             Pos2::new(row.left() + 58.0, row.top()),
             Vec2::new(path_width, row.height()),
         );
+        let sense = if place.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let mut path_click = ui.interact(path_rect, ui.id().with(("diff-open", &file.path)), sense);
+        if widgets::text_width(ui, &file.path, path_font) > path_width + 1.0 {
+            path_click = path_click.on_hover_text(&file.path);
+        }
         if let Some((inside, absolute)) = &place {
-            let path_click = ui.interact(
-                path_rect,
-                ui.id().with(("diff-open", &file.path)),
-                Sense::click(),
-            );
+            widgets::name_button(&path_click, &format!("Open {}", file.path));
             if path_click.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1701,25 +1708,8 @@ impl App {
             separator_row(ui, width, width, "Binary file not shown", false, false);
             return;
         }
-        // A scrolling list keeps the 6px scrollbar strip clear on the right.
-        let content = width - if self.diff_list_overflows { 6.0 } else { 0.0 };
-        // The number gutter fits the file's widest line number; the offsets
-        // below are measured for three digits.
-        let widest = file
-            .hunks
-            .iter()
-            .flat_map(|h| h.lines())
-            .map(|l| l.old.max(l.new))
-            .max()
-            .unwrap_or(1);
-        let digit = widgets::text_width(ui, "0", theme::code_font());
-        let columns = Columns {
-            language: file.path.rsplit('.').next().unwrap_or_default(),
-            width,
-            content,
-            shift: (widest.to_string().len() as f32 - 3.0) * digit,
-            split: self.diff_split,
-        };
+        let columns = self.diff_columns(ui, file, width, self.diff_split);
+        let content = columns.content;
         let hunk_count = file.hunks.len();
         let place = listed.map(|l| l.index);
         let key = contents_key.as_deref().filter(|_| expandable);
@@ -1881,6 +1871,43 @@ impl App {
             );
         lines(gap.last + 1 - from_end..gap.last + 1, ui);
         clicked
+    }
+
+    /// Where the rows of `file` have their numbers and their code.
+    fn diff_columns<'a>(
+        &self,
+        ui: &Ui,
+        file: &'a FileDiff,
+        width: f32,
+        split: bool,
+    ) -> Columns<'a> {
+        // A scrolling list keeps the 6px scrollbar strip clear on the right.
+        let content = width - if self.diff_list_overflows { 6.0 } else { 0.0 };
+        // The number gutter fits the file's widest line number; the offsets
+        // below are measured for three digits.
+        let widest = file
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines())
+            .map(|l| l.old.max(l.new))
+            .max()
+            .unwrap_or(1);
+        let digit = widgets::text_width(ui, "0", theme::code_font());
+        Columns {
+            language: file.path.rsplit('.').next().unwrap_or_default(),
+            width,
+            content,
+            shift: (widest.to_string().len() as f32 - 3.0) * digit,
+            split,
+        }
+    }
+
+    /// The height of `file` in the unified view, `width` wide: its header and its hunks' lines.
+    pub(crate) fn unified_height(&self, ui: &Ui, file: &FileDiff, width: f32) -> f32 {
+        let columns = self.diff_columns(ui, file, width, false);
+        let lines = file.hunks.iter().flat_map(|hunk| hunk.lines());
+        let rows = lines.map(|l| self.cell_rows(ui, &l.text, columns.content, columns.shift));
+        FILE_HEADER + rows.sum::<usize>() as f32 * code_line_height()
     }
 
     /// One row: a line, or in the split view the old one beside the new one.

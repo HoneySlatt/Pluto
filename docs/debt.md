@@ -84,8 +84,8 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   automated test, only M1.7's check in a real browser; an MCP app's policy sets no `form-action`,
   while its frame allows forms.
 - The desktop client's settings file carries no version.
-- The egui client misses every accessibility need of the bar: its text is painted, about 260
-  controls have no name, no focus ring is drawn, a thread is renamed, archived or deleted only by
+- The egui client misses every accessibility need of the bar: its text is painted, many
+  controls outside the settings have no name, most draw no focus ring, a thread is renamed, archived or deleted only by
   the pointer, its primary button's label is at 2.7:1, reduced motion is not followed. The Android
   app's switches and radio buttons do not announce their state and its toasts are not read. The
   uwui client meets the bar ([`uwui-needs.md`](uwui-needs.md)), by the owner's decision of
@@ -122,6 +122,8 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - The settings' dialogs and buttons are drawn by two sets of parts, `tools_settings/parts.rs` and
   `settings_parts.rs`, and by `providers/text_generators/dialogs.rs`: lots built side by side. To
   merge when one of them next changes.
+- Four windows of the settings have a fixed width and are cut in a very narrow window: "Add
+  provider" and the usage prices (768 px), "Publish" and the task editor (576 px).
 - `pluto-core` sends a `POST` with a token in two places, `http.rs` and `access/calls.rs`.
 
 ## The server

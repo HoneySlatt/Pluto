@@ -17,23 +17,27 @@
 //! each in its own face), and the prompt preview is not editable.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::diff::FileDiff;
 use crate::theme::{self, CustomFonts, TypeSizes, Weight, font};
 use crate::ui::md_links;
 #[cfg(test)]
 use crate::ui::settings::default_client_settings;
-use crate::ui::settings::{Control, Row, RowAction, Store, card_border, card_fill, row_divider};
+use crate::ui::settings::{
+    Control, Row, RowAction, Store, card_border, card_fill, control_middle, row_divider, row_height,
+};
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
 pub(crate) const APPEARANCE_PAGE: usize = 1;
-const CARD_WIDTH: f32 = 848.0;
 const FAMILY_WIDTH: f32 = 176.0; // `sm:w-44`
 const SIZE_WIDTH: f32 = 144.0;
+/// The narrowest select of a size, whose label it still shows whole.
+const SIZE_MIN: f32 = 84.0;
 const PICKER_MENU: &str = "typography-family";
 
 /// The defaults of the typography client settings.
@@ -57,6 +61,20 @@ struct FontRow {
     range: (i64, i64),
     monospace: bool,
     preview: Preview,
+}
+
+/// `WordWrapRow`.
+fn word_wrap_row(wrap: bool) -> Row {
+    Row {
+        id: "word-wrap".into(),
+        title: "Word wrap".into(),
+        description: "Wrap long lines in code blocks, tables, diffs, and file previews by default."
+            .into(),
+        status: None,
+        layers: false,
+        reset: !wrap,
+        control: Control::Switch(wrap),
+    }
 }
 
 /// What a font row previews: the interface font shows the prompt, the
@@ -257,11 +275,11 @@ impl App {
     }
 
     /// The Appearance page: the Typography section; returns its bottom.
-    pub(crate) fn appearance_page(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
+    pub(crate) fn appearance_page(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
         // `SettingsSection` header.
         widgets::text_in(
             ui,
-            Rect::from_min_size(Pos2::new(left + 16.0, top), Vec2::new(CARD_WIDTH, 28.0)),
+            Rect::from_min_size(Pos2::new(left + 16.0, top), Vec2::new(width - 32.0, 28.0)),
             "Typography",
             font(14.0, Weight::Regular),
             theme::alpha(theme::foreground(), 0.7),
@@ -269,28 +287,24 @@ impl App {
         let card_top = top + 28.0 + 10.0;
 
         // Row heights: the row itself, then its preview (`pt-3 pb-1`).
-        let rows = font_rows();
-        let width = CARD_WIDTH - 2.0 * 16.0;
-        let previews: Vec<f32> = rows
-            .iter()
-            .map(|row| self.preview_height(ui, row, width))
-            .collect();
-        let base = 12.0 + 20.0 + 4.0 + 18.0 + 12.0;
-        let heights: Vec<f32> = rows
-            .iter()
-            .zip(&previews)
-            .map(|(_, preview)| {
-                if *preview > 0.0 {
-                    base - 8.0 + 4.0 + preview + 8.0 + 4.0
-                } else {
-                    base
-                }
-            })
-            .chain(std::iter::once(base))
-            .collect();
+        let rows = font_rows().map(|font| {
+            let row = self.font_settings_row(&font);
+            (font, row)
+        });
+        let wrap = self.type_setting("wordWrap") != false;
+        let wrap_row = word_wrap_row(wrap);
+        let inner = width - 2.0 * 16.0;
+        // The divider is drawn in the height of its row.
+        let base = |row: &Row| row_height(ui, row, width) - 1.0;
+        let bases = rows.each_ref().map(|(_, row)| base(row));
+        let previews = rows
+            .each_ref()
+            .map(|(font, _)| self.preview_height(ui, font, inner));
+        let heights = [0, 1].map(|i| bases[i] - 8.0 + 4.0 + previews[i] + 8.0 + 4.0);
+        let wrap_height = base(&wrap_row);
         let card = Rect::from_min_size(
             Pos2::new(left, card_top),
-            Vec2::new(CARD_WIDTH, heights.iter().sum::<f32>() + 2.0),
+            Vec2::new(width, heights.iter().sum::<f32>() + wrap_height + 2.0),
         );
         ui.painter().rect(
             card,
@@ -301,64 +315,38 @@ impl App {
         );
         let mut y = card.top() + 1.0;
         let mut writes: Vec<(String, Value)> = Vec::new();
-        for (index, (row, height)) in rows.iter().zip(&heights).enumerate() {
+        for (index, (font, row)) in rows.iter().enumerate() {
             if index > 0 {
                 ui.painter().rect_filled(
                     Rect::from_min_size(
                         Pos2::new(card.left() + 1.0, y),
-                        Vec2::new(CARD_WIDTH - 2.0, 1.0),
+                        Vec2::new(width - 2.0, 1.0),
                     ),
                     0.0,
                     row_divider(),
                 );
             }
-            self.font_row(
-                ui,
-                Rect::from_min_size(
-                    Pos2::new(card.left() + 1.0, y),
-                    Vec2::new(
-                        CARD_WIDTH - 2.0,
-                        base - if previews[index] > 0.0 { 8.0 } else { 0.0 },
-                    ),
-                ),
-                row,
-                index > 0,
-                &mut writes,
+            let place = Rect::from_min_size(
+                Pos2::new(card.left() + 1.0, y),
+                Vec2::new(width - 2.0, bases[index]),
             );
-            if previews[index] > 0.0 {
-                let preview = Rect::from_min_size(
-                    Pos2::new(card.left() + 16.0, y + base - 8.0 + 4.0),
-                    Vec2::new(width, previews[index]),
-                );
-                self.paint_preview(ui, preview, row);
-            }
-            y += height;
+            self.font_row(ui, place, font, row, index > 0, &mut writes);
+            let preview = Rect::from_min_size(
+                Pos2::new(card.left() + 16.0, y + bases[index] - 8.0 + 4.0),
+                Vec2::new(inner, previews[index]),
+            );
+            self.paint_preview(ui, preview, font);
+            y += heights[index];
         }
 
-        // `WordWrapRow`.
-        let wrap = self.type_setting("wordWrap") != false;
-        let wrap_row = Row {
-            id: "word-wrap".into(),
-            title: "Word wrap".into(),
-            description:
-                "Wrap long lines in code blocks, tables, diffs, and file previews by default."
-                    .into(),
-            status: None,
-            layers: false,
-            reset: !wrap,
-            control: Control::Switch(wrap),
-        };
         ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(card.left() + 1.0, y),
-                Vec2::new(CARD_WIDTH - 2.0, 1.0),
-            ),
+            Rect::from_min_size(Pos2::new(card.left() + 1.0, y), Vec2::new(width - 2.0, 1.0)),
             0.0,
             row_divider(),
         );
         let wrap_rect = Rect::from_min_size(
             Pos2::new(card.left() + 1.0, y),
-            Vec2::new(CARD_WIDTH - 2.0, base),
+            Vec2::new(width - 2.0, wrap_height),
         );
         match self.settings_row(ui, wrap_rect, &wrap_row, true) {
             Some(RowAction::Toggle(on)) => writes.push(("wordWrap".into(), json!(on))),
@@ -371,16 +359,8 @@ impl App {
         card.bottom()
     }
 
-    /// A font row: title, description and reset, then the family picker and
-    /// the size select on the right.
-    fn font_row(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        row: &FontRow,
-        divided: bool,
-        writes: &mut Vec<(String, Value)>,
-    ) {
+    /// The family chosen for a font row, "" for the default one, its size, and the default size.
+    fn chosen_font(&self, row: &FontRow) -> (String, i64, i64) {
         let default_size = defaults()
             .into_iter()
             .find(|(k, _)| *k == row.size_key)
@@ -392,29 +372,54 @@ impl App {
             .unwrap_or_default()
             .to_owned();
         let size = self.type_size(row.size_key, row.range, default_size) as i64;
-        let settings_row = Row {
+        (family, size, default_size)
+    }
+
+    fn font_settings_row(&self, row: &FontRow) -> Row {
+        let (family, size, default_size) = self.chosen_font(row);
+        Row {
             id: row.id.into(),
             title: row.title.into(),
             description: row.description.into(),
             status: None,
             layers: false,
             reset: !family.is_empty() || size != default_size,
-            control: Control::None,
-        };
-        if let Some(RowAction::Reset) = self.settings_row(ui, rect, &settings_row, divided) {
+            control: Control::Page(FAMILY_WIDTH + 8.0 + SIZE_WIDTH),
+        }
+    }
+
+    /// A font row in `rect`: title, description and reset, then the family picker and the size
+    /// select on the right, or under them.
+    fn font_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        row: &FontRow,
+        settings_row: &Row,
+        divided: bool,
+        writes: &mut Vec<(String, Value)>,
+    ) {
+        let (family, size, default_size) = self.chosen_font(row);
+        // The row stops short of its preview.
+        let text = Rect::from_min_max(rect.min, rect.max - Vec2::new(0.0, 8.0));
+        if let Some(RowAction::Reset) = self.settings_row(ui, text, settings_row, divided) {
             writes.push((row.family_key.into(), json!("")));
             writes.push((row.size_key.into(), json!(default_size)));
         }
-        // The controls sit centered on the title and description.
-        let center_y = rect.top() + if divided { 1.0 } else { 0.0 } + 12.0 + 21.0;
+        let below = rect.translate(Vec2::new(0.0, if divided { 1.0 } else { 0.0 }));
+        let center_y = control_middle(ui, settings_row, below);
         let right = rect.right() - 16.0;
+        // Where the row has no room for both, the size gives way first.
+        let room = rect.width() - 2.0 * 16.0 - 8.0;
+        let size_width = (room - FAMILY_WIDTH).clamp(SIZE_MIN, SIZE_WIDTH);
+        let family_width = FAMILY_WIDTH.min(room - size_width);
         let size_rect = Rect::from_min_size(
-            Pos2::new(right - SIZE_WIDTH, center_y - 14.0),
-            Vec2::new(SIZE_WIDTH, 28.0),
+            Pos2::new(right - size_width, center_y - 14.0),
+            Vec2::new(size_width, 28.0),
         );
         let family_rect = Rect::from_min_size(
-            Pos2::new(size_rect.left() - 8.0 - FAMILY_WIDTH, center_y - 14.0),
-            Vec2::new(FAMILY_WIDTH, 28.0),
+            Pos2::new(size_rect.left() - 8.0 - family_width, center_y - 14.0),
+            Vec2::new(family_width, 28.0),
         );
         let default_label = if row.monospace { "Geist Mono" } else { "Geist" };
         let label = if family.trim().is_empty() {
@@ -427,7 +432,7 @@ impl App {
             ui,
             family_rect,
             ("family", row.id),
-            &label,
+            (row.title, &label),
             self.open_menu.as_deref() == Some(menu_id.as_str()),
         ) {
             self.typography.query.clear();
@@ -453,7 +458,7 @@ impl App {
             ui,
             size_rect,
             ("size", row.id),
-            &format!("{size} px"),
+            (&format!("{}, size", row.title), &format!("{size} px")),
             self.open_menu.as_deref() == Some(size_menu.as_str()),
         ) {
             self.open_menu = if self.open_menu.as_deref() == Some(size_menu.as_str()) {
@@ -557,6 +562,7 @@ impl App {
                                 .rect_filled(row, CornerRadius::same(6), theme::accent());
                         }
                         let name = item.map_or(default_label, |f| f.as_str());
+                        widgets::name_button(&response, name);
                         widgets::text_in(
                             ui,
                             Rect::from_min_max(
@@ -615,7 +621,7 @@ impl App {
     fn preview_height(&self, ui: &Ui, row: &FontRow, width: f32) -> f32 {
         match row.preview {
             Preview::Prompt => prompt_preview_height(ui, width),
-            Preview::CodeAndTerminal => code_preview_height() + 8.0 + 208.0,
+            Preview::CodeAndTerminal => self.code_preview_height(ui, width) + 8.0 + 208.0,
         }
     }
 
@@ -623,8 +629,8 @@ impl App {
         match row.preview {
             Preview::Prompt => paint_prompt_preview(ui, rect),
             Preview::CodeAndTerminal => {
-                let code =
-                    Rect::from_min_size(rect.min, Vec2::new(rect.width(), code_preview_height()));
+                let height = self.code_preview_height(ui, rect.width());
+                let code = Rect::from_min_size(rect.min, Vec2::new(rect.width(), height));
                 self.paint_code_preview(ui, code);
                 paint_terminal_preview(
                     ui,
@@ -634,11 +640,16 @@ impl App {
         }
     }
 
+    /// The file header, then the lines of the patch.
+    fn code_preview_height(&self, ui: &Ui, width: f32) -> f32 {
+        let file = DIFF_PREVIEW.first();
+        file.map_or(0.0, |file| self.unified_height(ui, file, width) + 8.0)
+    }
+
     /// `CodeFontPreview`: the diff panel's rendering of a small patch,
     /// unified like upstream's preview.
     fn paint_code_preview(&mut self, ui: &mut Ui, rect: Rect) {
-        let files = crate::diff::parse(DIFF_PREVIEW_PATCH);
-        let Some(file) = files.first() else {
+        let Some(file) = DIFF_PREVIEW.first() else {
             return;
         };
         ui.painter()
@@ -653,26 +664,28 @@ impl App {
         self.diff_file_header(&mut child, file, false, rect.width());
         self.diff_file_body(&mut child, file, rect.width(), None);
         self.diff_split = split;
+        // How many rows a line wraps on is estimated until it is laid out.
+        if self.code_preview_height(ui, rect.width()) != rect.height() {
+            ui.ctx().request_repaint();
+        }
     }
 }
 
+static DIFF_PREVIEW: LazyLock<Vec<FileDiff>> =
+    LazyLock::new(|| crate::diff::parse(DIFF_PREVIEW_PATCH));
 const DIFF_PREVIEW_PATCH: &str = "diff --git a/src/formatUser.ts b/src/formatUser.ts\n--- a/src/formatUser.ts\n+++ b/src/formatUser.ts\n@@ -1,3 +1,3 @@\n export function formatUser(user: User) {\n-  return user.name.toUpperCase();\n+  return `${user.name} <${user.email}>`; // 0O 1lI\n }\n";
 
-fn code_preview_height() -> f32 {
-    // The file header, then the four rows.
-    32.0 + 4.0 * theme::code_line(20.0) + 8.0
-}
-
-/// A select-style trigger (`SelectButton size="sm"`); returns whether it
-/// was clicked.
+/// A select-style trigger (`SelectButton size="sm"`), with its name; returns whether it was
+/// clicked.
 fn select_trigger(
     ui: &mut Ui,
     rect: Rect,
     id: impl egui::AsIdSalt,
-    label: &str,
+    (name, label): (&str, &str),
     open: bool,
 ) -> bool {
     let response = ui.interact(rect, ui.id().with(id), Sense::click());
+    widgets::name_select(&response, name, label);
     ui.painter().rect(
         rect,
         CornerRadius::same(10),
@@ -692,6 +705,7 @@ fn select_trigger(
         20.0,
         rect.width() - 34.0,
     );
+    let cut = galley.elided;
     ui.painter().galley(
         Pos2::new(rect.left() + 10.0, rect.center().y - 10.0),
         galley,
@@ -707,7 +721,11 @@ fn select_trigger(
         12.0,
         theme::muted_foreground(),
     );
-    response.clicked()
+    let clicked = response.clicked();
+    if cut {
+        response.on_hover_text(label);
+    }
+    clicked
 }
 
 /// The prompt preview's segments: text and chips (`PROMPT_PREVIEW_TEXT`).
@@ -742,6 +760,42 @@ fn prompt_segments() -> Vec<Segment> {
 /// The preview text laid out in the prompt font, chips holding room before
 /// their labels; with each chip's label character range.
 fn layout_prompt(ui: &Ui, width: f32) -> (Arc<egui::Galley>, Vec<(usize, usize)>) {
+    // A label that goes to the next line leaves the room of its icon behind: its chip then starts
+    // the line, and what follows is laid out again.
+    let mut starts = Vec::new();
+    loop {
+        let (galley, ranges) = layout_prompt_lines(ui, width, &starts);
+        let lead = prompt_chip_lead();
+        let left_behind = (0..ranges.len()).find(|chip| {
+            let first = galley.pos_from_cursor(chip_start(ranges[*chip].0));
+            first.left() < lead && !starts.contains(chip)
+        });
+        match left_behind {
+            Some(chip) => starts.push(chip),
+            None => return (galley, ranges),
+        }
+    }
+}
+
+/// The room before a chip's label: its border, its padding, its icon and the gap after it.
+fn prompt_chip_lead() -> f32 {
+    1.0 + (0.5 + 1.17 + 0.33) * 0.86 * theme::composer_font().size
+}
+
+/// The place of a chip's first letter, on the line where that letter is.
+fn chip_start(index: usize) -> egui::text::CCursor {
+    egui::text::CCursor {
+        index: egui::text::CharIndex(index),
+        prefer_next_row: true,
+    }
+}
+
+/// `layout_prompt`, with a line break before the chips `starts`.
+fn layout_prompt_lines(
+    ui: &Ui,
+    width: f32,
+    starts: &[usize],
+) -> (Arc<egui::Galley>, Vec<(usize, usize)>) {
     let prompt = theme::composer_font();
     let chip_size = prompt.size * 0.86;
     let chip_font = egui::FontId::new(chip_size, prompt.family.clone());
@@ -761,10 +815,14 @@ fn layout_prompt(ui: &Ui, width: f32) -> (Arc<egui::Galley>, Vec<(usize, usize)>
             }
             Segment::Chip(label, _, _) => {
                 let label = label.replace(' ', "\u{a0}");
-                let lead = 1.0 + (0.5 + 1.17 + 0.33) * chip_size;
+                if starts.contains(&ranges.len()) {
+                    let plain = widgets::format(prompt.clone(), theme::foreground(), line);
+                    job.append("\n", 0.0, plain);
+                    chars += 1;
+                }
                 job.append(
                     &label,
-                    lead,
+                    prompt_chip_lead(),
                     widgets::format(chip_font.clone(), theme::foreground(), line),
                 );
                 let start = chars;
@@ -804,7 +862,6 @@ fn paint_prompt_preview(ui: &Ui, rect: Rect) {
     let (galley, ranges) = layout_prompt(ui, rect.width());
     let origin = rect.min + Vec2::new(13.0, 9.0);
     let chip_size = theme::composer_font().size * 0.86;
-    let lead = 1.0 + (0.5 + 1.17 + 0.33) * chip_size;
     let chip_font = egui::FontId::new(chip_size, theme::composer_font().family);
     let nbsp = ui.fonts_mut(|f| f.glyph_width(&chip_font, '\u{a0}'));
     let chips: Vec<_> = prompt_segments()
@@ -815,13 +872,13 @@ fn paint_prompt_preview(ui: &Ui, rect: Rect) {
         })
         .collect();
     for ((start, end), (icon, (chroma, hue))) in ranges.iter().zip(chips) {
-        let first = galley.pos_from_cursor(egui::text::CCursor::new(*start));
+        let first = galley.pos_from_cursor(chip_start(*start));
         let last = galley.pos_from_cursor(egui::text::CCursor::new(*end));
         let height = (1.41 * chip_size).round();
         let center = origin.y + (first.top() + first.bottom()) / 2.0;
         let chip = Rect::from_min_max(
             Pos2::new(
-                (origin.x + first.left() - lead).round(),
+                (origin.x + first.left() - prompt_chip_lead()).round(),
                 (center - height / 2.0).round(),
             ),
             Pos2::new(

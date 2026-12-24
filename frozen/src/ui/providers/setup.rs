@@ -9,7 +9,7 @@ use super::environment::{
 };
 use super::{InstanceRow, card_shape, section_title};
 use crate::app::App;
-use crate::ui::settings::{Control, Row, RowAction, row_divider, row_height};
+use crate::ui::settings::{Control, Row, RowAction, control_middle, row_divider, row_height};
 
 /// The room kept at the right of the key's field for the button that removes the key, which
 /// stands where those of the variables below do.
@@ -111,8 +111,10 @@ impl App {
         let height = row_height(ui, &field, width + 2.0 - room);
         let place = Rect::from_min_size(min, Vec2::new(width - room, height));
         // Before the field, which the click leaves: what is typed there is removed as well.
-        let button = Rect::from_center_size(place.right_center(), Vec2::splat(20.0));
-        let removed = at.filter(|_| remove_button(ui, button, (&row.id, name)));
+        let middle = control_middle(ui, &field, place);
+        let button = Rect::from_center_size(Pos2::new(place.right(), middle), Vec2::splat(20.0));
+        let removed =
+            at.filter(|_| remove_button(ui, button, (&row.id, name), "Remove the API key"));
         if let Some(at) = removed {
             self.secret_fields.take(&field.id, ui.ctx());
             variables.remove(at);

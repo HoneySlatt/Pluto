@@ -1409,6 +1409,7 @@ impl App {
                 "",
                 CornerRadius::same(8),
             );
+            widgets::name_button(&response, "Previous question");
             theme::paint_icon(ui, "chevron-left", previous, 14.0, theme::foreground());
             if response.on_hover_text("Previous question").clicked() && !responding {
                 self.previous_question();

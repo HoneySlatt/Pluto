@@ -125,6 +125,10 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   thread, and never reads the open one's fields for it. The last thread pressed alone reads the keys.
   When both change at once, one lays out its answer in this frame and the other in the next. The
   panel's thread is followed only while its tab is shown.
+- **The settings' width.** `ui/settings/layout.rs` gives every page its width and says how a text and
+  its controls share a line, or go one under the other. A page draws in the width it is given. What
+  measures a row draws it too. `settings/width_tests.rs` opens each page of `PAGES` from the
+  narrowest window to a 4K one, with the pointer and with the keyboard.
 - **Each frame.** `App::ui` drains the connection's channel (`poll_events`), applies the events,
   then draws. egui redraws only when an input or a `request_repaint` asks it to.
 - **Work off the interface's thread.** Network, disk and slow work run on threads that send their

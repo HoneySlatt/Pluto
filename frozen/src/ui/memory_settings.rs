@@ -180,14 +180,23 @@ impl App {
         };
         widgets::text_in(
             ui,
-            Rect::from_min_size(Pos2::new(left + 16.0, top), Vec2::new(width, 28.0)),
+            Rect::from_min_size(Pos2::new(left + 16.0, top), Vec2::new(width - 32.0, 28.0)),
             "Custom instructions",
             font(14.0, Weight::Regular),
             theme::alpha(theme::foreground(), 0.7),
         );
         let field_height = 4.0 * 20.0 + 16.0;
-        let block = 20.0 + 18.0 + 8.0 + field_height;
-        let height = 16.0 + 2.0 * (block + 16.0) + 32.0 + 16.0;
+        // A field's title and the lines of its description, then what holds the text.
+        let descriptions = INSTRUCTION_FIELDS.map(|(_, _, description)| {
+            let small = font(12.0, Weight::Regular);
+            let color = theme::muted_foreground();
+            widgets::galley(ui, description, small, color, 16.0, width - 32.0)
+        });
+        let above = descriptions
+            .each_ref()
+            .map(|d| 20.0 + 2.0 + d.size().y + 8.0);
+        let blocks = above.map(|above| above + field_height + 16.0);
+        let height = 16.0 + blocks.iter().sum::<f32>() + 32.0 + 16.0;
         let card = Rect::from_min_size(Pos2::new(left, top + 38.0), Vec2::new(width, height));
         ui.painter().rect(
             card,
@@ -197,7 +206,7 @@ impl App {
             StrokeKind::Inside,
         );
         let mut y = card.top() + 16.0;
-        for (index, (key, title, description)) in INSTRUCTION_FIELDS.into_iter().enumerate() {
+        for (index, (key, title, _)) in INSTRUCTION_FIELDS.into_iter().enumerate() {
             let x = card.left() + 16.0;
             widgets::text_in(
                 ui,
@@ -206,15 +215,13 @@ impl App {
                 font(14.0, Weight::Medium),
                 theme::foreground(),
             );
-            widgets::text_in(
-                ui,
-                Rect::from_min_size(Pos2::new(x, y + 20.0), Vec2::new(width - 32.0, 18.0)),
-                description,
-                font(12.0, Weight::Regular),
+            ui.painter().galley(
+                Pos2::new(x, (y + 21.0).round()),
+                descriptions[index].clone(),
                 theme::muted_foreground(),
             );
             let field = Rect::from_min_size(
-                Pos2::new(x, y + 46.0),
+                Pos2::new(x, y + above[index]),
                 Vec2::new(width - 32.0, field_height),
             );
             ui.painter().rect(
@@ -232,7 +239,7 @@ impl App {
                 .max_height(inner.height())
                 .auto_shrink([false, false])
                 .show(&mut child, |ui| {
-                    ui.add(
+                    let response = ui.add(
                         egui::TextEdit::multiline(&mut self.memory.draft[index])
                             .id_salt(("instructions-edit", key))
                             .frame(egui::Frame::NONE)
@@ -242,8 +249,9 @@ impl App {
                             .desired_width(inner.width())
                             .desired_rows(4),
                     );
+                    widgets::name_field(&response, title);
                 });
-            y += block + 16.0;
+            y += blocks[index];
         }
         // `Button size="sm"`, enabled once something changed.
         let changed = self
@@ -263,6 +271,7 @@ impl App {
             Vec2::new(button_width, 32.0),
         );
         let response = ui.interact(button, ui.id().with("instructions-save"), Sense::click());
+        widgets::name_button(&response, "Save the instructions");
         let fill = if !changed {
             theme::alpha(theme::primary(), 0.5)
         } else if response.hovered() {

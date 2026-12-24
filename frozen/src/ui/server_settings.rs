@@ -502,7 +502,7 @@ impl App {
         &mut self,
         ui: &mut Ui,
         area: Rect,
-        id: &str,
+        row: &Row,
         value: &str,
         placeholder: &str,
     ) -> Option<RowAction> {
@@ -515,7 +515,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         child.set_clip_rect(inner.intersect(ui.clip_rect()));
         // Only what is typed is kept: the field follows the server as long as it is left alone.
-        let key = self.edit_key(id);
+        let key = self.edit_key(&row.id);
         let draft = self.unsaved_settings.texts.get(&key);
         let mut text = draft.cloned().unwrap_or_else(|| value.to_owned());
         let regular = font(14.0, Weight::Regular);
@@ -536,6 +536,7 @@ impl App {
                 )
             })
             .inner;
+        widgets::name_field(&response, &row.title);
         if text.is_empty() {
             let muted = theme::muted_foreground();
             widgets::text(ui, inner.min, placeholder, regular, muted, 20.0);
