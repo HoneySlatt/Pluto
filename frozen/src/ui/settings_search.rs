@@ -12,6 +12,7 @@ use eframe::egui::{
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::settings::{PAGES, command_label};
+use crate::ui::tools_settings::TOOLS_PAGE;
 use crate::ui::widgets;
 
 const PULSE: f64 = 0.65;
@@ -421,6 +422,24 @@ impl App {
 
 /// Ported catalog entries before the keybinding commands.
 const BEFORE: &[Item] = &[
+    Item {
+        id: "mcp-servers",
+        title: "MCP servers",
+        page: TOOLS_PAGE,
+        target: "mcp-servers",
+        terms: "add edit remove sign in sign out oauth gateway connector token project",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "agent-mcp-servers",
+        title: "Found in your agents",
+        page: TOOLS_PAGE,
+        target: "agent-mcp-servers",
+        terms: "mcp servers import config claude codex grok kiro antigravity",
+        secondary: false,
+        auto_settlement: false,
+    },
     Item {
         id: "storage-worktrees",
         title: "Worktree cleanup",

@@ -7,10 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{
-    self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
-    text_edit::TextEditState,
-};
+use eframe::egui::{self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use pluto_core::secret_requests::{self as requests, Input, Page, Values};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -20,6 +17,7 @@ use crate::model::TurnItem;
 use crate::theme::{self, Weight, font};
 use crate::ui::request_card::Stack;
 use crate::ui::requests_panel::ANSWER_LOST;
+use crate::ui::secret_field::forget_typing;
 use crate::ui::widgets;
 
 /// What was typed in a card, and the thread that asks for it.
@@ -370,12 +368,7 @@ fn secret_field(
             .interactive(enabled)
             .font(font(14.0, Weight::Regular)),
     );
-    // egui keeps a field's past texts in clear for undo, long after the field
-    // is gone: a secret is not undone.
-    if let Some(mut state) = TextEditState::load(ui.ctx(), id) {
-        state.clear_undoer();
-        state.store(ui.ctx(), id);
-    }
+    forget_typing(ui.ctx(), id);
     edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
@@ -403,4 +396,74 @@ fn decline_button(ui: &mut Ui, item: &TurnItem, rect: Rect, enabled: bool) -> bo
         theme::muted_foreground(),
     );
     response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Modifiers};
+
+    use super::*;
+
+    const AT: &str = "2026-12-01T10:00:00.000Z";
+
+    #[test]
+    fn a_typed_secret_enters_no_undo_history() {
+        let mut harness = crate::app::offline_harness();
+        harness.set_size(Vec2::new(1440.0, 900.0));
+        let config = json!({"type": "snapshot", "config": {"settings": {}, "providers": []}});
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+            "threads": [{"id": "t", "projectId": "p", "title": "Deploy", "createdAt": AT,
+                "updatedAt": AT,
+                "modelSelection": {"instanceId": "codex", "model": "gpt-5"}}]}});
+        let item = json!({"id": "i", "threadId": "t", "runId": "r", "status": "completed",
+            "startedAt": AT, "updatedAt": AT, "type": "secret_request", "label": "Deploy key",
+            "secretStatus": "pending"});
+        let detail = json!({"kind": "snapshot", "snapshotSequence": 2, "projection": {
+            "thread": {"id": "t", "projectId": "p", "title": "Deploy"},
+            "visibleTurnItems": [{"position": 0, "visibility": "local", "sourceThreadId": "t",
+                "sourceItemId": "i", "item": item}],
+            "updatedAt": AT}});
+        let app = harness.state_mut();
+        app.load_offline(&config, &shell).expect("the shell loads");
+        app.select_thread(Some("t".into()));
+        app.load_offline_thread(&detail).expect("the thread loads");
+        harness.run_steps(4);
+
+        let shapes = &harness.output().shapes;
+        let field = shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Paste the secret" => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+            }
+            _ => None,
+        });
+        let pos = field.expect("the card's field");
+        harness.event(Event::PointerMoved(pos));
+        harness.run_steps(1);
+        for pressed in [true, false] {
+            harness.event(Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        harness.run_steps(2);
+        let typed = |app: &App| {
+            let card = app.secrets.values.get("i")?;
+            card.values.values().next().map(|value| value.to_string())
+        };
+        harness.event(Event::Text("s3cret-Value".into()));
+        // egui's history takes what has stood for a second.
+        harness.run_steps(8);
+        assert_eq!(typed(harness.state()).as_deref(), Some("s3cret-Value"));
+
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        harness.run_steps(1);
+        harness.key_press(Key::Backspace);
+        harness.run_steps(2);
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run_steps(2);
+        assert_eq!(typed(harness.state()).as_deref(), Some(""));
+    }
 }

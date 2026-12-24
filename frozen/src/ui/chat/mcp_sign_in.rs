@@ -13,6 +13,7 @@ use eframe::egui::{
     self, CornerRadius, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use super::MESSAGE_LINE;
 use super::notices::{BUTTON, INDENT, button_line};
@@ -20,6 +21,7 @@ use crate::app::App;
 use crate::model::TurnItem;
 use crate::theme::{self, Weight, font};
 use crate::timeline::{notices::web_url, parse_time};
+use crate::ui::secret_field::forget_typing;
 use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
@@ -27,7 +29,7 @@ const KEY: &str = "mcp-sign-in:";
 /// The longest address the server takes (`ProviderMcpSignInCompleteInput`).
 const CALLBACK_MAX: usize = 16_384;
 /// What a step says when its answer can no longer come.
-const LOST: &str = "The connection dropped before the server answered. Try again.";
+pub(crate) const LOST: &str = "The connection dropped before the server answered. Try again.";
 /// The requested sign-in's card pads its content by this.
 const CARD_PAD: f32 = 16.0;
 const FIELD: f32 = 32.0;
@@ -44,15 +46,20 @@ pub(crate) struct McpSignIns {
 }
 
 struct Flow {
-    number: u64,
     /// The item of the notice it was begun from.
     notice: String,
     wanted: Wanted,
+    exchange: Exchange,
+}
+
+/// The steps of one sign-in, whoever asks for it: a notice, or Settings → Tools.
+pub(crate) struct Exchange {
+    number: u64,
     step: Step,
     /// The page to approve on, once the server gave it.
     page: Option<String>,
     /// The address the browser landed on, as pasted.
-    callback: String,
+    callback: Zeroizing<String>,
     failure: Option<String>,
 }
 
@@ -112,61 +119,42 @@ impl McpSignIns {
     fn begin(&mut self, notice: &str, wanted: &Wanted) -> (String, Value) {
         self.begun += 1;
         self.flow = Some(Flow {
-            number: self.begun,
             notice: notice.to_owned(),
             wanted: wanted.clone(),
-            step: Step::Starting,
-            page: None,
-            callback: String::new(),
-            failure: None,
+            exchange: Exchange::new(self.begun),
         });
         (reply_key(self.begun, wanted), wanted.payload())
     }
 
     /// Sends the pasted address back: the request to send, if there is one to.
     fn finish(&mut self) -> Option<(String, Value)> {
-        let flow = self.flow.as_mut().filter(|flow| flow.ready())?;
-        flow.step = Step::Finishing;
-        flow.failure = None;
+        let flow = self.flow.as_mut()?;
+        let callback = flow.exchange.finish()?;
         let mut payload = flow.wanted.payload();
-        payload["callbackUrl"] = flow.callback.trim().into();
-        Some((reply_key(flow.number, &flow.wanted), payload))
+        payload["callbackUrl"] = callback.into();
+        Some((reply_key(flow.exchange.number, &flow.wanted), payload))
     }
 
     /// The answer to either request. Returns the server the user has just signed in.
     fn receive(&mut self, key: &str, result: &Result<Value, String>) -> Option<String> {
         let (number, thread, server): (u64, String, String) = serde_json::from_str(key).ok()?;
-        let answer = result.as_ref().ok();
-        let at = answer.and_then(|answer| parse_time(answer["signedInAt"].as_str()?));
         // Even of a sign-in given up meanwhile: the server is signed in.
-        if let Some(at) = at {
+        if let Some(at) = result.as_ref().ok().and_then(signed_in_at) {
             let last = self.signed_in.entry((thread, server.clone())).or_insert(at);
             *last = at.max(*last);
         }
-        let flow = self.flow.as_mut().filter(|flow| flow.number == number)?;
-        flow.step = Step::Approving;
-        match result {
-            Err(error) => flow.failure = Some(error.clone()),
-            // No page: the server needs no sign-in any more.
-            Ok(answer) if at.is_some() || answer.get("authorizationUrl") == Some(&Value::Null) => {
-                self.flow = None;
-                return Some(server);
-            }
-            Ok(answer) => match answer["authorizationUrl"].as_str().and_then(web_url) {
-                Some(page) => flow.page = Some(page),
-                None => flow.failure = Some("The server gave no web page to sign in on.".into()),
-            },
+        let flow = self.flow.as_mut();
+        let flow = flow.filter(|flow| flow.exchange.number == number)?;
+        if !flow.exchange.receive(result) {
+            return None;
         }
-        None
+        self.flow = None;
+        Some(server)
     }
 
-    /// The connection dropped: the step in flight will have no answer. The user tries it again,
-    /// with the page and the pasted address as they were.
     pub(crate) fn connection_lost(&mut self) {
-        let flow = self.flow.as_mut();
-        if let Some(flow) = flow.filter(|flow| flow.step != Step::Approving) {
-            flow.step = Step::Approving;
-            flow.failure = Some(LOST.into());
+        if let Some(flow) = &mut self.flow {
+            flow.exchange.connection_lost();
         }
     }
 
@@ -178,9 +166,94 @@ impl McpSignIns {
     }
 }
 
-impl Flow {
+fn signed_in_at(answer: &Value) -> Option<DateTime<Utc>> {
+    parse_time(answer["signedInAt"].as_str()?)
+}
+
+impl Exchange {
+    /// A sign-in whose first request is on its way, under a number that no other has.
+    pub(crate) fn new(number: u64) -> Self {
+        Self {
+            number,
+            step: Step::Starting,
+            page: None,
+            callback: Zeroizing::default(),
+            failure: None,
+        }
+    }
+
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+
     fn ready(&self) -> bool {
         self.step == Step::Approving && self.page.is_some() && !self.callback.trim().is_empty()
+    }
+
+    /// The pasted address to send back, if there is one to.
+    pub(crate) fn finish(&mut self) -> Option<String> {
+        if !self.ready() {
+            return None;
+        }
+        self.step = Step::Finishing;
+        self.failure = None;
+        Some(self.callback.trim().to_owned())
+    }
+
+    /// The answer to either request. Returns whether the server is signed in, which ends it.
+    pub(crate) fn receive(&mut self, result: &Result<Value, String>) -> bool {
+        self.step = Step::Approving;
+        match result {
+            Err(error) => {
+                // The refusal may quote the address, whose code works until it is used.
+                let pasted = self.callback.trim();
+                self.failure = Some(if pasted.is_empty() {
+                    error.clone()
+                } else {
+                    error.replace(pasted, "\u{2022}\u{2022}\u{2022}")
+                });
+            }
+            // No page: the server needs no sign-in any more.
+            Ok(answer)
+                if signed_in_at(answer).is_some()
+                    || answer.get("authorizationUrl") == Some(&Value::Null) =>
+            {
+                return true;
+            }
+            Ok(answer) => match answer["authorizationUrl"].as_str().and_then(web_url) {
+                Some(page) => self.page = Some(page),
+                None => self.failure = Some("The server gave no web page to sign in on.".into()),
+            },
+        }
+        false
+    }
+
+    /// The connection dropped: the step in flight will have no answer. The user tries it again,
+    /// with the page and the pasted address as they were.
+    pub(crate) fn connection_lost(&mut self) {
+        if self.step != Step::Approving {
+            self.step = Step::Approving;
+            self.failure = Some(LOST.into());
+        }
+    }
+
+    /// The steps, `inset` from both sides of `width`. The page opens in the browser on a click.
+    pub(crate) fn steps(&mut self, ui: &mut Ui, inset: f32, width: f32) -> Option<Act> {
+        let muted = theme::muted_foreground();
+        let how = "Approve access in your browser. It then opens a page that may not \
+            load: copy that page's address and paste it here.";
+        paragraph(ui, how, muted, inset, width);
+        if self.step == Step::Starting {
+            paragraph(ui, "Starting the sign-in\u{2026}", muted, inset, width);
+        }
+        let mut act = None;
+        if self.page.is_some() {
+            act = page_step(ui, self, inset, width);
+        }
+        if let Some(failure) = &self.failure {
+            paragraph(ui, failure, theme::error(), inset, width);
+        }
+        act.or(footer(ui, self, inset, width))
     }
 }
 
@@ -189,9 +262,8 @@ fn reply_key(number: u64, wanted: &Wanted) -> String {
     format!("{KEY}{}", json!([number, wanted.thread, wanted.server]))
 }
 
-/// What the user did in the steps.
-enum Act {
-    Open(String),
+/// What the user asks for in the steps.
+pub(crate) enum Act {
     Finish,
     Again,
     Cancel,
@@ -294,27 +366,12 @@ impl App {
         let Some(flow) = self.mcp_sign_ins.flow.as_mut() else {
             return;
         };
-        let muted = theme::muted_foreground();
         let act = ui
             .push_id(("mcp-sign-in-steps", &item.id), |ui| {
-                let how = "Approve access in your browser. It then opens a page that may not \
-                    load: copy that page's address and paste it here.";
-                paragraph(ui, how, muted, inset, width);
-                let mut act = None;
-                if flow.step == Step::Starting {
-                    paragraph(ui, "Starting the sign-in\u{2026}", muted, inset, width);
-                }
-                if flow.page.is_some() {
-                    act = page_step(ui, flow, inset, width);
-                }
-                if let Some(failure) = &flow.failure {
-                    paragraph(ui, failure, theme::error(), inset, width);
-                }
-                act.or(footer(ui, flow, inset, width))
+                flow.exchange.steps(ui, inset, width)
             })
             .inner;
         match act {
-            Some(Act::Open(page)) => widgets::open_external(&page),
             Some(Act::Cancel) => self.mcp_sign_ins.flow = None,
             Some(Act::Again) => {
                 let wanted = flow.wanted.clone();
@@ -343,8 +400,8 @@ impl App {
 }
 
 /// The page to approve on, opened or copied, and the field for the address it leads to.
-fn page_step(ui: &mut Ui, flow: &mut Flow, inset: f32, width: f32) -> Option<Act> {
-    let page = flow.page.clone()?;
+fn page_step(ui: &mut Ui, exchange: &mut Exchange, inset: f32, width: f32) -> Option<Act> {
+    let page = exchange.page.clone()?;
     let mut act = None;
     let (row, _) = ui.allocate_exact_size(Vec2::new(width, BUTTON + 12.0), Sense::hover());
     let mut left = row.left() + inset;
@@ -357,7 +414,7 @@ fn page_step(ui: &mut Ui, flow: &mut Flow, inset: f32, width: f32) -> Option<Act
     };
     let open = button(ui, "external-link", "Open sign-in page").on_hover_text(&page);
     if open.clicked() {
-        act = Some(Act::Open(page.clone()));
+        widgets::open_external(&page);
     }
     if button(ui, "copy", "Copy link").clicked() {
         ui.ctx().copy_text(page);
@@ -384,14 +441,15 @@ fn page_step(ui: &mut Ui, flow: &mut Flow, inset: f32, width: f32) -> Option<Act
     let inner = field.shrink2(Vec2::new(11.0, 6.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     let edit = child.add(
-        egui::TextEdit::singleline(&mut flow.callback)
+        egui::TextEdit::singleline(&mut *exchange.callback)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .char_limit(CALLBACK_MAX)
-            .interactive(flow.step != Step::Finishing)
+            .interactive(exchange.step != Step::Finishing)
             .desired_width(inner.width())
             .font(text_font),
     );
+    forget_typing(ui.ctx(), edit.id);
     if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         act = Some(Act::Finish);
     }
@@ -399,7 +457,7 @@ fn page_step(ui: &mut Ui, flow: &mut Flow, inset: f32, width: f32) -> Option<Act
 }
 
 /// "Cancel", and what comes next: "Try again" without a page, else "Finish sign-in".
-fn footer(ui: &mut Ui, flow: &Flow, inset: f32, width: f32) -> Option<Act> {
+fn footer(ui: &mut Ui, exchange: &Exchange, inset: f32, width: f32) -> Option<Act> {
     let (row, _) = ui.allocate_exact_size(Vec2::new(width, BUTTON + 8.0), Sense::hover());
     let cancel = Vec2::new(widgets::outline_button_width(ui, false, "Cancel"), BUTTON);
     let cancel = Rect::from_min_size(row.min + Vec2::new(inset, 0.0), cancel);
@@ -408,10 +466,10 @@ fn footer(ui: &mut Ui, flow: &Flow, inset: f32, width: f32) -> Option<Act> {
     if widgets::outline_button(ui, cancel, "cancel", None, "Cancel", radius).clicked() {
         act = Some(Act::Cancel);
     }
-    let (label, next, enabled) = if flow.page.is_none() && flow.failure.is_some() {
+    let (label, next, enabled) = if exchange.page.is_none() && exchange.failure.is_some() {
         ("Try again", Act::Again, true)
     } else {
-        ("Finish sign-in", Act::Finish, flow.ready())
+        ("Finish sign-in", Act::Finish, exchange.ready())
     };
     let size = widgets::text_width(ui, label, font(12.0, Weight::Medium)).ceil() + 22.0;
     let button = Rect::from_min_size(

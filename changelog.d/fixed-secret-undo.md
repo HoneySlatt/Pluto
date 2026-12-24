@@ -1,0 +1,1 @@
+- An address pasted to sign in to an MCP server can no longer be brought back with Ctrl+Z.

@@ -238,6 +238,8 @@ pub struct App {
     pub(crate) agent_requests: crate::ui::agent_requests::AgentRequests,
     /// The sign-in to an MCP server under way (`ui/chat/mcp_sign_in.rs`).
     pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
+    /// Settings → Tools: the MCP servers (`ui/tools_settings.rs`).
+    pub(crate) tools: crate::ui::tools_settings::ToolsSettings,
     /// The sign-in of the provider on its settings page (`ui/providers/sign_in.rs`).
     pub(crate) provider_sign_in: crate::ui::providers::ProviderSignIn,
     /// Prompts put aside (`ui/stash.rs`).
@@ -818,6 +820,7 @@ impl App {
             secrets: Default::default(),
             agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
+            tools: Default::default(),
             provider_sign_in: Default::default(),
             background_launches: Default::default(),
             restoring_branch: None,
@@ -1171,6 +1174,7 @@ impl App {
             self.answers_lost();
             self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
+            self.tools_connection_lost();
             self.connection = None;
             self.synced = false;
             if self.screen == Screen::Main && !self.connect.busy {
@@ -1295,6 +1299,7 @@ impl App {
             return true;
         };
         let names: Vec<&str> = permissions.iter().filter_map(Value::as_str).collect();
+        self.tools.set_permissions(&names);
         let legacy = session["authenticated"] == true
             && names.iter().all(|p| LEGACY.contains(p))
             && names.iter().any(|p| PARENTS.contains(p));
@@ -1939,6 +1944,7 @@ impl App {
         self.terminal_metadata_open = false;
         self.discovery_stream = false;
         self.mcp_sign_ins.forget_server();
+        self.tools.forget_server();
         self.provider_saves = Default::default();
     }
 
@@ -2083,6 +2089,10 @@ impl eframe::App for App {
                 save_ui_state(self);
             }
             self.saved_panels = Some(panels);
+        }
+        // Whatever led away from it: a notification, a link, a toast.
+        if self.settings_page != Some(crate::ui::tools_settings::TOOLS_PAGE) {
+            self.tools.leave();
         }
         match self.screen {
             Screen::Connect => self.connect_screen(ui, rect),
@@ -2468,6 +2478,7 @@ impl App {
             || self.secret_result(&key, &result)
             || self.agent_request_result(&key, &result)
             || self.mcp_sign_in_result(&key, &result)
+            || self.tools_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
             || self.clone_result(&key, &result)

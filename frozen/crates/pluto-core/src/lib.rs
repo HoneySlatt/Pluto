@@ -19,6 +19,7 @@ pub mod generated_images;
 pub mod html_render;
 pub mod http;
 pub mod mcp_app;
+pub mod mcp_servers;
 pub mod media;
 pub mod model;
 pub mod notifications;

@@ -20,10 +20,12 @@ use crate::ui::memory_settings::MEMORY_PAGE;
 use crate::ui::projects_page::PROJECT_PAGE;
 use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::secret_field::{REDACTED, field_id};
+use crate::ui::tools_settings::TOOLS_PAGE;
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
-/// `SETTINGS_SECTION_LABELS` with their icons (`SETTINGS_SECTION_ICONS`).
-pub const PAGES: [(&str, &str); 10] = [
+/// `SETTINGS_SECTION_LABELS` with their icons (`SETTINGS_SECTION_ICONS`). The sidebar gives a
+/// place of their own to those past Archive.
+pub const PAGES: [(&str, &str); 14] = [
     ("General", "settings-2"),
     ("Appearance", "palette"),
     ("Keybindings", "keyboard"),
@@ -34,6 +36,10 @@ pub const PAGES: [(&str, &str); 10] = [
     ("Storage", "hard-drive"),
     ("Connections", "link-2"),
     ("Archive", "archive"),
+    ("Project", "panels-top-left"),
+    ("Personalization", "user-round"),
+    ("Scheduled Tasks", "calendar-clock"),
+    ("Tools", "wrench"),
 ];
 
 /// `DEFAULT_CLIENT_SETTINGS` for the client keys the General page edits.
@@ -2182,6 +2188,7 @@ impl App {
             || self.action_editor.is_some()
             || self.icon_picker.is_some()
             || self.palette.open
+            || (page == TOOLS_PAGE && self.tools.dialog_open())
             || (self.custom_model_input.is_some() && ui.memory(|m| m.focused().is_some()));
         if ui.input(|i| i.key_pressed(Key::Escape)) && !overlay {
             self.settings_page = None;
@@ -2196,6 +2203,9 @@ impl App {
         self.settings_sidebar(ui, sidebar, page);
         self.archive_context_menu(ui);
         self.scheduled_context_menu(ui);
+        if page == TOOLS_PAGE {
+            self.tools_dialog(ui, screen);
+        }
     }
 
     fn settings_sidebar(&mut self, ui: &mut Ui, rect: Rect, page: usize) {
@@ -2207,17 +2217,20 @@ impl App {
         // A project scope adds the Project page first (`isSettingsOverviewVisible`).
         let project_entry = self
             .is_project_scope()
-            .then_some((PROJECT_PAGE, ("Project", "panels-top-left")));
+            .then_some((PROJECT_PAGE, PAGES[PROJECT_PAGE]));
         let mut entries: Vec<(usize, (&str, &str))> = project_entry
             .into_iter()
-            .chain(PAGES.iter().copied().enumerate())
+            .chain(PAGES.iter().copied().enumerate().take(ARCHIVE_PAGE + 1))
             .collect();
-        // Pluto's Personalization page follows Providers.
+        // Tools follows Providers, then Pluto's Personalization page.
         let providers = entries
             .iter()
             .position(|(index, _)| *index == PROVIDERS_PAGE)
             .map_or(entries.len(), |at| at + 1);
-        entries.insert(providers, (MEMORY_PAGE, ("Personalization", "user-round")));
+        entries.insert(providers, (MEMORY_PAGE, PAGES[MEMORY_PAGE]));
+        if self.tools_available() {
+            entries.insert(providers, (TOOLS_PAGE, PAGES[TOOLS_PAGE]));
+        }
         // Scheduled Tasks follows Integrations.
         let integrations = entries
             .iter()
@@ -2225,7 +2238,7 @@ impl App {
             .map_or(entries.len(), |at| at + 1);
         entries.insert(
             integrations,
-            (SCHEDULED_TASKS_PAGE, ("Scheduled Tasks", "calendar-clock")),
+            (SCHEDULED_TASKS_PAGE, PAGES[SCHEDULED_TASKS_PAGE]),
         );
         for (slot, (index, (label, icon))) in entries.into_iter().enumerate().filter(|_| !searching)
         {
@@ -2293,15 +2306,13 @@ impl App {
         if index == MEMORY_PAGE {
             self.request_memory();
         }
+        if index == TOOLS_PAGE {
+            self.tools.open();
+        }
     }
 
     fn settings_page_view(&mut self, ui: &mut Ui, main: Rect, page: usize) {
-        let label = match page {
-            PROJECT_PAGE => "Project",
-            MEMORY_PAGE => "Personalization",
-            SCHEDULED_TASKS_PAGE => "Scheduled Tasks",
-            _ => PAGES[page].0,
-        };
+        let label = PAGES[page].0;
         // Header: "Settings / Page", and Restore device defaults on General.
         let mut x = main.left() + 20.0;
         for (text, weight, color) in [
@@ -2377,6 +2388,7 @@ impl App {
             && page != PROJECT_PAGE
             && page != MEMORY_PAGE
             && page != SCHEDULED_TASKS_PAGE
+            && page != TOOLS_PAGE
         {
             let note = "This settings page is not ported to the native client yet.";
             let width = widgets::text_width(ui, note, font(14.0, Weight::Regular));
@@ -2402,6 +2414,8 @@ impl App {
             INTEGRATIONS_PAGE => self.integrations_sections(),
             MEMORY_PAGE => self.memory_sections(),
             SCHEDULED_TASKS_PAGE => self.scheduled_tasks_sections(),
+            // It draws its own.
+            TOOLS_PAGE => Vec::new(),
             crate::ui::typography::APPEARANCE_PAGE => self.appearance_sections(),
             _ => self.general_sections(),
         };
@@ -2414,6 +2428,8 @@ impl App {
                 // `SettingsPageContainer width="wide"` on Connections.
                 let card_width = if page == CONNECTIONS_PAGE || page == PROVIDERS_PAGE {
                     976.0
+                } else if page == TOOLS_PAGE {
+                    CARD_WIDTH.min(body.width() - 40.0)
                 } else {
                     CARD_WIDTH
                 };
@@ -2461,6 +2477,17 @@ impl App {
                 }
                 if page == KEYBINDINGS_PAGE {
                     y = self.keybindings_list(ui, left, y);
+                    ui.allocate_rect(
+                        Rect::from_min_max(
+                            Pos2::new(left, top),
+                            Pos2::new(left + card_width, y + 48.0),
+                        ),
+                        Sense::hover(),
+                    );
+                    return;
+                }
+                if page == TOOLS_PAGE {
+                    y = self.tools_page(ui, left, y, card_width);
                     ui.allocate_rect(
                         Rect::from_min_max(
                             Pos2::new(left, top),

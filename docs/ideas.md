@@ -83,3 +83,6 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
   - It is switched per model profile, since small local models write such scripts badly.
   - It does not reach the Claude Code engine ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)):
     Claude Code's Code Mode refuses `-p` and mods that check tool calls.
+- **The agents' skills listed, and hidden one by one.** T3 v0.1.17 holds the setting
+  (`disabledSkills`) and the call that lists them, without a screen for either. Settings → Tools is
+  where it would go.

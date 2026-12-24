@@ -61,3 +61,12 @@ pub(crate) fn field_id(row: &str) -> egui::Id {
 pub(crate) fn forget_undo(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|data| data.remove::<TextEditState>(id));
 }
+
+/// Empties the undo history of the text field `id`, where egui keeps in plain text what was
+/// typed, masked or not. To call after each draw of a field that holds a secret.
+pub(crate) fn forget_typing(ctx: &egui::Context, id: egui::Id) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.clear_undoer();
+        state.store(ctx, id);
+    }
+}
