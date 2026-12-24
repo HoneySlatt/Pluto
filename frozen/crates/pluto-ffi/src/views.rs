@@ -6,9 +6,10 @@
 
 use std::sync::Arc;
 
+use pluto_core::model::{Detail, Run};
 use pluto_core::requests::{self, PendingApproval, PendingUserInput};
 use pluto_core::timeline::{self, Row, WorkEntry};
-use serde_json::json;
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::badge::{Badge, badge};
@@ -604,6 +605,61 @@ fn remember_answer(key: &str, text: &str, run_id: Option<&str>) -> u64 {
     hash
 }
 
+/// The user's messages waiting in the queue, in its order. The conversation
+/// leaves them out until their run starts, as the desktop's queue shows them;
+/// the phone has no queue, so a thread's view ends with them.
+fn queued_messages(detail: &Detail) -> Vec<Row> {
+    let mut runs: Vec<&Run> = detail
+        .runs
+        .iter()
+        .filter(|run| run.status == "queued")
+        .collect();
+    runs.sort_by_key(|run| (run.queue_position.unwrap_or(run.ordinal), run.ordinal));
+    runs.into_iter()
+        .filter_map(|run| {
+            let message = detail
+                .messages
+                .iter()
+                .find(|m| m["id"] == run.user_message_id.as_str());
+            // A snapshot brings the message alone; its turn item may come
+            // first in the events.
+            let item = detail.turn_items.iter().find(|item| {
+                item.kind == "user_message" && item.run_id.as_deref() == Some(run.id.as_str())
+            });
+            // What wakes the agent by itself is not the user's.
+            let automatic = message.is_some_and(|m| {
+                m.get("delegatedCompletion").is_some() || m.get("notification").is_some()
+            });
+            let id = item
+                .and_then(|item| item.str("messageId"))
+                .unwrap_or(&run.user_message_id);
+            let shown = detail.visible.iter().any(|row| {
+                row.item.kind == "user_message" && row.item.str("messageId") == Some(id)
+            });
+            if automatic || shown {
+                return None;
+            }
+            let field = |key: &str| match (message, item) {
+                (Some(message), _) => message[key].clone(),
+                (None, Some(item)) => item.get(key).clone(),
+                (None, None) => Value::Null,
+            };
+            Some(Row::User(timeline::Message {
+                id: id.to_owned(),
+                role: "user".into(),
+                text: field("text")
+                    .as_str()
+                    .unwrap_or("Queued message")
+                    .to_owned(),
+                attachments: field("attachments").as_array().cloned().unwrap_or_default(),
+                context: field("context"),
+                run_id: Some(run.id.clone()),
+                ..Default::default()
+            }))
+        })
+        .collect()
+}
+
 fn items(rows: Vec<Row>) -> Vec<Item> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -1145,6 +1201,7 @@ impl Core {
                         if let Some(images) = s.generated.get(&id) {
                             timeline::insert_generated_images(&mut rows, images);
                         }
+                        rows.extend(queued_messages(detail));
                         items(rows)
                     }
                     _ => Vec::new(),
@@ -1723,5 +1780,146 @@ mod tests {
             Err(GetError::Failed),
         );
         assert!(!core.markdown_image_refused(src));
+    }
+
+    const AT: &str = "2026-01-01T00:00:00.000Z";
+
+    /// A phone with thread `t` open on `projection`'s runs, messages, turn
+    /// items and rows.
+    fn open_thread(projection: serde_json::Value) -> Arc<Core> {
+        let core = Core::new(String::new(), true, Arc::new(Silent));
+        core.update(|app, _| {
+            let state = &mut app.session.state;
+            let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+                "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+                "threads": [{"id": "t", "projectId": "p", "title": "T", "createdAt": AT,
+                    "updatedAt": AT, "status": "running", "latestRunId": "r1",
+                    "activeRunId": "r1"}]}});
+            state.shell(&shell).unwrap();
+            let mut projection = projection;
+            projection["thread"] = json!({"id": "t", "projectId": "p", "title": "T"});
+            projection["updatedAt"] = json!(AT);
+            let detail =
+                json!({"kind": "snapshot", "snapshotSequence": 1, "projection": projection});
+            state.thread("t", &detail).unwrap();
+        });
+        core
+    }
+
+    fn thread_event(core: &Core, sequence: u64, kind: &str, payload: serde_json::Value) {
+        core.update(|app, _| {
+            let event = json!({"kind": "event", "sequence": sequence, "event": {
+                "id": format!("e{sequence}"), "threadId": "t", "type": kind, "occurredAt": AT,
+                "payload": payload}});
+            app.session.state.thread("t", &event).unwrap();
+        });
+    }
+
+    fn a_run(id: &str, ordinal: u64, status: &str) -> serde_json::Value {
+        json!({"id": id, "threadId": "t", "ordinal": ordinal, "status": status,
+            "userMessageId": format!("m-{id}"), "requestedAt": AT})
+    }
+
+    fn user_message(run: &str, ordinal: u64, intent: &str) -> serde_json::Value {
+        json!({"id": format!("i-{run}"), "threadId": "t", "runId": run, "ordinal": ordinal,
+            "status": "completed", "updatedAt": AT, "type": "user_message",
+            "messageId": format!("m-{run}"), "text": format!("ask {run}"),
+            "inputIntent": intent})
+    }
+
+    fn shown_row(item: &serde_json::Value) -> serde_json::Value {
+        json!({"position": 0, "visibility": "local", "sourceThreadId": "t",
+            "sourceItemId": item["id"], "item": item})
+    }
+
+    /// The user's messages on the open thread's screen: their keys and texts.
+    fn asked(core: &Core) -> Vec<(String, String)> {
+        core.thread("t".into())
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::User { key, text, .. } => Some((key, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pair(key: &str, text: &str) -> (String, String) {
+        (key.into(), text.into())
+    }
+
+    #[test]
+    fn a_queued_message_shows_after_the_conversation_and_once_when_its_run_starts() {
+        let first = user_message("r1", 1, "turn_start");
+        let core = open_thread(json!({
+            "runs": [a_run("r1", 1, "running")], "messages": [], "turnItems": [first],
+            "visibleTurnItems": [shown_row(&first)]}));
+        let text = json!({"id": "m-r2", "threadId": "t", "runId": "r2", "role": "user",
+            "text": "ask r2", "attachments": [{"type": "file", "id": "f", "name": "notes.pdf"}]});
+        thread_event(&core, 2, "run.created", a_run("r2", 2, "queued"));
+        thread_event(&core, 3, "message.updated", text);
+        thread_event(
+            &core,
+            4,
+            "turn-item.updated",
+            user_message("r2", 2, "queued_turn"),
+        );
+        let both = [pair("u:m-r1", "ask r1"), pair("u:m-r2", "ask r2")];
+        assert_eq!(asked(&core), both);
+        // After everything else, with its file.
+        let last = core.thread("t".into()).items.pop();
+        let Some(Item::User { chips, .. }) = last else {
+            panic!("the queued message is not last: {last:?}");
+        };
+        assert_eq!(chips[0].label, "notes.pdf");
+        // Its run starts: the conversation holds it, under the same key.
+        thread_event(&core, 5, "run.updated", a_run("r2", 2, "running"));
+        assert_eq!(asked(&core), both);
+        // One cancelled in the queue never reached the agent.
+        thread_event(&core, 6, "run.created", a_run("r3", 3, "queued"));
+        thread_event(
+            &core,
+            7,
+            "turn-item.updated",
+            user_message("r3", 3, "queued_turn"),
+        );
+        assert_eq!(asked(&core).len(), 3, "known by its turn item alone");
+        thread_event(&core, 8, "run.updated", a_run("r3", 3, "cancelled"));
+        assert_eq!(asked(&core), both);
+    }
+
+    #[test]
+    fn queued_messages_of_a_snapshot_follow_the_queue() {
+        let message = |run: &str| {
+            json!({"id": format!("m-{run}"), "threadId": "t", "runId": run, "role": "user",
+                "text": format!("ask {run}")})
+        };
+        let mut last = a_run("r2", 2, "queued");
+        last["queuePosition"] = json!(9);
+        let mut next = a_run("r3", 3, "queued");
+        next["queuePosition"] = json!(1);
+        // An automatic run's message is not the user's.
+        let mut wake = message("r4");
+        wake["notification"] = json!({});
+        // An older server's rows hold the queued messages too; one that
+        // starts a turn is in the conversation before its run leaves the
+        // queue.
+        let queued = user_message("r5", 5, "queued_turn");
+        let starting = user_message("r6", 6, "turn_start");
+        let core = open_thread(json!({
+            "runs": [a_run("r1", 1, "running"), last, next, a_run("r4", 4, "queued"),
+                a_run("r5", 5, "queued"), a_run("r6", 6, "queued")],
+            "messages": [message("r2"), message("r3"), wake, message("r5"), message("r6")],
+            "turnItems": [queued, starting],
+            "visibleTurnItems": [shown_row(&queued), shown_row(&starting)]}));
+        assert_eq!(
+            asked(&core),
+            [
+                pair("u:m-r6", "ask r6"),
+                pair("u:m-r3", "ask r3"),
+                pair("u:m-r5", "ask r5"),
+                pair("u:m-r2", "ask r2")
+            ]
+        );
     }
 }

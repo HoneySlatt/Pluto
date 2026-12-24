@@ -74,10 +74,6 @@ impl Scanner {
         let mut next = HashMap::new();
         let mut events = Vec::new();
         for thread in threads {
-            // Subagents notify through the thread above them.
-            if thread.lineage.relationship_to_parent.as_deref() == Some("subagent") {
-                continue;
-            }
             let prior = self.previous.get(&thread.id);
             // The same thread cannot produce a new notification.
             if let Some(prior) = prior.filter(|prior| Arc::ptr_eq(&prior.thread, thread)) {
@@ -120,7 +116,11 @@ impl Scanner {
                 },
             );
             let Some(prior) = prior else { continue };
-            if thread.archived_at.is_some() {
+            // A thread the lists leave out says nothing of its own: what a
+            // subagent or a side chat asks shows on the thread above it. It
+            // has a baseline all the same, for a workflow's step, which is
+            // listed as soon as it asks.
+            if thread.archived_at.is_some() || !thread.is_listed() {
                 continue;
             }
             let title = if attention.is_some() && attention != prior.attention {
@@ -219,5 +219,62 @@ mod tests {
         let events = notes.scan(&[failed, Arc::new(child)]);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].title, "Thread failed");
+    }
+
+    #[test]
+    fn side_chats_and_workflow_steps_stay_quiet() {
+        let child = |lineage: &str, status: &str| {
+            let raw = format!(
+                r#"{{"id":"c","title":"Aside","latestRunId":"r","status":"{status}",
+                "latestRunCompletedAt":"2026-10-28T10:07:00.000Z",
+                "lineage":{{"parentThreadId":"a","relationshipToParent":"fork",{lineage}
+                "rootThreadId":"a"}}}}"#
+            );
+            let raw = serde_json::from_str(&raw).expect("a thread");
+            Arc::new(Thread::from_shell(&raw).expect("a shell thread"))
+        };
+        for (lineage, heard) in [
+            (r#""sideChat":true,"#, 0),
+            (r#""workflowStep":true,"#, 0),
+            // A fork is a thread of its own.
+            ("", 1),
+            (r#""sideChat":false,"workflowStep":null,"#, 1),
+        ] {
+            let mut notes = Scanner::default();
+            assert!(notes.scan(&[child(lineage, "running")]).is_empty());
+            let events = notes.scan(&[child(lineage, "completed")]);
+            assert_eq!(events.len(), heard, "{lineage}");
+        }
+    }
+
+    #[test]
+    fn a_workflow_step_notifies_only_what_it_waits_on() {
+        let step = |status: &str, request: serde_json::Value| {
+            let raw = serde_json::json!({"id": "s", "title": "Step", "latestRunId": "r",
+                "status": status, "latestRunCompletedAt": "2026-10-28T10:07:00.000Z",
+                "pendingRuntimeRequest": request,
+                "lineage": {"rootThreadId": "s", "workflowStep": true}});
+            Arc::new(Thread::from_shell(&raw).expect("a shell thread"))
+        };
+        let quiet = serde_json::Value::Null;
+        let asks = |kind: &str| serde_json::json!({"id": "q", "kind": kind, "createdAt": ""});
+        for (kind, title) in [
+            ("command", "Approval needed"),
+            ("user_input", "Input needed"),
+        ] {
+            let mut notes = Scanner::default();
+            assert!(notes.scan(&[step("running", quiet.clone())]).is_empty());
+            // At work from the first scan, it is heard as soon as it asks,
+            // and once.
+            let events = notes.scan(&[step("waiting", asks(kind))]);
+            assert_eq!(events.len(), 1, "{kind}");
+            assert_eq!(events[0].title, title);
+            assert!(notes.scan(&[step("waiting", asks(kind))]).is_empty());
+            // Answered: its end belongs to the workflow's run.
+            assert!(notes.scan(&[step("running", quiet.clone())]).is_empty());
+            // It asks again.
+            assert_eq!(notes.scan(&[step("waiting", asks(kind))]).len(), 1);
+            assert!(notes.scan(&[step("completed", quiet.clone())]).is_empty());
+        }
     }
 }

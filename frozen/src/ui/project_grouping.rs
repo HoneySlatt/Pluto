@@ -143,7 +143,12 @@ pub fn build_groups(environment_id: &str, projects: &[&Project]) -> Vec<ProjectG
         .into_iter()
         .map(|key| {
             let members = groups.remove(&key).unwrap_or_default();
-            let representative = members[0].clone();
+            // An archived checkout stands for its group only when all are.
+            let representative = members
+                .iter()
+                .find(|p| p.archived_at.is_none())
+                .unwrap_or(&members[0])
+                .clone();
             let label = if members.len() > 1 {
                 let refs: Vec<&Project> = members.iter().collect();
                 group_label(&representative, &refs)
@@ -214,8 +219,21 @@ impl App {
             .to_owned()
     }
 
-    /// The logical projects, the one with the newest thread first
-    /// (`sortLogicalProjectsForSidebar`).
+    /// The projects a picker offers, as the server lists them: archived ones
+    /// left out, pinned ones first (`pickableProjectGroups`).
+    pub(crate) fn pickable_projects(&self) -> Vec<&Project> {
+        let mut projects: Vec<&Project> = self
+            .state
+            .projects
+            .iter()
+            .filter(|p| p.archived_at.is_none())
+            .collect();
+        projects.sort_by_key(|p| p.pinned_at.is_none());
+        projects
+    }
+
+    /// The logical projects a picker offers: the pinned ones, then the one
+    /// with the newest thread first (`sortLogicalProjectsForSidebar`).
     pub(crate) fn sorted_project_groups(&self) -> Vec<ProjectGroup> {
         let projects: Vec<&Project> = self
             .state
@@ -227,11 +245,13 @@ impl App {
             .state
             .threads
             .iter()
-            .filter(|t| t.archived_at.is_none() && !t.is_subagent() && !self.is_chat_thread(t))
+            .filter(|t| t.archived_at.is_none() && t.is_listed() && !self.is_chat_thread(t))
             .map(std::sync::Arc::as_ref)
             .collect();
         let mut groups = build_groups(&self.environment_id(), &projects);
+        groups.retain(|group| group.members.iter().any(|p| p.archived_at.is_none()));
         sort_groups(&mut groups, &threads);
+        groups.sort_by_key(|group| group.members.iter().all(|p| p.pinned_at.is_none()));
         groups
     }
 }
@@ -297,6 +317,74 @@ mod tests {
         );
         let without = thread("b", "p", "2026-01-03T00:00:00Z", None);
         assert!(thread_timestamp(&with_message) > thread_timestamp(&without));
+    }
+
+    /// An app offline with four projects, the archived one the latest, and a
+    /// side chat in the oldest.
+    fn app_with_projects(harness: &mut egui_kittest::Harness<'static, App>) {
+        let project = |id: &str, day: u32, extra: Value| {
+            let mut project = json!({"id": id, "title": id, "workspaceRoot": format!("/w/{id}"),
+                "updatedAt": format!("2026-01-{day:02}T00:00:00.000Z")});
+            for (key, value) in extra.as_object().unwrap() {
+                project[key] = value.clone();
+            }
+            project
+        };
+        let on = "2026-01-10T00:00:00.000Z";
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [
+                project("oldest", 1, json!({})),
+                project("pinned", 2, json!({"pinnedAt": on, "archivedAt": null})),
+                project("recent", 3, json!({"pinnedAt": null})),
+                project("archived", 4, json!({"archivedAt": on, "pinnedAt": on}))],
+            "threads": [{"id": "side", "projectId": "oldest", "title": "Aside", "updatedAt": on,
+                "lineage": {"parentThreadId": "gone", "relationshipToParent": "fork",
+                    "rootThreadId": "gone", "sideChat": true}}]}});
+        let config = json!({"type": "snapshot", "config": {"providers": []}});
+        harness.state_mut().load_offline(&config, &shell).unwrap();
+    }
+
+    #[test]
+    fn pickers_leave_archived_projects_out_and_lead_with_the_pinned() {
+        let mut harness = crate::app::offline_harness();
+        app_with_projects(&mut harness);
+        let app = harness.state_mut();
+        let groups: Vec<String> = app
+            .sorted_project_groups()
+            .into_iter()
+            .map(|group| group.representative.id)
+            .collect();
+        assert_eq!(groups, ["pinned", "recent", "oldest"]);
+        let scopes: Vec<String> = crate::ui::project_scope::sorted_projects(app)
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        assert_eq!(scopes, ["pinned", "recent", "oldest"]);
+    }
+
+    #[test]
+    fn archiving_a_project_clears_its_scope() {
+        let mut harness = crate::app::offline_harness();
+        app_with_projects(&mut harness);
+        let app = harness.state_mut();
+        app.project_scope = Some("recent".into());
+        assert_eq!(app.scoped_project().map(|p| p.id.as_str()), Some("recent"));
+        app.project_scope = Some("archived".into());
+        assert_eq!(app.scoped_project().map(|p| p.id.as_str()), None);
+    }
+
+    #[test]
+    fn a_group_with_an_archived_checkout_opens_the_other_one() {
+        let identity = Some(json!({"canonicalKey": "github.com/example/demo"}));
+        let mut old = project("old", "Demo", "/w/old", identity.clone());
+        old.archived_at = Some("2026-01-01T00:00:00Z".into());
+        let open = project("open", "Demo", "/w/open", identity);
+        let groups = build_groups("env", &[&old, &open]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].representative.id, "open");
+        // Nothing but archived checkouts: the group keeps one to name it.
+        let groups = build_groups("env", &[&old]);
+        assert_eq!(groups[0].representative.id, "old");
     }
 
     #[test]

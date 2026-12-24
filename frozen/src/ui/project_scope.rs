@@ -23,20 +23,20 @@ pub struct ScopeMenu {
     pub highlight: usize,
 }
 
-/// `sortLogicalProjectsForSidebar` with the default `updated_at` order: most
-/// recent user message among a project's live threads, then title.
+/// `sortLogicalProjectsForSidebar` with the default `updated_at` order, among
+/// the projects a picker offers: pinned ones, then the most recent user
+/// message among a project's live threads, then title.
 pub fn sorted_projects(app: &App) -> Vec<Project> {
     let ms = |iso: Option<&str>| iso.and_then(parse_time).map(|d| d.timestamp_millis());
     let mut projects: Vec<(i64, Project)> = app
-        .state
-        .projects
-        .iter()
+        .pickable_projects()
+        .into_iter()
         .map(|project| {
             let latest = app
                 .state
                 .threads
                 .iter()
-                .filter(|t| t.project_id == project.id && t.archived_at.is_none())
+                .filter(|t| t.project_id == project.id && t.archived_at.is_none() && t.is_listed())
                 .map(|t| {
                     ms(t.latest_user_message_at.as_deref())
                         .or_else(|| ms(Some(&t.updated_at)))
@@ -53,7 +53,10 @@ pub fn sorted_projects(app: &App) -> Vec<Project> {
         })
         .collect();
     projects.sort_by(|(a, pa), (b, pb)| {
-        b.cmp(a)
+        pa.pinned_at
+            .is_none()
+            .cmp(&pb.pinned_at.is_none())
+            .then_with(|| b.cmp(a))
             .then_with(|| pa.title.cmp(&pb.title))
             .then_with(|| pa.id.cmp(&pb.id))
     });
@@ -61,11 +64,13 @@ pub fn sorted_projects(app: &App) -> Vec<Project> {
 }
 
 impl App {
-    /// The scoped project, once it still exists.
+    /// The scoped project, while it exists and is not archived
+    /// (`resolveSidebarProjectScope`).
     pub(crate) fn scoped_project(&self) -> Option<&Project> {
         self.project_scope
             .as_deref()
             .and_then(|id| self.state.project(id))
+            .filter(|project| project.archived_at.is_none())
     }
 
     pub(crate) fn toggle_project_scope_menu(&mut self) {
@@ -149,7 +154,7 @@ impl App {
         let mut open = self.open_menu.take();
         let mut query = self.scope_menu.query.clone();
         let mut highlight = self.scope_menu.highlight;
-        let scope = self.project_scope.clone();
+        let scope = self.scoped_project().map(|p| p.id.clone());
         widgets::popup(ui, &mut open, MENU_ID, rect, anchor, |ui, rect| {
             let inner = rect.shrink(1.0);
             let search = Rect::from_min_size(

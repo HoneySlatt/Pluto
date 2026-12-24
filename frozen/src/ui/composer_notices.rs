@@ -258,11 +258,38 @@ fn colors(variant: Variant) -> (Color32, Color32) {
     }
 }
 
+/// A subagent or a side chat below the open thread, waiting on the user.
+struct ChildInput {
+    id: String,
+    title: String,
+    /// It asks for an approval, else for an answer.
+    approval: bool,
+    side_chat: bool,
+}
+
+/// `childThreadInputsTitle`.
+fn child_inputs_title(children: &[ChildInput]) -> String {
+    let need = match children.iter().filter(|c| c.approval).count() {
+        0 => "input",
+        n if n == children.len() => "approval",
+        _ => "you",
+    };
+    let side_chats = children.iter().filter(|c| c.side_chat).count();
+    let (one, many) = match side_chats {
+        0 => ("Subagent", "subagents"),
+        n if n == children.len() => ("Side chat", "side chats"),
+        _ => ("Thread", "threads"),
+    };
+    match children.len() {
+        1 => format!("{one} needs {need}"),
+        count => format!("{count} {many} need {need}"),
+    }
+}
+
 impl App {
-    /// Subagents below the open thread waiting on the user
-    /// (`childThreadInputsAtom`): their ids, titles and whether each asks
-    /// for an approval.
-    fn child_inputs(&self, parent: &str) -> Vec<(String, String, bool)> {
+    /// The threads below the open one waiting on the user
+    /// (`childThreadInputsAtom`).
+    fn child_inputs(&self, parent: &str) -> Vec<ChildInput> {
         let by_id: std::collections::HashMap<&str, &Arc<Thread>> = self
             .state
             .threads
@@ -272,18 +299,23 @@ impl App {
         self.state
             .threads
             .iter()
-            .filter(|t| t.is_subagent() && !t.is_provider_native_subagent() && t.child_run_live())
+            .filter(|t| t.asks_parent())
             .filter_map(|t| {
                 let kind = t.pending_runtime_request.as_ref()?.kind.as_str();
                 if kind == "auth_refresh" {
                     return None;
                 }
-                // Up the subagent lineage to the open thread.
+                // Up the lineage to the open thread.
                 let mut current = t.lineage.parent_thread_id.as_deref();
                 let mut steps = 0;
                 while let Some(id) = current {
                     if id == parent {
-                        return Some((t.id.clone(), t.title.clone(), kind != "user_input"));
+                        return Some(ChildInput {
+                            id: t.id.clone(),
+                            title: t.title.clone(),
+                            approval: kind != "user_input",
+                            side_chat: t.is_side_chat(),
+                        });
                     }
                     steps += 1;
                     if steps > 64 {
@@ -291,7 +323,7 @@ impl App {
                     }
                     current = by_id
                         .get(id)
-                        .filter(|p| p.is_subagent())
+                        .filter(|p| p.is_subagent() || p.is_side_chat())
                         .and_then(|p| p.lineage.parent_thread_id.as_deref());
                 }
                 None
@@ -429,45 +461,35 @@ impl App {
         if let Some(thread) = &thread {
             let children = self.child_inputs(&thread.id);
             let parent_waits = thread.has_pending_approvals || thread.has_pending_user_input;
-            if let Some((first, _, approval)) = children.first().cloned()
+            if let Some(first) = children.first()
                 && !parent_waits
             {
-                let approvals = children.iter().filter(|c| c.2).count();
-                let need = match approvals {
-                    0 => "input",
-                    n if n == children.len() => "approval",
-                    _ => "you",
-                };
                 let mut notice = Notice::new(
-                    format!("child-input:{first}"),
+                    format!("child-input:{}", first.id),
                     Variant::Info,
                     Priority::Activity,
-                    if approval {
+                    if first.approval {
                         "shield-question"
                     } else {
                         "message-circle"
                     },
-                    if children.len() == 1 {
-                        format!("Subagent needs {need}")
-                    } else {
-                        format!("{} subagents need {need}", children.len())
-                    },
+                    child_inputs_title(&children),
                 );
                 notice.description = Some(
                     children
                         .iter()
-                        .map(|c| c.1.as_str())
+                        .map(|c| c.title.as_str())
                         .collect::<Vec<_>>()
                         .join(", "),
                 );
                 notice.actions.push((
-                    if approval {
+                    if first.approval {
                         "Open approval"
                     } else {
                         "Open question"
                     }
                     .into(),
-                    NoticeAction::OpenThread(first),
+                    NoticeAction::OpenThread(first.id.clone()),
                 ));
                 notices.push(notice);
             }
@@ -1347,6 +1369,61 @@ mod presenter_tests {
         assert!(!server_behind("0.2.0-nightly", "0.1.0"));
         assert!(server_behind("dev", "0.1.0"));
         assert!(!server_behind("", "0.1.0"));
+    }
+
+    #[test]
+    fn a_side_chat_that_asks_the_user_shows_on_its_thread() {
+        use serde_json::{Value, json};
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let at = "2026-01-01T00:00:00.000Z";
+        let child = |id: &str, parent: &str, side: bool, kind: &str| {
+            let relationship = if side { "fork" } else { "subagent" };
+            json!({"id": id, "projectId": "p", "title": id, "updatedAt": at, "status": "running",
+                "lineage": {"parentThreadId": parent, "relationshipToParent": relationship,
+                    "rootThreadId": "t", "sideChat": side},
+                "pendingRuntimeRequest": {"id": id, "kind": kind, "createdAt": at}})
+        };
+        let mut title = |children: Value| {
+            let mut threads = children.as_array().cloned().unwrap_or_default();
+            threads.push(json!({"id": "t", "projectId": "p", "title": "T", "updatedAt": at}));
+            let config = json!({"type": "snapshot", "config": {}});
+            let shell = json!({"kind": "snapshot", "snapshot":
+                {"snapshotSequence": 1, "projects": [], "threads": threads}});
+            app.load_offline(&config, &shell).unwrap();
+            app.select_thread(Some("t".into()));
+            let notices = app.composer_notices(false);
+            notices
+                .iter()
+                .find(|notice| notice.id.starts_with("child-input:"))
+                .map(|notice| notice.title.clone())
+        };
+        assert_eq!(title(json!([])), None);
+        assert_eq!(
+            title(json!([child("a", "t", true, "user_input")])).as_deref(),
+            Some("Side chat needs input")
+        );
+        assert_eq!(
+            title(json!([
+                child("a", "t", true, "command"),
+                child("b", "t", true, "user_input")
+            ]))
+            .as_deref(),
+            Some("2 side chats need you")
+        );
+        // A subagent of the side chat asks through it.
+        assert_eq!(
+            title(json!([
+                child("a", "t", true, "command"),
+                child("b", "a", false, "command")
+            ]))
+            .as_deref(),
+            Some("2 threads need approval")
+        );
+        assert_eq!(
+            title(json!([child("a", "t", false, "command")])).as_deref(),
+            Some("Subagent needs approval")
+        );
     }
 
     #[test]

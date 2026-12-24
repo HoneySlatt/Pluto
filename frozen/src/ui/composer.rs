@@ -1186,7 +1186,7 @@ impl App {
             };
             ui.painter().circle_filled(send.center(), 16.0, fill);
             theme::paint_icon(ui, "stop-square", send, 12.0, Color32::WHITE);
-            if response.on_hover_text("Interrupt").clicked() {
+            if self.describe_stop(response).clicked() {
                 self.interrupt();
             }
             return send.left();
@@ -1380,10 +1380,7 @@ impl App {
             };
             ui.painter().circle_filled(stop.center(), 14.0, fill);
             theme::paint_icon(ui, "stop-square", stop, 12.0, Color32::WHITE);
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Stop generation")
-            });
-            if response.on_hover_text("Interrupt").clicked() {
+            if self.describe_stop(response).clicked() {
                 self.interrupt();
             }
             left = stop.left();
@@ -1392,12 +1389,16 @@ impl App {
     }
 
     /// `interruptThreadTurn`: stops the active run and holds the queue
-    /// behind it. Settled runs' background work and pull request watches
-    /// are not stopped from here yet.
-    fn interrupt(&mut self) {
+    /// behind it; one that ignored a Stop is force stopped, once confirmed.
+    /// Settled runs' background work and pull request watches are not
+    /// stopped from here yet.
+    pub(crate) fn interrupt(&mut self) {
         let Some(thread) = self.current_thread() else {
             return;
         };
+        if self.ask_force_stop() {
+            return;
+        }
         let run = self
             .state
             .detail
@@ -2381,8 +2382,12 @@ impl App {
         }
     }
 
-    /// The persisted images of a message on its way, or a launch's outcome.
+    /// The persisted images of a message on its way, a launch's outcome or a
+    /// Force stop's.
     pub(crate) fn turn_send_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
+        if self.force_stop_result(key, result) {
+            return true;
+        }
         if let Some(thread) = key.strip_prefix("launch:") {
             match result {
                 Ok(_) => {

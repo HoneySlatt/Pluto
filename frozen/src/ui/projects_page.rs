@@ -447,7 +447,9 @@ impl App {
                     .state
                     .threads
                     .iter()
-                    .filter(|t| t.project_id == project.id && t.archived_at.is_none())
+                    .filter(|t| {
+                        t.project_id == project.id && t.archived_at.is_none() && t.is_listed()
+                    })
                     .count();
                 let title = if threads > 0 {
                     format!(

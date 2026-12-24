@@ -196,8 +196,11 @@ fn relationships(
             };
             let status = match by_id.get(child.as_str()) {
                 Some(t) if t.activity_run_status.clone().flatten().is_some() => shell_status(t),
-                Some(t) if t.latest_run_id.is_some() => t.status.clone(),
-                _ => agent.status.clone(),
+                // A parked child waits, whatever its last run says.
+                Some(t) if t.latest_run_id.is_some() && agent.display_status() == agent.status => {
+                    t.status.clone()
+                }
+                _ => agent.display_status().to_owned(),
             };
             add(Edge {
                 source: current.to_owned(),
@@ -1249,6 +1252,30 @@ mod tests {
         assert_eq!(ids, ["root", "new", "old"]);
         assert!(is_parent(&rows[0].edge, "me"));
         assert_eq!(rows[1].edge.kind, Kind::Subagent);
+    }
+
+    #[test]
+    fn a_parked_child_waits_whatever_its_last_run_says() {
+        let mut child =
+            (*thread("c", Some(("me", "subagent")), "2026-01-01T00:00:00.000Z")).clone();
+        child.latest_run_id = Some("r".into());
+        let threads = [std::sync::Arc::new(child)];
+        let status = |agent: Value| {
+            let detail: Detail =
+                serde_json::from_value(json!({"thread": {"id": "me"}, "subagents": [agent]}))
+                    .unwrap();
+            // With the child's thread at hand, and without.
+            [&threads[..], &[]].map(|threads| {
+                let rows = relationships(threads, &detail, "me");
+                assert_eq!(rows.len(), 1);
+                status_label(rows[0].edge.status.as_deref())
+            })
+        };
+        let agent = json!({"id": "n", "childThreadId": "c", "status": "idle"});
+        assert_eq!(status(agent.clone()), ["Done", "Idle"]);
+        let mut parked = agent;
+        parked["parked"] = json!(true);
+        assert_eq!(status(parked), ["Waiting", "Waiting"]);
     }
 
     #[test]

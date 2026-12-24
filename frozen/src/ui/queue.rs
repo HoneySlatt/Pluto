@@ -204,7 +204,7 @@ fn latest_executed_run(runs: &[Run]) -> Option<&Run> {
     let end = |run: &Run| run.completed_at.as_deref().map_or(i64::MAX, millis);
     let mut latest: Option<&Run> = None;
     for run in runs {
-        if run.status == "queued" || (run.status == "cancelled" && run.started_at.is_none()) {
+        if run.is_held() {
             continue;
         }
         let after = latest.is_none_or(|other| {

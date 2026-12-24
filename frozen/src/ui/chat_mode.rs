@@ -463,38 +463,57 @@ impl App {
         if !self.connected() {
             return;
         }
-        // The open chat keeps its versions.
-        let open = self.selected.as_deref().map(|id| self.version_root(id));
-        if let Some(root) = &open
+        let threads = self.thread_index();
+        // The open chat keeps all that came from the same first chat. One
+        // the server does not list yet may be a new version of a chat just
+        // left, so nothing goes until it does.
+        let open = match self.selected.as_deref() {
+            Some(id) if !threads.contains_key(id) => return,
+            selected => selected.map(|id| self.first_chat(&threads, id)),
+        };
+        if let Some(first) = &open
             && self
                 .current_thread()
                 .is_some_and(|t| self.is_temporary_thread(&t))
         {
-            self.chat_mode.opened.insert(root.clone());
+            self.chat_mode.opened.insert(first.clone());
         }
-        let now = chrono::Utc::now();
-        let left: Vec<String> = self
-            .state
-            .threads
-            .iter()
-            .filter(|t| {
-                // A subagent goes with its chat.
-                if t.is_subagent()
-                    || self.chat_mode.deleted.contains(&t.id)
-                    || !self.is_temporary_thread(t)
-                {
-                    return false;
-                }
-                let root = self.version_root(&t.id);
-                open.as_deref() != Some(root.as_str())
-                    && (self.chat_mode.opened.contains(&root) || stale(t, now))
-            })
-            .map(|t| t.id.clone())
-            .collect();
-        for id in left {
+        for id in self.left_temporary_chats(open.as_deref()) {
             self.dispatch(crate::model::command("thread.delete", &id));
             self.chat_mode.deleted.insert(id);
         }
+    }
+
+    /// The temporary chats to delete, `open` being the first chat of the
+    /// open one.
+    fn left_temporary_chats(&self, open: Option<&str>) -> Vec<String> {
+        let threads = self.thread_index();
+        let temporary: Vec<(&Thread, String)> = self
+            .state
+            .threads
+            .iter()
+            .filter(|t| !self.chat_mode.deleted.contains(&t.id) && self.is_temporary_thread(t))
+            .map(|t| (t.as_ref(), self.first_chat(&threads, &t.id)))
+            .collect();
+        let now = chrono::Utc::now();
+        // Another client may use only a side chat, or a version.
+        let in_use: HashSet<&str> = temporary
+            .iter()
+            .filter(|(t, _)| !stale(t, now))
+            .map(|(_, first)| first.as_str())
+            .collect();
+        temporary
+            .iter()
+            .filter(|(t, first)| {
+                // The server deletes a subagent and a side chat with the
+                // chat above them.
+                !t.is_subagent()
+                    && !t.is_side_chat()
+                    && open != Some(first.as_str())
+                    && (self.chat_mode.opened.contains(first) || !in_use.contains(first.as_str()))
+            })
+            .map(|(t, _)| t.id.clone())
+            .collect()
     }
 
     /// A chat's header: its title, and the panel controls while the panel
@@ -753,7 +772,7 @@ impl App {
             // A project's chats live on its page.
             .filter(|t| {
                 t.archived_at.is_none()
-                    && !t.is_subagent()
+                    && t.is_listed()
                     && self.in_mode(t)
                     && !self.is_project_chat_thread(t)
             })
@@ -944,9 +963,194 @@ pub(crate) fn fuzz(snippet: &str, query: &str) {
     let _ = excerpt_around(snippet, query);
 }
 
+/// Chats on a fake connection, for the tests of the chat modules.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::sync::mpsc::{Receiver, SyncSender};
+
+    use super::*;
+    use crate::protocol::{Action, Connection, Event};
+
+    /// The app, what it sends, and the events' end, which keeps the
+    /// connection open.
+    pub(crate) type Chats = (
+        egui_kittest::Harness<'static, App>,
+        Receiver<Action>,
+        SyncSender<Event>,
+    );
+
+    /// A synchronized app with the chat space (`chats`), the temporary chats
+    /// (`temporary`), and an open and an archived chat project (`open`,
+    /// `archived`).
+    pub(crate) fn chats(threads: &[Value]) -> Chats {
+        let mut harness = crate::app::offline_harness();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        show(app, threads);
+        let (connection, actions, events) = Connection::fake(crate::repaint(&ctx));
+        app.use_connection_for_tests(connection);
+        (harness, actions, events)
+    }
+
+    /// Replaces the threads the server lists.
+    pub(crate) fn show(app: &mut App, threads: &[Value]) {
+        let config = json!({"type": "snapshot", "config": {"scratchWorkspaceRoot": "/x/scratch"}});
+        let project = |id: &str, folder: &str| json!({"id": id, "title": id, "workspaceRoot": format!("/x/{folder}")});
+        let mut archived = project("archived", "chat-projects/a");
+        archived["archivedAt"] = json!("2026-01-01T00:00:00.000Z");
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [project("chats", "chats"), project("temporary", "temporary-chats"),
+                project("open", "chat-projects/o"), archived],
+            "threads": threads}});
+        app.load_offline(&config, &shell).unwrap();
+    }
+
+    /// A chat of `project`, idle and last used now; `more` replaces its
+    /// fields.
+    pub(crate) fn chat(id: &str, project: &str, more: Value) -> Value {
+        let now = crate::model::now_iso();
+        let mut chat = json!({"id": id, "projectId": project, "title": id, "status": "completed",
+            "createdAt": now, "updatedAt": now, "latestUserMessageAt": now,
+            "latestRunId": format!("{id}-last"), "lineage": {"rootThreadId": id}});
+        for (key, value) in more.as_object().unwrap() {
+            chat[key] = value.clone();
+        }
+        chat
+    }
+
+    /// What makes a thread a fork of `source`, at its run `run`.
+    pub(crate) fn fork(source: &str, run: &str) -> Value {
+        json!({"lineage": {"parentThreadId": source, "relationshipToParent": "fork",
+                "rootThreadId": source},
+            "forkedFrom": {"type": "run", "threadId": source, "runId": run}})
+    }
+
+    /// What makes a thread a side chat of `parent`: opened at `run`, or
+    /// during the parent's first turn, which leaves nothing to fork from.
+    pub(crate) fn side(parent: &str, run: Option<&str>) -> Value {
+        let mut side = fork(parent, run.unwrap_or_default());
+        side["lineage"]["sideChat"] = json!(true);
+        if run.is_none() {
+            side["forkedFrom"] = Value::Null;
+        }
+        side
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fixture::{chat, chats, fork, show, side};
     use super::*;
+    use crate::protocol::Action;
+
+    /// The threads the app asked the server to delete since the last look.
+    fn deleted(actions: &std::sync::mpsc::Receiver<Action>) -> Vec<String> {
+        let mut ids: Vec<String> = actions
+            .try_iter()
+            .filter_map(|action| match action {
+                Action::Dispatch(command) if command["type"] == "thread.delete" => {
+                    Some(command["threadId"].as_str().unwrap().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Opens each thread in turn, letting the app sweep after each.
+    fn open(app: &mut App, ids: &[&str]) {
+        for id in ids {
+            app.select_thread(Some((*id).to_owned()));
+            app.poll_chat_mode();
+        }
+    }
+
+    #[test]
+    fn a_temporary_chat_stays_while_what_it_holds_is_open() {
+        let agent = |parent: &str| {
+            json!({"lineage": {"parentThreadId": parent,
+            "relationshipToParent": "subagent", "rootThreadId": "T"}})
+        };
+        let threads = [
+            chat("T", "temporary", json!({})),
+            // Opened during the first turn of what they were asked from.
+            chat("S", "temporary", side("T", None)),
+            chat("SS", "temporary", side("S", None)),
+            chat("late", "temporary", side("T", Some("t1"))),
+            chat("agent", "temporary", agent("SS")),
+            // Ordinary forks, of the chat and of a side chat.
+            chat("fork", "temporary", fork("T", "t1")),
+            chat("aside-fork", "temporary", fork("SS", "s1")),
+            chat("kept", "chats", json!({})),
+        ];
+        for id in ["S", "SS", "late", "agent", "fork", "aside-fork"] {
+            let (mut harness, actions, _events) = chats(&threads);
+            let app = harness.state_mut();
+            open(app, &["T", id, id]);
+            assert_eq!(deleted(&actions), [""; 0], "{id} is open");
+            // Back to the chat, then out of it: the chats go, and the server
+            // deletes their side chats and subagents with them.
+            open(app, &["T"]);
+            assert_eq!(deleted(&actions), [""; 0], "back from {id}");
+            open(app, &[id, "kept"]);
+            assert_eq!(deleted(&actions), ["T", "aside-fork", "fork"], "left {id}");
+            open(app, &["kept"]);
+            assert_eq!(deleted(&actions), [""; 0], "asked once");
+        }
+    }
+
+    #[test]
+    fn a_side_chat_whose_parent_is_unknown_holds_no_other_chat() {
+        let mut lost = side("T", None);
+        lost["lineage"]["parentThreadId"] = Value::Null;
+        let threads = [
+            chat("T", "temporary", json!({})),
+            chat("lost", "temporary", lost),
+            chat("orphan", "temporary", side("gone", None)),
+        ];
+        for id in ["lost", "orphan"] {
+            let (mut harness, actions, _events) = chats(&threads);
+            open(harness.state_mut(), &["T", id]);
+            assert_eq!(deleted(&actions), ["T"], "{id}");
+        }
+    }
+
+    #[test]
+    fn a_new_version_of_a_temporary_chat_keeps_it_before_the_server_lists_it() {
+        let chat_t = chat("T", "temporary", json!({}));
+        let (mut harness, actions, _events) = chats(std::slice::from_ref(&chat_t));
+        let app = harness.state_mut();
+        open(app, &["T", "new"]);
+        assert_eq!(deleted(&actions), [""; 0]);
+        show(app, &[chat_t, chat("new", "temporary", fork("T", "t1"))]);
+        open(app, &["new"]);
+        assert_eq!(deleted(&actions), [""; 0]);
+    }
+
+    #[test]
+    fn a_temporary_chat_is_left_behind_only_with_all_it_holds() {
+        let old = "2026-01-01T00:00:00.000Z";
+        let parent = chat("T", "temporary", json!({"updatedAt": old}));
+        let aside = |more: Value| {
+            let mut aside = chat("S", "temporary", side("T", None));
+            for (key, value) in more.as_object().unwrap() {
+                aside[key] = value.clone();
+            }
+            aside
+        };
+        for (more, gone) in [
+            // Another client uses the side chat now, or it still works.
+            (json!({}), false),
+            (json!({"updatedAt": old, "status": "running"}), false),
+            (json!({"updatedAt": old}), true),
+        ] {
+            let (mut harness, actions, _events) = chats(&[parent.clone(), aside(more)]);
+            harness.state_mut().poll_chat_mode();
+            let left: &[&str] = if gone { &["T"] } else { &[] };
+            assert_eq!(deleted(&actions), left);
+        }
+    }
 
     #[test]
     fn only_idle_temporary_chats_are_stale() {

@@ -252,11 +252,11 @@ pub fn sections<'a>(
         snoozed: Vec::new(),
         settled: Vec::new(),
     };
-    // `filterSidebarV2VisibleThreads`: subagent rows stay hidden; their
-    // requests show on the threads above them.
+    // `filterSidebarV2VisibleThreads`: subagents and side chats have no row;
+    // their requests show on the threads above them.
     for thread in threads
         .into_iter()
-        .filter(|t| t.archived_at.is_none() && !t.is_subagent())
+        .filter(|t| t.archived_at.is_none() && t.is_listed())
     {
         // Snooze outranks settlement and pinning until the thread wakes.
         if crate::snooze::effective_snoozed(thread, now) {
@@ -2178,6 +2178,32 @@ mod tests {
         let ids = |list: &[&Thread]| list.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&sections.snoozed), ["sooner", "later"]);
         assert_eq!(ids(&sections.active), ["elapsed"]);
+        assert!(sections.pinned.is_empty() && sections.settled.is_empty());
+    }
+
+    #[test]
+    fn side_chats_and_workflow_steps_have_no_row() {
+        let child = |id: &str, set: fn(&mut crate::model::Lineage)| {
+            let mut thread = thread(id, "2026-01-01T00:00:00.000Z");
+            thread.lineage.parent_thread_id = Some("fork".into());
+            thread.lineage.relationship_to_parent = Some("fork".into());
+            set(&mut thread.lineage);
+            thread
+        };
+        let mut pinned = child("pinned-side", |l| l.side_chat = Some(true));
+        pinned.pinned_at = Some("2026-01-02T00:00:00.000Z".into());
+        let mut settled = child("settled-step", |l| l.workflow_step = Some(true));
+        settled.settled_override = Some("settled".into());
+        let threads = [
+            child("fork", |_| {}),
+            child("side", |l| l.side_chat = Some(true)),
+            child("step", |l| l.workflow_step = Some(true)),
+            pinned,
+            settled,
+        ];
+        let sections = sections(&threads, chrono::Utc::now());
+        let ids = |list: &[&Thread]| list.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&sections.active), ["fork"]);
         assert!(sections.pinned.is_empty() && sections.settled.is_empty());
     }
 

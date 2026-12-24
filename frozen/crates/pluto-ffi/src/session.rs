@@ -241,7 +241,9 @@ impl Session {
     }
 
     /// The threads a space lists, the latest first; temporary chats and
-    /// subagents are listed nowhere.
+    /// subagents are listed nowhere. Side chats and workflow steps are,
+    /// unlike on the desktop (`Thread::is_listed`): the phone has no other
+    /// place for them.
     pub fn listed(&self, chat: bool) -> Vec<Arc<Thread>> {
         let mut threads: Vec<_> = self
             .state
@@ -288,37 +290,40 @@ impl Session {
         self.pending.contains(key)
     }
 
-    /// The live subagent below `parent` that waits on the user
-    /// (`refresh_subagent_requests`'s walk, from the child up).
+    /// The live subagent or the side chat below `parent` that waits on the
+    /// user (`refresh_subagent_requests`'s walk, from the child up).
     pub fn pending_subagent(&self, parent: &str) -> Option<Arc<Thread>> {
         self.state
             .threads
             .iter()
-            .filter(|t| t.is_subagent() && !t.is_provider_native_subagent() && t.child_run_live())
+            .filter(|t| t.asks_parent())
             .filter(|t| {
                 t.pending_runtime_request
                     .as_ref()
                     .is_some_and(|r| r.kind != "auth_refresh")
             })
-            .find(|child| {
-                let mut seen = vec![child.id.clone()];
-                let mut current = child.lineage.parent_thread_id.clone();
-                while let Some(id) = current {
-                    if id == parent {
-                        return true;
-                    }
-                    if seen.contains(&id) {
-                        return false;
-                    }
-                    seen.push(id.clone());
-                    current = self
-                        .thread(&id)
-                        .filter(|t| t.is_subagent())
-                        .and_then(|t| t.lineage.parent_thread_id.clone());
-                }
-                false
-            })
+            .find(|child| self.is_below(&child.id, parent))
             .cloned()
+    }
+
+    /// Whether the thread `id` is a subagent or a side chat of `parent`, or
+    /// of one of those.
+    fn is_below(&self, id: &str, parent: &str) -> bool {
+        let mut seen = Vec::new();
+        let mut current = id.to_owned();
+        loop {
+            let above = self
+                .thread(&current)
+                .filter(|t| t.is_subagent() || t.is_side_chat())
+                .and_then(|t| t.lineage.parent_thread_id.clone());
+            let Some(above) = above.filter(|above| !seen.contains(above)) else {
+                return false;
+            };
+            if above == parent {
+                return true;
+            }
+            seen.push(std::mem::replace(&mut current, above));
+        }
     }
 
     /// Keeps the temporary chats still to delete in the phone's settings,
@@ -333,9 +338,12 @@ impl Session {
         }
     }
 
+    /// Whether the thread is a temporary chat to delete once left. Its
+    /// subagents and side chats are not: the server deletes them with it.
     fn is_temporary(&self, id: &str) -> bool {
-        self.thread(id)
-            .is_some_and(|t| self.space(&t) == Space::Temporary)
+        self.thread(id).is_some_and(|t| {
+            self.space(&t) == Space::Temporary && !t.is_subagent() && !t.is_side_chat()
+        })
     }
 
     /// Hands every message on its way back to its composer.
@@ -1041,20 +1049,25 @@ impl Session {
         self.keep_temporary();
     }
 
+    /// The temporary chats opened here that the phone left; one whose side
+    /// chat or subagent is open is not.
+    fn left_temporary(&self) -> Vec<String> {
+        let open = self.selected.as_deref();
+        self.temporary
+            .iter()
+            .filter(|id| !open.is_some_and(|open| open == *id || self.is_below(open, id)))
+            .filter(|id| !self.deleted.contains(*id) && self.thread(id).is_some())
+            .cloned()
+            .collect()
+    }
+
     /// Deletes the temporary chats opened here that the phone left
     /// (`poll_chat_mode`); a chat open on the computer is not the phone's.
     fn sweep_temporary(&mut self) {
         if !self.net.online() {
             return;
         }
-        let left: Vec<String> = self
-            .temporary
-            .iter()
-            .filter(|id| self.selected.as_deref() != Some(id.as_str()))
-            .filter(|id| !self.deleted.contains(*id) && self.thread(id).is_some())
-            .cloned()
-            .collect();
-        for id in left {
+        for id in self.left_temporary() {
             if self.send(Action::Dispatch(pluto_core::model::command(
                 "thread.delete",
                 &id,
@@ -1273,5 +1286,73 @@ mod tests {
         assert!(!session.send_message(command, "chat".into(), "hi".into()));
         assert_eq!(session.attachments["chat"].len(), 1);
         assert!(session.persisting.is_empty());
+    }
+
+    /// A session whose server lists `threads`, in a code project (`p`) and
+    /// in the temporary chats (`temporary`).
+    fn session_with(threads: Value) -> Session {
+        let mut session = Session::new(crate::prefs::Prefs::load(None));
+        session.state.config = json!({"scratchWorkspaceRoot": "/x/scratch"});
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"},
+                {"id": "temporary", "title": "Temporary chats",
+                    "workspaceRoot": "/x/temporary-chats"}],
+            "threads": threads}});
+        session.state.shell(&shell).unwrap();
+        session
+    }
+
+    fn a_thread(id: &str, project: &str, lineage: Value) -> Value {
+        let at = "2026-01-01T00:00:00.000Z";
+        json!({"id": id, "projectId": project, "title": id, "createdAt": at, "updatedAt": at,
+            "status": "idle", "lineage": lineage})
+    }
+
+    fn child_of(parent: &str, relationship: &str, side_chat: bool) -> Value {
+        json!({"parentThreadId": parent, "relationshipToParent": relationship,
+            "sideChat": side_chat})
+    }
+
+    #[test]
+    fn all_but_subagents_are_listed_and_a_side_chat_also_asks_on_its_thread() {
+        let mut side = a_thread("side", "p", child_of("main", "fork", true));
+        side["pendingRuntimeRequest"] =
+            json!({"id": "q", "kind": "user_input", "createdAt": "2026-01-01T00:00:00.000Z"});
+        let session = session_with(json!([
+            a_thread("main", "p", json!({})),
+            a_thread("fork", "p", child_of("main", "fork", false)),
+            a_thread("step", "p", json!({"workflowStep": true})),
+            a_thread("agent", "p", child_of("main", "subagent", false)),
+            side
+        ]));
+        let mut listed: Vec<String> = session.listed(false).iter().map(|t| t.id.clone()).collect();
+        listed.sort();
+        assert_eq!(listed, ["fork", "main", "side", "step"]);
+        let asking = |parent: &str| session.pending_subagent(parent).map(|t| t.id.clone());
+        assert_eq!(asking("main").as_deref(), Some("side"));
+        assert_eq!(asking("fork"), None);
+    }
+
+    #[test]
+    fn a_temporary_chat_stays_while_a_thread_it_holds_is_open() {
+        let threads = json!([
+            a_thread("T", "temporary", json!({})),
+            a_thread("other", "temporary", json!({})),
+            a_thread("S", "temporary", child_of("T", "fork", true)),
+            a_thread("SS", "temporary", child_of("S", "fork", true)),
+            a_thread("agent", "temporary", child_of("SS", "subagent", false))
+        ]);
+        for id in ["S", "SS", "agent"] {
+            let mut session = session_with(threads.clone());
+            // From the chat to what it holds and back: nothing goes.
+            for open in ["T", id, "T"] {
+                session.select(Some(open.into()));
+                assert_eq!(session.left_temporary(), [""; 0], "{open} is open");
+            }
+            // The server deletes the rest with the chat.
+            session.select(Some(id.into()));
+            session.select(Some("other".into()));
+            assert_eq!(session.left_temporary(), ["T"], "left {id}");
+        }
     }
 }

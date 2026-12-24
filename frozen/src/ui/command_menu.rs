@@ -642,6 +642,14 @@ impl App {
                     .filter(|_| !query.is_empty())
                     .filter(|t| t.archived_at.is_none() && t.deleted_at.is_none())
                     .filter(|t| self.selected.as_deref() != Some(t.id.as_str()))
+                    // The open thread's own side chats too, once written in.
+                    .filter(|t| {
+                        t.is_listed()
+                            || t.is_side_chat()
+                                && t.latest_user_message_at.is_some()
+                                && self.selected.is_some()
+                                && t.lineage.parent_thread_id == self.selected
+                    })
                     .filter(|t| t.title.to_lowercase().contains(&lower))
                     .collect();
                 threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -651,7 +659,11 @@ impl App {
                     .map(|t| Item {
                         id: format!("thread:{}", t.id),
                         label: t.title.clone(),
-                        description: "Thread".into(),
+                        description: if t.is_side_chat() {
+                            "Side chat".into()
+                        } else {
+                            "Thread".into()
+                        },
                         kind: ItemKind::Thread {
                             thread_id: t.id.clone(),
                         },
@@ -1397,6 +1409,45 @@ mod tests {
         assert_eq!(score_match("compact", "mpa", &bases), Some(6 + 4 + 4));
         assert!(score_match("model", "mdl", &bases).is_some_and(|s| s >= 100));
         assert_eq!(score_match("model", "xyz", &bases), None);
+    }
+
+    #[test]
+    fn mentions_offer_listed_threads_and_the_open_threads_side_chats() {
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let at = "2026-01-01T00:00:00.000Z";
+        let thread = |id: &str, parent: &str, mark: &str, message: Value| {
+            let mut lineage = json!({"parentThreadId": parent, "relationshipToParent": "fork",
+                "rootThreadId": parent});
+            lineage[mark] = json!(true);
+            json!({"id": id, "projectId": "p", "title": format!("Plan {id}"), "updatedAt": at,
+                "lineage": lineage, "latestUserMessageAt": message})
+        };
+        let config = json!({"type": "snapshot", "config": {}});
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1, "projects": [],
+            "threads": [
+                thread("open", "root", "other", at.into()),
+                thread("fork", "open", "other", Value::Null),
+                thread("own", "open", "sideChat", at.into()),
+                thread("empty", "open", "sideChat", Value::Null),
+                thread("foreign", "fork", "sideChat", at.into()),
+                thread("step", "open", "workflowStep", at.into())]}});
+        app.load_offline(&config, &shell).unwrap();
+        app.select_thread(Some("open".into()));
+        let trigger = detect_trigger("@plan", 5).unwrap();
+        let (items, _) = app.menu_items(&trigger, false);
+        let mut found: Vec<(String, String)> = items
+            .into_iter()
+            .map(|item| (item.label, item.description))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("Plan fork".to_owned(), "Thread".to_owned()),
+                ("Plan own".to_owned(), "Side chat".to_owned()),
+            ]
+        );
     }
 
     #[test]

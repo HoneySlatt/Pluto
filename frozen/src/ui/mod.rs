@@ -33,6 +33,7 @@ pub mod file_editor;
 pub mod file_menu;
 pub mod file_previews;
 pub mod files;
+pub mod force_stop;
 pub mod git_actions;
 pub mod html_render;
 pub mod icon_picker;

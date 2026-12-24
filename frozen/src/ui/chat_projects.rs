@@ -111,7 +111,8 @@ impl App {
         })
     }
 
-    /// The chat projects, by name.
+    /// The chat projects, pinned ones first, by name. An archived one stays:
+    /// its chats show on its page alone.
     fn chat_project_list(&self) -> Vec<Project> {
         let mut projects: Vec<Project> = self
             .state
@@ -120,7 +121,7 @@ impl App {
             .filter(|p| self.is_chat_project(p))
             .cloned()
             .collect();
-        projects.sort_by_key(|p| p.title.to_lowercase());
+        projects.sort_by_key(|p| (p.pinned_at.is_none(), p.title.to_lowercase()));
         projects
     }
 
@@ -1281,7 +1282,7 @@ impl App {
             .state
             .threads
             .iter()
-            .filter(|t| t.project_id == project.id && t.archived_at.is_none() && !t.is_subagent())
+            .filter(|t| t.project_id == project.id && t.archived_at.is_none() && t.is_listed())
             .cloned()
             .collect();
         let mut chats: Vec<Arc<Thread>> = self
@@ -1364,6 +1365,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_archived_project_keeps_its_place_in_the_sidebar() {
+        use crate::ui::chat_mode::fixture::{chat, chats};
+        let (mut harness, _actions, _events) = chats(&[chat("K", "archived", json!({}))]);
+        let app = harness.state_mut();
+        // Its chats show on its page alone.
+        assert!(app.is_project_chat_thread(&app.state.threads[0]));
+        let ids = |projects: Vec<Project>| projects.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(app.chat_project_list()), ["archived", "open"]);
+        // The pickers leave it out.
+        let offered: Vec<Project> = app.pickable_projects().into_iter().cloned().collect();
+        assert!(!ids(offered).contains(&"archived".to_owned()));
+    }
 
     #[test]
     fn project_files_keep_safe_names() {

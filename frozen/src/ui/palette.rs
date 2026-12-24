@@ -248,7 +248,7 @@ impl App {
             .state
             .threads
             .iter()
-            .filter(|t| t.archived_at.is_none() && self.in_mode(t))
+            .filter(|t| t.archived_at.is_none() && t.is_listed() && self.in_mode(t))
             .map(std::sync::Arc::as_ref)
             .collect();
         threads.sort_by(|a, b| {
@@ -445,9 +445,8 @@ impl App {
                     ]
                 } else {
                     let projects = self
-                        .state
-                        .projects
-                        .iter()
+                        .pickable_projects()
+                        .into_iter()
                         .filter(|p| !self.is_chats(p))
                         .map(|p| {
                             let mut item =
@@ -499,9 +498,8 @@ impl App {
                 searchable = true;
                 // The Scratch project shows once, as "No project" at the end.
                 let mut items: Vec<Item> = self
-                    .state
-                    .projects
-                    .iter()
+                    .pickable_projects()
+                    .into_iter()
                     .filter(|p| !self.is_scratch(p) && !self.is_chats(p))
                     .map(|p| {
                         let mut item =
@@ -1307,6 +1305,18 @@ impl App {
             .find(|p| p.workspace_root.trim_end_matches('/') == path)
         {
             let id = existing.id.clone();
+            // Adding an archived project's folder again brings it back.
+            if existing.archived_at.is_some() {
+                self.dispatch_titled(
+                    json!({
+                        "type": "project.update",
+                        "commandId": uuid::Uuid::new_v4().to_string(),
+                        "projectId": id,
+                        "archived": false,
+                    }),
+                    "Failed to unarchive project",
+                );
+            }
             self.start_draft(Some(id));
             return;
         }
@@ -1637,6 +1647,79 @@ mod tests {
     fn file_queries_normalize_like_upstream() {
         assert_eq!(fuzzy_query("  ./Src App "), "srcapp");
         assert_eq!(fuzzy_query("@README"), "readme");
+    }
+
+    #[test]
+    fn the_palette_offers_listed_threads_and_open_projects() {
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let at = "2026-01-01T00:00:00.000Z";
+        let thread = |id: &str, lineage: Value| {
+            json!({"id": id, "projectId": "open", "title": id, "updatedAt": at,
+                "lineage": lineage})
+        };
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [
+                {"id": "open", "title": "Work open", "workspaceRoot": "/w/open"},
+                {"id": "archived", "title": "Work archived", "workspaceRoot": "/w/archived",
+                    "archivedAt": at},
+                {"id": "pinned", "title": "Work pinned", "workspaceRoot": "/w/pinned",
+                    "pinnedAt": at}],
+            "threads": [
+                thread("thread", json!({})),
+                thread("agent", json!({"parentThreadId": "thread",
+                    "relationshipToParent": "subagent"})),
+                thread("side", json!({"parentThreadId": "thread",
+                    "relationshipToParent": "fork", "sideChat": true})),
+                thread("step", json!({"parentThreadId": "thread",
+                    "relationshipToParent": "fork", "workflowStep": true}))]}});
+        let config = json!({"type": "snapshot", "config": {"providers": []}});
+        app.load_offline(&config, &shell).unwrap();
+        let titles = |items: &[Item]| items.iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&app.thread_items(None)), ["thread"]);
+        let projects = |app: &mut App, view: View, query: &str| {
+            app.toggle_palette(view);
+            app.palette.query = query.into();
+            let (groups, _) = app.palette_groups();
+            let projects = groups.iter().find(|group| group.label == "Projects");
+            let found = projects.map(|group| titles(&group.items));
+            app.palette = PaletteState::default();
+            found.unwrap_or_default()
+        };
+        assert_eq!(
+            projects(app, View::NewThreadIn, ""),
+            ["Work pinned", "Work open"]
+        );
+        assert_eq!(
+            projects(app, View::Root, "work"),
+            ["Work pinned", "Work open"]
+        );
+        // One opened by its id still opens.
+        app.select_thread(Some("side".into()));
+        assert_eq!(
+            app.current_thread().map(|t| t.id.clone()),
+            Some("side".into())
+        );
+    }
+
+    #[test]
+    fn adding_an_archived_projects_folder_brings_it_back() {
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [
+                {"id": "open", "workspaceRoot": "/w/open", "archivedAt": null},
+                {"id": "archived", "workspaceRoot": "/w/archived",
+                    "archivedAt": "2026-01-01T00:00:00.000Z"}],
+            "threads": []}});
+        let config = json!({"type": "snapshot", "config": {"providers": []}});
+        app.load_offline(&config, &shell).unwrap();
+        app.add_project("/w/open");
+        assert!(app.pending_commands.is_empty());
+        app.add_project("/w/archived/");
+        let sent: Vec<&str> = app.pending_commands.values().map(|c| c.failure).collect();
+        assert_eq!(sent, ["Failed to unarchive project"]);
+        assert_eq!(app.draft_project_id.as_deref(), Some("archived"));
     }
 
     #[test]

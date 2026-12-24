@@ -1816,7 +1816,7 @@ impl App {
     }
 
     /// The project a new thread starts in: the explicit draft project, else
-    /// the project of the most recently created active thread.
+    /// the open project of the most recently created thread the lists hold.
     pub(crate) fn draft_project(&self) -> Option<Project> {
         if self.selected.is_some() {
             return None;
@@ -1833,13 +1833,16 @@ impl App {
             return self.chats_project();
         }
         let code_project = |p: &&Project| {
-            !self.is_chats(p) && !self.is_temporary_chats(p) && !self.is_chat_project(p)
+            p.archived_at.is_none()
+                && !self.is_chats(p)
+                && !self.is_temporary_chats(p)
+                && !self.is_chat_project(p)
         };
         let latest = self
             .state
             .threads
             .iter()
-            .filter(|t| t.archived_at.is_none())
+            .filter(|t| t.archived_at.is_none() && t.is_listed())
             .filter(|t| {
                 self.state
                     .project(&t.project_id)
@@ -2783,6 +2786,56 @@ mod write_tests {
         };
         std::fs::remove_dir_all(&root).unwrap();
         assert!(shown, "no toast said the visits were not saved");
+    }
+}
+
+#[cfg(test)]
+mod draft_project_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_draft_starts_in_the_open_project_of_the_latest_listed_thread() {
+        let mut harness = offline_harness();
+        let app = harness.state_mut();
+        let at = |day: u32| format!("2026-01-{day:02}T00:00:00.000Z");
+        let archived = json!({"id": "archived", "workspaceRoot": "/w/archived",
+            "archivedAt": at(1)});
+        let idle = json!({"id": "idle", "workspaceRoot": "/w/idle"});
+        let used = json!({"id": "used", "workspaceRoot": "/w/used", "archivedAt": null});
+        let thread = |id: &str, project: &str, day: u32, lineage: Value| {
+            json!({"id": id, "projectId": project, "title": id, "createdAt": at(day),
+                "updatedAt": at(day), "lineage": lineage})
+        };
+        let mut start = |projects: Value, threads: Value| {
+            let config = json!({"type": "snapshot", "config": {"providers": []}});
+            let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+                "projects": projects, "threads": threads}});
+            app.load_offline(&config, &shell).unwrap();
+            app.draft_project().map(|project| project.id)
+        };
+        let projects = json!([archived, idle, used]);
+        let main = thread("main", "used", 1, json!({}));
+        // Later threads that no list holds, or whose project is archived.
+        let side = thread("side", "idle", 2, json!({"sideChat": true}));
+        let step = thread("step", "idle", 3, json!({"workflowStep": true}));
+        let agent = thread(
+            "agent",
+            "idle",
+            4,
+            json!({"relationshipToParent": "subagent"}),
+        );
+        let gone = thread("gone", "archived", 5, json!({}));
+        assert_eq!(
+            start(projects.clone(), json!([main, side, step, agent, gone])).as_deref(),
+            Some("used")
+        );
+        // No thread to follow: the first open project, if there is one.
+        assert_eq!(start(projects, json!([gone])).as_deref(), Some("idle"));
+        assert_eq!(start(json!([archived]), json!([gone])), None);
+        // An archived project the user picked is still theirs to draft in.
+        app.draft_project_id = Some("archived".into());
+        assert_eq!(app.draft_project().unwrap().id, "archived");
     }
 }
 

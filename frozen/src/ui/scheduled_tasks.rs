@@ -548,11 +548,12 @@ impl App {
         }
     }
 
-    /// Opens the editor on a new task, in the scoped (or first) project.
+    /// Opens the editor on a new task, in the scoped project, else the first
+    /// one a picker offers.
     pub(crate) fn new_scheduled_task(&mut self) {
         let project = self
             .settings_project()
-            .or_else(|| self.state.projects.first().cloned());
+            .or_else(|| self.pickable_projects().first().map(|p| (*p).clone()));
         let model = project
             .as_ref()
             .map(|p| self.project_default_model(p))
@@ -692,10 +693,15 @@ impl App {
         let mut save = false;
         let mut open_menu = self.open_menu.take();
         let mut pick_model: Option<Rect> = None;
-        let projects: Vec<(String, String)> = self
+        // The chosen project stays listed after it is archived.
+        let chosen = self
             .state
-            .projects
-            .iter()
+            .project(&draft.project_id)
+            .filter(|p| p.archived_at.is_some());
+        let projects: Vec<(String, String)> = self
+            .pickable_projects()
+            .into_iter()
+            .chain(chosen)
             .filter(|p| self.settings_project().is_none_or(|s| s.id == p.id))
             .map(|p| (p.id.clone(), p.title.clone()))
             .collect();
@@ -1226,6 +1232,28 @@ mod tests {
         let signed = json!({"type": "webhook", "signature": {"header": "x", "secret": "s"}});
         let saved = Draft::from_task(&task(signed)).schedule().unwrap();
         assert_eq!(saved["signature"], json!({"header": "x"}));
+    }
+
+    #[test]
+    fn a_new_task_starts_in_an_open_project_a_pinned_one_first() {
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let at = "2026-01-01T00:00:00.000Z";
+        let archived = json!({"id": "archived", "archivedAt": at, "pinnedAt": at});
+        let open = json!({"id": "open"});
+        let pinned = json!({"id": "pinned", "pinnedAt": at});
+        let mut project_of = |projects: Value| {
+            let config = json!({"type": "snapshot", "config": {"providers": []}});
+            let shell = json!({"kind": "snapshot", "snapshot":
+                {"snapshotSequence": 1, "projects": projects, "threads": []}});
+            app.load_offline(&config, &shell).unwrap();
+            app.new_scheduled_task();
+            app.scheduled.editor.take().unwrap().project_id
+        };
+        assert_eq!(project_of(json!([archived, open])), "open");
+        assert_eq!(project_of(json!([archived, open, pinned])), "pinned");
+        assert_eq!(project_of(json!([archived])), "");
+        assert_eq!(project_of(json!([])), "");
     }
 
     #[test]

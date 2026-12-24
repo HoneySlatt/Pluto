@@ -196,7 +196,8 @@ fn remove_view(app: &App, project: &str) -> RemoveProjectView {
         .state
         .threads
         .iter()
-        .filter(|t| t.project_id == project && t.archived_at.is_none())
+        // Those the phone lists (`Session::listed`).
+        .filter(|t| t.project_id == project && t.archived_at.is_none() && !t.is_subagent())
         .count();
     let heading = if threads > 0 {
         format!(
@@ -379,5 +380,32 @@ mod tests {
         assert!(session.settings()["projectSettingsOverrides"]["p"].is_null());
         assert_eq!(label_of("worktree"), "New worktree");
         assert_eq!(label_of("nope"), "Local checkout");
+    }
+
+    #[test]
+    fn removing_a_project_counts_its_listed_threads() {
+        struct Silent;
+        impl crate::Listener for Silent {
+            fn changed(&self) {}
+        }
+        let core = Core::new(String::new(), true, std::sync::Arc::new(Silent));
+        core.update(|app, _| {
+            let thread = |id: &str, lineage: Value| {
+                json!({"id": id, "projectId": "p", "title": id, "lineage": lineage})
+            };
+            let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+                "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+                "threads": [
+                    thread("main", json!({})),
+                    thread("agent", json!({"relationshipToParent": "subagent"})),
+                    thread("side", json!({"relationshipToParent": "fork", "sideChat": true})),
+                    thread("step", json!({"workflowStep": true}))]}});
+            app.session.state.shell(&shell).unwrap();
+        });
+        let view = core.remove_project_view("p".into());
+        assert_eq!(
+            view.lines[0],
+            "Remove project \"Demo\" and delete its 3 threads?"
+        );
     }
 }

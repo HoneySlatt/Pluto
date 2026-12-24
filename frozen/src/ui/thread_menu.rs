@@ -123,7 +123,12 @@ impl App {
         if self.is_chat_thread(thread) {
             items.push(Item::new("export-markdown", "Export as Markdown").icon("download"));
         }
-        if let Some(project) = self.state.project(&thread.project_id) {
+        // An archived project is no scope.
+        if let Some(project) = self
+            .state
+            .project(&thread.project_id)
+            .filter(|p| p.archived_at.is_none())
+        {
             let label = if self.project_scope.as_deref() == Some(project.id.as_str()) {
                 "Show all projects".to_owned()
             } else {
@@ -400,6 +405,7 @@ impl App {
 
     /// Modal confirmation over the whole window.
     pub(crate) fn confirm_dialog(&mut self, ui: &mut Ui, screen: Rect) {
+        self.close_outdated_force_stop();
         let Some(confirm) = &self.confirm else {
             return;
         };
@@ -518,6 +524,10 @@ impl App {
                         == crate::ui::terminal_surface::CLOSE_TERMINALS_COMMAND
                     {
                         self.close_confirmed_terminals(&confirm.command);
+                        return;
+                    }
+                    if confirm.command["type"] == crate::ui::force_stop::COMMAND {
+                        self.force_stop(&confirm.command);
                         return;
                     }
                     if confirm.command["type"] == crate::ui::memory_settings::CLEAR_COMMAND {

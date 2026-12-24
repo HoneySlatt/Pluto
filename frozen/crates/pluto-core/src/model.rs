@@ -39,6 +39,11 @@ pub struct Project {
     /// `RepositoryIdentity` (canonical key, root path, names), kept as sent.
     pub repository_identity: Option<Value>,
     pub scripts: Vec<Value>,
+    /// Pinned projects lead the project pickers, archived ones leave them.
+    #[serde(deserialize_with = "readable")]
+    pub pinned_at: Option<String>,
+    #[serde(deserialize_with = "readable")]
+    pub archived_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -51,6 +56,12 @@ pub struct Lineage {
     /// `fork` or `subagent`.
     pub relationship_to_parent: Option<String>,
     pub root_thread_id: String,
+    /// A fork the user asks aside, without adding to its parent.
+    #[serde(deserialize_with = "readable")]
+    pub side_chat: Option<bool>,
+    /// A thread that runs one step of a workflow.
+    #[serde(deserialize_with = "readable")]
+    pub workflow_step: Option<bool>,
 }
 
 /// `OrchestrationV2PendingRuntimeRequestSummary`.
@@ -310,6 +321,31 @@ impl Thread {
         self.lineage.relationship_to_parent.as_deref() == Some("subagent")
     }
 
+    /// A side chat: a fork the user asks aside.
+    pub fn is_side_chat(&self) -> bool {
+        self.lineage.side_chat == Some(true)
+    }
+
+    /// Whether this thread is part of other work: a subagent, a side chat or
+    /// a workflow's step.
+    pub fn is_aside(&self) -> bool {
+        self.is_subagent() || self.is_side_chat() || self.lineage.workflow_step == Some(true)
+    }
+
+    /// `isListedThreadLineage`: whether lists, counts, searches and
+    /// notifications hold this thread; one they leave out still opens by its
+    /// id. Subagents and side chats show under the thread they belong to.
+    ///
+    /// Not upstream: a workflow's step is listed while it waits on the user.
+    /// Upstream shows it in its workflow's run, which Pluto does not show
+    /// yet: its question would be seen nowhere. This stands until it does.
+    pub fn is_listed(&self) -> bool {
+        let waits = self.has_pending_approvals
+            || self.has_pending_user_input
+            || self.pending_subagent_request.is_some();
+        !self.is_aside() || (waits && !self.is_subagent() && !self.is_side_chat())
+    }
+
     /// `isProviderNativeSubagentThread`: the provider owns its conversation.
     pub fn is_provider_native_subagent(&self) -> bool {
         self.is_subagent() && self.creation_source == "provider"
@@ -324,6 +360,14 @@ impl Thread {
                 "preparing" | "starting" | "running" | "waiting"
             ),
         }
+    }
+
+    /// `asksParent`: whether the thread above also shows what this one waits
+    /// on. A subagent asks while its run is live, unless its provider asks on
+    /// the parent already; a side chat asks at any time.
+    pub fn asks_parent(&self) -> bool {
+        self.is_side_chat()
+            || (self.is_subagent() && !self.is_provider_native_subagent() && self.child_run_live())
     }
 
     /// `resolveThreadWorkingStartedAt`: shell and detail timers count from
@@ -418,6 +462,17 @@ pub struct Run {
     pub restart_cancelled_background_work: Option<Value>,
     /// `OrchestrationV2RunWorkspacePreparation`, kept as sent.
     pub workspace_preparation: Option<Value>,
+    /// `OrchestrationV2RunOutput`: what the run returned as data, kept as
+    /// sent.
+    pub output: Option<Value>,
+}
+
+impl Run {
+    /// `isHeldRun`: the run waits in the queue, or was cancelled there: its
+    /// message never reached the agent.
+    pub fn is_held(&self) -> bool {
+        self.status == "queued" || (self.status == "cancelled" && self.started_at.is_none())
+    }
 }
 
 /// `OrchestrationV2RunAttempt`.
@@ -463,10 +518,17 @@ pub struct Subagent {
     pub driver: String,
     pub provider_instance_id: String,
     pub child_thread_id: Option<String>,
+    /// `OrchestrationV2RemoteTaskChild`: the thread of a linked environment
+    /// that runs the task, which then has no thread here; kept as sent.
+    pub remote_child: Option<Value>,
     pub prompt: String,
     pub title: Option<String>,
     pub model: Option<String>,
+    /// As sent; [`Subagent::display_status`] is the one to show.
     pub status: String,
+    /// An `idle` child that is alive and waits to be woken.
+    #[serde(deserialize_with = "readable")]
+    pub parked: Option<bool>,
     pub progress: Option<String>,
     /// `OrchestrationV2SubagentWorkflow`, kept as sent.
     pub workflow: Option<Value>,
@@ -476,6 +538,28 @@ pub struct Subagent {
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
     pub updated_at: String,
+}
+
+impl Subagent {
+    /// `orchestrationV2SubagentDisplayStatus`: a parked child waits; it has
+    /// not finished.
+    pub fn display_status(&self) -> &str {
+        if self.status == "idle" && self.parked == Some(true) {
+            "waiting"
+        } else {
+            &self.status
+        }
+    }
+
+    /// The linked environment the task runs in, by its name.
+    pub fn remote_label(&self) -> Option<&str> {
+        remote_label(self.remote_child.as_ref()?)
+    }
+}
+
+/// The name of the environment of an `OrchestrationV2RemoteTaskChild`.
+pub fn remote_label(remote_child: &Value) -> Option<&str> {
+    remote_child["label"].as_str().filter(|l| !l.is_empty())
 }
 
 /// `OrchestrationV2RuntimeRequest`.
@@ -757,7 +841,6 @@ impl Detail {
     fn apply(&mut self, event: &Value) -> Result<(), String> {
         let payload = &event["payload"];
         let kind = event["type"].as_str().unwrap_or_default();
-        let occurred_at = event["occurredAt"].as_str().unwrap_or_default().to_owned();
         match kind {
             "thread.pull-request-link-updated" => {
                 let links = if self.thread["pullRequests"].is_array() {
@@ -795,9 +878,29 @@ impl Detail {
                     })
                     .collect();
                 self.thread["pullRequests"] = json!(links);
+                return Ok(());
             }
-            "thread.visited" | "thread.marked-unread" => {
-                self.thread = payload.clone();
+            // Visits, tags and tool overrides are not activity.
+            "thread.visited"
+            | "thread.marked-unread"
+            | "thread.tags-updated"
+            | "thread.tool-overrides-updated" => return self.replace_thread(payload),
+            // `applyOrchestrationV2ThreadVisit`: a visit brings its own
+            // fields only.
+            "thread.visit-recorded" => {
+                for key in ["lastVisitedAt", "opens"] {
+                    if let Some(value) = payload.get(key) {
+                        self.thread[key] = value.clone();
+                    }
+                }
+                return Ok(());
+            }
+            // Reordering and refreshes keep the time the server gives.
+            "thread.active-reordered" | "thread.pull-request-synced" | "thread.issue-synced" => {
+                self.replace_thread(payload)?;
+                if let Some(at) = payload["updatedAt"].as_str() {
+                    self.updated_at = at.to_owned();
+                }
                 return Ok(());
             }
             "thread.created"
@@ -812,16 +915,33 @@ impl Detail {
             | "thread.pinned"
             | "thread.unpinned"
             | "thread.pin-reordered"
-            | "thread.active-reordered"
             | "thread.metadata-updated"
-            | "thread.pull-request-synced"
             | "thread.runtime-mode-updated"
             | "thread.interaction-mode-updated"
             | "thread.model-selection-updated"
-            | "thread.provider-switched" => self.thread = payload.clone(),
+            | "thread.provider-switched"
+            | "thread.guest-share-updated" => self.replace_thread(payload)?,
             "run.created" | "run.updated" => {
-                upsert(&mut self.runs, decode(payload)?, |r| &r.id);
+                let mut run: Run = decode(payload)?;
+                let known = self.run(&run.id);
+                // What a run returned comes by its own event; an update
+                // without it does not take it away.
+                if run.output.is_none() {
+                    run.output = known.and_then(|known| known.output.clone());
+                }
+                let leaves_queue =
+                    known.is_some_and(|known| known.status == "queued") && run.status != "queued";
+                let id = run.id.clone();
+                upsert(&mut self.runs, run, |r| &r.id);
                 self.reconcile_visible();
+                if leaves_queue {
+                    self.restore_queued_messages(&id);
+                }
+            }
+            "run.output-submitted" => {
+                if let Some(run) = self.runs.iter_mut().find(|r| r.id == payload["runId"]) {
+                    run.output = Some(payload["output"].clone()).filter(|o| !o.is_null());
+                }
             }
             "run.background-work-cancelled" => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == payload["runId"]) {
@@ -835,13 +955,24 @@ impl Detail {
             }
             "node.updated" => upsert(&mut self.nodes, decode(payload)?, |n| &n.id),
             "subagent.updated" => upsert(&mut self.subagents, decode(payload)?, |s| &s.id),
+            // Session lifecycle is not activity.
             "provider-session.attached" | "provider-session.updated" => {
                 upsert_value(&mut self.provider_sessions, payload.clone());
+                return Ok(());
             }
-            "provider-session.detached" => self
-                .provider_sessions
-                .retain(|s| s["id"] != payload["providerSessionId"]),
-            "provider-thread.updated" => upsert_value(&mut self.provider_threads, payload.clone()),
+            "provider-session.detached" => {
+                self.provider_sessions
+                    .retain(|s| s["id"] != payload["providerSessionId"]);
+                return Ok(());
+            }
+            "provider-thread.updated" => {
+                if payload["appThreadId"] == self.thread["id"]
+                    && !is_provider_thread_placeholder(payload)
+                {
+                    self.thread["activeProviderThreadId"] = payload["id"].clone();
+                }
+                upsert_value(&mut self.provider_threads, payload.clone());
+            }
             "provider-turn.updated" => {
                 let mut turn = payload.clone();
                 // Token usage stays until a later update carries its own.
@@ -889,7 +1020,10 @@ impl Detail {
                     self.reconcile_visible();
                 }
                 if self.item_visible(&item) {
-                    self.upsert_visible(item);
+                    // An older item the window does not hold stays out of it.
+                    if !(partial && self.drop_missing_partial_item(&item)) {
+                        self.upsert_visible(item);
+                    }
                 } else if let Some(index) = self
                     .visible
                     .iter()
@@ -915,32 +1049,58 @@ impl Detail {
             "context-transfer.created" | "context-transfer.updated" => {
                 upsert_value(&mut self.context_transfers, payload.clone());
             }
-            // `checkpoint.rollback-requested` and event types this client
-            // does not know change nothing but the projection's time.
-            _ => {}
+            "checkpoint.rollback-requested" => {}
+            // An event type this client does not know is not activity.
+            _ => return Ok(()),
         }
-        self.updated_at = occurred_at;
+        // A cleanup changes records, not the thread's activity time.
+        if event["cleanup"] != true
+            && let Some(at) = event["occurredAt"].as_str()
+        {
+            self.updated_at = at.to_owned();
+        }
+        Ok(())
+    }
+
+    /// Takes the thread an event carries whole.
+    fn replace_thread(&mut self, thread: &Value) -> Result<(), String> {
+        if thread["id"] != self.thread["id"] {
+            return Err("A thread event came without its thread.".into());
+        }
+        self.thread = thread.clone();
         Ok(())
     }
 
     /// `isOrchestrationV2TurnItemVisible`.
     fn item_visible(&self, item: &TurnItem) -> bool {
-        let status = item
-            .run_id
-            .as_deref()
-            .and_then(|id| self.run(id))
-            .map(|run| run.status.as_str());
-        if status == Some("rolled_back") {
+        let run = item.run_id.as_deref().and_then(|id| self.run(id));
+        if run.is_some_and(|run| run.status == "rolled_back") {
             return false;
         }
-        // A queued message whose run was cancelled never reached the provider.
-        if status == Some("cancelled")
-            && item.kind == "user_message"
-            && item.str("inputIntent") == Some("queued_turn")
-        {
+        // A queued message is in the queue until its run starts; one
+        // cancelled there never reached the agent.
+        if is_queued_message(item) && run.is_some_and(Run::is_held) {
             return false;
         }
         !self.superseded_interrupt(item)
+    }
+
+    /// `restoreQueuedUserItems`: shows the messages of a run that left the
+    /// queue. The client holds them already, so none is unloaded history.
+    fn restore_queued_messages(&mut self, run_id: &str) {
+        let messages: Vec<Arc<TurnItem>> = self
+            .turn_items
+            .iter()
+            .filter(|item| {
+                item.run_id.as_deref() == Some(run_id)
+                    && is_queued_message(item)
+                    && self.item_visible(item)
+            })
+            .cloned()
+            .collect();
+        for message in messages {
+            self.upsert_visible(message);
+        }
     }
 
     /// `isOrchestrationV2SupersededInterrupt`: a plain steer's interrupt
@@ -959,6 +1119,7 @@ impl Detail {
         superseded
             && !self.turn_items.iter().any(|candidate| {
                 candidate.kind == "run_interrupt_request"
+                    && candidate.status != "cancelled"
                     && candidate.run_id.as_ref() == Some(run_id)
             })
     }
@@ -1092,14 +1253,11 @@ impl Detail {
 
     /// `upsertVisibleTurnItem`: a local row by ordinal, then id.
     fn upsert_visible(&mut self, item: Arc<TurnItem>) {
-        let index = self
+        if let Some(index) = self
             .visible
             .iter()
-            .position(|r| r.source_item_id == item.id);
-        if index.is_none() && self.history.partial() && self.drop_missing_partial_item(&item) {
-            return;
-        }
-        if let Some(index) = index {
+            .position(|r| r.source_item_id == item.id)
+        {
             self.visible.remove(index);
         }
         let at = self
@@ -1123,6 +1281,20 @@ impl Detail {
         );
         renumber(&mut self.visible);
     }
+}
+
+/// A message the user sent to the queue behind the running turn.
+fn is_queued_message(item: &TurnItem) -> bool {
+    item.kind == "user_message" && item.str("inputIntent") == Some("queued_turn")
+}
+
+/// `isQueuedProviderThreadPlaceholder`: it keeps a seat for the next run,
+/// and does not own the thread yet.
+fn is_provider_thread_placeholder(provider_thread: &Value) -> bool {
+    provider_thread["status"] == "not_loaded"
+        && ["firstRunOrdinal", "nativeThreadRef", "providerSessionId"]
+            .iter()
+            .all(|key| provider_thread[*key].is_null())
 }
 
 fn renumber(rows: &mut [VisibleItem]) {
@@ -1274,8 +1446,8 @@ impl State {
     }
 
     /// `pendingSubagentRequestsByThread`: every thread above a subagent that
-    /// waits on the user carries what it waits on; an approval outranks a
-    /// question.
+    /// waits on the user carries what it waits on, and so does the thread a
+    /// side chat belongs to; an approval outranks a question.
     fn refresh_subagent_requests(&mut self) {
         let mut requests: std::collections::HashMap<String, &'static str> = Default::default();
         for child in &self.threads {
@@ -1288,15 +1460,12 @@ impl State {
                 Some("user_input") => "user_input",
                 Some(_) => "approval",
             };
-            if !child.is_subagent()
-                || child.is_provider_native_subagent()
-                || !child.child_run_live()
-            {
+            if !child.asks_parent() {
                 continue;
             }
             let mut seen = vec![child.id.clone()];
             let mut current = Some(child.clone());
-            while let Some(thread) = current.filter(|t| t.is_subagent()) {
+            while let Some(thread) = current.filter(|t| t.is_subagent() || t.is_side_chat()) {
                 let Some(parent) = thread.lineage.parent_thread_id.clone() else {
                     break;
                 };
@@ -1306,6 +1475,10 @@ impl State {
                 seen.push(parent.clone());
                 if requests.get(&parent) != Some(&"approval") {
                     requests.insert(parent.clone(), request);
+                }
+                // A side chat's own request stops at the thread it belongs to.
+                if child.is_side_chat() {
+                    break;
                 }
                 current = self.threads.iter().find(|t| t.id == parent).cloned();
             }
@@ -1355,6 +1528,9 @@ impl State {
                     if item["turnItemsOmitLocalVisible"] == true {
                         detail.restore_local_visible_items();
                     }
+                    // An older server's rows hold the queued messages too,
+                    // which the queue shows.
+                    detail.reconcile_visible();
                     // A bounded snapshot carries its cursor; a full one
                     // replaces progressive state.
                     detail.history = History {
@@ -1743,6 +1919,355 @@ mod tests {
         assert!(visible(&state).is_empty());
     }
 
+    fn queued_message(id: &str, ordinal: u64, run: &str) -> Value {
+        let message =
+            json!({"messageId":format!("m-{id}"),"text":"next","inputIntent":"queued_turn"});
+        item(id, "user_message", ordinal, Some(run), message)
+    }
+
+    #[test]
+    fn a_queued_message_joins_the_conversation_when_its_run_starts() {
+        let mut state = detail();
+        state
+            .thread("t", &event(2, "run.created", run("r", "queued")))
+            .unwrap();
+        state
+            .thread(
+                "t",
+                &event(3, "turn-item.updated", queued_message("u", 1, "r")),
+            )
+            .unwrap();
+        assert!(visible(&state).is_empty(), "queued: still in the queue");
+        state
+            .thread("t", &event(4, "run.updated", run("r", "preparing")))
+            .unwrap();
+        assert_eq!(visible(&state), ["u"]);
+        // A steer can return to the queue before the agent got it.
+        state
+            .thread("t", &event(5, "run.updated", run("r", "queued")))
+            .unwrap();
+        assert!(visible(&state).is_empty(), "queued again");
+        state
+            .thread("t", &event(6, "run.updated", run("r", "running")))
+            .unwrap();
+        assert_eq!(visible(&state), ["u"]);
+    }
+
+    #[test]
+    fn a_message_hidden_in_the_first_snapshot_shows_when_its_run_starts() {
+        let mut state = State::default();
+        let text = json!({"messageId":"m","text":"hi","streaming":false});
+        let c = item("c", "assistant_message", 3, Some("r2"), text);
+        // The queued message is older than the window's newest item.
+        let snapshot = json!({"kind":"snapshot","snapshotSequence":1,"projection":{
+            "thread":{"id":"t","projectId":"p","title":"T"},
+            "runs":[run("r2", "running"), run("r3", "queued"), run("r4", "queued")],
+            "turnItems":[queued_message("u", 2, "r3"), queued_message("w", 4, "r4")],
+            "visibleTurnItems":[row(c)],"updatedAt":AT},
+            "historyCursor":"cursor-1","hasMoreHistory":true,"latestLocalTurnOrdinal":4,
+            "turnItemsOmitLocalVisible":true});
+        state.thread("t", &snapshot).unwrap();
+        assert_eq!(visible(&state), ["c"]);
+        // Its run starts and ends before the client hears of it.
+        state
+            .thread("t", &event(2, "run.updated", run("r3", "completed")))
+            .unwrap();
+        assert_eq!(visible(&state), ["u", "c"]);
+        assert_eq!(state.detail.as_ref().unwrap().visible[1].position, 1);
+        state
+            .thread("t", &event(3, "run.updated", run("r4", "running")))
+            .unwrap();
+        assert_eq!(visible(&state), ["u", "c", "w"]);
+    }
+
+    #[test]
+    fn an_older_servers_snapshot_leaves_queued_messages_to_the_queue() {
+        let text = json!({"messageId":"m","text":"hi","streaming":false});
+        let answer = item("a", "assistant_message", 1, Some("r1"), text);
+        let waiting = queued_message("u", 2, "r2");
+        // It never reached the agent.
+        let withdrawn = queued_message("w", 3, "r3");
+        // Another thread's row is not this one's to judge.
+        let mut inherited = row(queued_message("i", 0, "r2"));
+        inherited["visibility"] = json!("inherited");
+        inherited["sourceThreadId"] = json!("other");
+        for (omits, items) in [
+            (false, json!([answer, waiting, withdrawn])),
+            // Without the items its rows already bring.
+            (true, json!([])),
+        ] {
+            let mut state = State::default();
+            let snapshot = json!({"kind":"snapshot","snapshotSequence":1,"projection":{
+                "thread":{"id":"t","projectId":"p","title":"T"},
+                "runs":[run("r1", "completed"), run("r2", "queued"), run("r3", "cancelled")],
+                "turnItems":items,
+                "visibleTurnItems":[inherited, row(answer.clone()), row(waiting.clone()),
+                    row(withdrawn.clone())],"updatedAt":AT},
+                "turnItemsOmitLocalVisible":omits});
+            state.thread("t", &snapshot).unwrap();
+            assert_eq!(visible(&state), ["i", "a"], "items left out: {omits}");
+            // Its run starts: the conversation takes it back.
+            state
+                .thread("t", &event(2, "run.updated", run("r2", "running")))
+                .unwrap();
+            assert_eq!(visible(&state), ["i", "a", "u"], "items left out: {omits}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_message_stays_only_if_the_agent_got_it() {
+        let mut state = detail();
+        for (sequence, id) in [(2, "a"), (3, "b")] {
+            state
+                .thread("t", &event(sequence, "run.created", run(id, "queued")))
+                .unwrap();
+        }
+        for (sequence, id) in [(4, "a"), (5, "b")] {
+            let message = queued_message(&format!("u-{id}"), sequence, id);
+            state
+                .thread("t", &event(sequence, "turn-item.updated", message))
+                .unwrap();
+        }
+        state
+            .thread("t", &event(6, "run.updated", run("a", "cancelled")))
+            .unwrap();
+        let mut started = run("b", "cancelled");
+        started["startedAt"] = json!(AT);
+        state
+            .thread("t", &event(7, "run.updated", started))
+            .unwrap();
+        assert_eq!(visible(&state), ["u-b"]);
+    }
+
+    #[test]
+    fn a_cancelled_stop_request_does_not_show_a_steers_interruption() {
+        let mut state = detail();
+        state
+            .thread("t", &event(2, "run.created", run("r", "running")))
+            .unwrap();
+        let attempt = json!({"id":"at","runId":"r","rootNodeId":"n","status":"superseded"});
+        state
+            .thread("t", &event(3, "run-attempt.updated", attempt))
+            .unwrap();
+        let result = json!({"nodeId":"n"});
+        let result = item("result", "run_interrupt_result", 2, Some("r"), result);
+        state
+            .thread("t", &event(4, "turn-item.updated", result))
+            .unwrap();
+        assert!(visible(&state).is_empty());
+        let request = |status: &str| {
+            let status = json!({"status":status});
+            item("request", "run_interrupt_request", 1, Some("r"), status)
+        };
+        state
+            .thread("t", &event(5, "turn-item.updated", request("cancelled")))
+            .unwrap();
+        // The result is still a plain steer's.
+        let result = json!({"nodeId":"n"});
+        let result = item("result", "run_interrupt_result", 2, Some("r"), result);
+        state
+            .thread("t", &event(6, "turn-item.updated", result.clone()))
+            .unwrap();
+        assert_eq!(visible(&state), ["request"]);
+        // A request that stands shows both.
+        state
+            .thread("t", &event(7, "turn-item.updated", request("completed")))
+            .unwrap();
+        state
+            .thread("t", &event(8, "turn-item.updated", result))
+            .unwrap();
+        assert_eq!(visible(&state), ["request", "result"]);
+    }
+
+    const LATER: &str = "2026-01-01T00:05:00.000Z";
+
+    /// Applies an event that occurred at [`LATER`].
+    fn apply_later(state: &mut State, sequence: u64, kind: &str, payload: Value) {
+        let mut event = event(sequence, kind, payload);
+        event["event"]["occurredAt"] = json!(LATER);
+        state.thread("t", &event).unwrap();
+    }
+
+    fn updated_at(state: &State) -> &str {
+        &state.detail.as_ref().unwrap().updated_at
+    }
+
+    /// The open thread after one event, and the time of its last activity.
+    fn thread_after(kind: &str, payload: Value) -> (Value, String) {
+        let mut state = detail();
+        apply_later(&mut state, 2, kind, payload);
+        let at = updated_at(&state).to_owned();
+        (state.detail.unwrap().thread.clone(), at)
+    }
+
+    #[test]
+    fn events_that_are_not_activity_update_the_thread_and_leave_its_time() {
+        let tagged = json!({"id":"t","projectId":"p","title":"T","tags":["a"],"updatedAt":AT});
+        for kind in [
+            "thread.visited",
+            "thread.marked-unread",
+            "thread.tags-updated",
+            "thread.tool-overrides-updated",
+        ] {
+            let (thread, at) = thread_after(kind, tagged.clone());
+            assert_eq!(thread, tagged, "{kind}");
+            assert_eq!(at, AT, "{kind}");
+        }
+        // Reordering and issue refreshes keep the time the server gives the thread.
+        let mut synced = tagged.clone();
+        synced["updatedAt"] = json!("2026-01-01T00:01:00.000Z");
+        for kind in [
+            "thread.active-reordered",
+            "thread.pull-request-synced",
+            "thread.issue-synced",
+        ] {
+            let (thread, at) = thread_after(kind, synced.clone());
+            assert_eq!(thread, synced, "{kind}");
+            assert_eq!(at, "2026-01-01T00:01:00.000Z", "{kind}");
+        }
+        // Without one, the time already known stands.
+        let untimed = json!({"id":"t","projectId":"p","title":"T"});
+        assert_eq!(thread_after("thread.issue-synced", untimed).1, AT);
+        let (thread, at) = thread_after("thread.guest-share-updated", tagged.clone());
+        assert_eq!((thread, at.as_str()), (tagged, LATER));
+    }
+
+    #[test]
+    fn a_recorded_visit_changes_only_the_visit() {
+        let visit = json!({"lastVisitedAt":LATER,"opens":[LATER]});
+        let (thread, at) = thread_after("thread.visit-recorded", visit);
+        assert_eq!(
+            thread,
+            json!({"id":"t","projectId":"p","title":"T","lastVisitedAt":LATER,"opens":[LATER]})
+        );
+        assert_eq!(at, AT);
+        // A visit that does not count as an opening keeps the openings known.
+        let (thread, _) = thread_after("thread.visit-recorded", json!({"lastVisitedAt":LATER}));
+        assert_eq!(thread["lastVisitedAt"], LATER);
+        assert!(thread.get("opens").is_none());
+    }
+
+    #[test]
+    fn a_thread_event_without_its_thread_is_refused() {
+        for payload in [json!(null), json!({}), json!({"id":"other"}), json!("t")] {
+            let mut state = detail();
+            for kind in ["thread.tags-updated", "thread.issue-synced"] {
+                let sequence = state.thread_sequence.unwrap() + 1;
+                let refused = event(sequence, kind, payload.clone());
+                assert!(state.thread("t", &refused).is_err(), "{kind} {payload}");
+            }
+            // A visit that says nothing changes nothing.
+            let sequence = state.thread_sequence.unwrap() + 1;
+            let visit = event(sequence, "thread.visit-recorded", payload);
+            state.thread("t", &visit).unwrap();
+            let detail = state.detail.as_ref().unwrap();
+            assert_eq!(detail.thread, json!({"id":"t","projectId":"p","title":"T"}));
+        }
+    }
+
+    #[test]
+    fn a_run_keeps_what_it_returned() {
+        let mut state = detail();
+        let output = |state: &State| {
+            state
+                .detail
+                .as_ref()
+                .unwrap()
+                .run("r")
+                .unwrap()
+                .output
+                .clone()
+        };
+        let returned = json!({"value":{"ok":true},"submittedAt":AT});
+        // Output for a run this client does not hold changes nothing.
+        apply_later(
+            &mut state,
+            2,
+            "run.output-submitted",
+            json!({"runId":"r","output":returned}),
+        );
+        assert!(state.detail.as_ref().unwrap().runs.is_empty());
+        apply_later(&mut state, 3, "run.created", run("r", "running"));
+        apply_later(
+            &mut state,
+            4,
+            "run.output-submitted",
+            json!({"runId":"r","output":returned}),
+        );
+        assert_eq!(output(&state), Some(returned.clone()));
+        // The run's own update was written from the run as it started.
+        apply_later(&mut state, 5, "run.updated", run("r", "completed"));
+        assert_eq!(output(&state), Some(returned));
+        assert_eq!(updated_at(&state), LATER);
+    }
+
+    #[test]
+    fn events_this_client_does_not_know_are_not_activity() {
+        let (thread, at) = thread_after("thread.teleported", json!({"id":"elsewhere"}));
+        assert_eq!(thread["id"], "t");
+        assert_eq!(at, AT);
+        assert_eq!(
+            thread_after("checkpoint.rollback-requested", json!({})).1,
+            LATER
+        );
+        // Session lifecycle and record cleanup are not either, though both apply.
+        let mut state = detail();
+        apply_later(
+            &mut state,
+            2,
+            "provider-session.attached",
+            json!({"id":"s"}),
+        );
+        assert_eq!(updated_at(&state), AT);
+        assert_eq!(state.detail.as_ref().unwrap().provider_sessions.len(), 1);
+        let mut cleanup = event(3, "run.created", run("r", "interrupted"));
+        cleanup["event"]["occurredAt"] = json!(LATER);
+        cleanup["event"]["cleanup"] = json!(true);
+        state.thread("t", &cleanup).unwrap();
+        assert_eq!(updated_at(&state), AT);
+        assert_eq!(state.detail.as_ref().unwrap().runs.len(), 1);
+        apply_later(&mut state, 4, "run.updated", run("r", "completed"));
+        assert_eq!(updated_at(&state), LATER);
+    }
+
+    #[test]
+    fn the_open_thread_follows_its_provider_thread() {
+        let mut state = detail();
+        let active =
+            |state: &State| state.detail.as_ref().unwrap().thread["activeProviderThreadId"].clone();
+        let provider_thread = |id: &str, thread: &str| {
+            json!({"id":id,"appThreadId":thread,"status":"active","providerSessionId":"s",
+                "nativeThreadRef":{"nativeId":"n"},"firstRunOrdinal":1})
+        };
+        apply_later(
+            &mut state,
+            2,
+            "provider-thread.updated",
+            provider_thread("pt", "t"),
+        );
+        assert_eq!(active(&state), "pt");
+        // Another thread's provider thread, and the placeholder of a queued
+        // run that has not reached a provider, do not take its place.
+        apply_later(
+            &mut state,
+            3,
+            "provider-thread.updated",
+            provider_thread("child", "other"),
+        );
+        let placeholder = json!({"id":"next","appThreadId":"t","status":"not_loaded",
+            "providerSessionId":null,"nativeThreadRef":null,"firstRunOrdinal":null});
+        apply_later(&mut state, 4, "provider-thread.updated", placeholder);
+        assert_eq!(active(&state), "pt");
+        assert_eq!(state.detail.as_ref().unwrap().provider_threads.len(), 3);
+        apply_later(
+            &mut state,
+            5,
+            "provider-thread.updated",
+            provider_thread("next", "t"),
+        );
+        assert_eq!(active(&state), "next");
+    }
+
     #[test]
     fn unknown_items_and_stale_sequences_are_skipped() {
         let mut state = detail();
@@ -1844,6 +2369,185 @@ mod tests {
             "thread":shell_thread("p1", json!({}))});
         state.shell(&archived).unwrap();
         assert_eq!(state.threads.len(), 1);
+    }
+
+    fn lineage(parent: &str, relationship: &str, extra: Value) -> Value {
+        let mut lineage = json!({"parentThreadId":parent,"relationshipToParent":relationship,
+            "rootThreadId":"root"});
+        for (key, value) in extra.as_object().unwrap() {
+            lineage[key] = value.clone();
+        }
+        lineage
+    }
+
+    #[test]
+    fn lists_leave_out_subagents_side_chats_and_workflow_steps() {
+        let listed = |lineage: Value| {
+            let raw = shell_thread("a", json!({"lineage":lineage}));
+            Thread::from_shell(&raw).unwrap().is_listed()
+        };
+        for shown in [
+            json!({"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"a"}),
+            json!({}),
+            lineage("root", "fork", json!({})),
+            lineage(
+                "root",
+                "fork",
+                json!({"sideChat":false,"workflowStep":null}),
+            ),
+            // A value it does not understand never hides a thread.
+            lineage("root", "fork", json!({"sideChat":"yes","workflowStep":{}})),
+        ] {
+            assert!(listed(shown.clone()), "{shown}");
+        }
+        for hidden in [
+            lineage("root", "subagent", json!({})),
+            lineage("root", "fork", json!({"sideChat":true})),
+            lineage("root", "fork", json!({"workflowStep":true})),
+        ] {
+            assert!(!listed(hidden.clone()), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn a_workflow_step_is_listed_while_it_waits_on_the_user() {
+        let request = |kind: &str| json!({"id":"q","kind":kind,"createdAt":AT});
+        let listed = |mark: Value, request: Value| {
+            let lineage = lineage("root", "fork", mark);
+            let raw = shell_thread(
+                "a",
+                json!({"lineage":lineage,"pendingRuntimeRequest":request}),
+            );
+            Thread::from_shell(&raw).unwrap().is_listed()
+        };
+        let step = json!({"workflowStep":true});
+        for kind in ["user_input", "command", "file-change"] {
+            assert!(listed(step.clone(), request(kind)), "{kind}");
+            // A side chat asks on the thread it belongs to.
+            assert!(!listed(json!({"sideChat":true}), request(kind)), "{kind}");
+        }
+        // Answered, or nothing the user can answer.
+        for quiet in [Value::Null, request("auth_refresh")] {
+            assert!(!listed(step.clone(), quiet.clone()), "{quiet}");
+        }
+        // A step's own subagent asks through the step.
+        let step = shell_thread("step", json!({"lineage":{"workflowStep":true}}));
+        let agent = |status: &str| {
+            shell_thread(
+                "agent",
+                json!({"lineage":lineage("step", "subagent", json!({})),"status":status,
+                    "pendingRuntimeRequest":request("command")}),
+            )
+        };
+        for (status, shown) in [("running", true), ("completed", false)] {
+            let mut state = State::default();
+            let shell = json!({"kind":"snapshot","snapshot":{"snapshotSequence":1,"projects":[],
+                "threads":[step, agent(status)]}});
+            state.shell(&shell).unwrap();
+            let listed: Vec<bool> = state.threads.iter().map(|t| t.is_listed()).collect();
+            assert_eq!(listed, [shown, false], "{status}");
+        }
+    }
+
+    #[test]
+    fn a_side_chats_request_shows_on_the_thread_it_belongs_to() {
+        let request = json!({"id":"q","kind":"user_input","createdAt":AT});
+        let side = lineage("fork", "fork", json!({"sideChat":true}));
+        let agent = lineage("side", "subagent", json!({}));
+        let approval = json!({"id":"q","kind":"command","createdAt":AT});
+        let requests = |threads: Value| {
+            let mut state = State::default();
+            let shell = json!({"kind":"snapshot","snapshot":{"snapshotSequence":1,"projects":[],
+                "threads":threads}});
+            state.shell(&shell).unwrap();
+            state
+                .threads
+                .iter()
+                .filter_map(|t| Some((t.id.clone(), t.pending_subagent_request.clone()?)))
+                .collect::<Vec<_>>()
+        };
+        let parent = shell_thread(
+            "fork",
+            json!({"lineage":lineage("root", "fork", json!({}))}),
+        );
+        // Its run may have ended: the question still waits for the user.
+        let asking = shell_thread(
+            "side",
+            json!({"lineage":side,"status":"completed","pendingRuntimeRequest":request}),
+        );
+        let root = shell_thread("root", json!({}));
+        assert_eq!(
+            requests(json!([root, parent, asking])),
+            [("fork".to_owned(), "user_input".to_owned())]
+        );
+        // A subagent of the side chat asks on both.
+        let quiet = shell_thread("side", json!({"lineage":side}));
+        let agent = shell_thread(
+            "agent",
+            json!({"lineage":agent,"status":"running","pendingRuntimeRequest":approval}),
+        );
+        assert_eq!(
+            requests(json!([root, parent, quiet, agent])),
+            [
+                ("fork".to_owned(), "approval".to_owned()),
+                ("side".to_owned(), "approval".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn projects_say_when_they_are_archived_or_pinned() {
+        let project = |extra: Value| -> Project {
+            let mut raw = json!({"id":"p","title":"P","workspaceRoot":"/p"});
+            for (key, value) in extra.as_object().unwrap() {
+                raw[key] = value.clone();
+            }
+            decode(&raw).unwrap()
+        };
+        let dates = |project: Project| (project.pinned_at, project.archived_at);
+        assert_eq!(
+            dates(project(json!({"pinnedAt":AT,"archivedAt":AT}))),
+            (Some(AT.to_owned()), Some(AT.to_owned()))
+        );
+        for open in [
+            json!({}),
+            json!({"pinnedAt":null,"archivedAt":null}),
+            json!({"pinnedAt":7,"archivedAt":[]}),
+        ] {
+            assert_eq!(dates(project(open.clone())), (None, None), "{open}");
+        }
+    }
+
+    #[test]
+    fn a_parked_subagent_waits_and_a_remote_one_names_its_environment() {
+        let agent = |extra: Value| -> Subagent {
+            let mut raw = json!({"id":"n","status":"idle","childThreadId":null});
+            for (key, value) in extra.as_object().unwrap() {
+                raw[key] = value.clone();
+            }
+            decode(&raw).unwrap()
+        };
+        for (extra, shown) in [
+            (json!({}), "idle"),
+            (json!({"parked":true}), "waiting"),
+            (json!({"parked":null}), "idle"),
+            (json!({"parked":"soon"}), "idle"),
+            (json!({"parked":true,"status":"completed"}), "completed"),
+            (json!({"status":"dreaming"}), "dreaming"),
+        ] {
+            assert_eq!(agent(extra.clone()).display_status(), shown, "{extra}");
+        }
+        let remote = json!({"environmentId":"e","threadId":"far","label":"Workshop"});
+        let named = agent(json!({"remoteChild":remote}));
+        assert_eq!(named.remote_label(), Some("Workshop"));
+        assert_eq!(named.child_thread_id, None);
+        for unnamed in [
+            json!({}),
+            json!({"remoteChild":null}),
+            json!({"remoteChild":7}),
+        ] {
+            assert_eq!(agent(unnamed.clone()).remote_label(), None, "{unnamed}");
+        }
     }
 
     #[test]

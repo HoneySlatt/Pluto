@@ -392,10 +392,10 @@ impl App {
         }
     }
 
-    /// The project of `owner/name` here, the latest first.
+    /// The open project of `owner/name` here, the latest first.
     fn repo_project(&self, owner: &str, name: &str) -> Option<String> {
         let wanted = format!("github.com/{owner}/{name}").to_lowercase();
-        let mut projects: Vec<&crate::model::Project> = self.state.projects.iter().collect();
+        let mut projects = self.pickable_projects();
         projects.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         projects
             .into_iter()
@@ -574,6 +574,31 @@ mod tests {
             panic!()
         };
         assert!(prompt.ends_with("https://github.com/acme/app/pull/12"));
+    }
+
+    #[test]
+    fn a_link_opens_no_archived_project() {
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let project = |id: &str, updated: &str, archived: serde_json::Value| {
+            serde_json::json!({"id": id, "title": id, "workspaceRoot": format!("/w/{id}"),
+                "updatedAt": updated, "archivedAt": archived,
+                "repositoryIdentity": {"canonicalKey": "github.com/acme/app"}})
+        };
+        let at = "2026-01-01T00:00:00.000Z";
+        let load = |app: &mut App, projects: serde_json::Value| {
+            let config = serde_json::json!({"type": "snapshot", "config": {}});
+            let shell = serde_json::json!({"kind": "snapshot", "snapshot":
+                {"snapshotSequence": 1, "projects": projects, "threads": []}});
+            app.load_offline(&config, &shell).unwrap();
+        };
+        // The archived one is the latest.
+        let archived = project("archived", "2026-01-09T00:00:00.000Z", at.into());
+        let open = project("open", at, serde_json::Value::Null);
+        load(app, serde_json::json!([archived, open]));
+        assert_eq!(app.repo_project("acme", "app").as_deref(), Some("open"));
+        load(app, serde_json::json!([archived]));
+        assert_eq!(app.repo_project("acme", "app"), None);
     }
 
     #[test]

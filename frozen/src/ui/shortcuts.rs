@@ -221,7 +221,9 @@ impl App {
                 self.open_usage();
             }
             // With several projects the new-thread shortcut asks where.
-            "chat.new" if self.state.projects.len() > 1 => self.toggle_palette(View::NewThreadIn),
+            "chat.new" if self.pickable_projects().len() > 1 => {
+                self.toggle_palette(View::NewThreadIn)
+            }
             "chat.new" | "chat.newLocal" => self.start_draft(None),
             // Drafts and servers without thread search leave Mod+F alone.
             "chat.find" if thread.is_some() && self.state.config["threadFind"] == true => {

@@ -76,8 +76,25 @@ fn run_before(detail: &Detail, index: usize) -> Option<(String, String)> {
         })
 }
 
+/// The threads that are not deleted, by id.
+pub(crate) type Threads<'a> = HashMap<&'a str, &'a Arc<Thread>>;
+
+/// Follows `parent` up from `thread_id`, as far as it leads to a known
+/// thread.
+fn climb(threads: &Threads, thread_id: &str, parent: impl Fn(&Thread) -> Option<String>) -> String {
+    let mut id = thread_id.to_owned();
+    // Threads never loop; the bound only guards against bad data.
+    for _ in 0..256 {
+        match threads.get(id.as_str()).and_then(|t| parent(t)) {
+            Some(parent) if threads.contains_key(parent.as_str()) => id = parent,
+            _ => break,
+        }
+    }
+    id
+}
+
 impl App {
-    fn thread_index(&self) -> HashMap<&str, &Arc<Thread>> {
+    pub(crate) fn thread_index(&self) -> Threads<'_> {
         self.state
             .threads
             .iter()
@@ -86,32 +103,53 @@ impl App {
             .collect()
     }
 
-    /// The thread `thread` is a version of, if any.
-    fn version_parent(&self, thread: &Thread) -> Option<String> {
+    /// The thread `thread` was made from, and the run it was forked at; no
+    /// run for a new first message.
+    fn source<'a>(&'a self, thread: &'a Thread) -> Option<(&'a str, Option<&'a str>)> {
         match &thread.forked_from {
-            Some(from) if from["type"] == "run" => from["threadId"].as_str().map(str::to_owned),
-            _ => self.chat_versions.roots.as_ref()?.get(&thread.id).cloned(),
+            Some(from) if from["type"] == "run" => {
+                Some((from["threadId"].as_str()?, from["runId"].as_str()))
+            }
+            _ => {
+                let root = self.chat_versions.roots.as_ref()?.get(&thread.id)?;
+                Some((root, None))
+            }
         }
+    }
+
+    /// The chat `thread` is a version of, if any: one the version switcher
+    /// leads back to (`versions_at`), since the lists show one of them. So
+    /// neither a side chat nor a fork of one is a version, nor a fork from
+    /// the last run of its source, which it goes on from.
+    fn version_parent(&self, threads: &Threads, thread: &Thread) -> Option<String> {
+        let (source, run) = self.source(thread)?;
+        let parent = threads.get(source)?;
+        let branches = run.is_none_or(|run| parent.latest_run_id.as_deref() != Some(run));
+        (branches && !thread.is_aside() && !parent.is_aside()).then(|| source.to_owned())
     }
 
     /// The first chat of the conversation `thread_id` is a version of.
-    fn version_root_in(&self, threads: &HashMap<&str, &Arc<Thread>>, thread_id: &str) -> String {
-        let mut id = thread_id.to_owned();
-        // Forks never loop; the bound only guards against bad data.
-        for _ in 0..256 {
-            match threads
-                .get(id.as_str())
-                .and_then(|t| self.version_parent(t))
-            {
-                Some(parent) if threads.contains_key(parent.as_str()) => id = parent,
-                _ => break,
-            }
-        }
-        id
+    fn version_root_in(&self, threads: &Threads, thread_id: &str) -> String {
+        climb(threads, thread_id, |t| self.version_parent(threads, t))
     }
 
-    pub(crate) fn version_root(&self, thread_id: &str) -> String {
+    fn version_root(&self, thread_id: &str) -> String {
         self.version_root_in(&self.thread_index(), thread_id)
+    }
+
+    /// The first chat that `thread_id` came from, for the temporary chats,
+    /// which are kept and left together. The server deletes side chats and
+    /// subagents with the chat above them, so unlike `version_root` this
+    /// climbs through them, by their parent: a side chat opened during its
+    /// parent's first turn has no run it was forked at.
+    pub(crate) fn first_chat(&self, threads: &Threads, thread_id: &str) -> String {
+        climb(threads, thread_id, |t| {
+            if t.is_subagent() || t.is_side_chat() {
+                t.lineage.parent_thread_id.clone()
+            } else {
+                self.source(t).map(|(source, _)| source.to_owned())
+            }
+        })
     }
 
     /// Every thread's first chat, computed together.
@@ -123,20 +161,26 @@ impl App {
             .collect()
     }
 
+    /// Whether `thread` is a version of a chat: a side chat is forked from
+    /// one too, but it is another conversation.
+    fn is_chat_version(&self, thread: &Thread) -> bool {
+        !thread.is_aside() && self.is_chat_thread(thread)
+    }
+
     /// Every version of `thread_id`'s conversation, itself included; a
-    /// thread that is not a chat stands alone.
+    /// thread that is not a chat's version stands alone.
     pub(crate) fn chat_family(&self, thread_id: &str) -> Vec<String> {
         let threads = self.thread_index();
-        let is_chat = threads
+        let is_version = threads
             .get(thread_id)
-            .is_some_and(|t| self.is_chat_thread(t));
-        if !is_chat {
+            .is_some_and(|t| self.is_chat_version(t));
+        if !is_version {
             return vec![thread_id.to_owned()];
         }
         let root = self.version_root_in(&threads, thread_id);
         threads
             .values()
-            .filter(|t| self.is_chat_thread(t) && self.version_root_in(&threads, &t.id) == root)
+            .filter(|t| self.is_chat_version(t) && self.version_root_in(&threads, &t.id) == root)
             .map(|t| t.id.clone())
             .collect()
     }
@@ -202,7 +246,7 @@ impl App {
             .state
             .threads
             .iter()
-            .filter(|t| t.deleted_at.is_none() && self.is_chat_thread(t))
+            .filter(|t| t.deleted_at.is_none() && self.is_chat_version(t))
             .filter(|t| match point {
                 BranchPoint::Start(root) => {
                     &t.id == root
@@ -293,7 +337,7 @@ impl App {
                 }
                 match threads
                     .get(current.as_str())
-                    .and_then(|t| self.version_parent(t))
+                    .and_then(|t| self.version_parent(&threads, t))
                 {
                     Some(parent) => current = parent,
                     None => return false,
@@ -308,7 +352,7 @@ impl App {
         };
         threads
             .values()
-            .filter(|t| self.is_chat_thread(t) && descends(&t.id))
+            .filter(|t| self.is_chat_version(t) && descends(&t.id))
             .max_by(|a, b| last(a).cmp(&last(b)))
             .map_or_else(|| version.to_owned(), |t| t.id.clone())
     }
@@ -683,6 +727,7 @@ fn parse_roots(file: &Value) -> HashMap<String, String> {
 mod tests {
     use super::*;
     use crate::model::{TurnItem, VisibleItem};
+    use crate::ui::chat_mode::fixture::{chat, chats, fork, side};
 
     fn row(kind: &str, message: &str, run: &str, source: &str) -> VisibleItem {
         let item: TurnItem = serde_json::from_value(json!({
@@ -720,6 +765,93 @@ mod tests {
         assert_eq!(owner(&detail, 2), "fork");
         assert_eq!(user_message_index(&detail, "u2"), Some(2));
         assert_eq!(user_message_index(&detail, "a2"), None);
+    }
+
+    /// The chats the sidebar lists, in name order.
+    fn listed(app: &App) -> Vec<String> {
+        let chats = app.state.threads.iter().filter(|t| t.is_listed());
+        let mut ids: Vec<String> = app
+            .chat_conversations(chats.cloned().collect())
+            .into_iter()
+            .map(|(chat, _)| chat.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn family(app: &App, id: &str) -> Vec<String> {
+        let mut family = app.chat_family(id);
+        family.sort();
+        family
+    }
+
+    #[test]
+    fn a_fork_of_a_side_chat_is_a_conversation_of_its_own() {
+        let agent = json!({"lineage": {"parentThreadId": "C", "relationshipToParent": "subagent",
+            "rootThreadId": "C"}});
+        let step = json!({"lineage": {"rootThreadId": "step", "workflowStep": true}});
+        let threads = [
+            chat("C", "chats", json!({})),
+            chat("S", "chats", side("C", Some("c1"))),
+            chat("agent", "chats", agent),
+            chat("step", "chats", step),
+            // Forked from one of them, at the same run or not.
+            chat("F", "chats", fork("S", "s1")),
+            chat("F2", "chats", fork("S", "s2")),
+            chat("G", "chats", fork("agent", "a1")),
+            chat("H", "chats", fork("step", "w1")),
+            chat("H2", "chats", fork("step", "w1")),
+            // The first message of the side chat, asked again.
+            chat("first", "chats", json!({})),
+            // A version of the chat, and one of the fork.
+            chat("V", "chats", fork("C", "c1")),
+            chat("W", "chats", fork("F", "f1")),
+        ];
+        let (mut harness, _actions, _events) = chats(&threads);
+        let app = harness.state_mut();
+        app.chat_versions.roots = Some(HashMap::from([("first".into(), "S".into())]));
+        for id in ["C", "V"] {
+            assert_eq!(family(app, id), ["C", "V"]);
+        }
+        for id in ["F", "W"] {
+            assert_eq!(family(app, id), ["F", "W"]);
+        }
+        for alone in ["S", "agent", "step", "F2", "G", "H", "H2", "first"] {
+            assert_eq!(family(app, alone), [alone]);
+        }
+        // Each conversation shows, whichever chat is open.
+        for open in ["C", "S", "F2"] {
+            app.select_thread(Some(open.into()));
+            let listed = listed(app);
+            let shows = |ids: &[&str]| ids.iter().any(|id| listed.iter().any(|l| l == id));
+            assert!(shows(&["C", "V"]) && shows(&["F", "W"]), "{listed:?}");
+            for alone in ["F2", "G", "H", "H2", "first"] {
+                assert!(shows(&[alone]), "{alone} is not in {listed:?}");
+            }
+            assert_eq!(listed.len(), 7);
+        }
+        // Going back to the chat opens one of its versions, not the fork.
+        assert!(["C", "V"].contains(&app.latest_in_branch("C", None).as_str()));
+    }
+
+    #[test]
+    fn a_fork_from_the_end_of_a_chat_hides_neither() {
+        let (mut harness, _actions, _events) = chats(&[
+            chat("C", "chats", json!({"latestRunId": "c1"})),
+            // Its first message was edited: a fork of the chat, at its end.
+            chat("S", "chats", side("C", Some("c1"))),
+            chat("F", "chats", fork("C", "c1")),
+        ]);
+        let app = harness.state_mut();
+        // The switcher does not offer the chat, which stops there.
+        let point = BranchPoint::After {
+            thread: "C".into(),
+            run: "c1".into(),
+        };
+        assert_eq!(app.versions_at(&point, "F"), ["F"]);
+        assert_eq!(listed(app), ["C", "F"]);
+        assert_eq!(family(app, "F"), ["F"]);
+        assert_eq!(family(app, "C"), ["C"]);
     }
 
     #[test]

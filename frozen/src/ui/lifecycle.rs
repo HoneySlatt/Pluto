@@ -4,7 +4,8 @@
 //! whose pill opens the other conversation, and subagents as cards that open
 //! their thread, adjacent ones of a provider turn grouped under a
 //! disclosure. A card reads the thread's projected subagent for its live
-//! status, like upstream.
+//! status, like upstream. A subagent working on a linked environment names it
+//! and opens nothing: its thread is there.
 //!
 //! Not ported: the subagent hover card (`SubagentTimelineTooltip`), the
 //! middle truncation of path-like details, and the provider's own label
@@ -185,7 +186,13 @@ fn plain_detail(text: &str) -> String {
 struct Agent {
     title: String,
     driver: Option<String>,
+    /// The status its label and hover card say.
     status: String,
+    /// The status the server sent: a parked agent reads as waiting, but it is
+    /// idle, so its dot, its time and its group's do not run.
+    sent_status: String,
+    /// The linked environment it runs on, where its thread is: none here opens.
+    remote: Option<String>,
     detail: Option<String>,
     started_at: Option<String>,
     completed_at: Option<String>,
@@ -242,7 +249,9 @@ fn live_agent(live: &Subagent, status: Option<&str>) -> Agent {
         started_at: live.started_at.clone(),
         completed_at: live.completed_at.clone(),
         child_thread_id: live.child_thread_id.clone(),
-        status: live.status.clone(),
+        remote: live.remote_label().map(str::to_owned),
+        status: live.display_status().to_owned(),
+        sent_status: live.status.clone(),
     }
 }
 
@@ -293,7 +302,11 @@ fn agent(item: &TurnItem, detail: &Detail) -> Agent {
             .and_then(|a| a.completed_at.clone())
             .or_else(|| item.completed_at.clone()),
         child_thread_id: item.str("childThreadId").map(str::to_owned),
-        status,
+        remote: crate::model::remote_label(item.get("remoteChild"))
+            .or_else(|| live.and_then(Subagent::remote_label))
+            .map(str::to_owned),
+        status: live.map_or_else(|| status.clone(), |a| a.display_status().to_owned()),
+        sent_status: status,
     }
 }
 
@@ -709,15 +722,18 @@ impl App {
             .driver
             .as_deref()
             .and_then(crate::ui::pickers::provider_icon);
-        let shown_status = match &event {
-            Some((status, ..)) => *status,
-            None => Some(agent.status.as_str()),
+        let (shown_status, sent_status) = match &event {
+            Some((status, ..)) => (*status, *status),
+            None => (
+                Some(agent.status.as_str()),
+                Some(agent.sent_status.as_str()),
+            ),
         };
         avatar(
             ui,
             Pos2::new(rect.left() + 8.0 + 12.0, rect.center().y),
             mark,
-            shown_status,
+            sent_status,
         );
         let muted = theme::muted_foreground();
         let mut right = rect.right() - 8.0;
@@ -738,7 +754,7 @@ impl App {
         let time = match &event {
             Some((.., timestamp)) => Some(timestamp.clone()),
             None => elapsed(
-                &agent.status,
+                &agent.sent_status,
                 agent.started_at.as_deref(),
                 agent.completed_at.as_deref(),
             ),
@@ -755,7 +771,7 @@ impl App {
                 16.0,
             );
             right -= time_width + 10.0;
-            if event.is_none() && active(&agent.status) {
+            if event.is_none() && active(&agent.sent_status) {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs(1));
             }
@@ -766,16 +782,38 @@ impl App {
             Some((_, label, _)) => *label,
             None => status_visual(&agent.status).1,
         };
-        let title_width = widgets::text_in(
+        // A task on a linked environment names it after its title, in a third
+        // of the line at most.
+        let remote = agent.remote.as_ref().map(|label| {
+            let label = format!("on {label}");
+            let width = widgets::text_width(ui, &label, font(12.0, Weight::Regular));
+            (label, width.min((right - left) / 3.0))
+        });
+        let reserved = remote.as_ref().map_or(0.0, |(_, width)| width + 8.0);
+        let mut title_width = widgets::text_in(
             ui,
             Rect::from_min_max(
                 Pos2::new(left, rect.top() + 6.0),
-                Pos2::new(right, rect.top() + 22.0),
+                Pos2::new(right - reserved, rect.top() + 22.0),
             ),
             &agent.title,
             font(12.0, Weight::Medium),
             theme::foreground(),
         );
+        if let Some((label, width)) = remote {
+            let start = left + title_width + 8.0;
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(start, rect.top() + 6.0),
+                    Pos2::new(start + width, rect.top() + 22.0),
+                ),
+                &label,
+                font(12.0, Weight::Regular),
+                muted,
+            );
+            title_width += reserved;
+        }
         if agent.detail.is_some() && (event.is_some() || agent.status != "completed") {
             widgets::text_in(
                 ui,
@@ -877,7 +915,7 @@ impl App {
                 .unwrap_or_default()
         };
         let elapsed_text = elapsed(
-            &agent.status,
+            &agent.sent_status,
             agent.started_at.as_deref(),
             agent.completed_at.as_deref(),
         );
@@ -1051,7 +1089,7 @@ impl App {
         let key = format!("subagent-group:{id}");
         let expanded = self.expansion.groups.contains(&key);
         let agents: Vec<Agent> = items.iter().map(|item| agent(item, detail)).collect();
-        let statuses: Vec<&str> = agents.iter().map(|a| a.status.as_str()).collect();
+        let statuses: Vec<&str> = agents.iter().map(|a| a.sent_status.as_str()).collect();
         let live = statuses.iter().any(|s| active(s));
         let failed = statuses.contains(&"failed");
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, GROUP), Sense::hover());
@@ -1080,7 +1118,7 @@ impl App {
                 ui,
                 Pos2::new(x, rect.center().y),
                 mark,
-                (agents.len() == 1).then_some(agent.status.as_str()),
+                (agents.len() == 1).then_some(agent.sent_status.as_str()),
             );
             x += 24.0 - 6.0;
         }
@@ -1393,6 +1431,74 @@ mod tests {
         let cut = detail_preview(Some(&long)).unwrap();
         assert_eq!(cut.chars().count(), 281);
         assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn a_parked_subagent_reads_as_waiting() {
+        let item: TurnItem = serde_json::from_value(serde_json::json!({
+            "id": "i", "type": "subagent", "status": "running", "subagentId": "n",
+            "title": "Worker", "childThreadId": null}))
+        .unwrap();
+        let shown = |agent_state: Value| {
+            let mut live = serde_json::json!({"id": "n", "status": "idle"});
+            for (key, value) in agent_state.as_object().unwrap() {
+                live[key] = value.clone();
+            }
+            let detail: Detail =
+                serde_json::from_value(serde_json::json!({"subagents": [live]})).unwrap();
+            let shown = agent(&item, &detail).status;
+            assert_eq!(live_agent(&detail.subagents[0], None).status, shown);
+            status_visual(&shown).1
+        };
+        assert_eq!(shown(serde_json::json!({"parked": true})), "Waiting");
+        assert_eq!(shown(serde_json::json!({})), "Idle · resumable");
+        assert_eq!(
+            shown(serde_json::json!({"parked": true, "status": "completed"})),
+            "Completed"
+        );
+    }
+
+    #[test]
+    fn a_parked_subagent_does_not_tick() {
+        let detail: Detail = serde_json::from_value(serde_json::json!({"subagents": [
+            {"id": "n", "status": "idle", "parked": true,
+             "startedAt": "2026-01-01T00:00:00.000Z"}
+        ]}))
+        .unwrap();
+        let agent = live_agent(&detail.subagents[0], None);
+        assert!(!active(&agent.sent_status));
+        assert_eq!(
+            elapsed(&agent.sent_status, agent.started_at.as_deref(), None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_remote_subagent_names_its_environment_and_opens_nothing() {
+        let remote = |item_child: Value, agent_child: Value| {
+            let item: TurnItem = serde_json::from_value(serde_json::json!({
+                "id": "i", "type": "subagent", "status": "running", "subagentId": "n",
+                "remoteChild": item_child}))
+            .unwrap();
+            let detail: Detail = serde_json::from_value(serde_json::json!({"subagents": [
+                {"id": "n", "status": "running", "remoteChild": agent_child}
+            ]}))
+            .unwrap();
+            let agent = agent(&item, &detail);
+            assert_eq!(agent.child_thread_id, None);
+            agent.remote
+        };
+        let studio = serde_json::json!({
+            "environmentId": "e", "threadId": "t", "label": "Studio"});
+        assert_eq!(
+            remote(studio.clone(), Value::Null).as_deref(),
+            Some("Studio")
+        );
+        assert_eq!(remote(Value::Null, studio).as_deref(), Some("Studio"));
+        assert_eq!(remote(Value::Null, Value::Null), None);
+        // Malformed or empty: no name to show.
+        let odd = serde_json::json!({"label": 3});
+        assert_eq!(remote(odd, serde_json::json!({"label": ""})), None);
     }
 
     #[test]
