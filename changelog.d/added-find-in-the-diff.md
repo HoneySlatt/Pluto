@@ -1,0 +1,1 @@
+- Find in the diff: click into it and press Ctrl+F to search every loaded file, folded ones included.

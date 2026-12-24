@@ -193,6 +193,11 @@ impl App {
             let handled = match command.as_str() {
                 "thread.steerQueuedMessage" => self.steer_next_queued(),
                 "thread.editQueuedMessage" => self.edit_latest_queued(ui.ctx()),
+                // Even where the server cannot search the thread: the diff is searched here.
+                "chat.find" if self.diff_has_focus(ui.ctx()) => {
+                    self.open_diff_find();
+                    true
+                }
                 _ => self.run_command(&command),
             };
             if handled {

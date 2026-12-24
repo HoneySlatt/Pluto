@@ -1,0 +1,1 @@
+- The diff panel shows what changed while it showed something else, and a new thread's first change.

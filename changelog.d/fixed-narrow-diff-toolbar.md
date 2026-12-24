@@ -1,0 +1,1 @@
+- In a narrow diff panel, the toolbar's parts no longer cover each other.

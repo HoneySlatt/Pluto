@@ -149,7 +149,7 @@ pub(crate) struct Selection {
 }
 
 /// `stepThreadFindIndex`.
-fn step_index(index: usize, total: usize, delta: i64) -> usize {
+pub(crate) fn step_index(index: usize, total: usize, delta: i64) -> usize {
     if total == 0 {
         return 0;
     }
@@ -608,8 +608,8 @@ impl App {
             return;
         }
         let now = ui.input(|i| i.time);
-        // Escape closes it (`dismissFind`), unless the palette, a terminal
-        // or the model picker has the key.
+        // Escape closes it (`dismissFind`), unless the palette, a terminal,
+        // the model picker or the diff has the key.
         let model_picker = self
             .open_menu
             .as_deref()
@@ -617,6 +617,7 @@ impl App {
         if !self.palette.open
             && !self.terminal_focused()
             && !model_picker
+            && !self.diff_takes_escape(ui.ctx())
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.dismiss_thread_find(ui.ctx());
@@ -635,25 +636,6 @@ impl App {
     }
 
     fn thread_find_field(&mut self, ui: &mut Ui, bar: Rect, now: f64) {
-        ui.set_clip_rect(bar.expand(1.0));
-        let painter = ui.painter();
-        let input_id = ui.id().with("thread-find-input");
-        let focused = ui.memory(|m| m.has_focus(input_id));
-        // `dropdown-glass rounded-2xl`; focus darkens the hairline.
-        let outline = if focused {
-            theme::overlay(0.18)
-        } else {
-            widgets::menu_outline()
-        };
-        painter.rect(
-            bar,
-            CornerRadius::same(16),
-            widgets::menu_surface(),
-            Stroke::new(1.0, outline),
-            StrokeKind::Inside,
-        );
-        ui.interact(bar, ui.id().with("thread-find-bar"), Sense::click());
-
         let total = self.find.total();
         let counting = self.find.counting();
         let status_loading = self.find.busy(now) && self.find.current().is_none();
@@ -674,166 +656,256 @@ impl App {
         }
         let no_results = has_query && !status_loading && !self.find.error && total == 0;
         let navigation_disabled = total == 0 || status_loading || counting;
-
-        // The inline-end addon: `pe-1 gap-0.5`, 24px pill buttons.
-        let button = 24.0;
-        let mut right = bar.right() - 4.0;
-        let mut slot = |width: f32| {
-            let rect = Rect::from_min_size(
-                Pos2::new(right - width, bar.center().y - button / 2.0),
-                Vec2::new(width, button),
-            );
-            right = rect.left() - 2.0;
-            rect
-        };
-        let close = slot(button);
-        let next = slot(button);
-        let previous = slot(button);
-        let retry_font = font(12.0, Weight::Medium);
-        let retry = self.find.error.then(|| {
-            let width = widgets::text_width(ui, "Retry", retry_font.clone()) + 14.0;
-            slot(width)
-        });
-        let label_font = font(12.0, Weight::Regular);
-        let label_width = widgets::text_width(ui, &label, label_font.clone()).max(40.0);
-        let label_rect = slot(label_width);
-        // `gap-2` between the input and the addon.
-        let input_right = label_rect.left() - 8.0 + 2.0;
-
-        let mut clicked_previous = false;
-        let mut clicked_next = false;
-        let mut clicked_close = false;
-        let pill = |ui: &mut Ui, rect: Rect, id: &str, enabled: bool| {
-            let sense = if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            };
-            let response = ui.interact(rect, ui.id().with(id), sense);
-            if enabled && response.hovered() {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(12), theme::accent());
-            }
-            response
-        };
-        for (rect, icon, id, enabled, flag, tooltip) in [
-            (
-                previous,
-                "chevron-up",
-                "find-previous",
-                !navigation_disabled,
-                &mut clicked_previous,
-                "Previous match",
-            ),
-            (
-                next,
-                "chevron-down",
-                "find-next",
-                !navigation_disabled,
-                &mut clicked_next,
-                "Next match",
-            ),
-            (
-                close,
-                "x",
-                "find-close",
-                true,
-                &mut clicked_close,
-                "Close find",
-            ),
-        ] {
-            let response = pill(ui, rect, id, enabled);
-            let tint = if !enabled {
-                theme::alpha(theme::foreground(), 0.64 * 0.5)
-            } else if response.hovered() {
-                theme::foreground()
-            } else {
-                theme::alpha(theme::foreground(), 0.64)
-            };
-            theme::paint_icon(ui, icon, rect, 16.0, tint);
-            *flag = response.on_hover_text(tooltip).clicked();
-        }
-        if let Some(retry) = retry {
-            let response = pill(ui, retry, "find-retry", true);
-            widgets::text_in(
-                ui,
-                retry.shrink2(Vec2::new(7.0, 0.0)),
-                "Retry",
-                retry_font,
-                theme::foreground(),
-            );
-            if response.clicked() {
-                self.find.refresh();
-            }
-        }
-        let label_color: Color32 = if no_results {
-            DESTRUCTIVE
-        } else {
-            theme::muted_foreground()
-        };
-        let text_width = widgets::text_width(ui, &label, label_font.clone());
-        widgets::text_in(
-            ui,
-            Rect::from_center_size(label_rect.center(), Vec2::new(text_width, button)),
-            &label,
-            label_font,
-            label_color,
-        );
-
-        // `InputGroupInput`: borderless, 14px, 11px from the left edge.
-        let input = Rect::from_min_max(
-            Pos2::new(bar.left() + 11.0, bar.top() + 8.0),
-            Pos2::new(input_right, bar.bottom() - 8.0),
-        );
-        let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(input));
         let mut query = self.find.query.clone();
-        let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
-        let response = edit_ui.add(
-            egui::TextEdit::singleline(&mut query)
-                .id(input_id)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO)
-                .char_limit(200)
-                .font(font(14.0, Weight::Regular))
-                .text_color(theme::foreground())
-                .hint_text(
-                    egui::RichText::new("Find in thread")
-                        .font(font(14.0, Weight::Regular))
-                        .color(theme::muted_foreground()),
-                )
-                .desired_width(input.width()),
+        let done = find_field(
+            ui,
+            bar,
+            FindField {
+                id: "thread-find",
+                hint: "Find in thread",
+                query: &mut query,
+                label: &label,
+                no_results,
+                can_step: !navigation_disabled,
+                retry: self.find.error,
+                match_case: None,
+                focus: std::mem::take(&mut self.find.focus),
+            },
         );
-        if std::mem::take(&mut self.find.focus) {
-            response.request_focus();
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
-                let all = egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    egui::text::CCursor::new(query.chars().count()),
-                );
-                state.cursor.set_char_range(Some(all));
-                state.store(ui.ctx(), input_id);
-            }
+        if done.retry {
+            self.find.refresh();
         }
         if query != self.find.query {
             self.find.query = query;
             let start = self.find_reading_position();
             self.find.edited(now, start);
         }
-        // Enter keeps the field focused (egui drops a single line's focus).
-        let submitted = response.lost_focus() && enter;
-        if submitted {
-            response.request_focus();
+        if done.step != 0 {
+            let content_changed = self.find_content() != self.find.revision;
+            self.find.step(done.step, now, content_changed);
         }
-        let content_changed = self.find_content() != self.find.revision;
-        if (submitted && !shift) || clicked_next {
-            self.find.step(1, now, content_changed);
-        }
-        if (submitted && shift) || clicked_previous {
-            self.find.step(-1, now, content_changed);
-        }
-        if clicked_close {
+        if done.close {
             self.dismiss_thread_find(ui.ctx());
         }
+    }
+}
+
+/// What the bar of a find shows: the thread's, and the diff's.
+pub(crate) struct FindField<'a> {
+    /// What the ids of its widgets start with.
+    pub id: &'a str,
+    pub hint: &'a str,
+    pub query: &'a mut String,
+    /// The count, or what stands for it.
+    pub label: &'a str,
+    pub no_results: bool,
+    pub can_step: bool,
+    /// The search failed, and can be asked for again.
+    pub retry: bool,
+    /// "Match Case", for a find that offers it.
+    pub match_case: Option<&'a mut bool>,
+    /// Takes the keyboard, the query selected.
+    pub focus: bool,
+}
+
+/// What was done in the bar. The query and the case change in place.
+pub(crate) struct FindDone {
+    /// 1 for the next match, -1 for the previous one, 0 for neither.
+    pub step: i64,
+    pub retry: bool,
+    pub close: bool,
+    /// Its text field.
+    pub field: egui::Id,
+}
+
+/// Draws a find's bar in `bar`: the field, the count, Retry, "Match Case", previous, next, close.
+pub(crate) fn find_field(ui: &mut Ui, bar: Rect, field: FindField) -> FindDone {
+    ui.set_clip_rect(bar.expand(1.0));
+    let painter = ui.painter();
+    let input_id = ui.id().with((field.id, "input"));
+    let focused = ui.memory(|m| m.has_focus(input_id));
+    // `dropdown-glass rounded-2xl`; focus darkens the hairline.
+    let outline = if focused {
+        theme::overlay(0.18)
+    } else {
+        widgets::menu_outline()
+    };
+    painter.rect(
+        bar,
+        CornerRadius::same(16),
+        widgets::menu_surface(),
+        Stroke::new(1.0, outline),
+        StrokeKind::Inside,
+    );
+    ui.interact(bar, ui.id().with((field.id, "bar")), Sense::click());
+
+    // The inline-end addon: `pe-1 gap-0.5`, 24px pill buttons.
+    let button = 24.0;
+    let mut right = bar.right() - 4.0;
+    let mut slot = |width: f32| {
+        let rect = Rect::from_min_size(
+            Pos2::new(right - width, bar.center().y - button / 2.0),
+            Vec2::new(width, button),
+        );
+        right = rect.left() - 2.0;
+        rect
+    };
+    let close = slot(button);
+    let next = slot(button);
+    let previous = slot(button);
+    let case = field.match_case.is_some().then(|| slot(button));
+    let button_font = font(12.0, Weight::Medium);
+    let retry = field.retry.then(|| {
+        let width = widgets::text_width(ui, "Retry", button_font.clone()) + 14.0;
+        slot(width)
+    });
+    let label_font = font(12.0, Weight::Regular);
+    let text_width = widgets::text_width(ui, field.label, label_font.clone());
+    let label_rect = slot(text_width.max(40.0));
+    // `gap-2` between the input and the addon.
+    let input_right = label_rect.left() - 8.0 + 2.0;
+
+    let mut clicked_previous = false;
+    let mut clicked_next = false;
+    let mut clicked_close = false;
+    let pill = |ui: &mut Ui, rect: Rect, name: &str, enabled: bool| {
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let response = ui.interact(rect, ui.id().with((field.id, name)), sense);
+        if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(12), theme::accent());
+        }
+        response
+    };
+    for (rect, icon, enabled, flag, tooltip) in [
+        (
+            previous,
+            "chevron-up",
+            field.can_step,
+            &mut clicked_previous,
+            "Previous match",
+        ),
+        (
+            next,
+            "chevron-down",
+            field.can_step,
+            &mut clicked_next,
+            "Next match",
+        ),
+        (close, "x", true, &mut clicked_close, "Close find"),
+    ] {
+        let response = pill(ui, rect, icon, enabled);
+        let tint = if !enabled {
+            theme::alpha(theme::foreground(), 0.64 * 0.5)
+        } else if response.hovered() {
+            theme::foreground()
+        } else {
+            theme::alpha(theme::foreground(), 0.64)
+        };
+        theme::paint_icon(ui, icon, rect, 16.0, tint);
+        *flag = response.on_hover_text(tooltip).clicked();
+    }
+    let word = |ui: &Ui, rect: Rect, text: &str, color: Color32| {
+        let width = widgets::text_width(ui, text, button_font.clone());
+        widgets::text_in(
+            ui,
+            Rect::from_center_size(rect.center(), Vec2::new(width, button)),
+            text,
+            button_font.clone(),
+            color,
+        );
+    };
+    let mut retried = false;
+    let mut cased = false;
+    if let Some(rect) = retry {
+        retried = pill(ui, rect, "retry", true).clicked();
+        word(ui, rect, "Retry", theme::foreground());
+    }
+    if let (Some(rect), Some(on)) = (case, field.match_case) {
+        let response = pill(ui, rect, "match-case", true);
+        if *on {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(12), theme::accent());
+        }
+        let color = if *on || response.hovered() {
+            theme::foreground()
+        } else {
+            theme::alpha(theme::foreground(), 0.64)
+        };
+        word(ui, rect, "Aa", color);
+        if response.on_hover_text("Match Case").clicked() {
+            *on = !*on;
+            // The press took the keyboard from the field.
+            cased = true;
+        }
+    }
+    let label_color: Color32 = if field.no_results {
+        DESTRUCTIVE
+    } else {
+        theme::muted_foreground()
+    };
+    widgets::text_in(
+        ui,
+        Rect::from_center_size(label_rect.center(), Vec2::new(text_width, button)),
+        field.label,
+        label_font,
+        label_color,
+    );
+
+    // `InputGroupInput`: borderless, 14px, 11px from the left edge.
+    let input = Rect::from_min_max(
+        Pos2::new(bar.left() + 11.0, bar.top() + 8.0),
+        Pos2::new(input_right, bar.bottom() - 8.0),
+    );
+    let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(input));
+    let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
+    let response = edit_ui.add(
+        egui::TextEdit::singleline(field.query)
+            .id(input_id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .char_limit(200)
+            .font(font(14.0, Weight::Regular))
+            .text_color(theme::foreground())
+            .hint_text(
+                egui::RichText::new(field.hint)
+                    .font(font(14.0, Weight::Regular))
+                    .color(theme::muted_foreground()),
+            )
+            .desired_width(input.width()),
+    );
+    if field.focus {
+        response.request_focus();
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(field.query.chars().count()),
+            );
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), input_id);
+        }
+    }
+    // Enter keeps the field focused (egui drops a single line's focus).
+    let submitted = response.lost_focus() && enter;
+    if submitted || cased {
+        response.request_focus();
+    }
+    let step = if (submitted && !shift) || clicked_next {
+        1
+    } else if submitted || clicked_previous {
+        -1
+    } else {
+        0
+    };
+    FindDone {
+        step,
+        retry: retried,
+        close: clicked_close,
+        field: input_id,
     }
 }
 

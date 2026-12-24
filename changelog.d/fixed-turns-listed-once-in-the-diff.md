@@ -1,0 +1,1 @@
+- The diff panel's Turn menu lists a turn once, however many repositories it changed.

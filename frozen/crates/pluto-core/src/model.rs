@@ -39,6 +39,10 @@ pub struct Project {
     /// `RepositoryIdentity` (canonical key, root path, names), kept as sent.
     pub repository_identity: Option<Value>,
     pub scripts: Vec<Value>,
+    /// `ProjectTrackedFolder`s, kept as sent: the folders the project tracks besides its own.
+    /// `None` or empty for a project of a single folder.
+    #[serde(deserialize_with = "readable")]
+    pub tracked_folders: Option<Vec<Value>>,
     /// Pinned projects lead the project pickers, archived ones leave them.
     #[serde(deserialize_with = "readable")]
     pub pinned_at: Option<String>,
@@ -2552,6 +2556,24 @@ mod tests {
             json!({"pinnedAt":7,"archivedAt":[]}),
         ] {
             assert_eq!(dates(project(open.clone())), (None, None), "{open}");
+        }
+    }
+
+    #[test]
+    fn projects_say_which_folders_they_track() {
+        let tracked = |folders: Option<Value>| {
+            let mut raw = json!({"id":"p","title":"P","workspaceRoot":"/p"});
+            if let Some(folders) = folders {
+                raw["trackedFolders"] = folders;
+            }
+            decode::<Project>(&raw).unwrap().tracked_folders
+        };
+        let lib = json!({"path":"/work/lib","name":"lib","later":true});
+        assert_eq!(tracked(Some(json!([lib]))), Some(vec![lib]));
+        assert_eq!(tracked(Some(json!([]))), Some(Vec::new()));
+        // An older server says nothing; what cannot be read counts as nothing.
+        for silent in [None, Some(json!(null)), Some(json!("lib"))] {
+            assert_eq!(tracked(silent.clone()), None, "{silent:?}");
         }
     }
 

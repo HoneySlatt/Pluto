@@ -3,6 +3,8 @@
 //! expand unchanged context on demand (`review.getDiffFileContents`, Pierre's
 //! `expandHunk` with 100-line steps), and the branch scope picks its base
 //! ref (`vcs.listRefs`).
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, text::LayoutJob};
 use serde_json::{Value, json};
 
@@ -13,6 +15,21 @@ use crate::timeline::repository_file_path;
 use crate::ui::context_menu::{self, Item};
 use crate::ui::widgets;
 
+mod commits;
+mod find;
+#[cfg(test)]
+mod panel_tests;
+mod repositories;
+mod toolbar;
+
+pub(crate) use commits::Commits;
+pub(crate) use find::DiffFind;
+pub(crate) use repositories::Repositories;
+
+use find::{Mark, Spot};
+use repositories::{FilesIn, GitFolder, Section, SectionRepository};
+use toolbar::{LAYOUT_TOGGLE, PICKER, PICKER_MAX, PICKER_MIN, Picker, Pickers};
+
 /// Where a git preview's full files come from (`createGitDiffFileContentsLoader`).
 pub struct ContentsSource {
     key: String,
@@ -20,6 +37,64 @@ pub struct ContentsSource {
     kind: &'static str,
     base: Option<String>,
     head: Option<String>,
+    /// The commit shown, for the `commit` kind.
+    commit: Option<String>,
+}
+
+impl ContentsSource {
+    /// A file's full contents by the request that asks for them.
+    fn contents_key(&self, file: &LoadedFile) -> String {
+        format!(
+            "diff-contents:{}\0{}\0{:x}",
+            self.key, file.diff.path, file.hash
+        )
+    }
+}
+
+/// One file of a diff, shared with the search that reads it beside the interface.
+pub struct LoadedFile {
+    pub(crate) diff: FileDiff,
+    /// The patch's hash keys the full files, like Pierre's `cacheKey`: a changed file loads again.
+    hash: u64,
+}
+
+impl LoadedFile {
+    pub(crate) fn new(diff: FileDiff) -> Arc<Self> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for line in diff.hunks.iter().flat_map(|h| h.lines()) {
+            line.text.hash(&mut hasher);
+            line.new.hash(&mut hasher);
+        }
+        let hash = hasher.finish();
+        Arc::new(Self { diff, hash })
+    }
+}
+
+/// A diff as it was loaded.
+#[derive(Default)]
+pub struct Loaded {
+    pub(crate) files: Vec<Arc<LoadedFile>>,
+    /// The thread's folder and each repository a turn changed; empty when it changed no repository
+    /// besides the thread's folder.
+    sections: Vec<Section>,
+}
+
+impl Loaded {
+    fn of(files: Vec<FileDiff>) -> Self {
+        Self {
+            files: files.into_iter().map(LoadedFile::new).collect(),
+            sections: Vec::new(),
+        }
+    }
+}
+
+/// A drawn file's place in the panel's list, and where its full contents come from.
+#[derive(Clone, Copy)]
+pub(crate) struct Listed<'a> {
+    index: usize,
+    file: &'a LoadedFile,
+    source: Option<&'a ContentsSource>,
 }
 
 const BASE_REF_MENU: &str = "diff-base-ref";
@@ -84,7 +159,7 @@ const EXPANSION: u32 = 100;
 
 pub enum DiffLoad {
     Loading,
-    Loaded(Vec<FileDiff>),
+    Loaded(Loaded),
     Failed(String),
 }
 
@@ -97,22 +172,47 @@ impl DiffLoad {
             Err(message) => return DiffLoad::Failed(message),
         };
         let patch = |section: &Value| diff::parse(section["diff"].as_str().unwrap_or_default());
+        // `turnDiffSections`: a side without changes has no entry in the filter.
+        let changed = |section: &Value| {
+            let patch = section["diff"].as_str().unwrap_or_default();
+            !patch.trim().is_empty()
+        };
         let mut files = patch(&value);
+        let mut sections = Vec::new();
+        if changed(&value) {
+            sections.push(Section {
+                repository: None,
+                files: 0..files.len(),
+            });
+        }
         for repository in value["repositories"].as_array().into_iter().flatten() {
             let folder = repository["relativePath"]
                 .as_str()
                 .or(repository["name"].as_str())
                 .unwrap_or_default();
+            let first = files.len();
             files.extend(patch(repository).into_iter().map(|file| FileDiff {
                 path: repository_file_path(folder, &file.path),
                 old_path: file.old_path.map(|old| repository_file_path(folder, &old)),
                 ..file
             }));
+            if changed(repository) {
+                sections.push(Section {
+                    repository: Some(SectionRepository::read(repository)),
+                    files: first..files.len(),
+                });
+            }
         }
-        DiffLoad::Loaded(files)
+        if sections.iter().all(|section| section.repository.is_none()) {
+            sections.clear();
+        }
+        DiffLoad::Loaded(Loaded {
+            sections,
+            ..Loaded::of(files)
+        })
     }
 
-    /// The `kind` source ("working-tree" or "branch-range") of a
+    /// The `kind` source ("working-tree", "branch-range" or "commit") of a
     /// `review.getDiffPreview` result, and whether its patch was cut: then
     /// the files come from its complete statistics, sorted by path, their
     /// patches loading one by one (`useReviewFilePatches`).
@@ -146,10 +246,15 @@ impl DiffLoad {
                         })
                         .collect();
                     files.sort_by_key(|f| f.path.to_lowercase());
-                    return (DiffLoad::Loaded(files), true);
+                    return (DiffLoad::Loaded(Loaded::of(files)), true);
+                }
+                // A server that ignores `commitSha` answers with the branch: not that commit's
+                // changes, nor the absence of any.
+                if source.is_none() && kind == "commit" {
+                    return (DiffLoad::Failed(String::new()), false);
                 }
                 let patch = source.and_then(|s| s["diff"].as_str()).unwrap_or_default();
-                (DiffLoad::Loaded(diff::parse(patch)), false)
+                (DiffLoad::Loaded(Loaded::of(diff::parse(patch))), false)
             }
             Err(message) => (DiffLoad::Failed(message), false),
         }
@@ -157,14 +262,27 @@ impl DiffLoad {
 }
 
 /// What the diff panel shows (`DiffPanelSelection`): the branch against its
-/// base (the default), the uncommitted working tree, or one turn's
-/// checkpoint diff.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// base (the default), the uncommitted working tree, one commit of the branch,
+/// or one turn's checkpoint diff.
+#[derive(Clone, Debug, PartialEq)]
 pub enum DiffScope {
     WorkingTree,
     Branch,
+    /// A commit's sha.
+    Commit(String),
     /// A checkpoint turn count.
     Turn(u64),
+}
+
+impl DiffScope {
+    /// The kind of the source a Git scope shows in a `review.getDiffPreview` result.
+    fn source_kind(&self) -> &'static str {
+        match self {
+            DiffScope::WorkingTree => "working-tree",
+            DiffScope::Commit(_) => "commit",
+            DiffScope::Branch | DiffScope::Turn(_) => "branch-range",
+        }
+    }
 }
 
 const HEADER: f32 = 52.0;
@@ -228,6 +346,8 @@ impl App {
             })
             .unwrap_or_default();
         turns.sort_by_key(|t| std::cmp::Reverse(t.0));
+        // A run has a checkpoint in each repository it changed.
+        turns.dedup_by_key(|t| t.0);
         turns
     }
 
@@ -291,12 +411,13 @@ impl App {
         let Some(thread) = self.current_thread() else {
             return;
         };
+        self.diff_find_keys(ui);
         let turns = self.diff_turns();
         let latest = turns.first().map(|t| t.0);
         let scope = self
             .diff_scopes
             .get(&thread.id)
-            .copied()
+            .cloned()
             .unwrap_or(DiffScope::Branch);
         // A selected turn that no longer exists falls back to the latest.
         let selected_turn = match scope {
@@ -308,95 +429,40 @@ impl App {
             _ => None,
         };
         let turn_scope = matches!(scope, DiffScope::Turn(_));
-        let scope_label = match scope {
-            DiffScope::WorkingTree => "Uncommitted".to_owned(),
-            DiffScope::Branch => "Changes".to_owned(),
-            DiffScope::Turn(_) if selected_turn == latest => "Latest turn".to_owned(),
-            DiffScope::Turn(_) => format!("Turn {}", selected_turn.unwrap_or_default()),
-        };
-
-        // Toolbar.
-        let bar = Rect::from_min_size(
-            Pos2::new(inner.left(), HEADER),
-            Vec2::new(inner.width(), TOOLBAR),
-        );
-        // Inline panels keep the toolbar's bottom border transparent.
-        let label_width = widgets::text_width(ui, &scope_label, font(12.0, Weight::Medium));
-        let scope_button = Rect::from_min_size(
-            Pos2::new(bar.left() + 8.0, bar.top() + 2.0),
-            Vec2::new((label_width + 30.0).ceil(), 24.0),
-        );
-        let response = ui.interact(scope_button, ui.id().with("diff-scope"), Sense::click());
-        ui.painter().rect_filled(
-            scope_button,
-            CornerRadius::same(8),
-            if response.hovered() {
-                theme::overlay(0.05)
-            } else {
-                theme::muted()
-            },
-        );
-        widgets::text_in(
-            ui,
-            Rect::from_min_max(scope_button.min + Vec2::new(8.0, 0.0), scope_button.max),
-            &scope_label,
-            font(12.0, Weight::Medium),
-            theme::foreground(),
-        );
-        theme::paint_icon(
-            ui,
-            "chevron-down",
-            Rect::from_min_size(
-                Pos2::new(scope_button.right() - 20.0, scope_button.top()),
-                Vec2::new(14.0, 24.0),
-            ),
-            14.0,
-            theme::alpha(theme::foreground(), 0.7),
-        );
-        // The press that closes an open menu must not reopen it on release.
-        if self.diff_scope_menu.is_some()
-            && ui.input(|i| i.pointer.primary_pressed())
-            && response.contains_pointer()
-        {
-            self.diff_scope_menu_suppress = true;
-        }
-        if response.clicked() {
-            if std::mem::take(&mut self.diff_scope_menu_suppress) {
-                self.diff_scope_menu = None;
-            } else {
-                self.diff_scope_menu = Some(context_menu::State::dropdown(Pos2::new(
-                    scope_button.left(),
-                    scope_button.bottom() + 4.0,
-                )));
-            }
-        }
-        self.diff_scope_dropdown(ui, &thread.id, scope, selected_turn, latest, &turns);
 
         // Load the selection: a turn's checkpoint diff or a git preview source.
-        let cwd = self.workspace_cwd();
-        let key = match (scope, selected_turn) {
-            (DiffScope::Turn(_), Some(turn)) => Some(self.diff_key(&thread.id, turn)),
-            (DiffScope::Turn(_), None) => None,
-            (DiffScope::WorkingTree | DiffScope::Branch, _) => cwd.as_ref().map(|cwd| {
-                let base = match (scope, self.diff_base_refs.get(&thread.id)) {
-                    (DiffScope::Branch, Some(base)) => base.as_str(),
-                    _ => "",
-                };
-                format!(
-                    "preview:{}:{cwd}:{}:{base}",
-                    if scope == DiffScope::Branch {
-                        "branch-range"
-                    } else {
-                        "working-tree"
-                    },
-                    self.diff_ignore_whitespace
-                )
+        let (repositories, folder) = self.diff_git_folder(&thread);
+        let cwd = match &folder {
+            GitFolder::Thread => self.workspace_cwd(),
+            GitFolder::Repository(repository) => Some(repository.cwd.clone()),
+            GitFolder::Resolving => None,
+        };
+        // The base a Git scope compares with: a commit's is the branch it is listed from.
+        let base = self
+            .diff_base_refs
+            .get(&thread.id)
+            .filter(|_| scope != DiffScope::WorkingTree)
+            .cloned();
+        let key = match (&scope, selected_turn) {
+            (DiffScope::Turn(_), turn) => turn.map(|turn| self.diff_key(&thread.id, turn)),
+            (scope, _) => cwd.as_ref().map(|cwd| {
+                let base = base.as_deref().unwrap_or_default();
+                let ignore_whitespace = self.diff_ignore_whitespace;
+                match scope {
+                    DiffScope::Commit(sha) => {
+                        commits::preview_key(cwd, ignore_whitespace, base, sha)
+                    }
+                    _ => format!(
+                        "preview:{}:{cwd}:{ignore_whitespace}:{base}",
+                        scope.source_kind()
+                    ),
+                }
             }),
         };
         // Git previews load again after the workspace changes, keeping the
         // shown diff until then.
-        let refresh = key.as_ref().is_some_and(|k| k.starts_with("preview:"))
-            && self.workspace_mutated(format!("diff:{}", thread.id));
+        let preview = key.as_ref().filter(|k| k.starts_with("preview:"));
+        let refresh = preview.is_some_and(|key| self.workspace_changed(format!("diff:{key}")));
         if let Some(key) = &key
             && (!self.diffs.contains_key(key) || refresh)
         {
@@ -410,19 +476,96 @@ impl App {
             } else if let Some(cwd) = &cwd {
                 let mut payload =
                     json!({"cwd": cwd, "ignoreWhitespace": self.diff_ignore_whitespace});
-                if scope == DiffScope::Branch
-                    && let Some(base) = self.diff_base_refs.get(&thread.id)
-                {
+                if let Some(base) = &base {
                     payload["baseRef"] = json!(base);
+                }
+                if let DiffScope::Commit(sha) = &scope {
+                    payload["commitSha"] = json!(sha);
                 }
                 self.send_request(key.clone(), "review.getDiffPreview", payload);
             }
         }
-        let files: Vec<FileDiff> = match key.as_ref().and_then(|k| self.diffs.get(k)) {
-            Some(DiffLoad::Loaded(files)) => files.clone(),
-            _ => Vec::new(),
+        let (mut files, sections) = match key.as_ref().and_then(|k| self.diffs.get(k)) {
+            Some(DiffLoad::Loaded(loaded)) => (loaded.files.clone(), loaded.sections.clone()),
+            _ => Default::default(),
         };
+        if let Some(section) = self.diff_repositories.section(&thread.id, &sections) {
+            files = files[section.files.clone()].to_vec();
+        }
         let has_files = !files.is_empty();
+        let repository_menu = if turn_scope {
+            self.turn_repository_menu(&thread, &sections)
+        } else {
+            self.git_repository_menu(&thread, &repositories, &folder)
+        };
+
+        // Toolbar. Inline panels keep its bottom border transparent.
+        let bar = Rect::from_min_size(
+            Pos2::new(inner.left(), HEADER),
+            Vec2::new(inner.width(), TOOLBAR),
+        );
+        // The pickers on the left: the scope and its commit, the repository, then the refs compared.
+        let label_font = font(12.0, Weight::Medium);
+        let refs_font = font(12.0, Weight::Regular);
+        let width_of = |text: &str, font: &egui::FontId| -> f32 {
+            widgets::text_width(ui, text, font.clone()).ceil()
+        };
+        let commit_title = key.as_ref().and_then(|k| self.diff_commits.subject(k));
+        let commit_title = commit_title.map(str::to_owned);
+        let scope_label = match &scope {
+            DiffScope::WorkingTree => "Uncommitted".to_owned(),
+            DiffScope::Branch => "Changes".to_owned(),
+            DiffScope::Commit(_) => commit_title.clone().unwrap_or("Commit".into()),
+            DiffScope::Turn(_) if selected_turn == latest => "Latest turn".to_owned(),
+            DiffScope::Turn(_) => format!("Turn {}", selected_turn.unwrap_or_default()),
+        };
+        let refs = match (&scope, &key) {
+            (DiffScope::Branch, Some(key)) => self.diff_branch_refs.get(key).cloned(),
+            _ => None,
+        };
+        let scope_width = width_of(&scope_label, &label_font) + 30.0;
+        let sha_width = match &scope {
+            DiffScope::Commit(sha) => {
+                width_of(commits::short_sha(sha), &egui::FontId::monospace(12.0))
+            }
+            _ => 0.0,
+        };
+        let (scope_picker, sha_room) = match &scope {
+            // The counts may follow the sha: as text, they need more than an icon's own margin.
+            DiffScope::Commit(_) => (
+                Picker::cut(scope_width),
+                toolbar::GAP + sha_width + toolbar::GAP - 5.0,
+            ),
+            _ => (Picker::whole(scope_width), 0.0),
+        };
+        let pickers = Pickers {
+            scope: scope_picker,
+            sha: sha_room,
+            repository: repository_menu.as_ref().map(|menu| {
+                let width = width_of(&menu.label, &label_font) + PICKER;
+                Picker::cut(width.clamp(PICKER_MIN, PICKER_MAX))
+            }),
+            base: refs.as_ref().map(|(_, base)| {
+                let width = width_of(base, &label_font) + PICKER;
+                Picker::cut(width.min(PICKER_MAX))
+            }),
+            versus: width_of("vs", &refs_font) + 8.0,
+        };
+
+        // The statistics, and what the other controls leave.
+        let additions: u32 = files.iter().map(|f| f.diff.additions).sum();
+        let deletions: u32 = files.iter().map(|f| f.diff.deletions).sum();
+        let counts = [format!("+{additions}"), format!("-{deletions}")];
+        let mono = egui::FontId::monospace(11.0);
+        let [additions_width, deletions_width] = counts.each_ref().map(|n| width_of(n, &mono));
+        let buttons = 2 + 2 * usize::from(has_files) + usize::from(!turn_scope);
+        let room = bar.width() - 16.0 - 5.0 - 32.0 * buttons as f32;
+        let counts_width = if has_files {
+            additions_width + deletions_width + 8.0
+        } else {
+            0.0
+        };
+        let arranged = pickers.arrange(bar.width(), room, counts_width);
 
         // Right-hand controls, drawn right to left: file tree, whitespace,
         // wrap, layout, collapse-all, refresh, stats.
@@ -464,7 +607,354 @@ impl App {
         if toggle(ui, "text-wrap", self.diff_wrap, tip, "diff-wrap") {
             self.diff_wrap = !self.diff_wrap;
         }
-        let segmented = Rect::from_min_size(Pos2::new(x - 70.0, bar.top()), Vec2::new(70.0, 28.0));
+        if arranged.layout {
+            self.diff_layout_toggle(ui, Pos2::new(x - LAYOUT_TOGGLE, bar.top()));
+            x -= LAYOUT_TOGGLE + 4.0;
+        }
+        if has_files && let Some(key) = &key {
+            // `allDiffFilesCollapsed` picks the icon and the action.
+            let all_collapsed = files
+                .iter()
+                .all(|f| !self.diff_open_files.contains(&file_key(key, &f.diff.path)));
+            let all_open = !all_collapsed;
+            let collapse = Rect::from_min_size(Pos2::new(x - 28.0, bar.top()), Vec2::splat(28.0));
+            if widgets::icon_button(
+                ui,
+                collapse,
+                "diff-collapse",
+                if all_open {
+                    "chevrons-down-up"
+                } else {
+                    "chevrons-up-down"
+                },
+                14.0,
+                theme::muted_foreground(),
+                if all_open {
+                    "Collapse all files"
+                } else {
+                    "Expand all files"
+                },
+            )
+            .clicked()
+            {
+                for file in &files {
+                    let file_key = file_key(key, &file.diff.path);
+                    if all_open {
+                        self.diff_open_files.remove(&file_key);
+                    } else {
+                        self.diff_open_files.insert(file_key);
+                    }
+                }
+            }
+            x = collapse.left() - 4.0;
+        }
+        if !turn_scope {
+            let refresh = Rect::from_min_size(Pos2::new(x - 28.0, bar.top()), Vec2::splat(28.0));
+            if widgets::icon_button(
+                ui,
+                refresh,
+                "diff-refresh",
+                "refresh-cw",
+                14.0,
+                theme::muted_foreground(),
+                "Refresh diff",
+            )
+            .clicked()
+                && let Some(key) = &key
+            {
+                self.diffs.remove(key);
+            }
+            x = refresh.left() - 4.0;
+        }
+        if has_files && arranged.statistics {
+            // `mr-1` on the stat label.
+            let del_x = x - 4.0 - deletions_width;
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(Pos2::new(del_x, bar.top()), Pos2::new(x, bar.bottom())),
+                &counts[1],
+                mono.clone(),
+                theme::diff_deletion(),
+            );
+            x = del_x - 4.0 - additions_width;
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(Pos2::new(x, bar.top()), Pos2::new(del_x, bar.bottom())),
+                &counts[0],
+                mono,
+                theme::diff_addition(),
+            );
+        }
+
+        let left = bar.left() + 8.0;
+        let second_row = bar.translate(Vec2::new(0.0, TOOLBAR + 4.0));
+        // Where the repository and the refs are, and where they end.
+        let (row, end) = if arranged.second_row {
+            (second_row, bar.right() - 8.0)
+        } else {
+            (bar, x - 5.0)
+        };
+        let [scope_width, repository_width, base_width] =
+            pickers.widths(x - 5.0 - left, arranged.second_row.then_some(end - left));
+        let scope_button = Rect::from_min_size(
+            Pos2::new(left, bar.top() + 2.0),
+            Vec2::new(scope_width, 24.0),
+        );
+        self.diff_scope_button(ui, scope_button, &scope_label);
+        // A plain folder has no commits to list.
+        let history = cwd
+            .as_deref()
+            .filter(|_| folder != GitFolder::Thread || self.workspace_is_repo())
+            .map(str::to_owned);
+        if let Some(picked) =
+            self.diff_scope_dropdown(ui, &thread.id, &scope, selected_turn, &turns, history)
+        {
+            self.select_diff_scope(&thread.id, &scope, picked, &folder);
+        }
+        let mut start = scope_button.right() + toolbar::GAP;
+        if let DiffScope::Commit(sha) = &scope {
+            let place = Rect::from_min_size(
+                Pos2::new(start, scope_button.top()),
+                Vec2::new(sha_width, 24.0),
+            );
+            // The project's remote is the thread folder's: another repository's commits are not
+            // on it.
+            let project = self.state.project(&thread.project_id);
+            let url = project
+                .filter(|_| folder == GitFolder::Thread)
+                .and_then(|project| project.repository_identity.as_ref())
+                .and_then(|identity| commits::commit_url(identity, sha));
+            commits::sha_label(ui, place, sha, url.as_deref());
+            start = place.right() + toolbar::GAP;
+        }
+        if arranged.second_row {
+            // The head's text starts below the scope's.
+            start = left + if repository_menu.is_none() { 8.0 } else { 0.0 };
+        }
+        if let Some(menu) = &repository_menu {
+            let button = Rect::from_min_size(
+                Pos2::new(start, row.top() + 2.0),
+                Vec2::new(repository_width, 24.0),
+            );
+            self.repository_picker(ui, button, &thread.id, &scope, menu);
+            start = button.right() + toolbar::GAP;
+        }
+
+        // Branch scope: "head → base", the base a ref picker, shrinking the
+        // head first when the controls leave little room.
+        if let Some((head, base)) = refs {
+            let head_full = widgets::text_width(ui, &head, refs_font.clone()).min(192.0);
+            let head_width = head_full.min((end - start - 8.0 - 14.0 - 8.0 - base_width).max(0.0));
+            // Too narrow for both, the base stays readable: the head is the thread's own branch.
+            let dropped = head_width < head_full.min(48.0);
+            let (named, named_width) = if dropped {
+                ("vs", pickers.versus - 8.0)
+            } else {
+                (head.as_str(), head_width)
+            };
+            let named_rect = Rect::from_min_max(
+                Pos2::new(start, row.top()),
+                Pos2::new(start + named_width, row.bottom()),
+            );
+            widgets::text_in(ui, named_rect, named, refs_font, theme::muted_foreground());
+            let mut base_x = start + named_width + 8.0;
+            if dropped {
+                ui.interact(named_rect, ui.id().with("diff-refs"), Sense::hover())
+                    .on_hover_text(format!("{head} → {base}"));
+            } else {
+                theme::paint_icon(
+                    ui,
+                    "arrow-right",
+                    Rect::from_min_size(
+                        Pos2::new(base_x, row.top()),
+                        Vec2::new(14.0, row.height()),
+                    ),
+                    14.0,
+                    theme::alpha(theme::muted_foreground(), 0.7),
+                );
+                base_x += 22.0;
+            }
+            let button = Rect::from_min_size(
+                Pos2::new(base_x, row.center().y - 12.0),
+                Vec2::new(base_width, 24.0),
+            );
+            let open = self.open_menu.as_deref() == Some(BASE_REF_MENU);
+            let response = picker_button(ui, button, "diff-base-ref", &base, open);
+            if response.clicked() {
+                self.open_menu = (!open).then(|| BASE_REF_MENU.to_owned());
+                self.base_ref_query.clear();
+            }
+            if let Some(cwd) = &cwd
+                && self.open_menu.as_deref() == Some(BASE_REF_MENU)
+            {
+                self.base_ref_popup(ui, button, &thread.id, cwd, &head);
+            }
+        }
+
+        // Body: a message, or the files beside an optional file tree.
+        let body = Rect::from_min_max(Pos2::new(inner.left(), row.bottom() + 12.0), inner.max);
+        let source = match (&key, &cwd) {
+            (Some(key), Some(cwd)) if !turn_scope => {
+                let refs = self.diff_branch_refs.get(key).cloned();
+                let commit = match &scope {
+                    DiffScope::Commit(sha) => Some(sha.clone()),
+                    _ => None,
+                };
+                Some(ContentsSource {
+                    key: key.clone(),
+                    cwd: cwd.clone(),
+                    kind: scope.source_kind(),
+                    head: refs.as_ref().map(|(head, _)| head.clone()),
+                    base: refs.map(|(_, base)| base),
+                    commit,
+                })
+            }
+            _ => None,
+        };
+        // `reviewSectionId` / `reviewSectionTitle` for review comments.
+        let section = match (&scope, selected_turn) {
+            (DiffScope::Turn(_), Some(turn)) => (format!("turn:{turn}"), format!("Turn {turn}")),
+            (DiffScope::Commit(sha), _) => {
+                let title =
+                    commit_title.unwrap_or_else(|| format!("Commit {}", commits::short_sha(sha)));
+                (format!("commit:{sha}"), title)
+            }
+            (DiffScope::WorkingTree, _) => ("unstaged".into(), "Uncommitted".into()),
+            _ => ("branch".into(), "Changes".into()),
+        };
+        let section = match &folder {
+            // T3 names no repository: two of them may hold the same path.
+            GitFolder::Repository(repository) if !turn_scope => repository.review_section(section),
+            _ => section,
+        };
+        let shown = match key.as_ref().map(|k| (k, self.diffs.get(k))) {
+            Some((key, Some(DiffLoad::Loaded(_)))) => Some(find::Shown {
+                key,
+                files: &files,
+                source: source.as_ref(),
+            }),
+            _ => None,
+        };
+        let body = self.diff_find_bar(ui, body, (&thread.id, &section.0), shown.as_ref());
+        if turn_scope && turns.is_empty() {
+            centered_note(ui, body, "No completed turns yet.");
+            return;
+        }
+        let loading = match &scope {
+            DiffScope::Turn(_) => "Loading checkpoint diff...",
+            DiffScope::WorkingTree => "Loading uncommitted changes...",
+            DiffScope::Commit(_) => "Loading commit...",
+            DiffScope::Branch => "Loading changes...",
+        };
+        let Some(key) = key else {
+            let resolving = !turn_scope && folder == GitFolder::Resolving;
+            let note = if resolving {
+                loading
+            } else {
+                "No patch available for this selection."
+            };
+            centered_note(ui, body, note);
+            return;
+        };
+        match self.diffs.get(&key) {
+            Some(DiffLoad::Loaded(_)) if has_files => {}
+            Some(DiffLoad::Loaded(_)) => {
+                centered_note(ui, body, "No net changes in this selection.");
+                return;
+            }
+            Some(DiffLoad::Failed(message)) => {
+                let message = if message.is_empty() {
+                    "Failed to load diff".to_owned()
+                } else {
+                    message.clone()
+                };
+                widgets::text(
+                    ui,
+                    Pos2::new(inner.left() + 12.0, body.top()),
+                    &message,
+                    font(11.0, Weight::Regular),
+                    theme::diff_deletion(),
+                    16.0,
+                );
+                centered_note(ui, body, "No patch available for this selection.");
+                return;
+            }
+            _ => {
+                centered_note(ui, body, loading);
+                return;
+            }
+        }
+
+        if let Some(path) = self.diff_reveal.take() {
+            self.diff_open_files.insert(file_key(&key, &path));
+        }
+
+        // The file tree takes `min(16rem, 40%)` (at least 10rem) on the right.
+        let tree_width = if self.diff_tree_open {
+            (inner.width() * 0.4).clamp(160.0, 256.0)
+        } else {
+            0.0
+        };
+        let list = Rect::from_min_max(
+            body.min,
+            Pos2::new(inner.right() - tree_width, inner.bottom()),
+        );
+        if self.diff_tree_open {
+            let tree = Rect::from_min_max(Pos2::new(list.right(), body.top()), inner.max);
+            let files: Vec<&FileDiff> = files.iter().map(|file| &file.diff).collect();
+            self.diff_file_tree(ui, tree, &files, &key);
+        }
+        self.review.section = Some(section);
+        self.diff_repositories.files_in = match folder {
+            _ if turn_scope => FilesIn::of_turn(&sections, &repositories),
+            GitFolder::Repository(repository) => FilesIn::Repository(repository.cwd),
+            _ => FilesIn::Thread,
+        };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let output = egui::ScrollArea::vertical()
+            .id_salt(("diff-files", &key))
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                ui.set_width(list.width());
+                for (index, file) in files.iter().enumerate() {
+                    let open_key = file_key(&key, &file.diff.path);
+                    let open = self.diff_open_files.contains(&open_key);
+                    let header = Vec2::new(list.width(), FILE_HEADER);
+                    if ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, header)) {
+                        self.diff_find.in_view(Spot::header(index));
+                    }
+                    if self.diff_file_header(ui, &file.diff, open, list.width()) {
+                        if open {
+                            self.diff_open_files.remove(&open_key);
+                        } else {
+                            self.diff_open_files.insert(open_key);
+                        }
+                    }
+                    let listed = Listed {
+                        index,
+                        file,
+                        source: source.as_ref(),
+                    };
+                    if open && self.diff_lazy.contains(&key) {
+                        self.lazy_file_body(ui, &key, list.width(), listed);
+                        ui.add_space(8.0);
+                    } else if open {
+                        self.diff_file_body(ui, &file.diff, list.width(), Some(listed));
+                        ui.add_space(8.0);
+                    }
+                }
+                ui.add_space(12.0);
+            });
+        self.review.section = None;
+        self.diff_repositories.files_in = FilesIn::Thread;
+        self.leave_escape_to_comment(ui.ctx());
+        // Rows leave the scrollbar's strip clear only while the list scrolls.
+        self.diff_list_overflows = output.content_size.y > output.inner_rect.height() + 0.5;
+    }
+
+    /// The diff style's two halves, stacked and split, from `at`.
+    fn diff_layout_toggle(&mut self, ui: &mut Ui, at: Pos2) {
+        let segmented = Rect::from_min_size(at, Vec2::new(LAYOUT_TOGGLE, 28.0));
         ui.painter()
             .rect_filled(segmented, CornerRadius::same(10), theme::overlay(0.032));
         let unified =
@@ -509,303 +999,66 @@ impl App {
                 );
             }
         }
-        x = segmented.left() - 4.0;
-        if has_files && let Some(key) = &key {
-            // `allDiffFilesCollapsed` picks the icon and the action.
-            let all_collapsed = files
-                .iter()
-                .all(|f| !self.diff_open_files.contains(&file_key(key, &f.path)));
-            let all_open = !all_collapsed;
-            let collapse = Rect::from_min_size(Pos2::new(x - 28.0, bar.top()), Vec2::splat(28.0));
-            if widgets::icon_button(
-                ui,
-                collapse,
-                "diff-collapse",
-                if all_open {
-                    "chevrons-down-up"
-                } else {
-                    "chevrons-up-down"
-                },
-                14.0,
-                theme::muted_foreground(),
-                if all_open {
-                    "Collapse all files"
-                } else {
-                    "Expand all files"
-                },
-            )
-            .clicked()
-            {
-                for file in &files {
-                    let file_key = file_key(key, &file.path);
-                    if all_open {
-                        self.diff_open_files.remove(&file_key);
-                    } else {
-                        self.diff_open_files.insert(file_key);
-                    }
-                }
-            }
-            x = collapse.left() - 4.0;
-        }
-        if !turn_scope {
-            let refresh = Rect::from_min_size(Pos2::new(x - 28.0, bar.top()), Vec2::splat(28.0));
-            if widgets::icon_button(
-                ui,
-                refresh,
-                "diff-refresh",
-                "refresh-cw",
-                14.0,
-                theme::muted_foreground(),
-                "Refresh diff",
-            )
-            .clicked()
-                && let Some(key) = &key
-            {
-                self.diffs.remove(key);
-            }
-            x = refresh.left() - 4.0;
-        }
-        if has_files {
-            let additions: u32 = files.iter().map(|f| f.additions).sum();
-            let deletions: u32 = files.iter().map(|f| f.deletions).sum();
-            let mono = egui::FontId::monospace(11.0);
-            let deletions_text = format!("-{deletions}");
-            let del_width = widgets::text_width(ui, &deletions_text, mono.clone());
-            // `mr-1` on the stat label.
-            let del_x = x - 4.0 - del_width;
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(Pos2::new(del_x, bar.top()), Pos2::new(x, bar.bottom())),
-                &deletions_text,
-                mono.clone(),
-                theme::diff_deletion(),
-            );
-            let additions_text = format!("+{additions}");
-            let add_width = widgets::text_width(ui, &additions_text, mono.clone());
-            x = del_x - 4.0 - add_width;
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(
-                    Pos2::new(del_x - 4.0 - add_width, bar.top()),
-                    Pos2::new(del_x, bar.bottom()),
-                ),
-                &additions_text,
-                mono,
-                theme::diff_addition(),
-            );
-        }
-
-        // Branch scope: "head → base", the base a ref picker, shrinking the
-        // head first when the controls leave little room.
-        if scope == DiffScope::Branch
-            && let Some((head, base)) = key
-                .as_ref()
-                .and_then(|k| self.diff_branch_refs.get(k))
-                .cloned()
-        {
-            let refs_font = font(12.0, Weight::Regular);
-            let button_font = font(12.0, Weight::Medium);
-            let start = scope_button.right() + 12.0;
-            let end = x - 5.0;
-            let base_width = widgets::text_width(ui, &base, button_font.clone()).min(192.0 - 30.0);
-            let button_width = (7.0 + base_width + 3.0 + 14.0 + 7.0).ceil();
-            let head_full = widgets::text_width(ui, &head, refs_font.clone()).min(192.0);
-            let head_width =
-                head_full.min((end - start - 8.0 - 14.0 - 8.0 - button_width).max(0.0));
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(
-                    Pos2::new(start, bar.top()),
-                    Pos2::new(start + head_width, bar.bottom()),
-                ),
-                &head,
-                refs_font,
-                theme::muted_foreground(),
-            );
-            let arrow_x = start + head_width + 8.0;
-            theme::paint_icon(
-                ui,
-                "arrow-right",
-                Rect::from_min_size(Pos2::new(arrow_x, bar.top()), Vec2::new(14.0, bar.height())),
-                14.0,
-                theme::alpha(theme::muted_foreground(), 0.7),
-            );
-            let button = Rect::from_min_size(
-                Pos2::new(arrow_x + 22.0, bar.center().y - 12.0),
-                Vec2::new(button_width, 24.0),
-            );
-            let open = self.open_menu.as_deref() == Some(BASE_REF_MENU);
-            let response = ui.interact(button, ui.id().with("diff-base-ref"), Sense::click());
-            if response.hovered() || open {
-                ui.painter()
-                    .rect_filled(button, CornerRadius::same(8), theme::accent());
-            }
-            let color = if response.hovered() || open {
-                theme::foreground()
-            } else {
-                theme::muted_foreground()
-            };
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(
-                    Pos2::new(button.left() + 8.0, button.top()),
-                    Pos2::new(button.left() + 8.0 + base_width, button.bottom()),
-                ),
-                &base,
-                button_font,
-                color,
-            );
-            theme::paint_icon(
-                ui,
-                "chevron-down",
-                Rect::from_min_size(
-                    Pos2::new(button.left() + 8.0 + base_width + 3.0, button.top()),
-                    Vec2::new(14.0, 24.0),
-                ),
-                14.0,
-                theme::alpha(color, 0.7),
-            );
-            if response.clicked() {
-                self.open_menu = (!open).then(|| BASE_REF_MENU.to_owned());
-                self.base_ref_query.clear();
-            }
-            if let Some(cwd) = &cwd
-                && self.open_menu.as_deref() == Some(BASE_REF_MENU)
-            {
-                self.base_ref_popup(ui, button, &thread.id, cwd, &head);
-            }
-        }
-
-        // Body: a message, or the files beside an optional file tree.
-        let body = Rect::from_min_max(Pos2::new(inner.left(), bar.bottom() + 12.0), inner.max);
-        if turn_scope && turns.is_empty() {
-            centered_note(ui, body, "No completed turns yet.");
-            return;
-        }
-        let Some(key) = key else {
-            centered_note(ui, body, "No patch available for this selection.");
-            return;
-        };
-        match self.diffs.get(&key) {
-            Some(DiffLoad::Loaded(_)) if has_files => {}
-            Some(DiffLoad::Loaded(_)) => {
-                centered_note(ui, body, "No net changes in this selection.");
-                return;
-            }
-            Some(DiffLoad::Failed(message)) => {
-                let message = if message.is_empty() {
-                    "Failed to load diff".to_owned()
-                } else {
-                    message.clone()
-                };
-                widgets::text(
-                    ui,
-                    Pos2::new(inner.left() + 12.0, bar.bottom() + 12.0),
-                    &message,
-                    font(11.0, Weight::Regular),
-                    theme::diff_deletion(),
-                    16.0,
-                );
-                centered_note(ui, body, "No patch available for this selection.");
-                return;
-            }
-            _ => {
-                let label = match scope {
-                    DiffScope::Turn(_) => "Loading checkpoint diff...",
-                    DiffScope::WorkingTree => "Loading uncommitted changes...",
-                    DiffScope::Branch => "Loading changes...",
-                };
-                centered_note(ui, body, label);
-                return;
-            }
-        }
-
-        if let Some(path) = self.diff_reveal.take() {
-            self.diff_open_files.insert(file_key(&key, &path));
-        }
-
-        // The file tree takes `min(16rem, 40%)` (at least 10rem) on the right.
-        let tree_width = if self.diff_tree_open {
-            (inner.width() * 0.4).clamp(160.0, 256.0)
-        } else {
-            0.0
-        };
-        let list = Rect::from_min_max(
-            body.min,
-            Pos2::new(inner.right() - tree_width, inner.bottom()),
-        );
-        if self.diff_tree_open {
-            let tree = Rect::from_min_max(Pos2::new(list.right(), body.top()), inner.max);
-            self.diff_file_tree(ui, tree, &files, &key);
-        }
-        let source = match (&cwd, turn_scope) {
-            (Some(cwd), false) => {
-                let refs = self.diff_branch_refs.get(&key).cloned();
-                Some(ContentsSource {
-                    key: key.clone(),
-                    cwd: cwd.clone(),
-                    kind: if scope == DiffScope::Branch {
-                        "branch-range"
-                    } else {
-                        "working-tree"
-                    },
-                    head: refs.as_ref().map(|(head, _)| head.clone()),
-                    base: refs.map(|(_, base)| base),
-                })
-            }
-            _ => None,
-        };
-        // `reviewSectionId` / `reviewSectionTitle` for review comments.
-        self.review.section = Some(match (scope, selected_turn) {
-            (DiffScope::Turn(_), Some(turn)) => (format!("turn:{turn}"), format!("Turn {turn}")),
-            (DiffScope::WorkingTree, _) => ("unstaged".into(), "Uncommitted".into()),
-            _ => ("branch".into(), "Changes".into()),
-        });
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
-        let output = egui::ScrollArea::vertical()
-            .id_salt(("diff-files", &key))
-            .auto_shrink([false, false])
-            .show(&mut child, |ui| {
-                ui.set_width(list.width());
-                for file in &files {
-                    let open_key = file_key(&key, &file.path);
-                    let open = self.diff_open_files.contains(&open_key);
-                    if self.diff_file_header(ui, file, open, list.width()) {
-                        if open {
-                            self.diff_open_files.remove(&open_key);
-                        } else {
-                            self.diff_open_files.insert(open_key);
-                        }
-                    }
-                    if open && self.diff_lazy.contains(&key) {
-                        self.lazy_file_body(ui, &key, file, list.width(), source.as_ref());
-                        ui.add_space(8.0);
-                    } else if open {
-                        self.diff_file_body(ui, file, list.width(), source.as_ref());
-                        ui.add_space(8.0);
-                    }
-                }
-                ui.add_space(12.0);
-            });
-        self.review.section = None;
-        // Rows leave the scrollbar's strip clear only while the list scrolls.
-        self.diff_list_overflows = output.content_size.y > output.inner_rect.height() + 0.5;
     }
 
-    /// The scope dropdown: Changes, Uncommitted, Latest turn, and a
-    /// Turn submenu listing every turn with its completion time.
+    /// The scope menu's button.
+    fn diff_scope_button(&mut self, ui: &mut Ui, rect: Rect, label: &str) {
+        let response = ui.interact(rect, ui.id().with("diff-scope"), Sense::click());
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(8),
+            if response.hovered() {
+                theme::overlay(0.05)
+            } else {
+                theme::muted()
+            },
+        );
+        widgets::text_in(
+            ui,
+            Rect::from_min_max(
+                rect.min + Vec2::new(8.0, 0.0),
+                Pos2::new(rect.right() - 20.0, rect.bottom()),
+            ),
+            label,
+            font(12.0, Weight::Medium),
+            theme::foreground(),
+        );
+        theme::paint_icon(
+            ui,
+            "chevron-down",
+            Rect::from_min_size(
+                Pos2::new(rect.right() - 20.0, rect.top()),
+                Vec2::new(14.0, 24.0),
+            ),
+            14.0,
+            theme::alpha(theme::foreground(), 0.7),
+        );
+        toggle_menu(
+            ui,
+            &response,
+            &mut self.diff_scope_menu,
+            &mut self.diff_scope_menu_suppress,
+        );
+    }
+
+    /// The scope dropdown: Changes, Uncommitted, Latest turn, a Turn submenu
+    /// listing every turn with its completion time, and a Commits one for the
+    /// folder whose `history` it is. Returns the scope picked.
     fn diff_scope_dropdown(
         &mut self,
         ui: &mut Ui,
         thread_id: &str,
-        scope: DiffScope,
+        scope: &DiffScope,
         selected_turn: Option<u64>,
-        latest: Option<u64>,
         turns: &[(u64, String)],
-    ) {
+        history: Option<String>,
+    ) -> Option<DiffScope> {
         if self.diff_scope_menu.is_none() {
-            return;
+            self.diff_commits.menu_closed();
+            return None;
         }
+        let latest = turns.first().map(|t| t.0);
+        let commits = self.commits_entry(thread_id, history.as_deref(), scope);
         let now = self.now;
         let turn_items: Vec<Item> = turns
             .iter()
@@ -815,13 +1068,13 @@ impl App {
                 ..Item::new(format!("turn:{count}"), format!("Turn {count}"))
             })
             .collect();
-        let items = vec![
+        let mut items = vec![
             Item {
-                selected: scope == DiffScope::Branch,
+                selected: *scope == DiffScope::Branch,
                 ..Item::new("branch", "Changes")
             },
             Item {
-                selected: scope == DiffScope::WorkingTree,
+                selected: *scope == DiffScope::WorkingTree,
                 ..Item::new("unstaged", "Uncommitted")
             },
             Item {
@@ -833,27 +1086,59 @@ impl App {
                 ..Item::new("turn", "Turn")
             },
         ];
-        let Some(chosen) = context_menu::show(ui, &mut self.diff_scope_menu, &items) else {
-            return;
-        };
-        let next = match chosen.as_str() {
+        items.extend(commits);
+        match context_menu::show(ui, &mut self.diff_scope_menu, &items)?.as_str() {
             "unstaged" => Some(DiffScope::WorkingTree),
             "branch" => Some(DiffScope::Branch),
             "latest" => latest.map(DiffScope::Turn),
-            other => other
-                .strip_prefix("turn:")
-                .and_then(|c| c.parse().ok())
-                .map(DiffScope::Turn),
-        };
-        if let Some(next) = next {
-            self.diff_scopes.insert(thread_id.to_owned(), next);
+            other => match other.split_once(':') {
+                Some(("turn", count)) => count.parse().ok().map(DiffScope::Turn),
+                Some(("commit", sha)) => Some(DiffScope::Commit(sha.to_owned())),
+                _ => None,
+            },
         }
+    }
+
+    /// Whether the workspace changed since `resource` was last looked at, a thread's first change
+    /// included.
+    fn workspace_changed(&mut self, resource: String) -> bool {
+        if self.workspace_mutated(resource.clone()) {
+            return true;
+        }
+        // An unloaded thread may have changes that `resource` already shows.
+        if self.current_detail().is_some() {
+            self.workspace_refreshes.entry(resource).or_default();
+        }
+        false
+    }
+
+    /// `selectScopeValue`: shows the scope `picked` in the menu of `scope`, read in `folder`.
+    fn select_diff_scope(
+        &mut self,
+        thread_id: &str,
+        scope: &DiffScope,
+        picked: DiffScope,
+        folder: &GitFolder,
+    ) {
+        let next = match picked {
+            // The commit shown, picked again, leaves for the branch.
+            DiffScope::Commit(_) if picked == *scope => DiffScope::Branch,
+            _ => picked,
+        };
+        if matches!(next, DiffScope::Commit(_)) {
+            self.forget_commit_diffs();
+            self.diff_repositories.stay_in(thread_id, folder);
+        }
+        if !matches!(next, DiffScope::Turn(_)) {
+            self.diff_repositories.show_all(thread_id);
+        }
+        self.diff_scopes.insert(thread_id.to_owned(), next);
     }
 
     /// `DiffFileTree`: the changed files as a directory tree beside the diff
     /// (`@pierre/trees`, compact density). Folders start open, single-child
     /// folder chains are flattened, and rows keep the diff's order.
-    fn diff_file_tree(&mut self, ui: &mut Ui, rect: Rect, files: &[FileDiff], key: &str) {
+    fn diff_file_tree(&mut self, ui: &mut Ui, rect: Rect, files: &[&FileDiff], key: &str) {
         let painter = ui.painter().clone();
         painter.rect_filled(rect, 0.0, theme::background());
         painter.rect_filled(
@@ -1218,16 +1503,14 @@ impl App {
             font(13.0, Weight::Regular),
             theme::foreground(),
         );
-        // `openDiffFilePrimaryAction`: the path opens the file in a tab.
-        let workspace = self.workspace_cwd();
-        let relative = workspace
-            .as_deref()
-            .and_then(|cwd| crate::ui::file_menu::workspace_path(&file.path, cwd, None));
+        // `openDiffFilePrimaryAction`: the path opens the file in a tab, or in the editor when it
+        // lies outside the thread's folder, which the tab reads below.
+        let place = self.diff_file_place(&file.path);
         let path_rect = Rect::from_min_size(
             Pos2::new(row.left() + 58.0, row.top()),
             Vec2::new(path_width, row.height()),
         );
-        if let Some(relative) = &relative {
+        if let Some((inside, absolute)) = &place {
             let path_click = ui.interact(
                 path_rect,
                 ui.id().with(("diff-open", &file.path)),
@@ -1237,7 +1520,11 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if path_click.clicked() {
-                self.open_file(relative.clone());
+                match (inside, self.preferred_editor()) {
+                    (Some(inside), _) => self.open_file(inside.clone()),
+                    (None, Some(editor)) => self.open_in_editor(absolute, editor),
+                    (None, None) => {}
+                }
                 return false;
             }
             if (path_click.secondary_clicked() || response.secondary_clicked())
@@ -1250,7 +1537,7 @@ impl App {
             .diff_file_menu
             .as_ref()
             .is_some_and(|(p, _)| *p == file.path)
-            && let (Some(relative), Some(cwd)) = (&relative, &workspace)
+            && let Some((_, absolute)) = &place
         {
             let items = self.file_menu_items();
             let mut open = self.diff_file_menu.take().map(|(_, state)| state);
@@ -1260,10 +1547,7 @@ impl App {
             }
             if let Some(action) = chosen {
                 self.diff_file_menu = None;
-                self.activate_file_menu(
-                    &action,
-                    &format!("{}/{relative}", cwd.trim_end_matches('/')),
-                );
+                self.activate_file_menu(&action, absolute);
             }
         }
         let copy = Rect::from_min_size(
@@ -1311,25 +1595,28 @@ impl App {
     /// A file of a cut patch: its own patch, asked for when it opens
     /// (`review.getDiffPreview` with `file`), with its loading, failure
     /// ("Retry loading diff") and partial notes (`DiffFileStatus`).
-    fn lazy_file_body(
-        &mut self,
-        ui: &mut Ui,
-        key: &str,
-        file: &FileDiff,
-        width: f32,
-        source: Option<&ContentsSource>,
-    ) {
-        let request = format!("diff-file:{key}\0{}", file.path);
+    fn lazy_file_body(&mut self, ui: &mut Ui, key: &str, width: f32, listed: Listed) {
+        let file = &listed.file.diff;
+        let request = find::patch_key(key, listed.file);
         let content = width - if self.diff_list_overflows { 6.0 } else { 0.0 };
         let loaded = match self.diff_file_patches.get(&request) {
             None => {
-                if let Some(source) = source {
+                if let Some(source) = listed.source {
                     let mut payload = json!({
                         "cwd": source.cwd,
                         "ignoreWhitespace": self.diff_ignore_whitespace,
                         "file": {"path": file.path, "previousPath": file.old_path, "sourceKind": source.kind},
                     });
-                    if let Some(base) = &source.base {
+                    // A commit is found from the branch's base; its source's is its parent.
+                    let base = match &source.commit {
+                        Some(sha) => {
+                            payload["commitSha"] = json!(sha);
+                            let thread = self.selected.as_ref();
+                            thread.and_then(|id| self.diff_base_refs.get(id))
+                        }
+                        None => source.base.as_ref(),
+                    };
+                    if let Some(base) = base {
                         payload["baseRef"] = json!(base);
                     }
                     self.diff_file_patches.insert(request.clone(), None);
@@ -1367,52 +1654,41 @@ impl App {
                 false,
             );
         }
-        self.diff_file_body(ui, &loaded, width, source);
+        let own = Listed {
+            file: &loaded,
+            ..listed
+        };
+        self.diff_file_body(ui, &loaded.diff, width, Some(own));
     }
 
     /// A file's hunks, unified or side by side (`diffStyle`). Rows mirror
     /// @pierre/diffs: a 4px change bar, the number gutter, then the code.
-    /// `source`: a git preview, whose unchanged context expands from the
-    /// full files; until they load, its files end with "More unchanged
-    /// context may be available".
+    /// `listed`: its place in the panel. The unchanged context of a git
+    /// preview expands from the full files; until they load, its files end
+    /// with "More unchanged context may be available".
     pub(crate) fn diff_file_body(
         &mut self,
         ui: &mut Ui,
         file: &FileDiff,
         width: f32,
-        source: Option<&ContentsSource>,
+        listed: Option<Listed>,
     ) {
-        let partial = source.is_some();
-        let expandable =
-            partial && matches!(file.status, FileStatus::Modified | FileStatus::Renamed);
-        // The patch's hash keys the files, like Pierre's `cacheKey`: a
-        // changed file loads again.
-        let patch_hash = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            for line in file.hunks.iter().flat_map(|h| h.lines()) {
-                line.text.hash(&mut hasher);
-                line.new.hash(&mut hasher);
-            }
-            hasher.finish()
-        };
-        let contents_key =
-            source.map(|s| format!("diff-contents:{}\0{}\0{patch_hash:x}", s.key, file.path));
-        let contents: Option<std::sync::Arc<Vec<String>>> = contents_key
+        let source = listed.and_then(|l| l.source);
+        let expandable = source.is_some() && expandable(file);
+        let contents_key = listed.and_then(|l| Some(l.source?.contents_key(l.file)));
+        let contents: Option<Arc<Vec<String>>> = contents_key
             .as_ref()
             .and_then(|k| self.diff_contents.get(k))
             .and_then(|r| r.as_ref().ok())
             .cloned();
-        let mut expand: Option<(usize, bool, bool)> = None;
+        // The gap whose lines are asked for, by its place.
+        let mut expand: Option<usize> = None;
         if file.binary {
             separator_row(ui, width, width, "Binary file not shown", false, false);
             return;
         }
-        let language = file.path.rsplit('.').next().unwrap_or_default().to_owned();
         // A scrolling list keeps the 6px scrollbar strip clear on the right.
         let content = width - if self.diff_list_overflows { 6.0 } else { 0.0 };
-        // Split columns: 2px apart, the left one rounded down.
-        let left_width = ((content - 2.0) / 2.0).floor();
         // The number gutter fits the file's widest line number; the offsets
         // below are measured for three digits.
         let widest = file
@@ -1423,199 +1699,89 @@ impl App {
             .max()
             .unwrap_or(1);
         let digit = widgets::text_width(ui, "0", theme::code_font());
-        let shift = (widest.to_string().len() as f32 - 3.0) * digit;
-        let mut previous_end: u32 = 1;
-        let mut previous_old_end: u32 = 1;
+        let columns = Columns {
+            language: file.path.rsplit('.').next().unwrap_or_default(),
+            width,
+            content,
+            shift: (widest.to_string().len() as f32 - 3.0) * digit,
+            split: self.diff_split,
+        };
         let hunk_count = file.hunks.len();
+        let place = listed.map(|l| l.index);
+        let key = contents_key.as_deref().filter(|_| expandable);
+        let lines = contents.as_deref().filter(|_| expandable);
+        let total = lines.map(|lines| lines.len() as u32);
         // Review comments count the hunks' lines in unified order.
-        let review_index: std::collections::HashMap<*const diff::Line, usize> = file
-            .hunks
-            .iter()
-            .flat_map(|h| h.lines())
-            .enumerate()
-            .map(|(i, l)| (l as *const diff::Line, i))
-            .collect();
-        let review_of = |line: &diff::Line| review_index.get(&(line as *const diff::Line)).copied();
-        for (index, hunk) in file.hunks.iter().enumerate() {
-            let skipped = hunk.new_start.saturating_sub(previous_end);
-            if skipped > 0 {
-                let offset = i64::from(hunk.old_start) - i64::from(hunk.new_start);
-                self.diff_gap(
-                    ui,
-                    GapPlace {
-                        key: contents_key.as_deref().filter(|_| expandable),
-                        contents: contents.as_deref().map(Vec::as_slice),
-                        index,
-                        first: previous_end,
-                        last: hunk.new_start - 1,
-                        offset,
-                        up: index > 0,
-                        down: true,
-                    },
-                    (&language, width, content, left_width, shift),
-                    &mut expand,
-                );
-            }
-            if let Some(last) = hunk.lines().filter(|l| l.kind != LineKind::Deletion).last() {
-                previous_end = last.new + 1;
-            }
-            if let Some(last) = hunk.lines().filter(|l| l.kind != LineKind::Addition).last() {
-                previous_old_end = last.old + 1;
-            }
-            if !self.diff_split {
-                for line in hunk.lines() {
-                    // Rows out of view keep their place without a layout.
-                    let height =
-                        self.cell_rows(ui, &line.text, content, shift) as f32 * code_line_height();
-                    let review = review_of(line);
-                    if !ui.is_rect_visible(Rect::from_min_size(
-                        ui.cursor().min,
-                        Vec2::new(width, height),
-                    )) {
-                        ui.add_space(height);
-                        if let Some(index) = review {
-                            self.review_annotations(ui, file, index, width);
-                        }
-                        continue;
-                    }
-                    let galley = self.code_galley(ui, line, &language, content, shift);
-                    let height = galley.rows.len().max(1) as f32 * code_line_height();
-                    let (row, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-                    let column =
-                        Rect::from_min_max(row.min, Pos2::new(row.left() + content, row.bottom()));
-                    paint_diff_cell(ui, column, line, line.number(), galley, shift);
-                    if let Some(index) = review {
-                        let gutter =
-                            Rect::from_min_size(column.min, Vec2::new(GUTTER + shift, height));
-                        self.review_gutter(ui, gutter, &file.path, index);
-                        self.review_annotations(ui, file, index, width);
-                    }
+        let mut counted = 0;
+        for (index, gap) in gaps(file, total).into_iter().enumerate() {
+            if let Some(gap) = gap {
+                let row = place.map(|file| Spot::unchanged(file, index, 0));
+                if self.diff_gap(ui, gap, key.zip(lines), key.is_some(), &columns, row) {
+                    expand = Some(index);
                 }
+            }
+            let Some(hunk) = file.hunks.get(index) else {
                 continue;
-            }
-            let mut rows: Vec<(Option<&diff::Line>, Option<&diff::Line>)> = Vec::new();
-            for block in &hunk.blocks {
-                match block {
-                    Block::Context(lines) => rows.extend(lines.iter().map(|l| (Some(l), Some(l)))),
-                    Block::Change {
-                        deletions,
-                        additions,
-                    } => {
-                        for index in 0..deletions.len().max(additions.len()) {
-                            rows.push((deletions.get(index), additions.get(index)));
+            };
+            let rows = hunk_rows(hunk, columns.split, counted);
+            counted += hunk.lines().count();
+            for (row, cells) in rows.into_iter().enumerate() {
+                let sides = columns.sides();
+                let texts = std::array::from_fn(|side| {
+                    let (_, line) = cells[side]?;
+                    Some(Cell {
+                        kind: line.kind,
+                        number: match (columns.split, side) {
+                            (false, _) => line.number(),
+                            (true, 0) => line.old,
+                            (true, _) => line.new,
+                        },
+                        text: &line.text,
+                        emphasis: &line.emphasis,
+                    })
+                });
+                let spot = place.map(|file| Spot::hunk(file, index, row));
+                let drawn = self.diff_row(ui, texts, &columns, spot);
+                let commented = cells.map(|cell| cell.map(|(line, _)| line));
+                if let Some(drawn) = drawn {
+                    for (line, (left, _)) in commented.into_iter().zip(sides) {
+                        let gutter = Rect::from_min_size(
+                            drawn.min + Vec2::new(left, 0.0),
+                            Vec2::new(GUTTER + columns.shift, drawn.height()),
+                        );
+                        if let Some(line) = line {
+                            self.review_gutter(ui, gutter, &file.path, line);
                         }
                     }
                 }
-            }
-            let right_width = content - left_width - 2.0;
-            for (old, new) in rows {
-                let rows_of = |app: &Self, line: Option<&diff::Line>, column: f32| {
-                    line.map_or(1, |l| app.cell_rows(ui, &l.text, column, shift))
-                };
-                let height = rows_of(self, old, left_width).max(rows_of(self, new, right_width))
-                    as f32
-                    * code_line_height();
-                let reviews: Vec<usize> = {
-                    let mut reviews: Vec<usize> = [old, new]
-                        .into_iter()
-                        .flatten()
-                        .filter_map(review_of)
-                        .collect();
-                    reviews.dedup();
-                    reviews
-                };
-                if !ui.is_rect_visible(Rect::from_min_size(
-                    ui.cursor().min,
-                    Vec2::new(width, height),
-                )) {
-                    ui.add_space(height);
-                    for index in reviews {
-                        self.review_annotations(ui, file, index, width);
-                    }
-                    continue;
-                }
-                let old_galley = old.map(|l| self.code_galley(ui, l, &language, left_width, shift));
-                let new_galley =
-                    new.map(|l| self.code_galley(ui, l, &language, right_width, shift));
-                let lines = |g: &Option<std::sync::Arc<egui::Galley>>| {
-                    g.as_ref().map_or(1, |g| g.rows.len().max(1))
-                };
-                let height = lines(&old_galley).max(lines(&new_galley)) as f32 * code_line_height();
-                let (row, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-                let left = Rect::from_min_size(row.min, Vec2::new(left_width, height));
-                let right = Rect::from_min_size(
-                    Pos2::new(left.right() + 2.0, row.top()),
-                    Vec2::new(right_width, height),
-                );
-                match (old, old_galley) {
-                    (Some(line), Some(galley)) => {
-                        paint_diff_cell(ui, left, line, line.old, galley, shift)
-                    }
-                    _ => paint_filler(ui, left, 2.0, shift),
-                }
-                match (new, new_galley) {
-                    (Some(line), Some(galley)) => {
-                        paint_diff_cell(ui, right, line, line.new, galley, shift)
-                    }
-                    _ => paint_filler(ui, right, 0.0, shift),
-                }
-                for (line, cell) in [(old, left), (new, right)] {
-                    if let Some(index) = line.and_then(review_of) {
-                        let gutter =
-                            Rect::from_min_size(cell.min, Vec2::new(GUTTER + shift, height));
-                        self.review_gutter(ui, gutter, &file.path, index);
-                    }
-                }
-                for index in reviews {
-                    self.review_annotations(ui, file, index, width);
+                let [old, new] = commented;
+                for line in old.into_iter().chain(new.filter(|_| new != old)) {
+                    self.review_annotations(ui, file, line, width);
                 }
             }
         }
         // Partial patches can't tell how much unchanged code follows until
         // the full file loads.
-        if expandable {
-            match &contents {
-                None => {
-                    if separator_row(
-                        ui,
-                        width,
-                        content,
-                        "More unchanged context may be available",
-                        self.diff_split,
-                        true,
-                    ) {
-                        expand = Some((hunk_count, true, false));
-                    }
-                }
-                Some(lines) => {
-                    let total = lines.len() as u32;
-                    if total >= previous_end {
-                        self.diff_gap(
-                            ui,
-                            GapPlace {
-                                key: contents_key.as_deref(),
-                                contents: Some(lines),
-                                index: hunk_count,
-                                first: previous_end,
-                                last: total,
-                                offset: i64::from(previous_old_end) - i64::from(previous_end),
-                                up: true,
-                                down: false,
-                            },
-                            (&language, width, content, left_width, shift),
-                            &mut expand,
-                        );
-                    }
-                }
-            }
+        if expandable
+            && lines.is_none()
+            && separator_row(
+                ui,
+                width,
+                content,
+                "More unchanged context may be available",
+                self.diff_split,
+                true,
+            )
+        {
+            expand = Some(hunk_count);
         }
         // `expandHunk`: reveal the next lines, loading the files first.
-        if let (Some((index, up, down)), Some(key), Some(source)) = (expand, contents_key, source) {
+        if let (Some(index), Some(key), Some(source)) = (expand, contents_key, source) {
             let region = self.diff_expanded.entry((key.clone(), index)).or_default();
-            if up {
+            if index > 0 {
                 region.0 += EXPANSION;
             }
-            if down {
+            if index < hunk_count {
                 region.1 += EXPANSION;
             }
             if !self.diff_contents.contains_key(&key) {
@@ -1645,60 +1811,120 @@ impl App {
 
     /// One run of unchanged lines between hunks: the revealed lines at both
     /// ends (`fromStart` after the previous hunk, `fromEnd` before the next)
-    /// and the separator for what stays hidden.
+    /// and the separator for what stays hidden. `loaded`: the full file's
+    /// lines and their request key. True when a separator that can expand
+    /// (`expandable`) was clicked.
     fn diff_gap(
         &mut self,
         ui: &mut Ui,
-        gap: GapPlace,
-        (language, width, content, left_width, shift): (&str, f32, f32, f32, f32),
-        expand: &mut Option<(usize, bool, bool)>,
-    ) {
+        gap: Gap,
+        loaded: Option<(&str, &Vec<String>)>,
+        expandable: bool,
+        columns: &Columns,
+        spot: Option<Spot>,
+    ) -> bool {
         let size = gap.last + 1 - gap.first;
-        let (from_start, from_end) = match (gap.key, gap.contents) {
-            (Some(key), Some(_)) => self
-                .diff_expanded
-                .get(&(key.to_owned(), gap.index))
-                .copied()
-                .unwrap_or_default(),
-            _ => (0, 0),
-        };
+        let expanded = loaded
+            .and_then(|(key, _)| self.diff_expanded.get(&(key.to_owned(), gap.hunk)))
+            .copied();
+        let (from_start, from_end) = expanded.unwrap_or_default();
         let from_start = from_start.min(size);
         let from_end = from_end.min(size - from_start);
-        let line = |number: u32| -> diff::Line {
-            let text = gap
-                .contents
-                .and_then(|lines| lines.get(number as usize - 1))
-                .cloned()
-                .unwrap_or_default();
-            diff::Line {
-                kind: LineKind::Context,
-                text,
-                old: (i64::from(number) + gap.offset).max(1) as u32,
-                new: number,
-                emphasis: Vec::new(),
+        let mut lines = |numbers: std::ops::Range<u32>, ui: &mut Ui| {
+            for number in numbers {
+                let line = loaded.and_then(|(_, lines)| lines.get(number as usize - 1));
+                let cell = |number| {
+                    Some(Cell {
+                        kind: LineKind::Context,
+                        number,
+                        text: line.map_or("", String::as_str),
+                        emphasis: &[],
+                    })
+                };
+                let cells = if columns.split {
+                    [cell(gap.old_number(number)), cell(number)]
+                } else {
+                    [cell(number), None]
+                };
+                let spot = spot.map(|spot| spot.at(number as usize));
+                self.diff_row(ui, cells, columns, spot);
             }
         };
-        let top: Vec<diff::Line> = (gap.first..gap.first + from_start).map(line).collect();
-        self.context_rows(ui, &top, (language, width, content, left_width, shift));
+        lines(gap.first..gap.first + from_start, ui);
         let hidden = size - from_start - from_end;
-        if hidden > 0 {
-            let label = format!(
-                "{hidden} unmodified line{}",
-                if hidden == 1 { "" } else { "s" }
-            );
-            if separator_row(
+        let label = format!(
+            "{hidden} unmodified line{}",
+            if hidden == 1 { "" } else { "s" }
+        );
+        let clicked = hidden > 0
+            && separator_row(
                 ui,
-                width,
-                content,
+                columns.width,
+                columns.content,
                 &label,
-                self.diff_split,
-                gap.key.is_some(),
-            ) {
-                *expand = Some((gap.index, gap.up, gap.down));
+                columns.split,
+                expandable,
+            );
+        lines(gap.last + 1 - from_end..gap.last + 1, ui);
+        clicked
+    }
+
+    /// One row: a line, or in the split view the old one beside the new one.
+    /// Returns its rect; out of view it only keeps its place, without a
+    /// layout.
+    fn diff_row(
+        &mut self,
+        ui: &mut Ui,
+        cells: [Option<Cell>; 2],
+        columns: &Columns,
+        spot: Option<Spot>,
+    ) -> Option<Rect> {
+        let sides = columns.sides();
+        let count = if columns.split { 2 } else { 1 };
+        let rows = |side: usize| {
+            let (_, width) = sides[side];
+            cells[side].map_or(1, |cell| {
+                self.cell_rows(ui, cell.text, width, columns.shift)
+            })
+        };
+        let rows = (0..count).map(rows).max().unwrap_or(1);
+        let height = rows as f32 * code_line_height();
+        let place = Rect::from_min_size(ui.cursor().min, Vec2::new(columns.width, height));
+        if !ui.is_rect_visible(place) {
+            if let Some(spot) = spot {
+                self.diff_find.out_of_view(ui, spot, place);
+            }
+            ui.add_space(height);
+            return None;
+        }
+        if let Some(spot) = spot {
+            self.diff_find.in_view(spot);
+        }
+        let galleys: [Option<Arc<egui::Galley>>; 2] = std::array::from_fn(|side| {
+            let (_, width) = sides[side];
+            Some(self.code_galley(ui, cells[side]?.text, columns, width))
+        });
+        let rows = galleys.iter().flatten().map(|g| g.rows.len()).max();
+        let height = rows.unwrap_or(1).max(1) as f32 * code_line_height();
+        let (row, _) = ui.allocate_exact_size(Vec2::new(columns.width, height), Sense::hover());
+        for (side, galley) in galleys.into_iter().enumerate().take(count) {
+            let (left, width) = sides[side];
+            let column = Rect::from_min_size(
+                Pos2::new(row.left() + left, row.top()),
+                Vec2::new(width, height),
+            );
+            let (Some(cell), Some(galley)) = (cells[side], galley) else {
+                let gap = if side == 0 { COLUMN_GAP } else { 0.0 };
+                paint_filler(ui, column, gap, columns.shift);
+                continue;
+            };
+            let marks = spot.map_or(Vec::new(), |spot| self.diff_find.marks(spot.side(side)));
+            if let Some(current) = paint_diff_cell(ui, column, cell, galley, columns.shift, &marks)
+            {
+                self.diff_find.drawn(ui, current);
             }
         }
-        let bottom: Vec<diff::Line> = (gap.last + 1 - from_end..=gap.last).map(line).collect();
-        self.context_rows(ui, &bottom, (language, width, content, left_width, shift));
+        Some(row)
     }
 
     /// The base-ref combobox (`ComboboxPopup w-72`): search, the Branch /
@@ -1958,74 +2184,26 @@ impl App {
         }
     }
 
-    /// Revealed unchanged lines, painted like a hunk's context.
-    fn context_rows(
-        &mut self,
-        ui: &mut Ui,
-        lines: &[diff::Line],
-        (language, width, content, left_width, shift): (&str, f32, f32, f32, f32),
-    ) {
-        for line in lines {
-            let height = if self.diff_split {
-                let right_width = content - left_width - 2.0;
-                self.cell_rows(ui, &line.text, left_width, shift)
-                    .max(self.cell_rows(ui, &line.text, right_width, shift))
-            } else {
-                self.cell_rows(ui, &line.text, content, shift)
-            } as f32
-                * code_line_height();
-            if !ui.is_rect_visible(Rect::from_min_size(
-                ui.cursor().min,
-                Vec2::new(width, height),
-            )) {
-                ui.add_space(height);
-                continue;
-            }
-            if !self.diff_split {
-                let galley = self.code_galley(ui, line, language, content, shift);
-                let height = galley.rows.len().max(1) as f32 * code_line_height();
-                let (row, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-                let column =
-                    Rect::from_min_max(row.min, Pos2::new(row.left() + content, row.bottom()));
-                paint_diff_cell(ui, column, line, line.number(), galley, shift);
-                continue;
-            }
-            let right_width = content - left_width - 2.0;
-            let old = self.code_galley(ui, line, language, left_width, shift);
-            let new = self.code_galley(ui, line, language, right_width, shift);
-            let height = old.rows.len().max(new.rows.len()).max(1) as f32 * code_line_height();
-            let (row, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-            let left = Rect::from_min_size(row.min, Vec2::new(left_width, height));
-            let right = Rect::from_min_size(
-                Pos2::new(left.right() + 2.0, row.top()),
-                Vec2::new(right_width, height),
-            );
-            paint_diff_cell(ui, left, line, line.old, old, shift);
-            paint_diff_cell(ui, right, line, line.new, new, shift);
-        }
-    }
-
-    /// Highlighted code for one cell, wrapped to the column when wrapping.
+    /// Highlighted code for one cell `width` wide, wrapped to it when wrapping.
     fn code_galley(
         &mut self,
         ui: &Ui,
-        line: &diff::Line,
-        language: &str,
-        column: f32,
-        shift: f32,
-    ) -> std::sync::Arc<egui::Galley> {
+        text: &str,
+        columns: &Columns,
+        width: f32,
+    ) -> Arc<egui::Galley> {
         let wrap = if self.diff_wrap {
-            column - CODE_TEXT - shift - 8.0
+            width - CODE_TEXT - columns.shift - 8.0
         } else {
             f32::INFINITY
         };
-        let galley = self.diff_line_galley(ui, line, language, wrap);
+        let galley = self.diff_line_galley(ui, text, columns.language, wrap);
         if self.diff_wrap {
             if self.diff_rows.len() > 50_000 {
                 self.diff_rows.clear();
             }
             self.diff_rows
-                .insert(cell_key(&line.text, wrap), galley.rows.len().max(1));
+                .insert(cell_key(text, wrap), galley.rows.len().max(1));
         }
         galley
     }
@@ -2049,12 +2227,12 @@ impl App {
     fn diff_line_galley(
         &mut self,
         ui: &Ui,
-        line: &diff::Line,
+        line: &str,
         language: &str,
         wrap: f32,
-    ) -> std::sync::Arc<egui::Galley> {
+    ) -> Arc<egui::Galley> {
         let mut job = LayoutJob::default();
-        for (text, color) in self.highlighter.spans_or_plain(&line.text, language) {
+        for (text, color) in self.highlighter.spans_or_plain(line, language) {
             job.append(
                 &text,
                 0.0,
@@ -2089,25 +2267,181 @@ fn centered_note(ui: &Ui, rect: Rect, text: &str) {
     );
 }
 
+/// A quiet picker of the toolbar (`ghost-muted`): its label, cut to what `rect` leaves it, and a
+/// chevron.
+fn picker_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, open: bool) -> egui::Response {
+    let response = ui.interact(rect, ui.id().with(id), Sense::click());
+    let active = response.hovered() || open;
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(8), theme::accent());
+    }
+    let color = if active {
+        theme::foreground()
+    } else {
+        theme::muted_foreground()
+    };
+    let text = Rect::from_min_max(
+        Pos2::new(rect.left() + 8.0, rect.top()),
+        Pos2::new(rect.right() + 8.0 - PICKER, rect.bottom()),
+    );
+    widgets::text_in(ui, text, label, font(12.0, Weight::Medium), color);
+    let chevron = Rect::from_min_size(
+        Pos2::new(text.right() + 3.0, rect.top()),
+        Vec2::new(14.0, rect.height()),
+    );
+    theme::paint_icon(ui, "chevron-down", chevron, 14.0, theme::alpha(color, 0.7));
+    response
+}
+
+/// Opens and closes the menu below its button.
+fn toggle_menu(
+    ui: &Ui,
+    button: &egui::Response,
+    menu: &mut Option<context_menu::State>,
+    closing: &mut bool,
+) {
+    // The press that closes an open menu must not reopen it on release.
+    if menu.is_some() && ui.input(|i| i.pointer.primary_pressed()) && button.contains_pointer() {
+        *closing = true;
+    }
+    if button.clicked() {
+        *menu = (!std::mem::take(closing)).then(|| {
+            let below = button.rect.left_bottom() + Vec2::new(0.0, 4.0);
+            context_menu::State::dropdown(below)
+        });
+    }
+}
+
+/// How the rows of a file are laid out.
+struct Columns<'a> {
+    language: &'a str,
+    /// The list's width, and what the rows use of it (without the scrollbar's strip).
+    width: f32,
+    content: f32,
+    /// What the number gutter takes beyond three digits.
+    shift: f32,
+    split: bool,
+}
+
+/// Between the sides of the split view.
+const COLUMN_GAP: f32 = 2.0;
+
+impl Columns<'_> {
+    /// Where each side starts from the row's left, and its width; the unified view has the first.
+    fn sides(&self) -> [(f32, f32); 2] {
+        if !self.split {
+            return [(0.0, self.content), (0.0, 0.0)];
+        }
+        let left = ((self.content - COLUMN_GAP) / 2.0).floor();
+        let right = left + COLUMN_GAP;
+        [(0.0, left), (right, self.content - right)]
+    }
+}
+
+/// What one side of a row shows.
+#[derive(Clone, Copy)]
+struct Cell<'a> {
+    kind: LineKind,
+    number: u32,
+    text: &'a str,
+    /// Byte ranges of `text` that changed relative to the paired line.
+    emphasis: &'a [(usize, usize)],
+}
+
+/// Whether a file has unchanged lines around its hunks, to load and to show.
+fn expandable(file: &FileDiff) -> bool {
+    matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
+}
+
+/// Unchanged lines a patch leaves out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gap {
+    /// The hunk they precede; the count of the hunks for those after the last.
+    hunk: usize,
+    /// First and last new-side line numbers.
+    first: u32,
+    last: u32,
+    /// Old-side minus new-side numbering across them.
+    offset: i64,
+}
+
+impl Gap {
+    fn old_number(&self, number: u32) -> u32 {
+        (i64::from(number) + self.offset).max(1) as u32
+    }
+}
+
+/// The gap before each hunk of a file, then the one after the last, which only the file's `total`
+/// of lines tells.
+fn gaps(file: &FileDiff, total: Option<u32>) -> Vec<Option<Gap>> {
+    // The number of the next line on each side.
+    let (mut old, mut new) = (1_u32, 1_u32);
+    let mut gaps = Vec::with_capacity(file.hunks.len() + 1);
+    for (index, hunk) in file.hunks.iter().enumerate() {
+        gaps.push((hunk.new_start > new).then(|| Gap {
+            hunk: index,
+            first: new,
+            last: hunk.new_start - 1,
+            offset: i64::from(hunk.old_start) - i64::from(hunk.new_start),
+        }));
+        let last = |without: LineKind| hunk.lines().filter(|l| l.kind != without).last();
+        if let Some(last) = last(LineKind::Deletion) {
+            new = last.new.saturating_add(1);
+        }
+        if let Some(last) = last(LineKind::Addition) {
+            old = last.old.saturating_add(1);
+        }
+    }
+    gaps.push(total.filter(|total| *total >= new).map(|total| Gap {
+        hunk: file.hunks.len(),
+        first: new,
+        last: total,
+        offset: i64::from(old) - i64::from(new),
+    }));
+    gaps
+}
+
+/// A line, and its place among the lines of its file in unified order.
+type CountedLine<'a> = (usize, &'a diff::Line);
+
+/// The rows of a hunk as they are drawn: one line each, or the old side beside the new one.
+/// `first`: how many lines the hunks before it have.
+fn hunk_rows(hunk: &diff::Hunk, split: bool, first: usize) -> Vec<[Option<CountedLine<'_>>; 2]> {
+    if !split {
+        let lines = hunk.lines().enumerate();
+        return lines.map(|(i, l)| [Some((first + i, l)), None]).collect();
+    }
+    let mut rows = Vec::new();
+    let mut next = first;
+    for block in &hunk.blocks {
+        match block {
+            Block::Context(lines) => {
+                let both = |(i, line)| [Some((next + i, line)); 2];
+                rows.extend(lines.iter().enumerate().map(both));
+                next += lines.len();
+            }
+            Block::Change {
+                deletions,
+                additions,
+            } => {
+                let added = next + deletions.len();
+                rows.extend((0..deletions.len().max(additions.len())).map(|i| {
+                    [
+                        deletions.get(i).map(|line| (next + i, line)),
+                        additions.get(i).map(|line| (added + i, line)),
+                    ]
+                }));
+                next = added + additions.len();
+            }
+        }
+    }
+    rows
+}
+
 /// "N unmodified lines": centered between rules in the unified view,
 /// left-aligned without rules in the split view.
 /// `content` is the width the rows use (the list minus a scrollbar strip).
-/// A gap's place in its file for `diff_gap`.
-struct GapPlace<'a> {
-    /// The full files' request key, when this gap can expand.
-    key: Option<&'a str>,
-    contents: Option<&'a [String]>,
-    /// The hunk the gap precedes (the hunk count for the trailing gap).
-    index: usize,
-    /// First and last new-side line numbers of the gap.
-    first: u32,
-    last: u32,
-    /// Old-side minus new-side numbering across the gap.
-    offset: i64,
-    up: bool,
-    down: bool,
-}
-
 /// Returns whether a clickable separator (an expandable gap) was clicked.
 fn separator_row(
     ui: &mut Ui,
@@ -2211,16 +2545,20 @@ fn cell_key(text: &str, wrap: f32) -> u64 {
     hasher.finish()
 }
 
-/// One line in a column: change bar and tints, gutter number, emphasis and
-/// highlighted code.
+/// A find's matches (`--diffs-search-match`), and the current one.
+const FOUND: Color32 = Color32::from_rgba_unmultiplied_const(255, 150, 50, 102);
+const FOUND_CURRENT: Color32 = Color32::from_rgba_unmultiplied_const(0, 159, 255, 115);
+
+/// One line in a column: change bar and tints, gutter number, emphasis,
+/// a find's matches and highlighted code. Returns where the current match is.
 fn paint_diff_cell(
     ui: &Ui,
     column: Rect,
-    line: &diff::Line,
-    number: u32,
-    galley: std::sync::Arc<egui::Galley>,
+    line: Cell,
+    galley: Arc<egui::Galley>,
     shift: f32,
-) {
+    marks: &[Mark],
+) -> Option<Rect> {
     let painter = ui.painter();
     let (gutter, number_right, code_bg, code_text) = (
         GUTTER + shift,
@@ -2283,7 +2621,7 @@ fn paint_diff_cell(
     }
     // Text sits 1px above egui's centered line box.
     let top = column.top() - 1.0;
-    let number = number.to_string();
+    let number = line.number.to_string();
     let number_font = theme::code_font();
     let number_width = widgets::text_width(ui, &number, number_font.clone());
     widgets::text(
@@ -2294,22 +2632,41 @@ fn paint_diff_cell(
         number_color,
         code_line_height(),
     );
-    let origin = Pos2::new(column.left() + code_text, top);
-    for (start, end) in &line.emphasis {
-        for range in glyph_spans(&galley, &line.text, *start, *end) {
+    let code = Rect::from_min_max(
+        Pos2::new(column.left() + code_text, column.top()),
+        column.max,
+    );
+    let spans = |start: usize, end: usize| glyph_spans(&galley, line.text, start, end);
+    let current = marks
+        .iter()
+        .find(|mark| mark.current)
+        .and_then(|mark| spans(mark.bytes.start, mark.bytes.end).first().copied());
+    // An unwrapped line that runs past its column slides until the current match shows.
+    let wraps = galley.job.wrap.max_width.is_finite();
+    let slide = current.filter(|_| !wraps).map_or(0.0, |rect| {
+        let past = rect.right() + 24.0 - code.width();
+        past.clamp(0.0, rect.left().max(0.0))
+    });
+    let origin = Pos2::new(code.left() - slide, top);
+    let painter = painter.with_clip_rect(code.intersect(painter.clip_rect()));
+    let highlight = |start: usize, end: usize, color: Color32| {
+        for range in spans(start, end) {
             painter.rect_filled(
                 range.translate(origin.to_vec2()),
                 CornerRadius::same(2),
-                emphasis,
+                color,
             );
         }
+    };
+    for (start, end) in line.emphasis {
+        highlight(*start, *end, emphasis);
     }
-    painter
-        .with_clip_rect(Rect::from_min_max(
-            Pos2::new(origin.x, column.top()),
-            column.max,
-        ))
-        .galley(origin, galley, theme::foreground());
+    for mark in marks {
+        let color = if mark.current { FOUND_CURRENT } else { FOUND };
+        highlight(mark.bytes.start, mark.bytes.end, color);
+    }
+    painter.galley(origin, galley, theme::foreground());
+    current.map(|rect| rect.translate(origin.to_vec2()))
 }
 
 /// The empty side of a split row: a tinted gutter and diagonal hatching that
@@ -2372,7 +2729,7 @@ struct TreeRow {
 /// Rows of the tree (`compareDiffFileTreeEntries`): siblings follow the diff's
 /// order, a folder taking its first file's position; single-child folder
 /// chains read as one "a/b" folder and collapsed folders hide their contents.
-fn tree_rows(files: &[FileDiff], collapsed: &std::collections::BTreeSet<String>) -> Vec<TreeRow> {
+fn tree_rows(files: &[&FileDiff], collapsed: &std::collections::BTreeSet<String>) -> Vec<TreeRow> {
     #[derive(Default)]
     struct Node {
         position: usize,
@@ -2398,7 +2755,7 @@ fn tree_rows(files: &[FileDiff], collapsed: &std::collections::BTreeSet<String>)
         node: &Node,
         prefix: &str,
         depth: usize,
-        files: &[FileDiff],
+        files: &[&FileDiff],
         collapsed: &std::collections::BTreeSet<String>,
         rows: &mut Vec<TreeRow>,
     ) {
@@ -2507,7 +2864,10 @@ mod tests {
             )
         };
         let paths = |reply: Value| match DiffLoad::from_result(Ok(reply)) {
-            DiffLoad::Loaded(files) => files.into_iter().map(|f| f.path).collect::<Vec<_>>(),
+            DiffLoad::Loaded(Loaded { files, .. }) => files
+                .iter()
+                .map(|f| f.diff.path.clone())
+                .collect::<Vec<_>>(),
             _ => panic!("a reply loads"),
         };
         let renamed = "diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\n\
@@ -2533,15 +2893,15 @@ mod tests {
         );
         let load = DiffLoad::from_result(Ok(json!({"diff": "", "repositories": [
             {"name": "api", "repositoryPath": "/api", "relativePath": "api", "diff": renamed}]})));
-        assert!(matches!(load, DiffLoad::Loaded(files)
-            if files[0].old_path.as_deref() == Some("api/old.rs")));
+        assert!(matches!(load, DiffLoad::Loaded(Loaded { files, .. })
+            if files[0].diff.old_path.as_deref() == Some("api/old.rs")));
     }
 
     #[test]
     fn tree_rows_flatten_chains_and_keep_diff_order() {
         let files = [file("src/ui/a.rs"), file("README.md"), file("src/ui/b.rs")];
         let names = |collapsed: &std::collections::BTreeSet<String>| {
-            tree_rows(&files, collapsed)
+            tree_rows(&files.each_ref(), collapsed)
                 .into_iter()
                 .map(|r| (r.name, r.depth))
                 .collect::<Vec<_>>()

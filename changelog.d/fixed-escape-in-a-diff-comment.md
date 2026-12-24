@@ -1,0 +1,1 @@
+- Escape cancels the review comment being written in the diff.

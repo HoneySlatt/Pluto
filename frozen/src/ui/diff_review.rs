@@ -368,6 +368,7 @@ impl App {
             let Some((section_id, section_title)) = self.review.section.clone() else {
                 return;
             };
+            let file_path = self.commented_path(&file.path);
             let Some(annotation) = self
                 .review
                 .annotations
@@ -388,7 +389,7 @@ impl App {
                     id: &annotation.id,
                     section_id: &section_id,
                     section_title: &section_title,
-                    file_path: &file.path,
+                    file_path: &file_path,
                     start_index: annotation.start,
                     end_index: annotation.end,
                     range_label: &range_label(&lines),

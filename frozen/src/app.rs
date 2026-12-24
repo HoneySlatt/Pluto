@@ -375,6 +375,11 @@ pub struct App {
     /// Diff scope per thread (`diffPanelStore.ts`), Changes (the branch) by default.
     pub(crate) diff_scopes: std::collections::HashMap<String, crate::ui::diff_panel::DiffScope>,
     pub(crate) diff_scope_menu: Option<crate::ui::context_menu::State>,
+    /// The branch's commits, listed while the scope menu is open.
+    pub(crate) diff_commits: crate::ui::diff_panel::Commits,
+    /// The repositories the diff can show, and the ones chosen.
+    pub(crate) diff_repositories: crate::ui::diff_panel::Repositories,
+    pub(crate) diff_find: crate::ui::diff_panel::DiffFind,
     /// The diff file header whose file menu is open.
     pub(crate) diff_file_menu: Option<(String, crate::ui::context_menu::State)>,
     /// Git previews whose patch was cut: their files load one by one.
@@ -382,8 +387,10 @@ pub struct App {
     /// Those files' patches by `diff-file:<preview key>\0<path>`: asked
     /// (`None`), or the file and whether its own patch was cut.
     #[allow(clippy::type_complexity)]
-    pub(crate) diff_file_patches:
-        std::collections::HashMap<String, Option<(Result<crate::diff::FileDiff, String>, bool)>>,
+    pub(crate) diff_file_patches: std::collections::HashMap<
+        String,
+        Option<(Result<Arc<crate::ui::diff_panel::LoadedFile>, String>, bool)>,
+    >,
     /// The workspace mutation each surface last refreshed for.
     pub(crate) workspace_refreshes: std::collections::HashMap<String, String>,
     /// Files open in the editor.
@@ -904,6 +911,9 @@ impl App {
             panel_width: 540.0,
             diff_scopes: Default::default(),
             diff_scope_menu: None,
+            diff_commits: Default::default(),
+            diff_repositories: Default::default(),
+            diff_find: Default::default(),
             diff_file_menu: None,
             diff_lazy: Default::default(),
             diff_file_patches: Default::default(),
@@ -2404,6 +2414,9 @@ impl App {
             panel.show(PanelTab::Diff, |t| *t == PanelTab::Diff);
         }
         if let Some(file) = file {
+            if let Some(thread) = &self.selected {
+                self.diff_repositories.show_all(thread);
+            }
             self.diff_tree_selected = Some(file.clone());
             self.diff_reveal = Some(file);
         }
@@ -2483,6 +2496,8 @@ impl App {
             || self.auth_session_result(&key, &result)
             || self.clone_result(&key, &result)
             || self.worktree_setup_result(&key, &result)
+            || self.commit_result(&key, &result)
+            || self.diff_folders_result(&key, &result)
         {
             return;
         }
@@ -2547,9 +2562,10 @@ impl App {
                     .is_some_and(|s| s["truncated"] == true)
             });
             let file = match crate::ui::diff_panel::DiffLoad::from_preview(result, &kind).0 {
-                crate::ui::diff_panel::DiffLoad::Loaded(files) => files
+                crate::ui::diff_panel::DiffLoad::Loaded(loaded) => loaded
+                    .files
                     .into_iter()
-                    .find(|f| f.path == path)
+                    .find(|f| f.diff.path == path)
                     .ok_or_else(|| "Diff no longer available. Refresh the comparison.".to_owned()),
                 crate::ui::diff_panel::DiffLoad::Failed(error) => Err(error),
                 crate::ui::diff_panel::DiffLoad::Loading => return,
