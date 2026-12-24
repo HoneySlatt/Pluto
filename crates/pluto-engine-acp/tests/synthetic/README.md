@@ -1,7 +1,7 @@
 # The synthetic recordings' references, for Grok over ACP
 
 Each `grok/<scenario>.thread.json` is the thread a person would see in T3 Code for the synthetic
-recording `crates/pluto-recording/fork-harness/synthetic/grok/<scenario>.jsonl`, in the format
+recording `<scenario>.jsonl` beside it, in the format
 `pluto-thread-reference` version 1 (`pluto_engine::reference`).
 
 They were written by hand, before any converter existed, by an agent that never saw a converter's

@@ -22,8 +22,9 @@
 # It refuses a PLUTO_RECORD_HOME that is the owner's own home, holds it, or lies in this
 # repository (`refuse_unsafe_home`, which --check-home runs alone).
 #
-# The fork (PATH, by default ~/Projects/pluto-server) is only read; its dependencies must be
-# installed. Run the check in `nix develop`, which provides cargo; node comes from the system.
+# The fork (PATH, by default ~/Projects/pluto-server) is only read; it must follow T3 v0.1.17 or
+# later, whose modules the harness imports, and its dependencies must be installed. Run the check
+# in `nix develop`, which provides cargo; node comes from the system.
 set -euo pipefail
 
 # Read before anything changes it: the caller's home.
@@ -185,6 +186,9 @@ if [ "$mode" = check-stamp ]; then
 fi
 
 [ -d "$fork/apps/server" ] || fail "$fork is not a checkout of the fork: it has no apps/server"
+# Without this, an older fork fails on the harness's first import, which does not say why.
+[ -f "$fork/apps/server/testkit/DeterministicRuntime.ts" ] ||
+  fail "$fork is older than T3 v0.1.17, which the harness is written for: pass a newer fork with --fork PATH, or set PLUTO_FORK for scripts/check.sh and scripts/record-session.sh"
 runner="$fork/node_modules/.bin/vp"
 [ -x "$runner" ] || fail "the fork has no test runner at $runner: install its dependencies first"
 command -v cargo >/dev/null || fail "cargo is not on PATH: run this in nix develop"

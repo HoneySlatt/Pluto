@@ -8,9 +8,9 @@
  * and answers every question with its first option, each as it comes (see `runScenario`). The
  * steps below add what only some scenarios do.
  *
- * The assertions read only what the adapter reported. Neither adapter reports an approval's
- * decision or a question's answers (the request stays `pending`): they are checked when reported,
- * and otherwise through what followed, the approved tool call's status or the reply.
+ * The assertions read only what the adapter reported. It does not report an approval's decision or
+ * a question's answers (the request stays `pending`): they are checked when reported, and
+ * otherwise through what followed, the approved tool call's status or the reply.
  */
 import { assert } from "@effect/vitest";
 
@@ -27,9 +27,7 @@ export type Step =
    */
   | { readonly kind: "interrupt_after_first_approval" }
   /** Closes the session, then opens a second one that resumes the first's native thread. */
-  | { readonly kind: "resume" }
-  /** Waits for the agent to offer a turn of its own, then starts it as a continuation. */
-  | { readonly kind: "await_wake" };
+  | { readonly kind: "resume" };
 
 export interface Scenario {
   readonly name: string;
@@ -47,7 +45,6 @@ export const PROMPTS = {
   interrupt: "Run the shell command `sleep 30`, then reply with exactly: slept",
   resumeFirst: "Remember the word plum. Reply with exactly: noted",
   resumeSecond: "Which word did I ask you to remember? Reply with that word only.",
-  wake: "Start the shell command `sleep 3; echo tock` as a background task and do not wait for it. As soon as it has started, reply with exactly: ROOT_DONE. When it finishes, reply with exactly its output.",
 } as const;
 
 function onlySession(view: ThreadView) {
@@ -93,7 +90,7 @@ function approvedTool(turn: ViewTurn): ViewTool {
 
 const turn: Scenario = {
   name: "turn",
-  agents: ["claude", "grok"],
+  agents: ["claude"],
   steps: [{ kind: "prompt", text: PROMPTS.turn }, { kind: "await_turn_end" }],
   assert: (view) => {
     const only = onlyTurn(view);
@@ -106,7 +103,7 @@ const turn: Scenario = {
 
 const approval: Scenario = {
   name: "approval",
-  agents: ["claude", "grok"],
+  agents: ["claude"],
   steps: [{ kind: "prompt", text: PROMPTS.approval }, { kind: "await_turn_end" }],
   assert: (view) => {
     const only = onlyTurn(view);
@@ -122,7 +119,7 @@ const approval: Scenario = {
 
 const question: Scenario = {
   name: "question",
-  agents: ["claude", "grok"],
+  agents: ["claude"],
   steps: [{ kind: "prompt", text: PROMPTS.question }, { kind: "await_turn_end" }],
   assert: (view) => {
     const only = onlyTurn(view);
@@ -142,7 +139,7 @@ const question: Scenario = {
 
 const interrupt: Scenario = {
   name: "interrupt",
-  agents: ["claude", "grok"],
+  agents: ["claude"],
   steps: [
     { kind: "prompt", text: PROMPTS.interrupt },
     { kind: "interrupt_after_first_approval" },
@@ -150,8 +147,7 @@ const interrupt: Scenario = {
   ],
   assert: (view) => {
     const only = onlyTurn(view);
-    // T3's own Grok assertion accepts both: Grok reports a cancelled prompt as cancelled.
-    assert.include(["interrupted", "cancelled"], only.outcome, "the turn was interrupted");
+    assert.equal(only.outcome, "interrupted", "the turn was interrupted");
     const approved = approvedTool(only);
     assert.include(["stopped", "interrupted"], approved.status, "the approved tool call was stopped");
     assert.notInclude(assistantText(only).toLowerCase(), "slept", "the turn did not finish");
@@ -160,7 +156,7 @@ const interrupt: Scenario = {
 
 const resume: Scenario = {
   name: "resume",
-  agents: ["claude", "grok"],
+  agents: ["claude"],
   steps: [
     { kind: "prompt", text: PROMPTS.resumeFirst },
     { kind: "await_turn_end" },
@@ -182,27 +178,7 @@ const resume: Scenario = {
   },
 };
 
-const wake: Scenario = {
-  name: "wake",
-  agents: ["grok"],
-  steps: [
-    { kind: "prompt", text: PROMPTS.wake },
-    { kind: "await_turn_end" },
-    { kind: "await_wake" },
-    { kind: "await_turn_end" },
-  ],
-  assert: (view) => {
-    const session = onlySession(view);
-    assert.lengthOf(session.turns, 2, "the person's turn, then the agent's own");
-    const [root, woken] = session.turns;
-    assertCompletedWithText(root!, "ROOT_DONE");
-    assert.equal(approvedTool(root!).status, "completed", "the background command completed");
-    assert.equal(woken!.from, "agent", "the second turn is the agent's wake turn");
-    assertCompletedWithText(woken!, "tock");
-  },
-};
-
-export const SCENARIOS: ReadonlyArray<Scenario> = [turn, approval, question, interrupt, resume, wake];
+export const SCENARIOS: ReadonlyArray<Scenario> = [turn, approval, question, interrupt, resume];
 
 export function scenarioNamed(agent: Agent, name: string): Scenario {
   const scenario = SCENARIOS.find((candidate) => candidate.name === name);

@@ -27,6 +27,10 @@ pub struct Engine {
     pub engine: &'static str,
     /// The crate's folder, `CARGO_MANIFEST_DIR`.
     pub root: &'static str,
+    /// Where its real recordings are, from the crate's folder.
+    pub recorded: &'static str,
+    /// Where its synthetic recordings are, from the crate's folder.
+    pub synthetic: &'static str,
     /// The synthetic scenarios recorded.
     pub scenarios: &'static [&'static str],
     /// Where the synthetic references are, in the crate's folder.
@@ -56,18 +60,12 @@ impl Engine {
 
     /// The real recording of `scenario`.
     pub fn real(&self, scenario: &str) -> PathBuf {
-        self.crate_path(&format!(
-            "../pluto-recording/recordings/{}/{scenario}.jsonl",
-            self.agent
-        ))
+        self.crate_path(&format!("{}/{scenario}.jsonl", self.recorded))
     }
 
     /// The synthetic recording of `scenario`.
     pub fn synthetic(&self, scenario: &str) -> PathBuf {
-        self.crate_path(&format!(
-            "../pluto-recording/fork-harness/synthetic/{}/{scenario}.jsonl",
-            self.agent
-        ))
+        self.crate_path(&format!("{}/{scenario}.jsonl", self.synthetic))
     }
 
     /// The hand-written reference of the synthetic recording of `scenario`.

@@ -194,7 +194,7 @@ The desktop client re-exports most of these modules under its own name (`frozen/
 turn ([ADR-0025](adr/0025-agents-sessions-recorded-and-replayed.md)). It is used by no client.
 
 ```text
-recording:  fork's adapter ──stdio──> pluto-record ──stdio──> claude / grok
+recording:  fork's adapter ──stdio──> pluto-record ──stdio──> claude
                                           └──> recordings/<agent>/<scenario>.jsonl (masked)
 replay:     fork's adapter ──stdio──> pluto-replay-agent <── the recording
 ```

@@ -28,6 +28,9 @@ const GROK: Engine = Engine {
     agent: "grok",
     engine: "acp:grok",
     root: env!("CARGO_MANIFEST_DIR"),
+    // Its own, since the server no longer replays Grok's sessions (ADR-0088).
+    recorded: "tests/recorded/grok",
+    synthetic: "tests/synthetic/grok",
     scenarios: &[
         "turn",
         "approval",

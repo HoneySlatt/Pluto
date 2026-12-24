@@ -1,11 +1,12 @@
 /**
- * Drives the fork's real adapters through scripted scenarios
+ * Drives the fork's real adapter through scripted scenarios
  * (docs/adr/0025-agents-sessions-recorded-and-replayed.md).
  *
- * The adapter is the fork's own: `ClaudeAdapterV2` with the real Claude Agent SDK, or the Grok
- * ACP adapter with its production runtime. Only the agent's executable changes. Recording puts
- * `pluto-record` in front of the real CLI; replaying puts `pluto-replay-agent` in its place. Both
- * are reached through a small shell script that the adapter starts as if it were the CLI.
+ * The adapter is the fork's own: `makeClaudeAdapter` with the real Claude Agent SDK. Only the
+ * agent's executable changes. Recording puts `pluto-record` in front of the real CLI; replaying
+ * puts `pluto-replay-agent` in its place. Both are reached through a small shell script that the
+ * adapter starts as if it were the CLI. Claude is the only agent driven here; recordings are still
+ * filed by agent, and `pluto-record` still reads an ACP agent's traffic.
  *
  * - `buildAdapter`: the adapter, with the executable it starts.
  * - `wrapperForRecording`, `wrapperForReplay`: the scripts.
@@ -15,17 +16,14 @@
  * Clock: the scenario runs on the fork's deterministic runtime (its test clock and a seeded
  * random); the adapter's construction, every session call and the closing of each session run
  * on the wall clock, because a real process answers in real time. This is the recipe of the
- * fork's Grok recorder. Every wait is on an event, bounded by a wall-clock limit.
+ * fork's own ACP recorder (`record-fx-acp-replay-fixture.ts`). Every wait is on an event, bounded
+ * by a wall-clock limit.
  *
  * The fork is never written to. Its modules are imported through the `@fork/` alias, which
  * `vitest.config.mjs` points at the fork named by `PLUTO_FORK`; its packages resolve from its own
  * `node_modules`. `scripts/fork-replay.sh` sets everything up and runs the test files:
  * `self-test.test.ts` (the proof on hand-written recordings), `replay.test.ts` (the committed
  * recordings) and, by hand only, `record.test.ts` (a live recording).
- *
- * A Grok process never ends by itself: when a session closes, the fork's ACP runtime kills the
- * agent's whole process tree at once. A Grok recording therefore ends without `stdin_closed` and
- * `exit`; the fake agent saves its status after every step, so the kill loses nothing.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -33,6 +31,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ClaudeSettings,
@@ -49,16 +48,10 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { GrokSettings } from "@t3tools/provider-grok/settings";
-import { GROK_DEFAULT_INSTANCE_ID, makeGrokAdapterV2 } from "@t3tools/provider-grok/testing";
-import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
-import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -66,21 +59,23 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
-import * as ClaudeAdapterV2 from "@fork/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { provideDeterministicTestRuntime } from "@fork/apps/server/src/orchestration-v2/testkit/DeterministicRuntime.ts";
+import * as ClaudeAdapter from "@fork/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as PortScanner from "@fork/apps/server/src/preview/PortScanner.ts";
+import { provideDeterministicTestRuntime } from "@fork/apps/server/testkit/DeterministicRuntime.ts";
 
 import type { Scenario } from "./scenarios.ts";
 
-export type Agent = "claude" | "grok";
-export const AGENTS: ReadonlyArray<Agent> = ["claude", "grok"];
+/** An agent the harness drives, as recordings name it. */
+export type Agent = "claude";
+export const AGENTS: ReadonlyArray<Agent> = ["claude"];
 
-type AdapterEvent = ProviderAdapter.ProviderAdapterV2Event;
-type SessionRuntime = ProviderAdapter.ProviderAdapterV2SessionRuntime;
+type AdapterEvent = ProviderAdapter.ProviderAdapterEvent;
+type SessionRuntime = ProviderAdapter.ProviderAdapterSessionRuntime;
 type ProviderThread = OrchestrationV2ProviderThread;
 
 /** A failure the harness reports: what it waited for, or what went wrong. */
@@ -112,28 +107,24 @@ export function requiredEnv(name: string): string {
 /** The fork's checkout; the config's `@fork/` alias points at the same folder. */
 export const forkRoot = () => requiredEnv("PLUTO_FORK");
 
-/** The SDK or protocol library the fork drives the agent with, as `name version`. */
-export function sdkName(agent: Agent): string {
-  const packageDir =
-    agent === "claude" ? "@anthropic-ai/claude-agent-sdk" : "effect-acp";
+/** The SDK the fork drives Claude with, as `name version`. */
+export function sdkName(): string {
   const manifest = JSON.parse(
     NodeFS.readFileSync(
-      NodePath.join(forkRoot(), "apps/server/node_modules", packageDir, "package.json"),
+      NodePath.join(
+        forkRoot(),
+        "apps/server/node_modules/@anthropic-ai/claude-agent-sdk/package.json",
+      ),
       "utf8",
     ),
-  ) as { name: string; version?: string; claudeCodeVersion?: string };
-  // effect-acp is a package of the fork's own workspace and has no version of its own.
-  const version = manifest.version ?? "workspace";
+  ) as { name: string; version: string; claudeCodeVersion?: string };
   return manifest.claudeCodeVersion === undefined
-    ? `${manifest.name} ${version}`
-    : `${manifest.name} ${version} (Claude Code ${manifest.claudeCodeVersion})`;
+    ? `${manifest.name} ${manifest.version}`
+    : `${manifest.name} ${manifest.version} (Claude Code ${manifest.claudeCodeVersion})`;
 }
 
-/** Variables the SDK or the fork sets for the CLI; `pluto-record` keeps them, and nothing else. */
-const KEPT_ENVIRONMENT: Record<Agent, ReadonlyArray<string>> = {
-  claude: ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION"],
-  grok: ["GROK_OAUTH2_REFERRER"],
-};
+/** Variables the SDK sets for the CLI; `pluto-record` keeps them, and nothing else. */
+const KEPT_ENVIRONMENT = ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION"];
 
 function shellQuote(text: string): string {
   return `'${text.replaceAll("'", `'\\''`)}'`;
@@ -175,8 +166,8 @@ export function wrapperForRecording(input: RecordingWrapperInput): string {
     "--home",
     input.home,
     "--meta",
-    `sdk=${sdkName(input.agent)}`,
-    ...KEPT_ENVIRONMENT[input.agent].flatMap((name) => ["--keep-env", name]),
+    `sdk=${sdkName()}`,
+    ...KEPT_ENVIRONMENT.flatMap((name) => ["--keep-env", name]),
     "--",
     input.program,
   ]);
@@ -192,9 +183,13 @@ export interface ReplayWrapperInput {
   readonly home: string;
 }
 
-/** A script that plays `recording` in the CLI's place. */
+/**
+ * A script that plays `recording` in the CLI's place, through `fake-claude.sh`, which leaves in the
+ * home the conversation the CLI would.
+ */
 export function wrapperForReplay(input: ReplayWrapperInput): string {
   return writeWrapper(input.dir, input.agent, [
+    NodePath.join(HARNESS_DIR, "fake-claude.sh"),
     requiredEnv("PLUTO_REPLAY_BIN"),
     "--recording",
     input.recording,
@@ -274,7 +269,7 @@ export function withScratch<A, E, R>(
   });
 }
 
-// --- The adapters ------------------------------------------------------------------------------
+// --- The adapter -------------------------------------------------------------------------------
 
 const wallClock = Clock.Clock.defaultValue();
 
@@ -296,55 +291,41 @@ export function inHarnessRuntime<A, E>(
 }
 
 export interface HarnessAdapter {
-  readonly adapter: ProviderAdapter.ProviderAdapterV2["Service"];
+  readonly adapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly workspace: string;
-  /** What the adapter offered to start on its own: the agent's wake turns. */
-  readonly continuations: Queue.Queue<ProviderContinuationRequest>;
 }
 
 /** The environment the adapter hands the CLI: the disposable home, and nothing personal. */
-function agentEnvironment(agent: Agent, home: string): NodeJS.ProcessEnv {
+function agentEnvironment(home: string): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: home,
     LANG: "C.UTF-8",
     // The fork's skill discovery reads Claude's config folder; this keeps it in the home.
-    ...(agent === "claude" ? { CLAUDE_CONFIG_DIR: NodePath.join(home, ".claude") } : {}),
+    CLAUDE_CONFIG_DIR: NodePath.join(home, ".claude"),
   };
 }
 
 /**
- * The fork's real adapter for `agent`, starting `executable` as its CLI in `workspace`. Claude's
- * adapter gets the real SDK query runner, with `executable` as its `binaryPath`; Grok's gets its
- * production ACP runtime, which starts `executable` with Grok's production arguments.
+ * The fork's real adapter for Claude, with the real SDK query runner, starting `executable` as its
+ * CLI in `workspace`.
  */
 export const buildAdapter = (
-  agent: Agent,
   executable: string,
   workspace: string,
   home: string,
 ): Effect.Effect<HarnessAdapter, never, Scope.Scope> =>
   onWallClock(
-    Effect.gen(function* () {
-      const continuations = yield* Queue.unbounded<ProviderContinuationRequest>();
-      const continuationRequests = {
-        offer: (request: ProviderContinuationRequest) =>
-          Queue.offer(continuations, request).pipe(Effect.asVoid),
-      };
-      const adapter =
-        agent === "claude"
-          ? yield* claudeAdapter(executable, home, continuationRequests)
-          : yield* grokAdapter(executable, workspace, home, continuationRequests);
-      return { adapter, workspace, continuations };
-    }),
+    claudeAdapter(executable, home).pipe(Effect.map((adapter) => ({ adapter, workspace }))),
   );
 
-type ContinuationSink = { readonly offer: (request: ProviderContinuationRequest) => Effect.Effect<void> };
+/** Files, processes and randomness: what every other service here is built on. */
+const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
-const claudeAdapter = (executable: string, home: string, continuationRequests: ContinuationSink) =>
+const claudeAdapter = (executable: string, home: string) =>
   Effect.gen(function* () {
     const context = yield* Layer.build(
-      ClaudeAdapterV2.layerQueryRunner.pipe(
+      ClaudeAdapter.layerQueryRunner.pipe(
         Layer.provideMerge(
           Layer.mergeAll(
             IdAllocator.layer,
@@ -353,60 +334,36 @@ const claudeAdapter = (executable: string, home: string, continuationRequests: C
               ProviderEventLoggers.ProviderEventLoggers,
               ProviderEventLoggers.NoOpProviderEventLoggers,
             ),
-            NodeServices.layer,
+            // The server's scanner looks for listening ports on the whole machine; this one tracks
+            // nothing, and is the one the fork's own query runner tests use.
+            PortScanner.layerTest,
           ),
         ),
+        Layer.provideMerge(layerPlatform),
       ),
     );
     return yield* Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
-      return yield* ClaudeAdapterV2.makeClaudeAdapterV2({
-        instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+      return yield* ClaudeAdapter.makeClaudeAdapter({
+        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
         settings: Schema.decodeSync(ClaudeSettings)({ binaryPath: executable }),
-        environment: agentEnvironment("claude", home),
+        environment: agentEnvironment(home),
         // In the home, so that the recorded `--add-dir` is a placeholder, not a random path.
         attachmentsDir: NodePath.join(home, "attachments"),
         fileSystem,
         path: yield* Path.Path,
-        crypto: yield* Crypto.Crypto,
+        random: yield* SecureRandom.SecureRandom,
         idAllocator: yield* IdAllocator.IdAllocatorV2,
-        queryRunner: yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner,
-        continuationRequests,
-      });
-    }).pipe(Effect.provide(context), Effect.orDie);
-  });
-
-const grokAdapter = (
-  executable: string,
-  workspace: string,
-  home: string,
-  continuationRequests: ContinuationSink,
-) =>
-  Effect.gen(function* () {
-    const context = yield* Layer.build(
-      Layer.mergeAll(
-        TestProviderHost.layer({ cwd: workspace }),
-        IdAllocator.layer,
-        McpProviderSessions.layer,
-      ).pipe(Layer.provideMerge(NodeServices.layer)),
-    );
-    return yield* Effect.gen(function* () {
-      return yield* makeGrokAdapterV2({
-        instanceId: GROK_DEFAULT_INSTANCE_ID,
-        settings: Schema.decodeSync(GrokSettings)({ binaryPath: executable }),
-        environment: agentEnvironment("grok", home),
-        hostPlatform: process.platform,
-        selfInvocation: yield* resolveSelfInvocation(),
-        continuationRequests,
+        queryRunner: yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner,
       });
     }).pipe(Effect.provide(context), Effect.orDie);
   });
 
 // --- Running a scenario ------------------------------------------------------------------------
 
-const MODEL_SELECTIONS = {
-  claude: { instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID, model: "claude-haiku-5-5" },
-  grok: { instanceId: GROK_DEFAULT_INSTANCE_ID, model: "grok-build" },
+const MODEL_SELECTION = {
+  instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+  model: "claude-haiku-5-5",
 } as const;
 
 const THREAD_ID = ThreadId.make("thread-harness");
@@ -424,9 +381,7 @@ export interface StartedTurn {
   readonly ordinal: number;
   readonly runId: string;
   readonly attemptId: string;
-  /** Who sent the turn's message: the person, or the agent for its own wake turn. */
-  readonly from: "user" | "agent";
-  readonly prompt: string | null;
+  readonly prompt: string;
 }
 
 export interface OpenedSession {
@@ -445,7 +400,7 @@ export interface ScenarioRun {
   readonly events: Array<LoggedEvent>;
 }
 
-/** The adapters' events as they come, with waits on what they show. */
+/** The adapter's events as they come, with waits on what they show. */
 class EventLog {
   private readonly watchers = new Set<() => boolean>();
   private failure: string | undefined;
@@ -576,8 +531,8 @@ export const runScenario = (
     /** The answers the adapter took and, when recording, that reached the CLI, in order. */
     const sent: Array<AnswerableRequest> = [];
     const log = new EventLog(run.events, eventsFile);
-    const modelSelection = MODEL_SELECTIONS[agent];
-    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    const modelSelection = MODEL_SELECTION;
+    const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
       runtimeMode: "approval-required",
       interactionMode: "default",
       cwd: harness.workspace,
@@ -672,7 +627,7 @@ export const runScenario = (
         }),
       );
 
-    const startTurn = (session: LiveSession, from: "user" | "agent", prompt: string | null) =>
+    const startTurn = (session: LiveSession, prompt: string) =>
       Effect.gen(function* () {
         const ordinal = run.turns.length + 1;
         const turn: StartedTurn = {
@@ -680,7 +635,6 @@ export const runScenario = (
           ordinal,
           runId: `run-${ordinal}`,
           attemptId: `attempt-${ordinal}`,
-          from,
           prompt,
         };
         run.turns.push(turn);
@@ -692,7 +646,7 @@ export const runScenario = (
           modelSelection,
           runtimePolicy,
         });
-        // An ACP prompt returns when its turn ends; the scenario goes on meanwhile.
+        // The scenario goes on while the turn starts; `closeSession` reads how its start ended.
         const fiber = yield* onWallClock(session.runtime.startTurn(input)).pipe(
           Effect.forkIn(session.scope),
         );
@@ -704,6 +658,8 @@ export const runScenario = (
       Effect.gen(function* () {
         session.record.nativeThread =
           lastNativeThread(log.entries, session.record.session) ?? session.record.nativeThread;
+        session.providerThread =
+          lastProviderThread(log.entries, session.record.session) ?? session.providerThread;
         // A turn that failed to start says why here, rather than as a missing event.
         for (const start of session.starts) {
           const exit = yield* onWallClock(
@@ -734,7 +690,7 @@ export const runScenario = (
       switch (step.kind) {
         case "prompt": {
           current ??= yield* openSession();
-          yield* startTurn(current, "user", step.text);
+          yield* startTurn(current, step.text);
           break;
         }
         case "await_turn_end": {
@@ -748,10 +704,9 @@ export const runScenario = (
           const session = current;
           const turn = currentTurn();
           if (session === undefined) throw new HarnessError("interrupt before any session");
-          // The approval's answer was sent (see `answerRequests`) and its tool runs. Neither
-          // adapter reports the request leaving `pending`. Grok's tool turns `running` once
-          // the CLI starts it; Claude's shows `running` from the start, and the answer having
-          // reached the CLI is what says the tool started.
+          // The approval's answer was sent (see `answerRequests`) and its tool runs. The adapter
+          // never reports the request leaving `pending`, and shows the tool `running` from the
+          // start: the answer having reached the CLI is what says the tool started.
           yield* log.until(`turn ${turn.ordinal}'s first approved tool call, running`, () => {
             const approval = sent.find((request) => request.kind === "approval");
             if (approval === undefined) return undefined;
@@ -779,22 +734,6 @@ export const runScenario = (
           current = yield* openSession(first);
           break;
         }
-        case "await_wake": {
-          const session = current;
-          if (session === undefined) throw new HarnessError("wake before any session");
-          const request = yield* onWallClock(
-            Queue.take(harness.continuations).pipe(
-              Effect.timeoutOrElse({
-                duration: WAIT_LIMIT,
-                orElse: () =>
-                  Effect.fail(new HarnessError(`waited ${WAIT_LIMIT} for the agent's wake turn`)),
-              }),
-            ),
-          );
-          appendAction(recordingPath, "wake", { continuation: run.turns.length + 1 });
-          yield* startTurn(session, "agent", request.detail);
-          break;
-        }
       }
     }
     if (current !== undefined) yield* closeSession(current);
@@ -809,7 +748,7 @@ function asHarnessError(doing: string) {
 }
 
 /**
- * What `startTurn` takes. The app thread holds what the adapters read, in the shape of the
+ * What `startTurn` takes. The app thread holds what the adapter reads, in the shape of the
  * fork's own adapter tests; the turn's ordinal is the thread's, so that a second session's first
  * turn is turn 2 of a native thread that already has one, which is what makes it resume.
  */
@@ -817,9 +756,9 @@ function turnInput(input: {
   readonly turn: StartedTurn;
   readonly providerThread: ProviderThread;
   readonly now: DateTime.Utc;
-  readonly modelSelection: (typeof MODEL_SELECTIONS)[Agent];
-  readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
-}): ProviderAdapter.ProviderAdapterV2TurnInput {
+  readonly modelSelection: typeof MODEL_SELECTION;
+  readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
+}): ProviderAdapter.ProviderAdapterTurnInput {
   const { turn, now } = input;
   return {
     appThread: {
@@ -853,10 +792,10 @@ function turnInput(input: {
     rootNodeId: NodeId.make(`node-${turn.ordinal}`),
     providerThread: input.providerThread,
     message: {
-      createdBy: turn.from,
-      creationSource: turn.from === "user" ? "web" : "provider",
+      createdBy: "user",
+      creationSource: "web",
       messageId: MessageId.make(`message-${turn.ordinal}`),
-      text: turn.prompt ?? "",
+      text: turn.prompt,
       attachments: [],
     },
     modelSelection: input.modelSelection,
@@ -902,6 +841,23 @@ function lastNativeThread(entries: ReadonlyArray<LoggedEvent>, session: number):
     }
   }
   return native;
+}
+
+/**
+ * The thread as the adapter last reported it: what the server stores, and resumes the next session
+ * from. Claude's adapter reads there what it already told the CLI, such as the thread's title.
+ */
+function lastProviderThread(
+  entries: ReadonlyArray<LoggedEvent>,
+  session: number,
+): ProviderThread | undefined {
+  let thread: ProviderThread | undefined;
+  for (const event of eventsOf(entries, session)) {
+    if (event.type === "provider_thread.updated" && event.providerThread.appThreadId === THREAD_ID) {
+      thread = event.providerThread;
+    }
+  }
+  return thread;
 }
 
 type AnswerableRequest =
@@ -976,9 +932,9 @@ function toolOfRequest(
 }
 
 /**
- * How many answers the client sent in a recording: Claude's permission answers (a
- * `control_response` with a `behavior`), ACP's answers to the agent's requests (a response with
- * an `outcome`). A line still being written is skipped; the next change reads it whole.
+ * How many answers the client sent in a recording: Claude's permission answers, each a
+ * `control_response` with a `behavior`. A line still being written is skipped; the next change
+ * reads it whole.
  */
 function clientAnswersIn(recording: string): number {
   let count = 0;
@@ -992,9 +948,7 @@ function clientAnswersIn(recording: string): number {
     }
     const frame = record.json;
     if (record.kind !== "frame" || record.from !== "client" || frame === undefined) continue;
-    const claudeAnswer = frame.type === "control_response" && frame.response?.response?.behavior !== undefined;
-    const acpAnswer = frame.method === undefined && frame.id !== undefined && frame.result?.outcome !== undefined;
-    if (claudeAnswer || acpAnswer) count += 1;
+    if (frame.type === "control_response" && frame.response?.response?.behavior !== undefined) count += 1;
   }
   return count;
 }
@@ -1042,7 +996,7 @@ export const driveScenario = (
 ): Effect.Effect<ThreadView, HarnessError> =>
   inHarnessRuntime(
     Effect.gen(function* () {
-      const harness = yield* buildAdapter(agent, executable, scratch.workspace, scratch.home);
+      const harness = yield* buildAdapter(executable, scratch.workspace, scratch.home);
       // The adapter's own events, kept with the scratch folder after a failure or with
       // PLUTO_HARNESS_KEEP=1, to read when a run or a view is not what was expected.
       const events = NodePath.join(scratch.root, "events.jsonl");
@@ -1099,8 +1053,9 @@ export interface ViewTool {
 
 export interface ViewTurn {
   readonly turn: number;
-  readonly from: "user" | "agent";
-  readonly prompt: string | null;
+  /** Who sent the turn's message: always the person, in the scenarios of today. */
+  readonly from: "user";
+  readonly prompt: string;
   readonly outcome: string;
   readonly items: ReadonlyArray<ViewItem>;
 }
@@ -1189,7 +1144,7 @@ function viewTurn(run: ScenarioRun, turn: StartedTurn, ids: IdNames): ViewTurn {
   const outcome = terminalOf(run.events, turn)?.status ?? "unfinished";
   return {
     turn: turn.ordinal,
-    from: turn.from,
+    from: "user",
     prompt: turn.prompt,
     outcome,
     items: STOPPED_OUTCOMES.has(outcome) ? items.map(stoppedTool) : items,
@@ -1335,9 +1290,19 @@ export function maskDocument(document: unknown, places: { workspace: string; hom
 
 // --- Recordings and the fake agent's state -----------------------------------------------------
 
-/** `<dir>/<agent>/<name>.jsonl` for every agent folder that holds some. */
+/**
+ * `<dir>/<agent>/<name>.jsonl` for every agent folder that holds some. The stamp covers the whole
+ * folder, so one that no replay would read is an error: it would pass for replayed.
+ */
 export function recordingsIn(dir: string): Array<{ agent: Agent; scenario: string; path: string }> {
   const found: Array<{ agent: Agent; scenario: string; path: string }> = [];
+  const known: ReadonlyArray<string> = AGENTS;
+  const folders = NodeFS.existsSync(dir) ? NodeFS.readdirSync(dir, { withFileTypes: true }) : [];
+  const unknown = folders.filter((entry) => entry.isDirectory() && !known.includes(entry.name));
+  if (unknown.length > 0) {
+    const names = unknown.map((entry) => entry.name).join(", ");
+    throw new HarnessError(`${dir} holds recordings of agents the harness does not replay: ${names}`);
+  }
   for (const agent of AGENTS) {
     const agentDir = NodePath.join(dir, agent);
     if (!NodeFS.existsSync(agentDir)) continue;

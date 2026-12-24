@@ -142,12 +142,12 @@ the server's new version.
 
 - The replay into the fork runs only on the owner's machine, held in CI by a stamp
   ([ADR-0025](adr/0025-agents-sessions-recorded-and-replayed.md)). The scenarios' scripted order
-  (approve, then interrupt once the tool runs) and Grok's wake are checked only on synthetic
-  recordings until the owner's real ones exist. The agents' CLIs are not yet pinned as
+  (approve, then interrupt once the tool runs) is checked only on synthetic recordings until the
+  owner's real ones exist, and only Claude's sessions are replayed
+  ([ADR-0088](adr/0088-grok-through-t3s-grok-build.md)). The agents' CLIs are not yet pinned as
   [ADR-0075](adr/0075-plutos-nix-packages-and-the-engines-clis.md) decides (from Stage 3):
   recordings use the CLIs on the owner's PATH, and their versions are read from the frames. The roadmap's grid of tests on recorded sessions also
-  wants steering, the plan and usage, which no scenario records yet. A Grok recording's prompt is
-  compared whole, the fork's instructions included. The scan misses an opaque token longer than
+  wants steering, the plan and usage, which no scenario records yet. The scan misses an opaque token longer than
   200 characters under an ordinary key, and a `password=` split across streamed deltas.
 - Mutation testing has run over `crates/pluto-recording`'s `mask.rs` and `scan.rs`, each left
   with only equivalent mutants, named in their tests, and over `wait_for_agent` (M1.7); the

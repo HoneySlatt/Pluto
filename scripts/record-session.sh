@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
-# The owner's recordings of real agents' sessions, run by hand: they spend the owner's quota, so
+# The owner's recordings of real Claude sessions, run by hand: they spend the owner's quota, so
 # agents never run this script for real (docs/adr/0025-agents-sessions-recorded-and-replayed.md).
 # The procedure is in crates/pluto-recording/README.md.
 #
-#   scripts/record-session.sh login                  sign in once to Claude and Grok, in the
-#                                                    disposable home
-#   scripts/record-session.sh claude|grok SCENARIO   record one scenario; `all` records them all
-#   scripts/record-session.sh accept                 move what was recorded into the recordings,
-#                                                    then replay everything and write the stamp
+#   scripts/record-session.sh login             sign in once to Claude, in the disposable home
+#   scripts/record-session.sh claude SCENARIO   record one scenario; `all` records them all
+#   scripts/record-session.sh accept            move what was recorded into the recordings, then
+#                                               replay everything and write the stamp
 #
 # The disposable home is $PLUTO_RECORDING_HOME, by default ~/.local/state/pluto-recording/home:
-# the agents run there, never in the real home, so the owner's own settings, skills, memory and
+# Claude runs there, never in the real home, so the owner's own settings, skills, memory and
 # account details stay out of the recordings. Recordings wait in target/recordings-staging until
 # `accept`. PLUTO_FORK names the fork (default ~/Projects/pluto-server). Run it in `nix develop`;
-# the agents' CLIs come from PATH.
+# Claude's CLI comes from PATH.
 #
-# With PLUTO_RECORDING_DRY_RUN=1, `claude` and `grok` record stand-ins that play the harness's
-# synthetic recordings instead of the real CLIs, in a throwaway home: the whole procedure runs,
-# with no quota spent, so that it can be checked by anyone. `accept` then only checks what is
-# staged, and moves nothing.
+# With PLUTO_RECORDING_DRY_RUN=1, `claude` records stand-ins that play the harness's synthetic
+# recordings instead of the real CLI, in a throwaway home: the whole procedure runs, with no quota
+# spent, so that it can be checked by anyone. `accept` then only checks what is staged, and moves
+# nothing.
 set -euo pipefail
 
 # Resolved from where the caller stands, before the script moves to the repository.
@@ -33,11 +32,10 @@ staging="$repo/target/recordings-staging"
 if [ "$dry_run" != 0 ]; then staging="$staging-dry-run"; fi
 recordings="$repo/crates/pluto-recording/recordings"
 target="${CARGO_TARGET_DIR:-$repo/target}"
-claude_scenarios=(turn approval question interrupt resume)
-grok_scenarios=(turn approval question interrupt resume wake)
+scenarios=(turn approval question interrupt resume)
 
 usage() {
-  sed -n '6,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '6,9p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -46,12 +44,12 @@ fail() {
   exit 1
 }
 
-# The path of an agent's CLI. Its callers run it in `$(…)` and stop on its failure themselves.
-agent_binary() {
-  command -v "$1" || fail "$1 is not on PATH"
+# The path of Claude's CLI. Its callers run it in `$(…)` and stop on its failure themselves.
+claude_binary() {
+  command -v claude || fail "claude is not on PATH"
 }
 
-# An agent's CLI with only the disposable home and a minimal environment, as pluto-record runs it,
+# Claude's CLI with only the disposable home and a minimal environment, as pluto-record runs it,
 # in an empty folder of its own, so that it trusts and reads no project.
 in_disposable_home() {
   local folder status=0
@@ -65,9 +63,8 @@ in_disposable_home() {
 login() {
   [ "$dry_run" = 0 ] || fail "login has no dry run: it is the owner's sign-in"
   scripts/fork-replay.sh --check-home "$home"
-  local claude grok
-  claude=$(agent_binary claude) || exit 1
-  grok=$(agent_binary grok) || exit 1
+  local claude
+  claude=$(claude_binary) || exit 1
   mkdir -p "$home"
   chmod 700 "$home"
   echo "Claude starts in the disposable home ($home)."
@@ -75,55 +72,51 @@ login() {
   echo "/exit. No message is needed."
   in_disposable_home "$claude"
   echo
-  echo "Grok starts in the same home. Sign in as it asks, then leave it. No message is needed."
-  in_disposable_home "$grok"
-  echo
-  echo "Done. Next: scripts/record-session.sh claude all, then grok all."
+  echo "Done. Next: scripts/record-session.sh claude all."
 }
 
-# A stand-in for an agent's CLI that plays the harness's synthetic recording of a scenario: the
-# dry run's agent. The CLI runs in the scenario's project with the disposable home, which the fake
+# A stand-in for Claude's CLI that plays the harness's synthetic recording of a scenario: the dry
+# run's agent. The CLI runs in the scenario's project with the disposable home, which the fake
 # agent puts back in place of its placeholders.
 stand_in() {
-  local agent=$1 scenario=$2 folder
+  local scenario=$1 folder harness="$repo/crates/pluto-recording/fork-harness"
   folder=$(mktemp -d -p "$dry_run_folder")
   {
     # Bash, since %q may quote in a form only Bash reads.
     echo '#!/usr/bin/env bash'
-    printf 'exec %q --recording %q --state %q --workspace "$PWD" --home "$HOME" --timeout-ms 20000 -- "$@"\n' \
-      "$target/debug/pluto-replay-agent" \
-      "$repo/crates/pluto-recording/fork-harness/synthetic/$agent/$scenario.jsonl" "$folder/state"
-  } >"$folder/$agent"
-  chmod +x "$folder/$agent"
-  echo "$folder/$agent"
+    printf 'exec %q %q --recording %q --state %q --workspace "$PWD" --home "$HOME" --timeout-ms 20000 -- "$@"\n' \
+      "$harness/fake-claude.sh" "$target/debug/pluto-replay-agent" \
+      "$harness/synthetic/claude/$scenario.jsonl" "$folder/state"
+  } >"$folder/claude"
+  chmod +x "$folder/claude"
+  echo "$folder/claude"
 }
 
 record_one() {
-  local agent=$1 scenario=$2 binary
+  local scenario=$1 binary
   if [ "$dry_run" = 0 ]; then
     [ -d "$home" ] || fail "no disposable home yet: run scripts/record-session.sh login first"
-    binary=$(agent_binary "$agent") || exit 1
+    binary=$(claude_binary) || exit 1
     echo
-    echo "== Recording $agent/$scenario (this spends a little of your $agent quota)"
+    echo "== Recording claude/$scenario (this spends a little of your Claude quota)"
   else
-    binary=$(stand_in "$agent" "$scenario") || fail "cannot write the stand-in for $agent/$scenario"
+    binary=$(stand_in "$scenario") || fail "cannot write the stand-in for claude/$scenario"
     echo
-    echo "== Recording $agent/$scenario, dry run: a stand-in plays the synthetic recording"
+    echo "== Recording claude/$scenario, dry run: a stand-in plays the synthetic recording"
   fi
-  PLUTO_RECORD_AGENT="$agent" PLUTO_RECORD_SCENARIO="$scenario" PLUTO_AGENT_BIN="$binary" \
+  PLUTO_RECORD_AGENT=claude PLUTO_RECORD_SCENARIO="$scenario" PLUTO_AGENT_BIN="$binary" \
     PLUTO_RECORD_HOME="$home" PLUTO_RECORD_OUT="$staging" \
     scripts/fork-replay.sh --fork "$fork" --record
-  local file="$staging/$agent/$scenario.jsonl"
+  local file="$staging/claude/$scenario.jsonl"
   echo
-  echo "== Review of $agent/$scenario: read it, the values to read above all, before accepting"
+  echo "== Review of claude/$scenario: read it, the values to read above all, before accepting"
   "$target/debug/pluto-record" review "$file"
   "$target/debug/pluto-record" check "$file" ||
     fail "the scan found something in $file: do not accept it; record it again or tell an agent"
 }
 
 record() {
-  local agent=$1 scenario=$2
-  local -n scenarios="${agent}_scenarios"
+  local scenario=$1
   if [ "$dry_run" != 0 ]; then
     # The throwaway home and the stand-ins, removed however the run ends.
     dry_run_folder=$(mktemp -d)
@@ -133,12 +126,12 @@ record() {
   fi
   if [ "$scenario" = all ]; then
     for each in "${scenarios[@]}"; do
-      record_one "$agent" "$each"
+      record_one "$each"
     done
   else
     [[ " ${scenarios[*]} " == *" $scenario "* ]] ||
-      fail "$agent has no scenario $scenario; it has: ${scenarios[*]}"
-    record_one "$agent" "$scenario"
+      fail "there is no scenario $scenario; there are: ${scenarios[*]}"
+    record_one "$scenario"
   fi
 }
 
@@ -146,7 +139,7 @@ record() {
 # any move, so that a recording never reaches the recordings without its reference.
 staged_recordings() {
   local file found=0
-  for file in "$staging"/*/*.jsonl; do
+  for file in "$staging"/claude/*.jsonl; do
     [ -e "$file" ] || continue
     [ -f "${file%.jsonl}.thread.json" ] ||
       fail "$file has no reference beside it: its recording did not finish; record it again"
@@ -158,17 +151,16 @@ staged_recordings() {
 }
 
 accept() {
-  local files file agent
+  local files file
   files=$(staged_recordings) || exit 1
   if [ "$dry_run" != 0 ]; then
     echo "Dry run: these would be moved into $recordings, then replayed through the fork:"
     echo "$files"
     return
   fi
+  mkdir -p "$recordings/claude"
   while IFS= read -r file; do
-    agent=$(basename "$(dirname "$file")")
-    mkdir -p "$recordings/$agent"
-    mv "$file" "${file%.jsonl}.thread.json" "$recordings/$agent/"
+    mv "$file" "${file%.jsonl}.thread.json" "$recordings/claude/"
   done <<<"$files"
   echo "Moved $(wc -l <<<"$files") recordings. Replaying everything through the fork and writing the stamp:"
   scripts/fork-replay.sh --fork "$fork"
@@ -178,7 +170,7 @@ accept() {
 
 case "${1:-}" in
   login) [ $# -eq 1 ] || usage; login ;;
-  claude | grok) [ $# -eq 2 ] || usage; record "$1" "$2" ;;
+  claude) [ $# -eq 2 ] || usage; record "$2" ;;
   accept) [ $# -eq 1 ] || usage; accept ;;
   *) usage ;;
 esac

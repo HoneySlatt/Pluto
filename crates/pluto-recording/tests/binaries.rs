@@ -12,6 +12,8 @@
     reason = "a test's helpers stop it on a failed step; clippy.toml's allowance reaches only tests"
 )]
 
+mod support;
+
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -453,18 +455,16 @@ fn the_real_home_is_masked_even_when_home_is_the_disposable_one() {
 #[test]
 fn remask_changes_only_what_a_new_rule_covers() {
     let dir = scratch("remask");
-    let synthetic = Path::new(env!("CARGO_MANIFEST_DIR")).join("fork-harness/synthetic");
-    let mut copies = Vec::new();
-    for agent in ["claude", "grok"] {
-        for entry in std::fs::read_dir(synthetic.join(agent)).unwrap() {
-            let path = entry.unwrap().path();
-            let copy = dir.join(format!(
-                "{agent}-{}",
-                path.file_name().unwrap().to_string_lossy()
-            ));
-            std::fs::copy(&path, &copy).unwrap();
-            copies.push((path, copy));
-        }
+    let synthetic = Path::new(env!("CARGO_MANIFEST_DIR")).join("fork-harness/synthetic/claude");
+    // Each masked recording's text, and the copy that is masked again.
+    let mut copies = vec![(support::ACP.to_owned(), dir.join("acp.jsonl"))];
+    for entry in std::fs::read_dir(synthetic).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        copies.push((text, dir.join(path.file_name().unwrap())));
+    }
+    for (text, copy) in &copies {
+        std::fs::write(copy, text).unwrap();
     }
     let header = r#"{"format":"pluto-agent-recording","version":1,"agent":"claude","protocol":"claude-stream-json","recorded_on":"2026-11-12","scenario":"turn","meta":{}}"#;
     let older = dir.join("older.jsonl");
@@ -484,12 +484,12 @@ fn remask_changes_only_what_a_new_rule_covers() {
         .status()
         .unwrap();
     assert!(status.success());
-    for (original, copy) in &copies {
+    for (text, copy) in &copies {
         assert_eq!(
-            std::fs::read_to_string(original).unwrap(),
-            std::fs::read_to_string(copy).unwrap(),
+            text,
+            &std::fs::read_to_string(copy).unwrap(),
             "{}: masking a masked recording again changes nothing",
-            original.display()
+            copy.display()
         );
     }
     let remasked = std::fs::read_to_string(&older).unwrap();

@@ -28,6 +28,8 @@ const CLAUDE: Engine = Engine {
     agent: "claude",
     engine: "claude",
     root: env!("CARGO_MANIFEST_DIR"),
+    recorded: "../pluto-recording/recordings/claude",
+    synthetic: "../pluto-recording/fork-harness/synthetic/claude",
     scenarios: &["turn", "approval", "question", "interrupt", "resume"],
     references: "tests/synthetic",
     convert,

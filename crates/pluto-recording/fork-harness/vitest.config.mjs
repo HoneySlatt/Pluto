@@ -1,7 +1,9 @@
 // The harness's own test configuration, passed to the fork's runner with `--config`
 // (scripts/fork-replay.sh). It replaces the fork's: nothing of the fork's configuration runs.
 //
-// - `cacheDir` keeps every file the runner writes in Pluto's target folder, never in the fork.
+// - `cacheDir` and `fsModuleCachePath` keep every file the runner writes in Pluto's target folder.
+//   Without the second, Vitest keeps the modules it transformed in the fork's
+//   `node_modules/.vitest-cache`, wherever `cacheDir` points.
 // - `@fork/` stands for the fork's checkout, so that the harness imports the fork's modules by
 //   their absolute path without writing the owner's home folder in a committed file.
 // - A package the harness names (`effect`, `@t3tools/contracts`) resolves as if the fork's server
@@ -48,5 +50,6 @@ export default {
     fileParallelism: false,
     testTimeout: 300_000,
     hookTimeout: 60_000,
+    fsModuleCachePath: `${cacheDir}/modules`,
   },
 };
