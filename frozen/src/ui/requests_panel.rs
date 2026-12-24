@@ -896,7 +896,8 @@ impl App {
         let passive = [
             egui::Id::new(("thread-find-bar", false)),
             egui::Id::new(("thread-find-bar", true)),
-            egui::Id::new("cite-toolbar"),
+            crate::ui::cite::toolbar_layer(false),
+            crate::ui::cite::toolbar_layer(true),
         ];
         let covered = ui.memory(|memory| {
             let layers = memory.areas().visible_layer_ids();

@@ -238,7 +238,7 @@ impl App {
             self.toasts.add(
                 Toast::new(Kind::Info, "Your typed text was set aside").description(
                     if self.in_panel() {
-                        "It will be in this thread's draft once the question is answered."
+                        "It will be back in this thread's composer once the question is answered."
                     } else {
                         "It will be back in the composer once the question is answered."
                     },
@@ -302,6 +302,10 @@ impl App {
 
     /// Next question, or submits every answer on the last one.
     pub(crate) fn advance_question(&mut self, input: &PendingUserInput, thread_id: &str) {
+        let shown = input.questions.get(self.question_index);
+        if shown.is_some_and(|question| self.answer_aside(question)) {
+            return;
+        }
         if !self.question_can_advance(input) {
             return;
         }
@@ -378,7 +382,7 @@ impl App {
             self.toasts.add(
                 Toast::new(Kind::Info, "The question ended before your answer was sent")
                     .description(if self.in_panel() {
-                        "What you typed is in that thread's draft."
+                        "What you typed is in that thread's composer."
                     } else {
                         "What you typed is in the composer."
                     }),
@@ -389,7 +393,7 @@ impl App {
                 Toast::new(Kind::Warning, "Your answer may have reached the agent").description(
                     if self.in_panel() {
                         "The question ended without a receipt for it. What you typed is in that \
-                         thread's draft: check the thread before sending it again."
+                         thread's composer: check the thread before sending it again."
                     } else {
                         "The question ended without a receipt for it. What you typed is in the \
                          composer: check the thread before sending it again."

@@ -381,14 +381,9 @@ impl App {
     /// re-read on its next turn, unless held queues or a dismissal hide the
     /// offer.
     pub(crate) fn resume_compaction_tokens(&self) -> Option<f64> {
-        let thread = self.current_thread()?;
-        let detail = self
-            .state
-            .detail
-            .as_deref()
-            .filter(|d| d.id() == thread.id)?;
+        let detail = self.current_detail()?;
         if self.composer_provider(false)?["driver"] != "claudeAgent"
-            || dismissed_resume_compaction(detail)
+            || dismissed_resume_compaction(&detail)
             || detail
                 .runs
                 .iter()
@@ -396,15 +391,11 @@ impl App {
         {
             return None;
         }
-        stale_context(detail, chrono::Utc::now())
+        stale_context(&detail, chrono::Utc::now())
     }
 
     fn meter_snapshot(&self) -> Option<Snapshot> {
-        self.state
-            .detail
-            .as_deref()
-            .filter(|d| Some(d.id()) == self.selected.as_deref())
-            .and_then(snapshot)
+        self.current_detail().as_deref().and_then(snapshot)
     }
 
     /// Paints the meter in `rect` (28px) when there is something to show.

@@ -1413,6 +1413,11 @@ impl State {
         }
     }
 
+    /// Whether the server gave its list: a thread that is not in it does not exist.
+    pub fn has_list(&self) -> bool {
+        self.shell_sequence.is_some()
+    }
+
     /// Applies an `OrchestrationV2ShellStreamItem` (`shellReducer.ts`).
     pub fn shell(&mut self, item: &Value) -> Result<(), String> {
         match item["kind"].as_str() {

@@ -1,0 +1,2 @@
+- Ask beside a running thread without adding to it: `/side` or `/btw` in the composer, "Side chat" in the right panel, or "Ask in side chat" on selected words, on a server that can. The side chat opens in the panel with its own composer. Add it to the thread's next message, open it in the main view or delete it. One you never used goes away when you close it.
+- Write to a subagent from the right panel, beside the thread that launched it.

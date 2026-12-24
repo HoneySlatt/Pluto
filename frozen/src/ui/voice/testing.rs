@@ -251,16 +251,40 @@ impl Desk {
 
     /// Its agent asks something: an `item` of the thread, for a request of this `kind`.
     pub(in crate::ui) fn ask(&mut self, kind: &str, item: Value) {
-        let mut asked = json!({"id": "i", "threadId": "a", "ordinal": 1, "status": "waiting",
-            "title": "Asked", "startedAt": AT, "updatedAt": AT, "requestId": "r"});
-        for (key, part) in item.as_object().expect("the item's fields") {
-            asked[key] = part.clone();
-        }
-        let request = json!({"id": "r", "kind": kind, "status": "pending", "createdAt": AT,
-            "responseCapability": {"type": "live"}});
-        self.show(&json!({"turnItems": [asked], "runtimeRequests": [request],
-            "visibleTurnItems": [{"position": 0, "visibility": "local", "sourceThreadId": "a",
-                "sourceItemId": "i", "item": asked}]}));
+        self.show(&asking("a", kind, &item));
+    }
+
+    /// The same for the thread `id`, in either view.
+    pub(in crate::ui) fn ask_in(&mut self, id: &str, kind: &str, item: Value) {
+        self.receive_thread(id, &asking(id, kind, &item));
+    }
+
+    /// The server sends what the thread `id` holds: these `parts`, by name.
+    fn receive_thread(&mut self, id: &str, parts: &Value) {
+        let mut projection = parts.clone();
+        projection["thread"] = json!({"id": id});
+        let content = json!({"kind": "snapshot", "snapshotSequence": 1, "projection": projection});
+        let content = Event::Data(Route::Thread(id.into()), content);
+        self.events.send(content).expect("the client listens");
+        self.client.steps(3);
+    }
+
+    /// A side chat of `a` that nobody used, `s`, in the panel beside it.
+    pub(in crate::ui) fn open_aside(&mut self) {
+        let mut listed = shell(&json!({}));
+        let mut aside = listed["snapshot"]["threads"][0].clone();
+        aside["id"] = json!("s");
+        aside["title"] = json!("Aside");
+        aside["lineage"] = json!({"parentThreadId": "a", "relationshipToParent": "fork",
+            "rootThreadId": "a", "sideChat": true});
+        let threads = listed["snapshot"]["threads"].as_array_mut();
+        threads.expect("the threads").push(aside);
+        self.app().state.shell(&listed).expect("the shell loads");
+        let environment = &mut self.app().state.config["environment"];
+        environment["capabilities"]["sideChats"] = json!(true);
+        self.app().open_related_thread("s", None);
+        self.client.steps(3);
+        self.receive_thread("s", &json!({}));
     }
 
     /// The thread `id` is deleted, by another client.
@@ -393,6 +417,20 @@ impl Desk {
     pub(in crate::ui) fn asked_nothing(&mut self) -> bool {
         self.app().voice.jobs.is_empty() && self.server.paths().is_empty()
     }
+}
+
+/// What the thread `id` holds while its agent asks: an `item`, for a request of this `kind`.
+fn asking(id: &str, kind: &str, item: &Value) -> Value {
+    let mut asked = json!({"id": "i", "threadId": id, "ordinal": 1, "status": "waiting",
+        "title": "Asked", "startedAt": AT, "updatedAt": AT, "requestId": "r"});
+    for (key, part) in item.as_object().expect("the item's fields") {
+        asked[key] = part.clone();
+    }
+    let request = json!({"id": "r", "kind": kind, "status": "pending", "createdAt": AT,
+        "responseCapability": {"type": "live"}});
+    json!({"turnItems": [asked], "runtimeRequests": [request],
+        "visibleTurnItems": [{"position": 0, "visibility": "local", "sourceThreadId": id,
+            "sourceItemId": "i", "item": asked}]})
 }
 
 /// The project and its two threads, `more` of the first beside what is always there.

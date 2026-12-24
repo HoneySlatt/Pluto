@@ -54,7 +54,7 @@ pub(crate) struct Workflow {
 pub(crate) struct QueueUi {
     pub(crate) collapsed: bool,
     /// The run whose grip is dragged, and the queue index it would land at.
-    drag: Option<(String, Option<usize>)>,
+    pub(crate) drag: Option<(String, Option<usize>)>,
     pub(crate) editing: Option<QueuedEdit>,
     /// The resumes' continuations, by command id, and the queues that are
     /// released once the server takes them.
@@ -984,7 +984,10 @@ impl App {
                 egui::text::CCursor::new(end),
             )));
         state.store(ctx, id);
-        ctx.memory_mut(|m| m.request_focus(id));
+        // An edit can end by itself in the thread that is not the active one.
+        if self.pane_has_keys() {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
     }
 
     /// The queued message being edited, while its run is still queued.
@@ -1021,6 +1024,17 @@ impl App {
         }
         let text = self.composer.trim();
         if text.is_empty() && edit.attachments == 0 {
+            return;
+        }
+        // It stays in its thread: saved, the text would go to the main agent.
+        if crate::ui::side_chat::side_prompt(text).is_some() {
+            let toast = crate::ui::toasts::Toast::new(
+                crate::ui::toasts::Kind::Warning,
+                "Queued message not updated",
+            );
+            self.toasts.add(toast.description(
+                "A queued message can't move to a side chat. Remove /side or /btw to save it.",
+            ));
             return;
         }
         let mut command = crate::model::command("queued-run.edit", &edit.thread_id);

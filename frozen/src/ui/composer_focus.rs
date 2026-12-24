@@ -58,9 +58,17 @@ impl ComposerFocus {
         self.rest(ui);
     }
 
+    /// `follow`, for the thread that is not the active one: a field that changes there does not take
+    /// the keyboard, neither now nor once a press makes that thread the active one.
+    pub(crate) fn pass(&mut self, ui: &mut Ui, field: Option<Id>) {
+        self.field = field;
+        self.waits = 0;
+        self.rest(ui);
+    }
+
     /// The text cursor of the field about to be drawn stays still once nothing was typed for a
     /// while.
-    pub(crate) fn rest(&mut self, ui: &mut Ui) {
+    fn rest(&mut self, ui: &mut Ui) {
         let (now, input) = ui.input(|i| (i.time, !i.raw.events.is_empty()));
         if input {
             self.last_input = now;

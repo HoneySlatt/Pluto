@@ -140,7 +140,7 @@ pub(crate) struct PlanState {
     /// The plan last copied and when (`useCopyToClipboard`'s 2s "Copied!").
     copied: Option<(String, f64)>,
     /// The Implement button's menu.
-    implement_menu: Option<context_menu::State>,
+    pub(crate) implement_menu: Option<context_menu::State>,
 }
 
 /// The card that the menu and the dialog came from. They are drawn after the threads, when another
@@ -958,6 +958,9 @@ impl App {
         let Some(thread) = self.current_thread() else {
             return;
         };
+        if self.send_aside() {
+            return;
+        }
         let draft_text = self.composer.trim().to_owned();
         let (text, mode) = if draft_text.is_empty() {
             (implementation_prompt(&plan.plan_markdown), "default")

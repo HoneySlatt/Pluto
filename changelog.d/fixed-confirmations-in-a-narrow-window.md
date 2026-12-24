@@ -1,0 +1,1 @@
+- A confirmation fits a narrow window.

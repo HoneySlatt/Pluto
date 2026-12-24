@@ -78,13 +78,17 @@ impl App {
             );
         }
         if response.clicked() {
-            self.chat_mode.research = !on;
-            // One tool per message.
-            if self.chat_mode.research {
-                self.chat_mode.image = false;
-            }
+            self.toggle_research();
         }
         rect.right()
+    }
+
+    pub(crate) fn toggle_research(&mut self) {
+        self.chat_mode.research = !self.chat_mode.research;
+        // One tool per message.
+        if self.chat_mode.research {
+            self.chat_mode.image = false;
+        }
     }
 }
 

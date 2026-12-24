@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use eframe::egui::{self, Pos2, Rect, Vec2};
+use eframe::egui::{self, Pos2, Rect};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -9,7 +9,9 @@ use crate::model::{Project, State, Thread};
 use crate::protocol::{Action, Connection, Event, Route};
 use crate::theme;
 use crate::timeline::Expansion;
+use layout::{Layout, Place};
 
+mod layout;
 mod panes;
 mod replies;
 pub(crate) use replies::not_done;
@@ -44,7 +46,9 @@ const NOT_CONNECTED: &str = "Not connected: message not sent. Reconnecting to th
 
 pub struct App {
     /// The thread shown in the right panel beside the main one (`app/panes.rs`).
-    panes: panes::Panes,
+    pub(crate) panes: panes::Panes,
+    /// The side chats being started or deleted (`ui/side_chat.rs`).
+    pub(crate) side_chats: crate::ui::side_chat::SideChats,
     /// The Subagents surface (`ui/subagents.rs`).
     pub(crate) subagents: crate::ui::subagents::SubagentsPanel,
     pub(crate) screen: Screen,
@@ -287,8 +291,8 @@ pub struct App {
     pub(crate) composer_focus: crate::ui::composer_focus::ComposerFocus,
     /// The composer's prompt-length alert, once a send was refused.
     pub(crate) prompt_length_error: Option<String>,
-    /// The provider status banner dismissed, by its key.
-    pub(crate) dismissed_provider_status: Option<String>,
+    /// The provider status banner dismissed, by provider instance: its key.
+    pub(crate) dismissed_provider_status: std::collections::HashMap<String, String>,
     pub(crate) restoring_branch: Option<String>,
     /// Notices whose command is on its way ("Stopping...", "Saving...").
     pub(crate) notice_busy: std::collections::HashSet<String>,
@@ -778,6 +782,7 @@ impl App {
         let drafts = crate::ui::drafts::saved(options.client_settings_path.as_deref());
         let mut app = Self {
             panes: Default::default(),
+            side_chats: Default::default(),
             subagents: Default::default(),
             screen: Screen::Connect,
             connect: ConnectForm {
@@ -905,7 +910,7 @@ impl App {
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect(),
             revealed_notices: Default::default(),
-            dismissed_provider_status: None,
+            dismissed_provider_status: Default::default(),
             prompt_length_error: None,
             typing_guard: Default::default(),
             composer_focus: Default::default(),
@@ -1206,6 +1211,7 @@ impl App {
                     Route::Command(id) => self.answer_for(&id, |app| {
                         app.link_pull_request_settled(&id, None);
                         app.organize_settled(&id, None);
+                        app.side_chat_settled(&id, None);
                         app.command_settled(&id, None);
                         app.finish_reply(&id, None);
                         app.rewind_done(&id, None);
@@ -1269,9 +1275,11 @@ impl App {
         self.poll_scratch();
         self.poll_chat_mode();
         self.poll_advance();
+        self.poll_side_chat();
         if let Some(message) = disconnected {
             // What was on its way may not have arrived: it comes back.
             self.replies_lost();
+            self.side_chats_lost();
             self.answers_lost();
             self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
@@ -1306,6 +1314,7 @@ impl App {
     fn command_refused(&mut self, id: &str, message: String) {
         if self.link_pull_request_settled(id, Some(&message))
             || self.organize_settled(id, Some(&message))
+            || self.side_chat_settled(id, Some(&message))
             || self.command_settled(id, Some(&message))
         {
             return;
@@ -2153,8 +2162,14 @@ impl App {
     /// Another server: nothing of the last one's shell stays, and the
     /// streams the sidebar and the preview keep open are asked for again.
     pub(crate) fn forget_server(&mut self) {
+        // What was written in the panel is a draft of that server's thread, not of the next one's.
+        let left = self.shell_server.take();
+        let left = left.unwrap_or_else(|| self.connect.server.clone());
+        let next = std::mem::replace(&mut self.connect.server, left);
+        self.close_pane();
+        self.forget_side_chats();
+        self.connect.server = next;
         self.forget_requests();
-        self.shell_server = None;
         self.state = State::default();
         self.selected = None;
         // What was being written stays in the composer, now a new thread's.
@@ -2213,7 +2228,7 @@ impl App {
             }
             Some(crate::ui::toasts::Action::OpenThread(thread_id)) => {
                 self.settings_page = None;
-                self.select_thread(Some(thread_id));
+                self.open_thread_route(thread_id);
             }
             Some(crate::ui::toasts::Action::OpenInEditor(path)) => {
                 if let Some(editor) = self.preferred_editor() {
@@ -2302,6 +2317,8 @@ impl eframe::App for App {
         if back && let Some(connection) = &self.connection {
             connection.send(Action::Ping);
         }
+        self.next_turn(ui.ctx());
+        self.watch_side_chat_start(ui.ctx());
         self.poll_events();
         self.poll_thread_find(ui.ctx());
         self.thread_notifications(ui.ctx());
@@ -2322,7 +2339,7 @@ impl eframe::App for App {
         self.flush_file_edits(ui.ctx());
         self.proactive_panels();
         self.sync_server_previews();
-        self.sync_panes(ui.ctx());
+        self.sync_panes(ui.ctx(), rect);
         self.watch_worktree_setups();
         // The panels are saved when they change.
         let panels = panels_to_json(&self.panels, &self.server_browser).to_string();
@@ -2374,58 +2391,20 @@ impl eframe::App for App {
                 if !over_window {
                     self.palette_shortcuts(ui);
                 }
-                // Below `md` the sidebar leaves the layout and opens as a sheet.
-                self.mobile = rect.width() < 768.0;
-                if !self.mobile {
-                    self.sidebar_sheet_open = false;
-                }
-                let docked = self.sidebar_docked();
-                let sidebar =
-                    Rect::from_min_size(rect.min, Vec2::new(self.sidebar_width(), rect.height()));
-                let workspace = if docked {
-                    Rect::from_min_max(Pos2::new(sidebar.right(), rect.top()), rect.max)
-                } else {
-                    rect
-                };
-                // The right panel keeps 360px for the chat column (`PreviewPanelShell`).
                 if self.page != Some(Page::Design) {
                     self.apply_studio();
                 }
-                let panel_open = self.panel_on_screen();
-                // A design project's thread keeps only a narrow chat.
-                let studio = panel_open && self.studio_active();
-                // A maximized panel leaves the chat column no width.
-                let maximized = panel_open && self.panel().maximized;
-                // Too narrow for a 360px chat beside a 360px panel: the
-                // panel covers the chat's right side, like a sheet.
-                let covering = panel_open && !maximized && !studio && workspace.width() < 720.0;
-                let main = if maximized {
-                    Rect::from_min_max(
-                        workspace.min,
-                        Pos2::new(workspace.left(), workspace.bottom()),
-                    )
-                } else if studio {
-                    self.panel_width = self.studio_panel_width(workspace.width());
-                    Rect::from_min_max(
-                        workspace.min,
-                        Pos2::new(workspace.right() - self.panel_width, workspace.bottom()),
-                    )
-                } else if covering {
-                    self.panel_width = self
-                        .panel_width
-                        .clamp(360.0_f32.min(workspace.width()), workspace.width());
-                    workspace
-                } else if panel_open {
-                    // The chat column keeps 360px.
-                    let max = (rect.width() * 0.7).min(workspace.width() - 360.0);
-                    self.panel_width = self.panel_width.clamp(360.0, max.max(360.0));
-                    Rect::from_min_max(
-                        workspace.min,
-                        Pos2::new(workspace.right() - self.panel_width, workspace.bottom()),
-                    )
-                } else {
-                    workspace
-                };
+                // A key may have opened another thread or its panel since: the ones pressed with it
+                // are for what is drawn now.
+                self.sync_panes(ui.ctx(), rect);
+                let Layout {
+                    sidebar,
+                    docked,
+                    workspace,
+                    main,
+                    place,
+                } = self.layout(rect);
+                let covering = place == Place::Over;
                 // What lies under the panel is not there for the pointer either, whether a row
                 // asks for its clicks and the wheel or reads them itself.
                 let whole = ui.clip_rect();
@@ -2441,7 +2420,7 @@ impl eframe::App for App {
                         Page::Design => self.design_home_page(ui, main),
                         Page::Workflows => self.workflows_page(ui, main),
                     }
-                } else if maximized {
+                } else if place == Place::Alone {
                 } else if let Some(height) = self
                     .drawer_height(main.height())
                     .filter(|_| self.current_thread().is_some())
@@ -2459,7 +2438,7 @@ impl eframe::App for App {
                     self.main_area(ui, main);
                 }
                 ui.set_clip_rect(whole);
-                if panel_open {
+                if place != Place::Closed {
                     let left = if covering {
                         rect.right() - self.panel_width
                     } else {
@@ -2490,6 +2469,7 @@ impl eframe::App for App {
                 self.thread_menu(ui);
                 self.text_menu(ui);
                 self.cite_overlays(ui);
+                self.in_panel_pane(|app| app.cite_overlays(ui));
                 self.poll_media_open();
                 self.media_menu(ui);
                 self.open_in_menu(ui);

@@ -14,6 +14,7 @@ use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 mod outside_the_draw;
 mod refusals;
 mod side_by_side;
+mod side_chats;
 mod subagents_page;
 mod terminal_keys;
 
@@ -1076,8 +1077,8 @@ fn an_answer_without_a_receipt_comes_back_with_the_truth() {
     }
 }
 
-/// A citation of the prompt, its comment open.
-fn commenting(desk: &mut Desk, comment: &str) {
+/// Words of an answer in the thread `a`, as the composer holds them.
+fn quoted() -> String {
     let citation = crate::ui::citations::Citation {
         environment_id: "e".into(),
         thread_id: "a".into(),
@@ -1089,9 +1090,14 @@ fn commenting(desk: &mut Desk, comment: &str) {
         prefix: String::new(),
         suffix: String::new(),
     };
-    desk.app().composer = format!("{} look", citation.serialize());
+    citation.serialize()
+}
+
+/// A citation of the prompt, its comment open.
+fn commenting(desk: &mut Desk, comment: &str) {
+    desk.app().composer = format!("{} look", quoted());
     desk.steps(3);
-    let pencil = egui::Id::new(("composer-citation", 0usize)).with("pencil");
+    let pencil = egui::Id::new(("composer-citation", false, 0usize)).with("pencil");
     let pencil = desk.harness.ctx.read_response(pencil);
     desk.click_at(pencil.expect("the citation is drawn").rect.center());
     desk.steps(2);

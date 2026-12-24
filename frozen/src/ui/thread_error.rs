@@ -39,12 +39,10 @@ impl App {
     /// status, then the thread's error.
     pub(crate) fn thread_error_banner(&mut self, ui: &mut Ui, body: Rect) {
         let mut top = body.top() + 12.0;
-        // The provider's state is the composer's, which is the main thread's.
-        let provider = (!self.in_panel()).then(|| self.provider_status_banner());
-        if let Some((key, banner)) = provider.flatten() {
+        if let Some((instance, key, banner)) = self.provider_status_banner() {
             let (height, dismissed, link) = alert(ui, body, top, &banner, "provider-status");
             if dismissed {
-                self.dismissed_provider_status = Some(key);
+                self.dismissed_provider_status.insert(instance, key);
             }
             if link {
                 self.open_settings_page(crate::ui::settings::PROVIDERS_PAGE);
@@ -69,25 +67,30 @@ impl App {
     }
 
     /// `ProviderStatusBanner`: the selected provider is unauthenticated,
-    /// broken or limited; its key, which a dismissal remembers until the
-    /// status recovers.
-    fn provider_status_banner(&mut self) -> Option<(String, Banner)> {
+    /// broken or limited; its instance and its key, which a dismissal
+    /// remembers until the status recovers.
+    fn provider_status_banner(&mut self) -> Option<(String, String, Banner)> {
         let provider = self
             .current_thread()
             .and(self.composer_provider(false))?
             .clone();
+        let instance = provider["instanceId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let key = crate::ui::pickers::provider_status_key(&provider);
         let Some(key) = key else {
             // Recovered: a new failure shows again.
-            self.dismissed_provider_status = None;
+            self.dismissed_provider_status.remove(&instance);
             return None;
         };
-        if self.dismissed_provider_status.as_deref() == Some(key.as_str()) {
+        if self.dismissed_provider_status.get(&instance) == Some(&key) {
             return None;
         }
         let (title, message, warning) = crate::ui::pickers::provider_status_banner(&provider);
         let setup = crate::ui::pickers::has_provider_setup(&provider);
         Some((
+            instance,
             key,
             Banner {
                 warning,

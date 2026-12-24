@@ -338,14 +338,17 @@ impl App {
             ),
             Pos2::new(surface.right() - 22.0, tab.top() - 8.0),
         );
-        // Keys: Escape, the arrows, Enter, Mod+Backspace.
+        // Keys: Escape, the arrows, Enter, Mod+Backspace. They are the active thread's: its prompt
+        // can be written in while this list is open beside it.
+        let active = self.pane_has_keys();
         let (escape, up, down, enter, delete) = ui.input_mut(|i| {
+            let mut key = |modifiers, key| active && i.consume_key(modifiers, key);
             (
-                i.consume_key(Modifiers::NONE, Key::Escape),
-                i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                i.consume_key(Modifiers::NONE, Key::Enter),
-                i.consume_key(Modifiers::COMMAND, Key::Backspace),
+                key(Modifiers::NONE, Key::Escape),
+                key(Modifiers::NONE, Key::ArrowUp),
+                key(Modifiers::NONE, Key::ArrowDown),
+                key(Modifiers::NONE, Key::Enter),
+                key(Modifiers::COMMAND, Key::Backspace),
             )
         });
         if escape {
@@ -368,7 +371,7 @@ impl App {
         }
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("stash-menu"),
+            egui::Id::new(("stash-menu", self.in_panel())),
         ));
         widgets::popup_surface(ui, rect);
         painter.rect(

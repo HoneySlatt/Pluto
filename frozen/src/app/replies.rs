@@ -27,12 +27,14 @@ pub(crate) fn not_done(failure: &str, error: &str) -> String {
 }
 
 impl App {
-    /// Notes whose `action` is, as it leaves: its thread's, else the reply's it follows on, else,
-    /// for a request, the open composer's. A command names its thread, or is about none.
+    /// Notes whose `action` is, as it leaves: its thread's, or the one it was written in, else the
+    /// reply's it follows on, else, for a request, the open composer's. A command names its thread,
+    /// or is about none.
     pub(super) fn note_asked(&mut self, action: &Action) {
         let (key, composer) = match action {
             Action::Dispatch(command) => {
-                let thread = command["threadId"].as_str().map(str::to_owned);
+                let thread = command["threadId"].as_str();
+                let thread = thread.map(|id| self.side_chats.written_from(id).to_owned());
                 (
                     command["commandId"].as_str(),
                     thread.or_else(|| self.replies.answering.clone()),
@@ -91,11 +93,13 @@ impl App {
         }
     }
 
+    /// Whether `composer` is the main view's: what is said needs no name to be understood.
     fn in_sight(&self, composer: &str) -> bool {
         self.composer_key(false) == composer
     }
 
-    /// `toast` about a composer that is not in sight: it names its thread, and opens it.
+    /// `toast` about another composer than the main view's: it names its thread, and opens it unless
+    /// the panel shows it.
     fn elsewhere(&self, toast: Toast, composer: &str, given_back: bool) -> Toast {
         let thread = self.state.threads.iter().find(|t| t.id == composer);
         // A thread that left the list keeps nothing: what comes back is in a draft.
@@ -118,7 +122,8 @@ impl App {
         } else {
             format!("In {place}.")
         });
-        toast.action = thread.map(|thread| {
+        let hidden = thread.filter(|thread| !self.composer_on_screen(&thread.id));
+        toast.action = hidden.map(|thread| {
             let open = ToastAction::OpenThread(thread.id.clone());
             ("Open thread".into(), open)
         });

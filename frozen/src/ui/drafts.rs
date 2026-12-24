@@ -26,13 +26,14 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::ui::attachments::{self, Attached, ComposerFile, ComposerImage, FileSource, Incoming};
-use crate::ui::cite::CommentEditor;
+use crate::ui::cite::{self, Chip, CommentEditor};
+use crate::ui::side_chat::Interrupted;
 
 /// The pause in typing before the drafts are written.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
 /// What a composer holds.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ComposerDraft {
     pub(crate) text: String,
     pub(crate) images: Vec<ComposerImage>,
@@ -74,12 +75,92 @@ impl ComposerDraft {
     }
 }
 
-/// A [`ComposerDraft`] borrowed from wherever the open thread's draft is.
-struct OpenDraft<'a> {
+/// A [`ComposerDraft`] borrowed from wherever a thread on screen has its own.
+pub(crate) struct OpenDraft<'a> {
     text: &'a str,
     images: &'a [ComposerImage],
     files: &'a [ComposerFile],
     contexts: &'a [Value],
+}
+
+impl<'a> From<&'a ComposerDraft> for OpenDraft<'a> {
+    fn from(draft: &'a ComposerDraft) -> Self {
+        OpenDraft {
+            text: &draft.text,
+            images: &draft.images,
+            files: &draft.files,
+            contexts: &draft.contexts,
+        }
+    }
+}
+
+impl<'a> OpenDraft<'a> {
+    /// The draft of a composer that holds these, or what it held before a queued message was opened
+    /// in it.
+    pub(crate) fn of(
+        editing: Option<&'a crate::ui::queue::QueuedEdit>,
+        text: &'a str,
+        images: &'a [ComposerImage],
+        files: &'a [ComposerFile],
+        contexts: &'a [Value],
+    ) -> Self {
+        match editing {
+            Some(edit) => (&edit.saved).into(),
+            None => OpenDraft {
+                text,
+                images,
+                files,
+                contexts,
+            },
+        }
+    }
+
+    /// `composerDraftHasUserContent`.
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+            && self.images.is_empty()
+            && self.files.is_empty()
+            && self.contexts.is_empty()
+    }
+
+    /// Whether the user wrote in it: a quote that was put there, without a comment, is not enough.
+    fn is_written(&self) -> bool {
+        let text = cite::collapse(self.text);
+        let typed = |c: char| !c.is_whitespace() && cite::placeholder_index(c).is_none();
+        let bare = |chip: &Chip| matches!(chip, Chip::Citation(quote) if quote.comment.is_none());
+        text.display.chars().any(typed)
+            || text.tokens.iter().any(|(chip, _)| !bare(chip))
+            || !self.images.is_empty()
+            || !self.files.is_empty()
+    }
+
+    fn fingerprint(&self, hasher: &mut impl Hasher) {
+        self.text.hash(hasher);
+        for image in self.images {
+            image.id.hash(hasher);
+        }
+        for file in self.files {
+            file.id.hash(hasher);
+            matches!(file.upload, Some(Ok(_))).hash(hasher);
+        }
+        for context in self.contexts {
+            context.to_string().hash(hasher);
+        }
+    }
+
+    fn entry(&self, encoded: &mut HashMap<String, String>) -> Value {
+        draft_entry(self.text, self.images, self.files, self.contexts, encoded)
+    }
+
+    fn to_draft(&self) -> ComposerDraft {
+        ComposerDraft {
+            text: self.text.to_owned(),
+            images: self.images.to_vec(),
+            files: self.files.to_vec(),
+            contexts: self.contexts.to_vec(),
+            comment: None,
+        }
+    }
 }
 
 /// A new-thread draft's session: where it starts, and since when.
@@ -139,6 +220,8 @@ pub(crate) struct Drafts {
     /// Attachments still being read for composers left meanwhile, by the same
     /// scoped key.
     incoming: HashMap<String, Incoming>,
+    /// The side chats whose start was left unfinished, by their parents' scoped key.
+    pub(crate) interrupted: HashMap<String, Interrupted>,
     /// Bumped by every change outside the open composer.
     revision: u64,
     /// The fingerprint last seen, when it changed, and the one written.
@@ -193,7 +276,7 @@ pub(crate) fn draft_entry(
     })
 }
 
-fn stored_entry(draft: &ComposerDraft, encoded: &mut HashMap<String, String>) -> Value {
+pub(crate) fn stored_entry(draft: &ComposerDraft, encoded: &mut HashMap<String, String>) -> Value {
     draft_entry(
         &draft.text,
         &draft.images,
@@ -270,12 +353,24 @@ impl Drafts {
             .flatten()
             .map(|(key, entry)| (key.clone(), DraftSession::read(entry)))
             .collect();
+        let interrupted = saved["sideChats"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, entry)| Some((key.clone(), Interrupted::read(entry)?)))
+            .collect();
         Self {
             stored,
             sessions,
+            interrupted,
             questions: crate::ui::question_answers::Questions::read(&saved["answers"]),
             ..Default::default()
         }
+    }
+
+    /// What the message `send_key`, on its way, will give back if it does not arrive.
+    pub(crate) fn held(&self, send_key: &str) -> Option<&ComposerDraft> {
+        self.sent.get(send_key).map(|(_, draft)| draft)
     }
 }
 
@@ -516,8 +611,13 @@ impl App {
         rows
     }
 
-    /// `useThreadHasUnsentDraft`: a thread not open keeps a draft.
+    /// `useThreadHasUnsentDraft`: a thread that is not the main one keeps a draft, in the panel's
+    /// composer while it is shown there.
     pub(crate) fn has_draft(&self, thread_id: &str) -> bool {
+        let beside = self.composer_beside().filter(|(key, _)| *key == thread_id);
+        if let Some((_, draft)) = beside {
+            return !draft.is_empty();
+        }
         self.drafts
             .stored
             .get(&self.draft_scope(thread_id))
@@ -529,25 +629,40 @@ impl App {
         if from == to {
             return;
         }
+        self.put_away_composer();
+        // The thread that the panel shows takes the main view, with what is written in it there.
+        self.in_composer(to, Self::put_away_composer);
+        self.take_up_composer(to.to_owned());
+    }
+
+    /// What the composer holds becomes its owner's draft. It is nobody's until `take_up_composer`.
+    pub(crate) fn put_away_composer(&mut self) {
         self.keep_comment();
         // A queued message open in the composer is not the thread's draft: the edit ends first.
         self.close_queued_edit();
-        let current = self.take_composer();
-        self.composer_owner = to.to_owned();
-        let (from, to) = (self.draft_scope(from), self.draft_scope(to));
-        if attachments::expected(&self.incoming_images) {
-            let left = std::mem::take(&mut self.incoming_images);
-            self.drafts.incoming.insert(from.clone(), left);
+        let draft = self.take_composer();
+        let owner = std::mem::take(&mut self.composer_owner);
+        let scope = self.draft_scope(&owner);
+        let incoming = std::mem::take(&mut self.incoming_images);
+        if attachments::expected(&incoming) {
+            self.drafts.incoming.insert(scope.clone(), incoming);
         }
-        if let Some(incoming) = self.drafts.incoming.remove(&to) {
+        if draft.is_empty() {
+            self.drafts.stored.remove(&scope);
+        } else {
+            self.drafts.stored.insert(scope, draft);
+        }
+        self.drafts.revision += 1;
+    }
+
+    /// The composer becomes `owner`'s, with its draft and what is still being read for it.
+    pub(crate) fn take_up_composer(&mut self, owner: String) {
+        let scope = self.draft_scope(&owner);
+        self.composer_owner = owner;
+        if let Some(incoming) = self.drafts.incoming.remove(&scope) {
             self.incoming_images = incoming;
         }
-        if current.is_empty() {
-            self.drafts.stored.remove(&from);
-        } else {
-            self.drafts.stored.insert(from, current);
-        }
-        if let Some(draft) = self.drafts.stored.remove(&to) {
+        if let Some(draft) = self.drafts.stored.remove(&scope) {
             self.put_composer(draft);
         }
         self.drafts.revision += 1;
@@ -582,6 +697,7 @@ impl App {
             return false;
         };
         self.return_to_composer(&composer, draft);
+        self.side_chat_unsent(send_key);
         true
     }
 
@@ -616,42 +732,69 @@ impl App {
         self.drafts.rehoused.clear();
     }
 
+    /// The composer that takes what comes back to `composer`: itself, or the new draft that stands
+    /// for a thread that is gone, with its session.
+    fn home_of(&self, composer: &str) -> (String, Option<DraftSession>) {
+        let Some((home, project)) = self.rehoused(composer) else {
+            return (composer.to_owned(), None);
+        };
+        let session = DraftSession {
+            project_id: Some(project.clone()),
+            created_at: crate::model::now_iso(),
+            ..Default::default()
+        };
+        (home.clone(), Some(session))
+    }
+
     /// Puts a message back in the composer it came from, open or not, after what is there now.
     pub(crate) fn return_to_composer(&mut self, composer: &str, draft: ComposerDraft) {
-        if let Some((home, project)) = self.rehoused(composer).cloned() {
-            let session = DraftSession {
-                project_id: Some(project),
-                created_at: crate::model::now_iso(),
-                ..Default::default()
-            };
-            let scope = self.draft_scope(&home);
-            self.drafts.sessions.entry(scope).or_insert(session);
-            self.put_back(&home, draft);
+        let (home, session) = self.home_of(composer);
+        if self.composer_on_screen(&home) {
+            self.in_composer(&home, |app| app.take_back(draft));
+            self.drafts.revision += 1;
         } else {
-            self.put_back(composer, draft);
+            self.store_back(&home, session, draft);
         }
     }
 
-    fn put_back(&mut self, composer: &str, draft: ComposerDraft) {
-        // The composer is the main thread's: what comes back to the panel's waits in its draft.
-        let open = !self.in_panel() && self.composer_key(false) == composer;
-        if open && let Some(edit) = self.queue.editing.as_mut() {
+    fn store_back(&mut self, home: &str, session: Option<DraftSession>, draft: ComposerDraft) {
+        let scope = self.draft_scope(home);
+        if let Some(session) = session {
+            let sessions = &mut self.drafts.sessions;
+            sessions.entry(scope.clone()).or_insert(session);
+        }
+        let stored = &mut self.drafts.stored;
+        stored.entry(scope).or_default().take_back(draft);
+        self.drafts.revision += 1;
+    }
+
+    /// The side chat of `parent` stays unfinished, its server left behind: what was not sent joins
+    /// the draft that `parent` has there.
+    pub(crate) fn leave_side_chat(
+        &mut self,
+        parent: &str,
+        interrupted: Interrupted,
+        unsent: Option<ComposerDraft>,
+    ) {
+        if let Some(unsent) = unsent {
+            let (home, session) = self.home_of(parent);
+            self.store_back(&home, session, unsent);
+        }
+        let scope = self.draft_scope(parent);
+        self.drafts.interrupted.insert(scope, interrupted);
+        self.drafts.revision += 1;
+    }
+
+    fn take_back(&mut self, draft: ComposerDraft) {
+        if let Some(edit) = self.queue.editing.as_mut() {
             // A queued message holds the composer: the thread's own draft waits in the edit,
             // and the composer takes it back when the edit ends.
             edit.saved.take_back(draft);
-        } else if open {
+        } else {
             let mut held = self.take_composer();
             held.take_back(draft);
             self.put_composer(held);
-        } else {
-            let scope = self.draft_scope(composer);
-            self.drafts
-                .stored
-                .entry(scope)
-                .or_default()
-                .take_back(draft);
         }
-        self.drafts.revision += 1;
     }
 
     /// A linked prompt takes the open thread's draft's place (the toast's "Replace draft").
@@ -671,6 +814,42 @@ impl App {
             ..Default::default()
         };
         self.return_to_composer(&composer, draft);
+    }
+
+    /// Whether a message written in `composer` is on its way.
+    pub(crate) fn message_on_its_way(&self, composer: &str) -> bool {
+        let mut sent = self.drafts.sent.values();
+        sent.any(|(from, _)| from == composer)
+    }
+
+    /// Whether the user wrote, in `thread`'s composer, what was not sent yet.
+    pub(crate) fn wrote_in(&mut self, thread: &str) -> bool {
+        let unfinished = self.in_composer(thread, |app| {
+            // A comment being written on a quote is part of the text.
+            app.keep_comment();
+            app.cite.comment.is_some() || attachments::expected(&app.incoming_images)
+        });
+        let scope = self.draft_scope(thread);
+        if unfinished.unwrap_or_else(|| self.drafts.incoming.contains_key(&scope)) {
+            return true;
+        }
+        let open = self.open_drafts().find(|(key, _)| *key == thread);
+        let stored = || self.drafts.stored.get(&scope).map(OpenDraft::from);
+        let draft = open.map(|(_, draft)| draft).or_else(stored);
+        draft.is_some_and(|draft| draft.is_written())
+    }
+
+    /// Empties `thread`'s composer: the thread goes, and its draft with it.
+    pub(crate) fn forget_draft(&mut self, thread: &str) {
+        self.in_composer(thread, |app| {
+            app.close_queued_edit();
+            app.take_composer();
+            app.incoming_images = Incoming::default();
+        });
+        let scope = self.draft_scope(thread);
+        self.drafts.stored.remove(&scope);
+        self.drafts.incoming.remove(&scope);
+        self.drafts.revision += 1;
     }
 
     /// Writes in the draft of a composer that is not open, whose text `change` is given. A new
@@ -699,12 +878,17 @@ impl App {
         self.drafts.revision += 1;
     }
 
-    /// The connection dropped: every message still on its way comes back. Gives
-    /// their composers.
+    /// The connection dropped: every message still on its way comes back, but the first one of a
+    /// side chat, which is asked again. Gives their composers.
     pub(crate) fn give_back_all(&mut self) -> BTreeSet<String> {
+        let first = self.side_chats.first_message_key();
         let sent = std::mem::take(&mut self.drafts.sent);
         let mut composers = BTreeSet::new();
-        for (composer, draft) in sent.into_values() {
+        for (key, (composer, draft)) in sent {
+            if Some(&key) == first.as_ref() {
+                self.drafts.sent.insert(key, (composer, draft));
+                continue;
+            }
             self.return_to_composer(&composer, draft);
             composers.insert(composer);
         }
@@ -726,15 +910,17 @@ impl App {
         true
     }
 
-    /// The attached file `id`, whichever composer holds it: the open one, the
-    /// draft a queued message set aside, or another's.
+    /// The attached file `id`, whichever composer holds it: one on screen, the
+    /// draft a queued message set aside there, or another's.
     pub(crate) fn attached_file(&mut self, id: &str) -> Option<&mut ComposerFile> {
         let edits = self.queue.editing.iter_mut();
         let set_aside = edits.flat_map(|edit| &mut edit.saved.files);
+        let beside = self.panes.files_beside();
         let stored = self.drafts.stored.values_mut();
         let stored = stored.flat_map(|draft| &mut draft.files);
-        let mut files = self.composer_files.iter_mut().chain(set_aside);
-        files.by_ref().chain(stored).find(|file| file.id == id)
+        let open = self.composer_files.iter_mut().chain(set_aside);
+        let mut files = open.chain(beside).chain(stored);
+        files.find(|file| file.id == id)
     }
 
     /// An attachment changed, whichever composer holds it: the drafts are saved.
@@ -776,40 +962,25 @@ impl App {
         }
     }
 
-    /// The open thread's draft: the composer, or what it held before a queued message was
-    /// opened in it.
-    fn open_draft(&self) -> OpenDraft<'_> {
-        match &self.queue.editing {
-            Some(edit) => OpenDraft {
-                text: &edit.saved.text,
-                images: &edit.saved.images,
-                files: &edit.saved.files,
-                contexts: &edit.saved.contexts,
-            },
-            None => OpenDraft {
-                text: &self.composer,
-                images: &self.composer_images,
-                files: &self.composer_files,
-                contexts: &self.composer_contexts,
-            },
-        }
+    /// The drafts of the composers on screen, by key: the open thread's, then the other's.
+    fn open_drafts(&self) -> impl Iterator<Item = (&str, OpenDraft<'_>)> {
+        let open = OpenDraft::of(
+            self.queue.editing.as_ref(),
+            &self.composer,
+            &self.composer_images,
+            &self.composer_files,
+            &self.composer_contexts,
+        );
+        std::iter::once((self.composer_owner.as_str(), open)).chain(self.composer_beside())
     }
 
-    fn drafts_fingerprint(&self) -> u64 {
+    pub(crate) fn drafts_fingerprint(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let open = self.open_draft();
-        open.text.hash(&mut hasher);
-        for image in open.images {
-            image.id.hash(&mut hasher);
+        for (key, draft) in self.open_drafts() {
+            key.hash(&mut hasher);
+            draft.fingerprint(&mut hasher);
         }
-        for file in open.files {
-            file.id.hash(&mut hasher);
-            matches!(file.upload, Some(Ok(_))).hash(&mut hasher);
-        }
-        for context in open.contexts {
-            context.to_string().hash(&mut hasher);
-        }
-        self.composer_key(false).hash(&mut hasher);
+        self.side_chats.stage().hash(&mut hasher);
         self.drafts.revision.hash(&mut hasher);
         self.drafts.questions.revision.hash(&mut hasher);
         self.workflows.revision.hash(&mut hasher);
@@ -854,29 +1025,42 @@ impl App {
         self.drafts.written = self.drafts_fingerprint();
         let mut entries = serde_json::Map::new();
         let mut encoded = std::mem::take(&mut self.drafts.encoded);
-        let open = self.open_draft();
-        let open_empty = open.text.trim().is_empty()
-            && open.images.is_empty()
-            && open.files.is_empty()
-            && open.contexts.is_empty();
-        if !open_empty {
-            let entry = draft_entry(
-                open.text,
-                open.images,
-                open.files,
-                open.contexts,
-                &mut encoded,
-            );
-            entries.insert(self.draft_scope(&self.composer_key(false)), entry);
+        for (key, draft) in self.open_drafts().filter(|(_, draft)| !draft.is_empty()) {
+            entries.insert(self.draft_scope(key), draft.entry(&mut encoded));
         }
         for (key, draft) in &self.drafts.stored {
             if !draft.is_empty() {
                 entries.insert(key.clone(), stored_entry(draft, &mut encoded));
             }
         }
+        // The side chat being started has the words typed for it: they are the composer's until its
+        // message leaves.
+        let mut interrupted: serde_json::Map<String, Value> = self
+            .drafts
+            .interrupted
+            .iter()
+            .map(|(key, interrupted)| (key.clone(), interrupted.entry(&mut encoded)))
+            .collect();
+        let mut new_home = None;
+        if let Some((parent, unfinished, unsent)) = self.unfinished_side_chat() {
+            let entry = unfinished.entry(&mut encoded);
+            interrupted.insert(self.draft_scope(parent), entry);
+            if let Some(unsent) = unsent {
+                let (home, session) = self.home_of(parent);
+                let scope = self.draft_scope(&home);
+                let open = self.open_drafts().find(|(key, _)| **key == home);
+                let open = open.map(|(_, draft)| draft.to_draft());
+                let there = open.or_else(|| self.drafts.stored.get(&scope).cloned());
+                let mut draft = there.unwrap_or_default();
+                draft.take_back(unsent);
+                entries.insert(scope.clone(), stored_entry(&draft, &mut encoded));
+                new_home = session.map(|session| (scope, session.entry()));
+            }
+        }
         // The encodings of images no draft holds anymore go.
         let held: std::collections::HashSet<String> = entries
             .values()
+            .chain(interrupted.values().map(|entry| &entry["sent"]))
             .flat_map(|e| e["images"].as_array().cloned().unwrap_or_default())
             .filter_map(|i| i["id"].as_str().map(str::to_owned))
             .collect();
@@ -892,12 +1076,15 @@ impl App {
             .collect();
         let open_scope = self.draft_scope(&self.draft_key);
         let mut sessions = sessions;
+        if let Some((scope, session)) = new_home {
+            sessions.entry(scope).or_insert(session);
+        }
         if self.selected.is_none() && entries.contains_key(&open_scope) {
             sessions.insert(open_scope, self.open_session().entry());
         }
         let answers = self.drafts.questions.saved();
         let text = json!({"version": 1, "drafts": entries, "sessions": sessions,
-            "answers": answers, "workflows": self.workflows.saved()})
+            "sideChats": interrupted, "answers": answers, "workflows": self.workflows.saved()})
         .to_string();
         Some((path, text))
     }

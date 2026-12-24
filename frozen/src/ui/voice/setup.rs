@@ -224,7 +224,7 @@ impl App {
             Some(Said::Close) => self.close_setup(),
             Some(Said::Go) if ready => {
                 self.close_setup();
-                self.start_dictation();
+                self.in_active_pane(Self::start_dictation);
             }
             Some(Said::Go) => match chosen {
                 Some(Call::Download(id)) => self.download_model(id),

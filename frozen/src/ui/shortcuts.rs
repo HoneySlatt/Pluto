@@ -115,12 +115,18 @@ pub(crate) fn effective_shortcut(
     None
 }
 
-/// Whether `command` acts on the composer, which is the main thread's.
-fn of_the_composer(command: &str) -> bool {
-    let queue = ["thread.steerQueuedMessage", "thread.editQueuedMessage"];
+/// Whether `command` acts on one thread's view, its composer first: it is the active one's. The
+/// others are the window's.
+fn of_the_active_thread(command: &str) -> bool {
+    let its_own = [
+        "chat.find",
+        "thread.copyReference",
+        "thread.steerQueuedMessage",
+        "thread.editQueuedMessage",
+    ];
     command.starts_with("composer.")
         || command.starts_with("modelPicker.")
-        || queue.contains(&command)
+        || its_own.contains(&command)
 }
 
 impl App {
@@ -146,10 +152,16 @@ impl App {
         }
         let terminal_focus = self.terminal_focused();
         let editable = ui.memory(|m| m.focused().is_some()) && !terminal_focus;
-        let model_picker = self
-            .open_menu
-            .as_deref()
-            .is_some_and(|menu| menu.contains("model"));
+        let active = self.in_active_pane(|app| {
+            let menu = app.open_menu.as_deref();
+            let field = app.cite.editor_id;
+            (
+                menu.is_some_and(|menu| menu.contains("model")),
+                app.current_thread().is_some_and(|t| t.is_running()),
+                field.is_some_and(|id| ui.memory(|m| m.has_focus(id))),
+            )
+        });
+        let (model_picker, running, composer_focus) = active.unwrap_or_default();
         let thread = self.current_thread();
         let terminal_open = self.drawer_open();
         let panel_open = thread.is_some() && self.panel_open();
@@ -161,22 +173,14 @@ impl App {
             ("previewFocus", preview_open && editable),
             ("previewOpen", preview_open),
             ("rightPanelOpen", panel_open),
-            (
-                "turnRunning",
-                thread.as_ref().is_some_and(|t| t.is_running()),
-            ),
+            ("turnRunning", running),
             ("draftThreadRoute", self.selected.is_none()),
             ("isWeb", false),
             ("isDesktop", true),
             ("editableFocus", editable),
             ("modelPickerOpen", model_picker),
             ("usagePageOpen", self.page == Some(Page::Usage)),
-            (
-                "composerFocus",
-                self.cite
-                    .editor_id
-                    .is_some_and(|id| ui.memory(|m| m.has_focus(id))),
-            ),
+            ("composerFocus", composer_focus),
         ];
         for (key, modifiers) in presses {
             let Some(token) = event_key(key) else {
@@ -197,19 +201,19 @@ impl App {
             };
             let handled = match command.as_str() {
                 hidden if self.is_out_of_sight(hidden) => false,
-                // The panel's thread is the active one: its search opens, and what is the main
-                // composer's is left alone. The rest is the window's.
-                "chat.find" if self.panel_thread_active() && !self.diff_has_focus(ui.ctx()) => self
-                    .in_panel_pane(|app| app.run_command("chat.find"))
-                    .unwrap_or(false),
-                command if self.panel_thread_active() && of_the_composer(command) => false,
-                "thread.steerQueuedMessage" => self.steer_next_queued(),
-                "thread.editQueuedMessage" => self.edit_latest_queued(ui.ctx()),
-                "composer.dictation" => self.dictation_shortcut(key, modifiers),
                 // Even where the server cannot search the thread: the diff is searched here.
                 "chat.find" if self.diff_has_focus(ui.ctx()) => {
                     self.open_diff_find();
                     true
+                }
+                command if of_the_active_thread(command) => {
+                    let run = self.in_active_pane(|app| match command {
+                        "thread.steerQueuedMessage" => app.steer_next_queued(),
+                        "thread.editQueuedMessage" => app.edit_latest_queued(ui.ctx()),
+                        "composer.dictation" => app.dictation_shortcut(key, modifiers),
+                        _ => app.run_command(command),
+                    });
+                    run.unwrap_or(false)
                 }
                 _ => self.run_command(&command),
             };

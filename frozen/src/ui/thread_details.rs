@@ -2,11 +2,11 @@
 //! as its popover, `ThreadRelationshipsControl.tsx`,
 //! `client-runtime/state/threadRelationships.ts`): the header's "Toggle
 //! thread details" button opens a 280px card holding the thread's workspace
-//! (its checkout and branch) and its lineage: the parent thread, forks,
+//! (its checkout and branch), its lineage: the parent thread, forks,
 //! subagents and context transfers, each opening its thread, settled
-//! subagents folded under "Previous agents", six rows at a time. A fork
-//! pairs its parent's row with "Merge back" (`thread.merge_back` from its
-//! latest finished run).
+//! subagents folded under "Previous agents", six rows at a time; and its side
+//! chats, in a section of their own. A fork pairs its parent's row with "Merge
+//! back" (`thread.merge_back` from its latest finished run).
 //!
 //! The automations bound to the thread (`ThreadAutomationsPanel.tsx`) come
 //! first: each scheduled task's schedule and next run, Edit (Settings), Run
@@ -43,6 +43,10 @@ const INITIAL: usize = 6;
 const PAGE: usize = 12;
 /// The lineage list's bound (`max-h-[13.5rem]`).
 const LIST_MAX: f32 = 216.0;
+/// A section's rule and its title.
+const HEADING: f32 = 1.0 + 8.0 + 32.0 + 4.0;
+/// The group of the side chats.
+const SIDE_CHATS: &str = "side-chats";
 
 /// `ThreadRelationshipKind`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +74,8 @@ struct Related {
     shell: Option<(String, String)>,
     /// How the row's working child stops, when it can.
     stop: Option<Stop>,
+    /// It is a side chat of this one.
+    side_chat: bool,
 }
 
 /// `canStop` and `canStopWorkflow`.
@@ -255,7 +261,10 @@ fn relationships(
                 .map(|t| (t.title.clone(), t.created_at.clone()));
             let child = edge.kind == Kind::Subagent && edge.source == current;
             let stop = child.then(|| stop_of(detail, &other, &by_id)).flatten();
+            let listed = by_id.get(other.as_str());
+            let side_chat = listed.is_some_and(|it| it.is_side_chat());
             Some(Related {
+                side_chat: side_chat && !is_parent(&edge, current),
                 thread_id: other,
                 edge,
                 shell,
@@ -417,24 +426,20 @@ impl App {
         };
         let child_agent =
             |row: &Related| row.edge.kind == Kind::Subagent && !is_parent(&row.edge, &thread.id);
-        let related: Vec<&Related> = rows.iter().filter(|r| !child_agent(r)).collect();
-        let active: Vec<&Related> = rows
-            .iter()
-            .filter(|r| child_agent(r) && !settled(r))
-            .collect();
-        let previous: Vec<&Related> = rows
-            .iter()
-            .filter(|r| child_agent(r) && settled(r))
-            .collect();
+        let (side_chats, others): (Vec<&Related>, Vec<&Related>) =
+            rows.iter().partition(|row| row.side_chat);
+        let (agents, related): (Vec<&Related>, Vec<&Related>) =
+            others.into_iter().partition(|row| child_agent(row));
+        let (previous, active): (Vec<&Related>, Vec<&Related>) =
+            agents.into_iter().partition(|row| settled(row));
+        let works = |row: &&&Related| row.edge.status.as_deref() == Some("running");
         let running = detail
             .subagents
             .iter()
             .filter(|a| a.child_thread_id.is_none() && a.status == "running")
             .count()
-            + active
-                .iter()
-                .filter(|r| r.edge.status.as_deref() == Some("running"))
-                .count();
+            + active.iter().filter(works).count();
+        let running_aside = side_chats.iter().filter(works).count();
         let shown = |state: &DetailsState, group: &'static str, len: usize| {
             state
                 .visible
@@ -459,7 +464,7 @@ impl App {
                 None => (Vec::new(), None),
             };
         let automations_shown = !automations.is_empty() || automation_error.is_some();
-        let lineage = !rows.is_empty() || running > 0;
+        let lineage = rows.len() > side_chats.len() || running > 0;
         // Heights: the workspace rows, then the lineage heading, its groups
         // and their "Show more" rows.
         let group_height = |len: usize, visible: usize| {
@@ -474,7 +479,7 @@ impl App {
             }
         }
         if lineage {
-            height += 1.0 + 8.0 + 32.0 + 4.0;
+            height += HEADING;
             for (group, list) in [("related", &related), ("active", &active)] {
                 height += group_height(list.len(), shown(&self.thread_details, group, list.len()));
             }
@@ -488,6 +493,10 @@ impl App {
                 }
             }
             height += 10.0;
+        }
+        if !side_chats.is_empty() {
+            let visible = shown(&self.thread_details, SIDE_CHATS, side_chats.len());
+            height += HEADING + group_height(side_chats.len(), visible) + 10.0;
         }
         let screen = ui.ctx().content_rect();
         // The 1px outline around the scrolled content.
@@ -630,71 +639,63 @@ impl App {
                             }
                             y += 10.0;
                         }
-                        if lineage {
-                            // `ThreadDetailsSection`: `border-t`, then the heading.
-                            section_rule(ui, clip, y);
-                            y += 1.0 + 8.0;
-                            let title = if running > 0 {
-                                format!("Lineage · {running} running")
-                            } else {
-                                "Lineage".to_owned()
+                        // `ThreadDetailsSection`: `border-t`, then the heading.
+                        let section = |ui: &Ui, y: &mut f32, title: &str, running: usize| {
+                            section_rule(ui, clip, *y);
+                            let title = match running {
+                                0 => title.to_owned(),
+                                running => format!("{title} · {running} running"),
                             };
                             widgets::text_in(
                                 ui,
                                 Rect::from_min_size(
-                                    Pos2::new(left + 6.0, y),
+                                    Pos2::new(left + 6.0, *y + 1.0 + 8.0),
                                     Vec2::new(width - 12.0, 32.0),
                                 ),
                                 &title,
                                 font(11.0, Weight::Medium),
                                 theme::muted_foreground(),
                             );
-                            y += 32.0 + 4.0;
-                            let draw_group =
-                                |ui: &mut Ui,
-                                 y: &mut f32,
-                                 group: &'static str,
-                                 list: &[&Related]| {
-                                    let mut pick = None;
-                                    let count = shown(state, group, list.len());
-                                    for row in list.iter().take(count) {
-                                        let rect = Rect::from_min_size(
-                                            Pos2::new(left, *y),
-                                            Vec2::new(width, ROW),
-                                        );
-                                        let status = row_status(&threads, row);
-                                        let merging =
-                                            merge.as_deref() == Some(row.thread_id.as_str());
-                                        if let Some(p) = lineage_row(
-                                            ui,
-                                            rect,
-                                            row,
-                                            &current,
-                                            status.as_deref(),
-                                            marks.get(&row.thread_id).copied().flatten(),
-                                            merging.then_some(merge_run.is_some()),
-                                        ) {
-                                            pick = Some(p);
-                                        }
-                                        *y += ROW;
+                            *y += HEADING;
+                        };
+                        let draw_group =
+                            |ui: &mut Ui, y: &mut f32, group: &'static str, list: &[&Related]| {
+                                let mut pick = None;
+                                let count = shown(state, group, list.len());
+                                for row in list.iter().take(count) {
+                                    let rect = Rect::from_min_size(
+                                        Pos2::new(left, *y),
+                                        Vec2::new(width, ROW),
+                                    );
+                                    let status = row_status(&threads, row);
+                                    let merging = merge.as_deref() == Some(row.thread_id.as_str());
+                                    if let Some(p) = lineage_row(
+                                        ui,
+                                        rect,
+                                        row,
+                                        &current,
+                                        status.as_deref(),
+                                        marks.get(&row.thread_id).copied().flatten(),
+                                        merging.then_some(merge_run.is_some()),
+                                    ) {
+                                        pick = Some(p);
                                     }
-                                    if list.len() > count {
-                                        let rect = Rect::from_min_size(
-                                            Pos2::new(left, *y),
-                                            Vec2::new(width, ROW),
-                                        );
-                                        if show_more(
-                                            ui,
-                                            rect,
-                                            group,
-                                            (list.len() - count).min(PAGE),
-                                        ) {
-                                            pick = Some(Pick::More(group));
-                                        }
-                                        *y += ROW;
+                                    *y += ROW;
+                                }
+                                if list.len() > count {
+                                    let rect = Rect::from_min_size(
+                                        Pos2::new(left, *y),
+                                        Vec2::new(width, ROW),
+                                    );
+                                    if show_more(ui, rect, group, (list.len() - count).min(PAGE)) {
+                                        pick = Some(Pick::More(group));
                                     }
-                                    pick
-                                };
+                                    *y += ROW;
+                                }
+                                pick
+                            };
+                        if lineage {
+                            section(ui, &mut y, "Lineage", running);
                             pick = draw_group(ui, &mut y, "related", &related).or(pick.take());
                             pick = draw_group(ui, &mut y, "active", &active).or(pick.take());
                             if !previous.is_empty() {
@@ -714,6 +715,11 @@ impl App {
                                         .or(pick.take());
                                 }
                             }
+                            y += 10.0;
+                        }
+                        if !side_chats.is_empty() {
+                            section(ui, &mut y, "Side chats", running_aside);
+                            pick = draw_group(ui, &mut y, SIDE_CHATS, &side_chats).or(pick.take());
                             y += 10.0;
                         }
                         ui.allocate_rect(
@@ -1022,6 +1028,8 @@ fn lineage_row(
             ui,
             if parent {
                 "corner-left-up"
+            } else if row.side_chat {
+                "messages-square"
             } else if subagent {
                 "bot"
             } else {

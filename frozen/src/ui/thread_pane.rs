@@ -1,30 +1,26 @@
 //! A thread in a tab of the right panel, beside the main one (`SideThreadPane.tsx`): a subagent or
-//! a side chat, live and read only. The timeline and the requests are drawn by the main view's own
-//! code, on the pane that `app/panes.rs` keeps; the composer stays the main thread's, so only a
-//! request that waits has a card here.
+//! a side chat, live. The timeline, the requests and the composer are drawn by the main view's own
+//! code, on the pane that `app/panes.rs` keeps; only a provider's own subagent, which takes no
+//! message, has a bar in the composer's place. How a side chat starts and ends is in
+//! `side_chat.rs`.
 //!
 //! And where a link to a thread opens it (`useThreadLifecycle.tsx`): in a tab, or in the main view.
 
-use std::sync::Arc;
-
-use eframe::egui::{self, CornerRadius, Key, Modifiers, Pos2, Rect, Response, Sense, Ui, Vec2};
+use eframe::egui::{self, CornerRadius, Pos2, Rect, Response, Sense, Ui, Vec2};
 
 use crate::app::{App, PanelTab};
 use crate::model::Thread;
 use crate::theme::{self, Weight, font};
-use crate::ui::composer::{self, Mode};
-use crate::ui::requests_panel::OVERLAP;
 use crate::ui::subagents::overview::{self, Activity};
 use crate::ui::thread_details::{Stop, status_label};
 use crate::ui::toasts::Kind;
-use crate::ui::{cite, widgets};
+use crate::ui::widgets;
 
 /// `h-9`.
 const HEADER: f32 = 36.0;
-/// Between what is under the timeline and the bottom of the panel.
-const FOOT: f32 = 16.0;
-/// A provider's subagent bar (`App::provider_subagent_bar`).
+/// A provider's subagent bar (`App::provider_subagent_bar`), and what is under it.
 const BAR: f32 = 48.0;
+const FOOT: f32 = 16.0;
 
 /// Where a click on a thread's link asks to open it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,14 +48,6 @@ pub(crate) fn open_intent(ui: &Ui, response: &Response) -> Option<OpenIntent> {
 /// `sideThreadKindOf`: whether a thread is one that opens beside its parent.
 fn is_side(thread: &Thread) -> bool {
     thread.is_subagent() || (thread.is_side_chat() && thread.lineage.parent_thread_id.is_some())
-}
-
-/// What is under the timeline.
-enum Foot<'a> {
-    Nothing,
-    /// The provider owns the conversation.
-    Provider(Arc<Thread>),
-    Request(&'a Mode),
 }
 
 impl App {
@@ -119,22 +107,32 @@ impl App {
         }
     }
 
-    /// Closes the tab of the thread `id`, whose panel then closes if it has no other.
-    fn close_thread_tab(&mut self, id: &str) {
-        let Some(panel) = self.panel_mut() else {
-            return;
-        };
+    /// Where the tab of the thread `id` is in the main thread's panel.
+    fn thread_tab_index(&self, id: &str) -> Option<usize> {
         let of_it = |tab: &PanelTab| matches!(tab, PanelTab::Thread { id: shown } if shown == id);
-        if let Some(index) = panel.tabs.iter().position(of_it) {
-            panel.close(index);
-            panel.open = !panel.tabs.is_empty();
+        self.panel().tabs.iter().position(of_it)
+    }
+
+    /// Closes the tab of the thread `id` as its cross does, and the panel if it has no other.
+    fn close_thread_tab(&mut self, id: &str) {
+        if let Some(index) = self.thread_tab_index(id) {
+            self.close_panel_tab(index, true);
+            if let Some(panel) = self.panel_mut() {
+                panel.open = !panel.tabs.is_empty();
+            }
         }
     }
 
-    /// `useOpenSurfaceInMainView`: the tab closes, and its thread takes the main view.
+    /// `useOpenSurfaceInMainView`: the thread leaves its tab for the main view. A side chat that
+    /// nobody used yet goes there too, where closing the tab would take it away.
     pub(crate) fn move_to_main_view(&mut self, id: String) {
         self.in_main_view(move |app| {
-            app.close_thread_tab(&id);
+            if let Some(index) = app.thread_tab_index(&id)
+                && let Some(panel) = app.panel_mut()
+            {
+                panel.close(index);
+                panel.open = !panel.tabs.is_empty();
+            }
             app.select_thread(Some(id));
         });
     }
@@ -163,7 +161,8 @@ impl App {
         );
         pane.set_clip_rect(body.intersect(ui.clip_rect()));
         let drawn = self.in_panel_pane(|app| {
-            let its_own = app.selected.as_deref() == Some(id);
+            // Its composer left with it when this very frame gave the main view to its thread.
+            let its_own = app.selected.as_deref() == Some(id) && !app.composer_owner.is_empty();
             if its_own {
                 app.thread_pane(&mut pane, body);
             }
@@ -183,6 +182,7 @@ impl App {
         self.thread_pane_header(ui, header, thread.as_deref());
         let missing = self.panel_thread_missing();
         if missing || thread.is_none() {
+            self.without_composer(ui);
             let text = if missing {
                 "This thread is no longer available."
             } else if self.thread_load_failed() {
@@ -207,56 +207,56 @@ impl App {
         let column = max_width.min(body.width() - 2.0 * theme::WORKSPACE_GUTTER);
         let column_left = (body.center().x - column / 2.0).round();
         let mode = self.composer_mode(false);
-        let foot = match (thread.filter(|t| t.is_provider_native_subagent()), &mode) {
-            (Some(thread), _) => Foot::Provider(thread),
-            (None, mode @ (Mode::Approval(..) | Mode::Question(_))) => Foot::Request(mode),
-            _ => Foot::Nothing,
-        };
-        let (height, banner) = match &foot {
-            Foot::Nothing => (0.0, 0.0),
-            Foot::Provider(_) => (BAR, 0.0),
-            Foot::Request(mode) => (
-                self.request_card_height(ui, column, mode),
-                self.request_banner_height(ui, column, mode) - OVERLAP,
-            ),
-        };
-        let top = body.bottom() - FOOT - height;
-        let overlay = if height > 0.0 {
-            FOOT + height + banner + 26.0
+        // The provider owns a native subagent's conversation: a bar takes the composer's place.
+        let provider = thread.filter(|t| t.is_provider_native_subagent());
+        let (top, overlay) = if provider.is_some() {
+            (body.bottom() - FOOT - BAR, FOOT + BAR + 26.0)
         } else {
-            26.0
+            (
+                self.composer_layout_top(ui, body, column, &mode),
+                self.composer_overlay(ui, body, column, &mode),
+            )
         };
         let timeline_width = max_width.min(body.width() - 52.0);
         let timeline_left = (body.center().x - timeline_width / 2.0).round();
+        // What is selected here is looked for among this thread's own answers.
+        let copies = ui.ctx().plugin::<widgets::CopyCleanup>();
+        copies.lock().sourced.clear();
         let wheel = self.take_request_wheel(ui);
         self.timeline(ui, body, timeline_left, timeline_width, overlay);
         ui.input_mut(|i| i.smooth_scroll_delta += wheel);
-        if height > 0.0 {
-            // The timeline goes under it, not around.
-            ui.painter().rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(column_left, top + 22.0),
-                    Pos2::new(column_left + column, body.bottom()),
-                ),
-                0.0,
-                theme::background(),
-            );
+        if provider.is_none() {
+            self.cite_selection(ui, body);
         }
+        // The timeline goes under it, not around.
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(column_left, top + 22.0),
+                Pos2::new(column_left + column, body.bottom()),
+            ),
+            0.0,
+            theme::background(),
+        );
         let top_left = Pos2::new(column_left, top);
-        if let Foot::Request(mode) = &foot {
-            let card = Rect::from_min_size(top_left, Vec2::new(column, height));
-            self.request_card(ui, card, mode);
+        if let Some(thread) = provider {
+            self.without_composer(ui);
+            self.provider_subagent_bar(ui, top_left, column, &thread);
         } else {
-            self.cite.editor_id = None;
-            self.cite.holds_answer = false;
-        }
-        if let Foot::Provider(thread) = &foot {
-            self.provider_subagent_bar(ui, top_left, column, thread);
+            self.composer(ui, top_left, column, false, &mode);
         }
         self.thread_find_bar(ui, body);
         self.thread_error_banner(ui, body);
         self.poll_thread_find(ui.ctx());
         self.bubble_context_popover(ui);
+    }
+
+    /// The panel's thread has no composer to write in: nothing is dropped on one, nor typed in it.
+    fn without_composer(&mut self, ui: &mut Ui) {
+        self.keep_comment();
+        self.composer_rect = None;
+        self.cite.editor_id = None;
+        self.cite.holds_answer = false;
+        self.composer_focus.pass(ui, None);
     }
 
     /// `SubagentPaneHeader`, and a side chat's.
@@ -299,6 +299,10 @@ impl App {
                 self.move_to_main_view(id.clone());
             }
         }
+        if let Some(chat) = thread.filter(|_| side_chat) {
+            let delete = button(&mut right);
+            right = self.side_chat_actions(ui, delete, right, chat);
+        }
 
         let mut left = header.left() + 8.0;
         if !side_chat {
@@ -332,6 +336,49 @@ impl App {
         );
         let color = theme::foreground();
         widgets::text_in(ui, space, &title, font(12.0, Weight::Medium), color);
+    }
+
+    /// A side chat's Delete, in `delete`, and "Add to chat" up to `right`; gives where they start.
+    fn side_chat_actions(&mut self, ui: &mut Ui, delete: Rect, right: f32, chat: &Thread) -> f32 {
+        let deleting = self.side_chats.being_deleted(&chat.id);
+        // A thread the list does not have is gone, or not here yet.
+        let listed = self.listed_thread(&chat.id).is_some();
+        ui.add_enabled_ui(listed && !deleting, |ui| {
+            let muted = theme::muted_foreground();
+            let label = "Delete side chat";
+            if widgets::icon_button(ui, delete, "pane-delete", "trash", 14.0, muted, label)
+                .clicked()
+            {
+                self.ask_delete_side_chat(chat);
+            }
+        });
+        let label = "Add to chat";
+        let text = font(12.0, Weight::Medium);
+        let width = widgets::text_width(ui, label, text.clone()).ceil() + 16.0;
+        let add = Rect::from_min_max(
+            Pos2::new(right - width, delete.top()),
+            Pos2::new(right, delete.bottom()),
+        );
+        let used = chat.latest_user_message_at.is_some();
+        ui.add_enabled_ui(used, |ui| {
+            let response = ui.interact(add, ui.id().with("pane-add"), Sense::click());
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, used, label));
+            if response.hovered() && used {
+                ui.painter()
+                    .rect_filled(add, CornerRadius::same(8), theme::accent());
+            }
+            let color = theme::alpha(theme::foreground(), if used { 1.0 } else { 0.64 });
+            let inner = add.shrink2(Vec2::new(8.0, 0.0));
+            widgets::text_in(ui, inner.expand2(Vec2::new(1.0, 0.0)), label, text, color);
+            let response = response
+                .on_hover_text("Adds this side chat to the main thread's next message.")
+                .on_disabled_hover_text("Available after the first message.");
+            if response.clicked() {
+                self.add_to_parent(chat);
+            }
+        });
+        add.left() - 6.0
     }
 
     /// What the subagent `id` does, how long it took and its Stop, up to `right`; gives where they
@@ -420,134 +467,6 @@ impl App {
                 self.subagents.stopping(child, key);
             }
         });
-    }
-
-    fn request_banner_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
-        match mode {
-            Mode::Approval(approval, _) => self.approval_banner_height(ui, approval, width),
-            Mode::Question(input) => self.question_banner_height(ui, input, width),
-            Mode::Normal | Mode::Plan(_) => OVERLAP,
-        }
-    }
-
-    fn answer_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
-        let answer = self.active_question(mode).map(|q| self.question_draft(q));
-        let text = answer.map(|draft| draft.custom).unwrap_or_default();
-        let galley = cite::composer_galley(ui, &text, &[], width - 34.0);
-        let height = galley.size().y;
-        height.clamp(composer::MIN_TEXT_HEIGHT, composer::MAX_TEXT_HEIGHT)
-    }
-
-    fn request_card_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
-        match mode {
-            Mode::Question(_) => 17.0 + self.answer_height(ui, width, mode) + 16.0 + 28.0 + 17.0,
-            _ => 17.0 + 32.0 + 17.0,
-        }
-    }
-
-    /// The request that the thread waits on, in the place its composer would have.
-    fn request_card(&mut self, ui: &mut Ui, card: Rect, mode: &Mode) {
-        let Some(thread) = self.selected.clone() else {
-            return;
-        };
-        match mode {
-            Mode::Approval(approval, count) => {
-                self.approval_banner(ui, card, approval, *count, &thread);
-            }
-            Mode::Question(input) => self.question_banner(ui, card, input, &thread),
-            Mode::Normal | Mode::Plan(_) => {}
-        }
-        ui.painter().rect(
-            card,
-            CornerRadius::same(22),
-            composer::card_surface(),
-            egui::Stroke::new(1.0, composer::outline()),
-            egui::StrokeKind::Inside,
-        );
-        let question = self.active_question(mode).cloned();
-        let choice_only = question.as_ref().is_some_and(|q| !q.allow_custom_answer);
-        let placeholder = match (mode, &question) {
-            (Mode::Approval(..), _) => "Resolve this approval request to continue",
-            (_, None) => "This question cannot be answered here",
-            (_, Some(_)) if choice_only => "Choose an option above",
-            (_, Some(question)) if question.options.is_empty() => "Type your answer",
-            _ => "Type your own answer, or leave this blank to use the selected option",
-        };
-        let text = Rect::from_min_size(
-            card.min + Vec2::splat(17.0),
-            Vec2::new(
-                card.width() - 34.0,
-                match mode {
-                    Mode::Question(_) => self.answer_height(ui, card.width(), mode),
-                    _ => 32.0,
-                },
-            ),
-        );
-        // The question can have changed under the banner: a click there was its answer.
-        let mut answer = question.as_ref().map(|q| self.question_draft(q).custom);
-        if answer.as_ref().is_none_or(String::is_empty) {
-            let galley = composer::placeholder_galley(ui, placeholder, text.width());
-            ui.painter()
-                .galley(text.min, galley, theme::muted_foreground());
-        }
-        let Mode::Question(input) = mode else {
-            self.cite.editor_id = None;
-            self.cite.holds_answer = false;
-            return;
-        };
-
-        let field = ui
-            .id()
-            .with(("answer", &input.request_id, self.question_index));
-        let before = self.cite.editor_id.replace(field);
-        self.cite.holds_answer = question.is_some();
-        let locked = choice_only || self.responding.contains(&input.request_id);
-        let focused = ui.memory(|m| m.focused());
-        // The next question goes on where the last one was answered; and what is typed while
-        // nothing has the keyboard is for the active thread.
-        let next = before != Some(field) && before.is_some() && focused == before;
-        if question.is_some() && !locked && (next || self.typed_here(ui)) {
-            ui.memory_mut(|m| m.request_focus(field));
-        }
-        self.composer_focus.rest(ui);
-        let mut submit = false;
-        if ui.memory(|m| m.has_focus(field)) {
-            let shortcut = self.client_setting("sendShortcut");
-            let lines = answer.as_ref().is_some_and(|text| text.contains('\n'));
-            let modifier = shortcut == "mod-enter" || (shortcut == "mod-enter-multiline" && lines);
-            submit = ui.input_mut(|i| {
-                i.consume_key(Modifiers::COMMAND, Key::Enter)
-                    || (!modifier && i.consume_key(Modifiers::NONE, Key::Enter))
-            });
-        }
-        if let (Some(question), Some(answer)) = (&question, &mut answer) {
-            let was = answer.clone();
-            let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(text));
-            egui::ScrollArea::vertical()
-                .id_salt("answer-scroll")
-                .max_height(text.height())
-                .show(&mut editor, |ui| {
-                    egui::TextEdit::multiline(answer)
-                        .id(field)
-                        .interactive(!locked)
-                        .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::ZERO)
-                        .font(theme::composer_font())
-                        .text_color(theme::foreground())
-                        .desired_width(text.width())
-                        .min_size(text.size())
-                        .layouter(&mut |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-                            cite::composer_galley(ui, text.as_str(), &[], wrap)
-                        })
-                        .show(ui);
-                });
-            if *answer != was {
-                self.type_question(question, std::mem::take(answer));
-            }
-        }
-        let bar_top = text.bottom() + 16.0;
-        let right = card.right() - 17.0;
-        self.question_actions(ui, right, bar_top, input, &thread, submit);
     }
 }
 

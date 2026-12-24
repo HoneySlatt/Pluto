@@ -47,8 +47,8 @@ pub(crate) struct DraftWorkspace {
 
 #[derive(Default)]
 pub(crate) struct BranchPicker {
-    query: String,
-    highlight: usize,
+    pub(crate) query: String,
+    pub(crate) highlight: usize,
     /// `vcs.listRefs` pages by request key; `None` while asked.
     pages: HashMap<String, Option<Result<Value, String>>>,
     /// The further pages asked for each `cwd\0query`.
@@ -57,7 +57,7 @@ pub(crate) struct BranchPicker {
     /// (`useOptimistic`).
     action: Option<Pending>,
     /// "Copy branch name" for a ref.
-    menu: Option<(context_menu::State, String)>,
+    pub(crate) menu: Option<(context_menu::State, String)>,
     serial: u64,
 }
 
@@ -949,9 +949,7 @@ impl App {
                     .map(|t| t.worktree_path.clone());
                 // `stopSession`: the provider sessions leave with the old worktree.
                 if current.is_some_and(|path| path != worktree)
-                    && let Some(detail) = self
-                        .current_detail()
-                        .filter(|d| d.thread["id"] == id.as_str())
+                    && let Some(detail) = self.open_detail(id)
                 {
                     let base = uuid::Uuid::new_v4().to_string();
                     for session in &detail.provider_sessions {

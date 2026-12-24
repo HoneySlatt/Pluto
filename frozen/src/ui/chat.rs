@@ -1842,8 +1842,8 @@ impl App {
             Vec2::new(width - 4.0, 24.0),
         );
         let mut meta_right = self.model_switch_note(ui, message, meta);
-        // Pluto: a chat message's versions, and its Edit button. What puts a
-        // message back in the composer is for the main thread, whose it is.
+        // Pluto: a chat message's versions, and its Edit button. They open other
+        // threads in the place of this one: the main view's alone.
         let main = !self.in_panel();
         if main && let Some((versions, at, original)) = self.message_versions(&message.id) {
             meta_right = self.version_switcher(
@@ -2011,8 +2011,8 @@ impl App {
             let workspace = self.workspace_cwd();
             let plugin = ui.ctx().plugin::<widgets::CopyCleanup>();
             // The message's text can be cited (`data-assistant-citation-source`),
-            // in the composer of the main thread.
-            plugin.lock().source = (!self.in_panel()).then(|| message.id.clone());
+            // in the composer of its own thread.
+            plugin.lock().source = Some(message.id.clone());
             let marks = self.find_marks(&message.id);
             let word_wrap = self.client_setting("wordWrap") != false;
             let project = self.current_thread().map(|t| t.project_id.clone());
@@ -2815,16 +2815,10 @@ impl App {
             return;
         };
         let target = uuid::Uuid::new_v4().to_string();
-        self.dispatch(serde_json::json!({
-            "type": "thread.fork",
-            "commandId": uuid::Uuid::new_v4().to_string(),
-            "createdBy": "user",
-            "creationSource": "web",
-            "sourceThreadId": source,
-            "targetThreadId": target,
-            "sourcePoint": {"type": "run", "runId": run},
-            "title": format!("{} fork", thread.title),
-        }));
+        let point = serde_json::json!({"type": "run", "runId": run});
+        let title = format!("{} fork", thread.title);
+        let fork = crate::ui::side_chat::fork_command(source, &target, point, &title);
+        self.dispatch(fork);
         self.select_thread(Some(target));
     }
 

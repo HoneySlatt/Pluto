@@ -1,13 +1,19 @@
 //! Two threads on screen: the main one, and the one a tab of the right panel shows beside it.
 //!
-//! `App` keeps one set of fields for the thread it draws. What belongs to one shown thread waits in
-//! a `ParkedPane` while the other is drawn: `in_panel_pane` trades it with `App`'s fields, draws,
-//! and trades back. So the timeline, the requests and the find are the same code for both.
-//! `trade_pane` names every field of `App`: a new one does not compile until it is said whether
-//! it belongs to one thread or to the window.
+//! `App` keeps one set of fields for the thread it draws. What belongs to one shown thread, its
+//! composer included, waits in a `ParkedPane` while the other is drawn: `in_panel_pane` trades it
+//! with `App`'s fields, draws, and trades back. So the timeline, the requests, the find and the
+//! composer are the same code for both. `trade_pane` names every field of `App`: a new one does not
+//! compile until it is said whether it belongs to one thread or to the window.
 //!
-//! One of the two is active, the last one pressed: it alone reads the keys.
-//! The panel's thread is followed only while its tab is the one shown.
+//! One of the two is active, the last one pressed: it alone reads the keys. Where the panel lies
+//! over the main thread, the panel's is the active one, however it came there: no key goes to what
+//! is out of sight.
+//! The panel's thread is followed only while its tab is the one shown, and only then has it a
+//! composer: once hidden, what it held is a draft like any other thread's.
+//!
+//! What comes from outside a thread's drawing (a reply, an upload, a refusal) finds its composer by
+//! its key, never by which one is drawn or active: `in_composer`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,9 +21,12 @@ use std::time::Instant;
 
 use eframe::egui::{Context, Id, Order, Pos2, Rect};
 
+use super::layout::{Layout, Place};
 use super::{App, PanelTab, Screen};
 use crate::model::{Detail, Thread};
+use crate::theme;
 use crate::timeline::Expansion;
+use crate::ui::drafts::OpenDraft;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Side {
@@ -60,7 +69,8 @@ type Later = Box<dyn FnOnce(&mut App)>;
 
 #[derive(Default)]
 pub(crate) struct Panes {
-    /// The panel's thread, while its tab is shown and it is not being drawn.
+    /// The thread that is not in `App`'s fields: the panel's, while its tab is shown, or the main
+    /// one while the panel's is being drawn.
     parked: Option<Box<ParkedPane>>,
     /// The panel's thread is being drawn: `App`'s fields are its own.
     drawing: bool,
@@ -70,6 +80,10 @@ pub(crate) struct Panes {
     active: Side,
     /// Where the right panel was last drawn.
     panel: Option<Rect>,
+    /// How the window is shared in this frame, none while the threads are not on screen.
+    layout: Option<Layout>,
+    /// A thread was opened in the main view.
+    arrived: bool,
     /// What had the keyboard on the last frame.
     focused: Option<Id>,
     later: Vec<Later>,
@@ -78,6 +92,8 @@ pub(crate) struct Panes {
     /// The panel's thread in the list, and how many times it changed there.
     listed: Option<Arc<Thread>>,
     listed_changes: u64,
+    /// The thread whose tab was opened to be written in (`write_in_panel`).
+    wanted: Option<String>,
     turns: Turns,
 }
 
@@ -110,10 +126,66 @@ struct ParkedPane {
     /// `AgentRequests::cards_height`.
     cards_height: f32,
     typing_guard: crate::ui::typing_guard::TypingGuard,
-    /// `CiteState::editor_id` and `holds_answer`: the field under the timeline.
-    editor_id: Option<Id>,
-    holds_answer: bool,
     visited_turn: Option<(String, String)>,
+
+    composer: String,
+    composer_owner: String,
+    composer_images: Vec<crate::ui::attachments::ComposerImage>,
+    composer_files: Vec<crate::ui::attachments::ComposerFile>,
+    composer_contexts: Vec<serde_json::Value>,
+    /// What is being read for it: the readers hold this very list, so it moves with the composer.
+    incoming_images: crate::ui::attachments::Incoming,
+    prompt_recall: Option<(String, crate::ui::prompt_history::Position)>,
+    prompt_length_error: Option<String>,
+    composer_rect: Option<Rect>,
+    composer_controls: (Option<&'static str>, Option<&'static str>),
+    composer_focus: crate::ui::composer_focus::ComposerFocus,
+    send_intent: Option<crate::ui::composer::SendIntent>,
+    /// The next message is a research request, or asks for an image (`ChatMode`).
+    research: bool,
+    image: bool,
+    command_menu: crate::ui::command_menu::MenuState,
+    /// The selection and the comment being made in its timeline, its field and its chips.
+    cite: crate::ui::cite::CiteState,
+    queue_collapsed: bool,
+    queue_drag: Option<(String, Option<usize>)>,
+    queue_editing: Option<crate::ui::queue::QueuedEdit>,
+    stash_open: bool,
+    stash_highlighted: usize,
+    implement_menu: Option<crate::ui::context_menu::State>,
+    branch_query: String,
+    branch_highlight: usize,
+    branch_menu: Option<(crate::ui::context_menu::State, String)>,
+}
+
+impl Panes {
+    fn place(&self) -> Place {
+        self.layout.map_or(Place::Closed, |layout| layout.place)
+    }
+
+    /// The files attached in the composer that is not in `App`'s fields, those that a queued message
+    /// set aside included.
+    pub(crate) fn files_beside(
+        &mut self,
+    ) -> impl Iterator<Item = &mut crate::ui::attachments::ComposerFile> {
+        self.parked.iter_mut().flat_map(|pane| {
+            let ParkedPane {
+                composer_files,
+                queue_editing,
+                ..
+            } = &mut **pane;
+            let set_aside = queue_editing.iter_mut().flat_map(|e| &mut e.saved.files);
+            composer_files.iter_mut().chain(set_aside)
+        })
+    }
+}
+
+/// Takes the keyboard from `field`. Whether it had it.
+fn give_up_focus(ctx: &Context, field: Option<Id>) -> bool {
+    ctx.memory_mut(|m| {
+        let had = m.focused().filter(|holder| field == Some(*holder));
+        had.inspect(|field| m.surrender_focus(*field)).is_some()
+    })
 }
 
 impl App {
@@ -144,12 +216,20 @@ impl App {
 
     /// Whether the panel's thread is the active one, whichever is being drawn.
     pub(crate) fn panel_thread_active(&self) -> bool {
-        self.panes.active == Side::Panel && (self.panes.drawing || self.panes.parked.is_some())
+        self.panes.active == Side::Panel && self.panes.parked.is_some()
     }
 
-    /// The keys are the main thread's.
+    /// A thread was opened in the main view: the keys are its own, unless the panel hides it.
     pub(super) fn activate_main(&mut self) {
         self.panes.active = Side::Main;
+        self.panes.arrived = true;
+    }
+
+    /// Whether what falls at `at`, a file or a press, can be for the thread being drawn: in a narrow
+    /// window the panel lies over the main one.
+    pub(crate) fn reaches_pane(&self, at: Pos2) -> bool {
+        let panel = self.panes.panel;
+        panel.is_none_or(|panel| panel.contains(at) == self.panes.drawing)
     }
 
     /// Runs `act` on the main view: at once, or when it is back if the panel's thread is being
@@ -179,28 +259,79 @@ impl App {
         }
     }
 
-    /// Follows the panel to the thread it shows now, and only that one. Called on every frame, before
-    /// anything is drawn.
-    pub(super) fn sync_panes(&mut self, ctx: &Context) {
+    /// The time of the thread that makes its rows anew. Called as each frame starts.
+    pub(super) fn next_turn(&mut self, ctx: &Context) {
         // A frame laid out twice is one frame.
         if ctx.current_pass_index() == 0 {
             self.panes.turns.next_frame();
         }
+    }
+
+    /// Follows the panel to the thread it shows now, and only that one, and gives the keys to one of
+    /// the two. Called on every frame before anything is drawn, and again once the window's own keys
+    /// did what they do.
+    pub(super) fn sync_panes(&mut self, ctx: &Context, window: Rect) {
         let shown = self.panel_thread();
         let parked = self.panes.parked.as_ref();
+        let mut arrived = std::mem::take(&mut self.panes.arrived);
         if parked.and_then(|pane| pane.selected.as_deref()) != shown.as_deref() {
-            // Its search would go on without it.
-            self.in_panel_pane(Self::close_thread_find);
+            arrived = true;
+            self.close_pane();
             self.panes.parked = shown.clone().map(|id| {
                 Box::new(ParkedPane {
                     selected: Some(id),
                     ..ParkedPane::default()
                 })
             });
+            self.in_panel_pane(|app| {
+                let owner = app.composer_key(false);
+                app.take_up_composer(owner);
+            });
             self.panes.gone = None;
+        } else if parked.is_some_and(|pane| pane.composer_owner.is_empty()) {
+            // Its thread took the main view and left it at once: its draft was put away for that.
+            self.in_panel_pane(|app| {
+                let owner = app.composer_key(false);
+                app.take_up_composer(owner);
+            });
         }
+        self.follow_wanted(ctx, shown.as_ref());
         self.sync_followed(shown);
         self.follow_press(ctx);
+        self.keep_keys_in_sight(ctx, window, arrived);
+    }
+
+    /// The panel's thread is the active one while the panel hides the main one, or from the moment
+    /// it covers part of it (`arrived`, or the window's layout changed): what is left in sight there
+    /// takes the keys back only when it is pressed.
+    fn keep_keys_in_sight(&mut self, ctx: &Context, window: Rect, arrived: bool) {
+        let threads = self.screen == Screen::Main && self.settings_page.is_none();
+        let layout = threads.then(|| self.layout(window));
+        let before = self.panes.place();
+        self.panes.layout = layout;
+        let place = self.panes.place();
+        let hidden = place == Place::Alone && self.panes.active == Side::Main;
+        let covered = self.main_composer_covered() && (arrived || place != before);
+        if self.panes.parked.is_none() {
+            return;
+        }
+        if hidden || covered {
+            self.forget_wanted_terminal();
+            self.activate_panel(ctx);
+        } else if arrived && self.panes.active == Side::Main {
+            // Its field takes the keyboard from nothing else, the panel's included.
+            give_up_focus(ctx, self.field_beside());
+        }
+    }
+
+    /// The panel shows its thread no more: its search would go on without it, and what its composer
+    /// holds is that thread's draft from here on.
+    pub(super) fn close_pane(&mut self) {
+        self.in_panel_pane(|app| {
+            app.close_thread_find();
+            app.put_away_composer();
+        });
+        self.panes.parked = None;
     }
 
     fn sync_followed(&mut self, shown: Option<String>) {
@@ -245,10 +376,14 @@ impl App {
         let at = at.filter(|at| pressed && on_them(at));
         if let Some(at) = at {
             let inside = self.panes.panel.is_some_and(|panel| panel.contains(at));
-            self.panes.active = if inside { Side::Panel } else { Side::Main };
+            if inside {
+                self.panes.active = Side::Panel;
+            } else if !self.main_composer_covered() || self.on_main_thread(at) {
+                self.panes.active = Side::Main;
+            }
         }
         let main_field = self.cite.editor_id;
-        let pane_field = self.panes.parked.as_ref().map(|pane| pane.editor_id);
+        let pane_field = self.panes.parked.as_ref().map(|_| self.field_beside());
         let mut focused = ctx.memory(|m| m.focused());
         if let Some(pane_field) = pane_field {
             if at.is_some() {
@@ -259,8 +394,7 @@ impl App {
                 } else {
                     pane_field
                 };
-                if let Some(field) = focused.filter(|field| other == Some(*field)) {
-                    ctx.memory_mut(|m| m.surrender_focus(field));
+                if give_up_focus(ctx, other) {
                     focused = None;
                 }
             } else if focused.is_some() && focused != self.panes.focused {
@@ -274,22 +408,163 @@ impl App {
         self.panes.focused = focused;
     }
 
+    /// Whether `at` is on the main thread itself, beside the panel that covers some of it: not on
+    /// the window's own buttons above it, nor on the sidebar.
+    fn on_main_thread(&self, at: Pos2) -> bool {
+        let layout = self.panes.layout.as_ref();
+        layout.is_some_and(|Layout { main, .. }| {
+            main.contains(at) && at.y > main.top() + theme::TOPBAR_HEIGHT
+        })
+    }
+
     /// Runs `act` with the panel's thread in `App`'s fields, then puts the main one back whatever
     /// way `act` returned, and does what it left for the main view. `None` without such a thread.
     pub(crate) fn in_panel_pane<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        let mut pane = self.panes.parked.take()?;
-        self.panes.host = self.selected.clone();
-        self.panes.drawing = true;
-        self.trade_pane(&mut pane);
+        if self.panes.drawing || !self.trade_places() {
+            return None;
+        }
         let done = act(self);
-        self.trade_pane(&mut pane);
-        self.panes.drawing = false;
-        self.panes.host = None;
-        self.panes.parked = Some(pane);
+        self.trade_places();
         for later in std::mem::take(&mut self.panes.later) {
             later(self);
         }
         Some(done)
+    }
+
+    /// Runs `act` with the active thread in `App`'s fields: what a key asks of a thread is asked of
+    /// that one.
+    pub(crate) fn in_active_pane<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if self.panel_thread_active() {
+            self.in_panel_pane(act)
+        } else {
+            Some(act(self))
+        }
+    }
+
+    /// Runs `act` with the composer `key` (`App::composer_key`) in `App`'s fields. `None` when it is
+    /// not on screen: what it holds is in the drafts.
+    pub(crate) fn in_composer<R>(
+        &mut self,
+        key: &str,
+        act: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        if self.composer_owner == key {
+            return Some(act(self));
+        }
+        let waits = self.panes.parked.as_ref();
+        waits.filter(|pane| pane.composer_owner == key)?;
+        if !self.panes.drawing {
+            return self.in_panel_pane(act);
+        }
+        // The panel's thread is being drawn: the main one is lent for the time of `act`.
+        self.trade_places();
+        let done = act(self);
+        self.trade_places();
+        Some(done)
+    }
+
+    /// Which of the two has the composer `key`, whichever is being drawn: true for the panel. None
+    /// when it is not on screen.
+    pub(crate) fn composer_side(&self, key: &str) -> Option<bool> {
+        if self.composer_owner == key {
+            return Some(self.panes.drawing);
+        }
+        let waits = self.panes.parked.as_ref();
+        let waits = waits.filter(|pane| pane.composer_owner == key);
+        waits.map(|_| !self.panes.drawing)
+    }
+
+    /// Whether the composer `key` is on screen, in the main view or in the panel.
+    pub(crate) fn composer_on_screen(&self, key: &str) -> bool {
+        self.composer_side(key).is_some()
+    }
+
+    /// The composer on screen at `at`: its key and its box.
+    pub(crate) fn composer_at(&self, at: Pos2) -> Option<(String, Rect)> {
+        let on_panel = self.panes.panel.is_some_and(|panel| panel.contains(at));
+        let (key, rect) = if on_panel {
+            let pane = self.panes.parked.as_ref()?;
+            (&pane.composer_owner, pane.composer_rect?)
+        } else {
+            (&self.composer_owner, self.composer_rect?)
+        };
+        rect.contains(at).then(|| (key.clone(), rect))
+    }
+
+    /// Whether the panel lies over the main thread's composer: it does in a narrow window, or once
+    /// it takes the whole one.
+    pub(crate) fn main_composer_covered(&self) -> bool {
+        matches!(self.panes.place(), Place::Over | Place::Alone)
+    }
+
+    /// Whether the panel, opened now on another tab, would hide what the user works on: the main
+    /// thread under it, or the tab in front.
+    pub(crate) fn panel_in_the_way(&mut self) -> bool {
+        let working = self.panel_on_screen() && self.panes.active == Side::Panel;
+        let terminal = matches!(self.panel().active_tab(), Some(PanelTab::Terminal { .. }))
+            && self.terminal_focused();
+        let layout = self.panes.layout;
+        let place = layout.map(|layout| self.panel_place(layout.workspace.width()));
+        working || terminal || matches!(place, Some(Place::Over | Place::Alone))
+    }
+
+    /// Asks that the next words typed go to the thread `id`, whose tab was just opened in the panel.
+    pub(crate) fn write_in_panel(&mut self, id: &str) {
+        self.panes.wanted = Some(id.to_owned());
+    }
+
+    /// Gives the keyboard to the panel's thread if its tab was opened to be written in.
+    fn follow_wanted(&mut self, ctx: &Context, shown: Option<&String>) {
+        let wanted = self.panes.wanted.take();
+        if wanted.is_some() && wanted.as_ref() == shown {
+            self.activate_panel(ctx);
+        }
+    }
+
+    /// The keys, and the keyboard, are the panel's thread's from here on.
+    fn activate_panel(&mut self, ctx: &Context) {
+        self.panes.active = Side::Panel;
+        // A field, or a terminal of the main thread's drawer, does not give it up by itself.
+        give_up_focus(ctx, self.cite.editor_id);
+        if self.terminal_focused() {
+            give_up_focus(ctx, ctx.memory(|m| m.focused()));
+        }
+        self.in_panel_pane(|app| app.composer_focus.opened());
+    }
+
+    /// The field of the composer that is not in `App`'s fields.
+    pub(crate) fn field_beside(&self) -> Option<Id> {
+        self.panes.parked.as_ref()?.cite.editor_id
+    }
+
+    /// What the composer that is not in `App`'s fields holds, by its key.
+    pub(crate) fn composer_beside(&self) -> Option<(&str, OpenDraft<'_>)> {
+        let pane = self.panes.parked.as_deref()?;
+        // Put away already: its thread took the main view in this very frame.
+        if pane.composer_owner.is_empty() {
+            return None;
+        }
+        let held = OpenDraft::of(
+            pane.queue_editing.as_ref(),
+            &pane.composer,
+            &pane.composer_images,
+            &pane.composer_files,
+            &pane.composer_contexts,
+        );
+        Some((&pane.composer_owner, held))
+    }
+
+    /// Trades `App`'s fields with those of the thread that waits. Whether there is one.
+    fn trade_places(&mut self) -> bool {
+        let Some(mut pane) = self.panes.parked.take() else {
+            return false;
+        };
+        let to_panel = !self.panes.drawing;
+        self.panes.host = self.selected.clone().filter(|_| to_panel);
+        self.trade_pane(&mut pane);
+        self.panes.drawing = to_panel;
+        self.panes.parked = Some(pane);
+        true
     }
 
     /// Where the right panel is drawn: what is pressed there makes its thread the active one.
@@ -373,12 +648,17 @@ impl App {
     /// Exchanges what belongs to one shown thread with `pane`.
     ///
     /// Both sides name every field, without `..`: one added to either is not forgotten here. A
-    /// field that is `_` belongs to the window, to the main thread alone (its composer), or is
-    /// already kept by thread, message or request.
+    /// field that is `_` belongs to the window, or is already kept by thread, message or request.
+    ///
+    /// Of the composer's own, some of a field stays, for both: the answers that come outside a
+    /// thread's drawing and are kept by what was asked (`file_uploads`, the branches and the pull
+    /// requests listed, a resume's continuation), the prompts put aside, and the citation being
+    /// revealed, which names its thread.
     fn trade_pane(&mut self, pane: &mut ParkedPane) {
         use std::mem::swap;
         let Self {
             panes: _,
+            side_chats: _,
             subagents: _,
             screen: _,
             connect: _,
@@ -388,7 +668,7 @@ impl App {
             sidebar_zones: _,
             sidebar_sweep: _,
             sidebar_rows: _,
-            composer_rect: _,
+            composer_rect,
             clones_streaming: _,
             link_inbox: _,
             pending_links: _,
@@ -424,14 +704,14 @@ impl App {
             fanout_picking: _,
             draft_env_mode: _,
             draft_workspace: _,
-            branch_picker: _,
-            composer: _,
-            composer_owner: _,
-            composer_images: _,
-            composer_files: _,
+            branch_picker,
+            composer,
+            composer_owner,
+            composer_images,
+            composer_files,
             file_uploads: _,
-            prompt_recall: _,
-            incoming_images: _,
+            prompt_recall,
+            incoming_images,
             typography: _,
             lightbox: _,
             video_overlay: _,
@@ -453,14 +733,14 @@ impl App {
             sticky_models: _,
             composer_runtime: _,
             composer_interaction: _,
-            command_menu: _,
-            composer_contexts: _,
+            command_menu,
+            composer_contexts,
             bubble_popover,
             expanded_user_messages: _,
             user_text_sizes: _,
             answer_sources,
             tasks_open,
-            queue: _,
+            queue,
             mcp_apps: _,
             thread_details: _,
             thread_search: _,
@@ -474,7 +754,7 @@ impl App {
             picker_legacy_open,
             picker_jump,
             picker_cycle,
-            composer_controls: _,
+            composer_controls,
             nav_back: _,
             nav_forward: _,
             navigating: _,
@@ -482,7 +762,7 @@ impl App {
             other_rewinds: _,
             dismissed_notices: _,
             revealed_notices: _,
-            send_intent: _,
+            send_intent,
             background_launches: _,
             secrets: _,
             agent_requests,
@@ -498,10 +778,10 @@ impl App {
             links: _,
             handoffs: _,
             provider_sign_in: _,
-            stash: _,
+            stash,
             typing_guard,
-            composer_focus: _,
-            prompt_length_error: _,
+            composer_focus,
+            prompt_length_error,
             dismissed_provider_status: _,
             restoring_branch: _,
             notice_busy: _,
@@ -524,7 +804,7 @@ impl App {
             toasts: _,
             thread_notifications: _,
             git: _,
-            plans: _,
+            plans,
             publish: _,
             last_editor: _,
             open_in_menu: _,
@@ -550,7 +830,7 @@ impl App {
             html_renders: _,
             design: _,
             design_home: _,
-            chat_mode: _,
+            chat_mode,
             chat_versions: _,
             chat_projects: _,
             pending_chat_export: _,
@@ -670,9 +950,32 @@ impl App {
             request_scroll: parked_request_scroll,
             cards_height,
             typing_guard: parked_typing_guard,
-            editor_id,
-            holds_answer,
             visited_turn: parked_visited_turn,
+            composer: parked_composer,
+            composer_owner: parked_composer_owner,
+            composer_images: parked_composer_images,
+            composer_files: parked_composer_files,
+            composer_contexts: parked_composer_contexts,
+            incoming_images: parked_incoming_images,
+            prompt_recall: parked_prompt_recall,
+            prompt_length_error: parked_prompt_length_error,
+            composer_rect: parked_composer_rect,
+            composer_controls: parked_composer_controls,
+            composer_focus: parked_composer_focus,
+            send_intent: parked_send_intent,
+            research,
+            image,
+            command_menu: parked_command_menu,
+            cite: parked_cite,
+            queue_collapsed,
+            queue_drag,
+            queue_editing,
+            stash_open,
+            stash_highlighted,
+            implement_menu,
+            branch_query,
+            branch_highlight,
+            branch_menu,
         } = pane;
         swap(selected, parked_selected);
         swap(expansion, parked_expansion);
@@ -698,8 +1001,33 @@ impl App {
         swap(request_scroll, parked_request_scroll);
         swap(&mut agent_requests.cards_height, cards_height);
         swap(typing_guard, parked_typing_guard);
-        swap(&mut cite.editor_id, editor_id);
-        swap(&mut cite.holds_answer, holds_answer);
         swap(visited_turn, parked_visited_turn);
+
+        swap(composer, parked_composer);
+        swap(composer_owner, parked_composer_owner);
+        swap(composer_images, parked_composer_images);
+        swap(composer_files, parked_composer_files);
+        swap(composer_contexts, parked_composer_contexts);
+        swap(incoming_images, parked_incoming_images);
+        swap(prompt_recall, parked_prompt_recall);
+        swap(prompt_length_error, parked_prompt_length_error);
+        swap(composer_rect, parked_composer_rect);
+        swap(composer_controls, parked_composer_controls);
+        swap(composer_focus, parked_composer_focus);
+        swap(send_intent, parked_send_intent);
+        swap(&mut chat_mode.research, research);
+        swap(&mut chat_mode.image, image);
+        command_menu.trade(parked_command_menu);
+        swap(cite, parked_cite);
+        swap(&mut cite.target, &mut parked_cite.target);
+        swap(&mut queue.collapsed, queue_collapsed);
+        swap(&mut queue.drag, queue_drag);
+        swap(&mut queue.editing, queue_editing);
+        swap(&mut stash.open, stash_open);
+        swap(&mut stash.highlighted, stash_highlighted);
+        swap(&mut plans.implement_menu, implement_menu);
+        swap(&mut branch_picker.query, branch_query);
+        swap(&mut branch_picker.highlight, branch_highlight);
+        swap(&mut branch_picker.menu, branch_menu);
     }
 }

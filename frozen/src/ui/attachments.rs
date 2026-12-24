@@ -546,6 +546,7 @@ const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 100;
 
 /// An image attached to the composer (`ComposerImageAttachment`).
+#[derive(Clone)]
 pub(crate) struct ComposerImage {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -560,6 +561,7 @@ const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 /// A file attached to the composer (`ComposerFileAttachment`): uploaded to
 /// the server as soon as it is attached, sent as a `file` attachment the
 /// agent reads by path.
+#[derive(Clone)]
 pub(crate) struct ComposerFile {
     pub(crate) id: String,
     pub(crate) name: String,

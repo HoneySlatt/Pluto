@@ -29,7 +29,7 @@ pub(super) fn list(desk: &mut Desk, thread: Value) {
     ));
 }
 
-fn unlist(desk: &mut Desk, id: &str) {
+pub(super) fn unlist(desk: &mut Desk, id: &str) {
     desk.sequence += 1;
     let sequence = desk.sequence;
     desk.receive(Event::Data(
@@ -52,8 +52,13 @@ pub(super) fn content(desk: &mut Desk, id: &str, fields: Value) {
 
 /// The thread `a`, and its subagent `s` in a tab beside it.
 pub(super) fn both() -> Desk {
+    beside(child("s", "a"))
+}
+
+/// The thread `a`, and the thread `s` of this row in a tab beside it.
+pub(super) fn beside(thread: Value) -> Desk {
     let mut desk = Desk::new();
-    list(&mut desk, child("s", "a"));
+    list(&mut desk, thread);
     desk.sent();
     desk.app().open_related_thread("s", None);
     desk.steps(3);
@@ -203,7 +208,7 @@ fn an_answer_is_typed_and_sent_in_the_active_thread() {
 }
 
 /// The main prompt has the keyboard; a press in the panel takes it, at once and not when the
-/// button comes back up: what is typed meanwhile is not the main thread's.
+/// button comes back up: what is typed meanwhile is not the main thread's, but the panel's.
 #[test]
 fn a_press_in_the_panel_takes_the_keyboard_from_the_main_prompt() {
     let mut desk = both();
@@ -230,13 +235,20 @@ fn a_press_in_the_panel_takes_the_keyboard_from_the_main_prompt() {
     desk.harness.event(egui::Event::Text("z".into()));
     desk.key(egui::Key::Enter, NONE);
     assert_eq!(desk.app().composer, "x");
-    assert_eq!(desk.commands(), [] as [Value; 0]);
+    let messages = |desk: &mut Desk| -> Vec<(Value, Value)> {
+        let sent = desk.commands();
+        let each = sent.iter().map(|sent| {
+            assert_eq!(sent["type"], "message.dispatch", "{sent}");
+            (sent["threadId"].clone(), sent["text"].clone())
+        });
+        each.collect()
+    };
+    let to = |thread: &str, text: &str| (json!(thread), json!(text));
+    assert_eq!(messages(&mut desk), [to("s", "y"), to("s", "z")]);
     // Back in the prompt, the message is the main thread's.
     desk.click_composer();
     desk.key(egui::Key::Enter, NONE);
-    let sent = desk.commands_of("message.dispatch");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["threadId"], "a");
+    assert_eq!(messages(&mut desk), [to("a", "x")]);
 }
 
 /// Each thread has its approval: a click on one says nothing in the other.
@@ -388,11 +400,11 @@ fn each_thread_has_its_own_search() {
     assert_eq!(open(&mut desk), (true, false));
 }
 
-/// What is typed is for the active thread. A subagent that asks for no text has no field: it goes
-/// nowhere, and never into a message to the thread the user has left.
+/// What is typed is for the active thread. One without a field, a subagent its provider runs or a
+/// thread that waits for a yes or a no: it goes nowhere, and never into a message to the thread the
+/// user has left.
 #[test]
 fn what_is_typed_for_a_thread_without_a_field_goes_nowhere() {
-    let mut desk = both();
     let type_in = |desk: &mut Desk| {
         desk.harness.event(egui::Event::Text("x".into()));
         desk.steps(2);
@@ -400,8 +412,10 @@ fn what_is_typed_for_a_thread_without_a_field_goes_nowhere() {
         desk.steps(2);
         desk.key(egui::Key::Enter, NONE);
     };
-    // It asks for nothing, then for a yes or a no.
-    for waits in [false, true] {
+    let mut native = child("s", "a");
+    native["creationSource"] = json!("provider");
+    for (thread, waits) in [(native, false), (child("s", "a"), true)] {
+        let mut desk = beside(thread);
         if waits {
             command_waits_in(&mut desk, "s");
         }
@@ -412,16 +426,16 @@ fn what_is_typed_for_a_thread_without_a_field_goes_nowhere() {
         let focused = desk.harness.ctx.memory(|m| m.focused());
         assert_eq!(focused, None);
         assert!(desk.app().panel_thread_active());
+        // The user comes back to the main thread: what is typed is for it again.
+        desk.click_at(MAIN);
+        desk.harness.event(egui::Event::Text("y".into()));
+        desk.steps(2);
+        assert_eq!(desk.app().composer, "y");
     }
-    // The user comes back to the main thread: what is typed is for it again.
-    desk.click_at(MAIN);
-    desk.harness.event(egui::Event::Text("y".into()));
-    desk.steps(2);
-    assert_eq!(desk.app().composer, "y");
 }
 
 /// The main thread asks while the panel's is the active one: its new field does not take the
-/// keyboard, and what is typed is not its answer.
+/// keyboard, and what is typed is not its answer but the panel's message.
 #[test]
 fn a_question_of_the_main_thread_leaves_the_keyboard_alone() {
     let mut desk = both();
@@ -437,7 +451,13 @@ fn a_question_of_the_main_thread_leaves_the_keyboard_alone() {
     let draft = app.question_draft(&asked.user_inputs[0].questions[0]);
     assert_eq!(draft.custom, "");
     assert_eq!(app.composer, "");
-    assert_eq!(desk.commands(), [] as [Value; 0]);
+    let sent = desk.commands();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["type"], "message.dispatch");
+    assert_eq!(
+        (&sent[0]["threadId"], &sent[0]["text"]),
+        (&json!("s"), &json!("x"))
+    );
 }
 
 /// A side chat has the turns of its source, by the same ids: opened in one, a turn stays closed in
@@ -648,11 +668,8 @@ fn the_main_thread_is_back_whatever_the_panel_drew() {
     assert_eq!(desk.app().selected.as_deref(), Some("b"));
 }
 
-/// The connection drops: both come back, each subscribed once, and nothing crossed.
-#[test]
-fn both_threads_come_back_with_the_connection() {
-    let mut desk = both();
-    ask_in(&mut desk, "s", &choice());
+/// The connection drops, and the server is there again at once.
+pub(super) fn drop_and_come_back(desk: &mut Desk) {
     desk.receive(Event::Disconnected("gone".into()));
     let (connection, actions, events) = Connection::fake(crate::repaint(&desk.harness.ctx));
     desk.app().connection = Some(connection);
@@ -661,6 +678,14 @@ fn both_threads_come_back_with_the_connection() {
         Route::Config,
         json!({"type": "snapshot", "config": {"settings": {}}}),
     ));
+}
+
+/// The connection drops: both come back, each subscribed once, and nothing crossed.
+#[test]
+fn both_threads_come_back_with_the_connection() {
+    let mut desk = both();
+    ask_in(&mut desk, "s", &choice());
+    drop_and_come_back(&mut desk);
     let mut sent = desk.subscriptions();
     sent.sort();
     assert_eq!(sent, ["follow s", "select a"]);

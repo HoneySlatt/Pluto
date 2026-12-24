@@ -236,15 +236,15 @@ impl App {
         let outcome = target
             .zip(pointer)
             .and_then(|(to, pointer)| self.drop_outcome(to, pointer));
-        let over_composer = context
-            && thread.is_some()
-            && pointer
-                .zip(self.composer_rect)
-                .is_some_and(|(p, rect)| rect.contains(p));
+        let over_composer = pointer
+            .filter(|_| context && thread.is_some())
+            .and_then(|at| self.composer_at(at));
         if released {
             self.sidebar_drag = None;
             match (outcome.map(|outcome| outcome.run), &thread) {
-                (_, Some(thread)) if over_composer => self.drop_thread_context(thread),
+                (_, Some(thread)) if let Some((composer, _)) = over_composer => {
+                    self.in_composer(&composer, |app| app.add_thread_context(thread));
+                }
                 (Some(Run::Steps(steps)), _) => self.dispatch_chain(steps),
                 (Some(Run::Section(to)), Some(thread)) => self.apply_drop(thread, from, to),
                 _ => {}
@@ -292,7 +292,7 @@ impl App {
                 primary,
             );
         }
-        if over_composer && let Some(rect) = self.composer_rect {
+        if let Some((_, rect)) = over_composer {
             painter.rect(
                 rect,
                 CornerRadius::same(24),
@@ -412,35 +412,54 @@ impl App {
         }
     }
 
-    /// A thread dropped on the composer: its context chip at the end.
-    fn drop_thread_context(&mut self, thread: &Thread) {
-        if self.selected.as_deref() == Some(thread.id.as_str()) {
-            return;
-        }
+    /// `thread` as a prompt holds it: its context record, and the text of its chip.
+    fn thread_reference(&self, thread: &Thread) -> (serde_json::Value, String) {
         let environment = self.state.config["environment"]["environmentId"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
         let record =
             crate::ui::composer_context::thread_record(&thread.id, &environment, &thread.title);
-        let id = record["contextId"].as_str().unwrap_or_default().to_owned();
         let reference = crate::ui::composer_context::format_reference(
             "thread",
-            &id,
+            record["contextId"].as_str().unwrap_or_default(),
             record["label"].as_str().unwrap_or_default(),
         );
-        if !self
-            .composer_contexts
-            .iter()
-            .any(|r| r["contextId"] == id.as_str())
-        {
-            self.composer_contexts.push(record);
+        (record, reference)
+    }
+
+    /// `thread`'s context chip at the end of the draft of `composer`, which is not on screen.
+    pub(crate) fn add_thread_to_draft(&mut self, composer: &str, thread: &Thread) {
+        let (record, reference) = self.thread_reference(thread);
+        let draft = crate::ui::drafts::ComposerDraft {
+            text: format!("{reference} "),
+            contexts: vec![record],
+            ..Default::default()
+        };
+        self.return_to_composer(composer, draft);
+    }
+
+    /// A thread dropped on the composer, or a side chat added to its parent's: its context chip at
+    /// the end of the prompt, which a queued message open there sets aside.
+    pub(crate) fn add_thread_context(&mut self, thread: &Thread) {
+        if self.selected.as_deref() == Some(thread.id.as_str()) {
+            return;
         }
-        if !self.composer.is_empty() && !self.composer.ends_with(char::is_whitespace) {
-            self.composer.push(' ');
+        let (record, reference) = self.thread_reference(thread);
+        let id = record["contextId"].clone();
+        let (text, contexts) = match &mut self.queue.editing {
+            Some(edit) => (&mut edit.saved.text, &mut edit.saved.contexts),
+            None => (&mut self.composer, &mut self.composer_contexts),
+        };
+        if !contexts.iter().any(|r| r["contextId"] == id) {
+            contexts.push(record);
         }
-        self.composer.push_str(&reference);
-        self.composer.push(' ');
+        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+            text.push(' ');
+        }
+        text.push_str(&reference);
+        text.push(' ');
+        self.attachment_changed();
         self.say_where_it_went();
     }
 }

@@ -111,6 +111,7 @@ pub(crate) mod settings_parts;
 pub mod settings_scope;
 pub mod settings_search;
 pub mod shortcuts;
+pub mod side_chat;
 pub mod sidebar;
 // It reads the processor time a frame takes, which only Linux tells this way.
 #[cfg(all(test, target_os = "linux"))]

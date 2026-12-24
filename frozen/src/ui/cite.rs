@@ -86,11 +86,82 @@ struct Toolbar {
     row: Rect,
 }
 
-/// The field a citation's comment is written in.
-pub(crate) fn comment_field() -> egui::Id {
-    egui::Id::new("citation-comment-input")
+impl Toolbar {
+    fn too_long(&self) -> bool {
+        citations::utf16_len(&self.citation.text) > citations::MAX_TEXT_LENGTH
+    }
 }
 
+const ASK_ASIDE: &str = "Ask in side chat";
+
+/// `Button size="xs" variant="glass"`: 24px, 7px padding, a 14px icon, a 4px gap, 12px medium text.
+fn glass_button_width(ui: &Ui, label: &str) -> f32 {
+    2.0 + 7.0 + 14.0 + 4.0 + widgets::text_width(ui, label, font(12.0, Weight::Medium)) + 7.0
+}
+
+/// Whether it was clicked. Its label says all: it has no tooltip.
+fn glass_button(ui: &mut Ui, rect: Rect, icon: &str, label: &str, enabled: bool) -> bool {
+    let response = ui.allocate_rect(rect, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let painter = ui.painter();
+    // `shadow-sm` under the glass (`bg-popover/80`, a 3.6% white border).
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 1.0)),
+        CornerRadius::same(12),
+        Color32::from_black_alpha(26),
+    );
+    painter.rect(
+        rect,
+        CornerRadius::same(12),
+        Color32::from_rgba_unmultiplied(10, 10, 10, 204),
+        Stroke::new(1.0, Color32::from_white_alpha(9)),
+        StrokeKind::Inside,
+    );
+    if response.hovered() && enabled {
+        painter.rect_filled(
+            rect.shrink(1.0),
+            CornerRadius::same(12),
+            theme::overlay(0.04),
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let alpha = if enabled { 1.0 } else { 0.64 };
+    let mark = Rect::from_min_size(
+        Pos2::new(rect.left() + 8.0, rect.center().y - 7.0),
+        Vec2::splat(14.0),
+    );
+    let muted = theme::alpha(theme::muted_foreground(), alpha);
+    theme::paint_icon(ui, icon, mark, 14.0, muted);
+    widgets::text_in(
+        ui,
+        Rect::from_min_max(Pos2::new(mark.right() + 4.0, rect.top()), rect.max),
+        label,
+        font(12.0, Weight::Medium),
+        theme::alpha(theme::foreground(), alpha),
+    );
+    response.clicked() && enabled
+}
+
+/// Nothing of the threads is selected any more.
+fn clear_selection(ui: &Ui) {
+    ui.ctx()
+        .plugin::<egui::text_selection::LabelSelectionState>()
+        .lock()
+        .clear_selection();
+    ui.ctx().plugin::<CopyCleanup>().lock().has_range = false;
+}
+
+/// The field a citation's comment is written in, for the composer of the main view or of the panel.
+pub(crate) fn comment_field(in_panel: bool) -> egui::Id {
+    egui::Id::new(("citation-comment-input", in_panel))
+}
+
+/// The layer of the buttons shown at a selection, in the main view or in the panel.
+pub(crate) fn toolbar_layer(in_panel: bool) -> egui::Id {
+    egui::Id::new(("cite-toolbar", in_panel))
+}
+
+#[derive(Clone)]
 pub(crate) enum Anchor {
     /// The cited selection's last row, right-aligned at its end.
     Selection(Rect),
@@ -98,6 +169,7 @@ pub(crate) enum Anchor {
     Chip,
 }
 
+#[derive(Clone)]
 pub(crate) struct CommentEditor {
     /// The chip's index among the composer's citations.
     pub(crate) index: usize,
@@ -174,10 +246,11 @@ fn skill_metas() -> &'static Mutex<std::collections::HashMap<String, SkillMeta>>
     METAS.get_or_init(Default::default)
 }
 
-/// The skills the composer's chips are named after.
-pub(crate) fn set_skill_metas(metas: std::collections::HashMap<String, SkillMeta>) {
+/// The skills that the chips of the thread being drawn are named after: `metas` from now on, which
+/// takes the ones before.
+pub(crate) fn trade_skill_metas(metas: &mut std::collections::HashMap<String, SkillMeta>) {
     if let Ok(mut current) = skill_metas().lock() {
-        *current = metas;
+        std::mem::swap(&mut *current, metas);
     }
 }
 
@@ -738,8 +811,9 @@ impl App {
             );
             return;
         }
-        if self.selected.as_deref() != Some(citation.thread_id.as_str()) {
-            self.select_thread(Some(citation.thread_id.clone()));
+        let id = &citation.thread_id;
+        if self.selected.as_ref() != Some(id) && self.open_detail(id).is_none() {
+            self.open_thread_route(id.clone());
         }
         self.cite.target = Some(Target {
             thread_id: citation.thread_id.clone(),
@@ -845,13 +919,17 @@ impl App {
         });
         let plugin = ui.ctx().plugin::<CopyCleanup>();
         if pressed {
-            self.cite.press = pointer;
-            let on_toolbar = self
-                .cite
-                .toolbar
-                .as_ref()
-                .zip(pointer)
-                .is_some_and(|(toolbar, at)| self.toolbar_rect(ui, toolbar).contains(at));
+            // In a narrow window the panel lies over the main thread's answers.
+            self.cite.press = pointer.filter(|at| self.reaches_pane(*at));
+            let on_toolbar =
+                self.cite
+                    .toolbar
+                    .as_ref()
+                    .zip(pointer)
+                    .is_some_and(|(toolbar, at)| {
+                        let (cite, ask) = self.toolbar_buttons(ui, toolbar);
+                        cite.contains(at) || ask.is_some_and(|ask| ask.contains(at))
+                    });
             if !on_toolbar {
                 self.cite.toolbar = None;
                 self.cite.pending = None;
@@ -1004,88 +1082,47 @@ impl App {
         }
     }
 
-    /// The Cite button's box (`Button size="xs" variant="glass"`: 24px,
-    /// 7px padding, the 14px quote icon, a 4px gap, 12px medium text),
-    /// kept inside the window.
-    fn toolbar_rect(&self, ui: &Ui, toolbar: &Toolbar) -> Rect {
-        let label = if citations::utf16_len(&toolbar.citation.text) > citations::MAX_TEXT_LENGTH {
+    /// The boxes of the Cite button and of "Ask in side chat", which has one when the thread can
+    /// have a side chat, kept inside the window.
+    fn toolbar_buttons(&self, ui: &Ui, toolbar: &Toolbar) -> (Rect, Option<Rect>) {
+        let cite = if toolbar.too_long() {
             "Shorten selection"
         } else {
             "Cite"
         };
-        let width = 2.0
-            + 7.0
-            + 14.0
-            + 4.0
-            + widgets::text_width(ui, label, font(12.0, Weight::Medium))
-            + 7.0;
+        let cite = glass_button_width(ui, cite);
+        let ask = self.side_chat_blocked().is_none();
+        let ask = ask.then(|| glass_button_width(ui, ASK_ASIDE));
+        let width = cite + ask.map_or(0.0, |ask| 4.0 + ask);
         let screen = ui.ctx().content_rect();
         let x = toolbar.pos.x.min(screen.right() - width - 8.0).max(8.0);
         let y = toolbar.pos.y.min(screen.bottom() - 24.0 - 8.0).max(8.0);
-        Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, 24.0))
+        let cite = Rect::from_min_size(Pos2::new(x, y), Vec2::new(cite, 24.0));
+        let next = Pos2::new(cite.right() + 4.0, y);
+        let ask = ask.map(|ask| Rect::from_min_size(next, Vec2::new(ask, 24.0)));
+        (cite, ask)
     }
 
-    /// The Cite button and the comment editor, over everything.
+    /// The buttons at the selection and the comment editor, over everything.
     pub(crate) fn cite_overlays(&mut self, ui: &mut Ui) {
         if let Some(toolbar) = self.cite.toolbar.take() {
-            let rect = self.toolbar_rect(ui, &toolbar);
-            let too_long =
-                citations::utf16_len(&toolbar.citation.text) > citations::MAX_TEXT_LENGTH;
-            let mut cite = false;
-            egui::Area::new(egui::Id::new("cite-toolbar"))
+            let (cite_rect, ask_rect) = self.toolbar_buttons(ui, &toolbar);
+            let enabled = !toolbar.too_long();
+            let (mut cite, mut ask) = (false, false);
+            egui::Area::new(toolbar_layer(self.in_panel()))
                 .order(egui::Order::Foreground)
-                .fixed_pos(rect.min)
+                .fixed_pos(cite_rect.min)
                 .show(ui.ctx(), |ui| {
-                    let (_, response) = ui.allocate_exact_size(rect.size(), Sense::click());
-                    let painter = ui.painter();
-                    // `shadow-sm` under the glass (`bg-popover/80`, a 3.6% white border).
-                    painter.rect_filled(
-                        rect.translate(Vec2::new(0.0, 1.0)),
-                        CornerRadius::same(12),
-                        Color32::from_black_alpha(26),
-                    );
-                    painter.rect(
-                        rect,
-                        CornerRadius::same(12),
-                        Color32::from_rgba_unmultiplied(10, 10, 10, 204),
-                        Stroke::new(1.0, Color32::from_white_alpha(9)),
-                        StrokeKind::Inside,
-                    );
-                    if response.hovered() && !too_long {
-                        painter.rect_filled(
-                            rect.shrink(1.0),
-                            CornerRadius::same(12),
-                            theme::overlay(0.04),
-                        );
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let label = if enabled { "Cite" } else { "Shorten selection" };
+                    cite = glass_button(ui, cite_rect, "quote", label, enabled);
+                    if let Some(rect) = ask_rect {
+                        ask = glass_button(ui, rect, "messages-square", ASK_ASIDE, enabled);
                     }
-                    let alpha = if too_long { 0.64 } else { 1.0 };
-                    let icon = Rect::from_min_size(
-                        Pos2::new(rect.left() + 8.0, rect.center().y - 7.0),
-                        Vec2::splat(14.0),
-                    );
-                    theme::paint_icon(
-                        ui,
-                        "quote",
-                        icon,
-                        14.0,
-                        theme::alpha(theme::muted_foreground(), alpha),
-                    );
-                    widgets::text_in(
-                        ui,
-                        Rect::from_min_max(Pos2::new(icon.right() + 4.0, rect.top()), rect.max),
-                        if too_long {
-                            "Shorten selection"
-                        } else {
-                            "Cite"
-                        },
-                        font(12.0, Weight::Medium),
-                        theme::alpha(theme::foreground(), alpha),
-                    );
-                    // Its labels are `aria-label`s, not tooltips.
-                    cite = response.clicked() && !too_long;
                 });
-            if cite {
+            // One side chat starts at a time: refused, the selection stays.
+            if ask && self.ask_in_side_chat(&toolbar.citation.serialize()) {
+                clear_selection(ui);
+            } else if cite {
                 self.cite_toolbar(ui, toolbar);
             } else {
                 self.cite.toolbar = Some(toolbar);
@@ -1148,11 +1185,7 @@ impl App {
                 )));
             state.store(ui.ctx(), id);
         }
-        ui.ctx()
-            .plugin::<egui::text_selection::LabelSelectionState>()
-            .lock()
-            .clear_selection();
-        ui.ctx().plugin::<CopyCleanup>().lock().has_range = false;
+        clear_selection(ui);
         let anchor = Rect::from_min_max(
             Pos2::new(toolbar.row.left(), toolbar.row.top()),
             Pos2::new(
@@ -1214,7 +1247,7 @@ impl App {
                 let citation = match chip {
                     Chip::Citation(citation) => citation,
                     Chip::Mention(path) => {
-                        let id = egui::Id::new(("composer-mention", index));
+                        let id = egui::Id::new(("composer-mention", self.in_panel(), index));
                         if paint_mention_chip(ui, rect, path, size, id).clicked() {
                             mention = Some(path.clone());
                         }
@@ -1222,7 +1255,7 @@ impl App {
                     }
                     Chip::Skill(name) => {
                         let meta = skill_meta(name);
-                        let id = egui::Id::new(("composer-skill", index));
+                        let id = egui::Id::new(("composer-skill", self.in_panel(), index));
                         let icon = ("skill-chip", None);
                         if paint_context_chip(
                             ui,
@@ -1241,7 +1274,7 @@ impl App {
                         continue;
                     }
                     Chip::Context { kind, id, label } => {
-                        let chip_id = egui::Id::new(("composer-context", index));
+                        let chip_id = egui::Id::new(("composer-context", self.in_panel(), index));
                         let record = self
                             .composer_contexts
                             .iter()
@@ -1264,7 +1297,7 @@ impl App {
                     rect,
                     &label,
                     size,
-                    egui::Id::new(("composer-citation", index)),
+                    egui::Id::new(("composer-citation", self.in_panel(), index)),
                     true,
                 );
                 if response.link.clicked() {
@@ -1527,7 +1560,7 @@ impl App {
             return;
         };
         let size = Vec2::new(320.0, 0.0);
-        let input_id = comment_field();
+        let input_id = comment_field(self.in_panel());
         let too_long = editor.too_long();
         let input_height = {
             let galley = widgets::galley(
@@ -1574,11 +1607,13 @@ impl App {
 
         // Keys go to the editor first: Enter saves, Ctrl+Enter saves and
         // sends, Shift+Enter breaks the line, Escape cancels.
+        // Escape is the active thread's alone: the other one can have its own open.
         let focused = ui.memory(|m| m.has_focus(input_id));
+        let active = self.pane_has_keys();
         let (save, send, cancel) = ui.input_mut(|i| {
             let send = focused && i.consume_key(Modifiers::COMMAND, Key::Enter);
             let save = focused && !send && i.consume_key(Modifiers::NONE, Key::Enter);
-            let cancel = i.consume_key(Modifiers::NONE, Key::Escape);
+            let cancel = active && i.consume_key(Modifiers::NONE, Key::Escape);
             (save, send, cancel)
         });
         let mut clicked_save = false;
@@ -1587,7 +1622,7 @@ impl App {
             && ui
                 .input(|i| i.pointer.interact_pos())
                 .is_some_and(|p| !rect.contains(p));
-        egui::Area::new(egui::Id::new("citation-comment-editor"))
+        egui::Area::new(input_id.with("editor"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ui.ctx(), |ui| {
@@ -1683,11 +1718,7 @@ impl App {
                     Pos2::new(save_rect.left() - 8.0 - cancel_width, bar_top),
                     Vec2::new(cancel_width, 24.0),
                 );
-                let cancel = ui.interact(
-                    cancel_rect,
-                    egui::Id::new("citation-comment-cancel"),
-                    Sense::click(),
-                );
+                let cancel = ui.interact(cancel_rect, input_id.with("cancel"), Sense::click());
                 let painter = ui.painter();
                 // `variant="outline"`: a 2.5% white fill, 8% white border.
                 painter.rect(
@@ -1708,11 +1739,7 @@ impl App {
                     font(12.0, Weight::Medium),
                     theme::foreground(),
                 );
-                let save = ui.interact(
-                    save_rect,
-                    egui::Id::new("citation-comment-save"),
-                    Sense::click(),
-                );
+                let save = ui.interact(save_rect, input_id.with("save"), Sense::click());
                 let primary = theme::primary();
                 let fill = if too_long {
                     primary.gamma_multiply(0.64)

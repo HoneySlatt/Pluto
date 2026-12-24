@@ -121,11 +121,12 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **One deciding key for each frame.** A slow frame receives several presses at once. What follows a
   shortcut, Enter, Escape or Tab waits for the next frame (`ui/key_order.rs`), where the keyboard is
   where that press put it: words typed after Ctrl+K never reach the composer.
-- **Two threads on screen.** A tab of the right panel may show a subagent or another thread beside
-  the main one (`frozen/src/app/panes.rs`). `App` has one set of fields for the thread it draws; the
+- **Two threads on screen.** A tab of the right panel may show a subagent, a side chat or another
+  thread beside the main one (`frozen/src/app/panes.rs`), each with its own composer. `App` has one set of fields for the thread it draws; the
   panel's wait aside and are exchanged with them for the time it is drawn, so both threads share the
   same code. What runs outside that time (an answer of the server, a dialog, a menu) names its
-  thread, and never reads the open one's fields for it. The last thread pressed alone reads the keys.
+  thread, and never reads the open one's fields for it. The last thread pressed alone reads the keys, and never one that the
+  panel covers: `app/layout.rs` lays the window out before the keys are handed out.
   When both change at once, one lays out its answer in this frame and the other in the next. The
   panel's thread is followed only while its tab is shown.
 - **The settings' width.** `ui/settings/layout.rs` gives every page its width and says how a text and
@@ -155,7 +156,8 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   (`/api/preview-stream/ws`). The files of the same names in `frozen/src/ui/` are their views.
 - **Theme.** `frozen/src/theme.rs` holds Pluto's palette, one constant: the client has no light
   theme. Fonts and icons are in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
-- **Local files.** Settings, window size, drafts and the interface's state are JSON files in
+- **Local files.** Settings, window size, drafts (with the side
+  chats that were starting) and the interface's state are JSON files in
   `$XDG_CONFIG_HOME/pluto/`, written durably by one thread (`frozen/src/persist.rs`); a write that
   fails shows as a toast, and one that does not parse is set aside beside itself, as
   `<name>.unreadable-<seconds>`, before a write replaces it. Nothing secret is stored there. Besides
@@ -198,7 +200,7 @@ The screens of `frozen/src/ui/`, by group:
 | Group | Files |
 |---|---|
 | Connection | `connect` (the connection screen), `requests_panel` (approvals and questions above the composer), `secret_request`, `agent_requests`, `thread_handoff` (a thread that goes to another machine), `prompt_links` (`pluto://` links), `quit_hold`, `mod` (the modules and shared helpers) |
-| The conversation | `chat`, `chat_export`, `composer*`, `drafts`, `attachments`, `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `cite*`, `citations`, `plan_card`, `queue`, `rewind`, `inspector`, `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
+| The conversation | `chat`, `chat_export`, `composer*`, `drafts`, `attachments`, `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind`, `inspector`, `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
 | Navigation | `sidebar*`, `palette`, `command_menu`, `content_search`, `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests`, `linked_pull_requests`, `worktree_setup`, `publish` |

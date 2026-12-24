@@ -2,6 +2,7 @@
 //! that answers what the tests say.
 
 mod bounds;
+mod two_composers;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

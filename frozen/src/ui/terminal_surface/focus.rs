@@ -102,9 +102,14 @@ impl App {
         }
     }
 
+    /// No terminal has the keyboard once drawn.
+    pub(crate) fn forget_wanted_terminal(&mut self) {
+        self.terminals.keyboard.wanted = None;
+    }
+
     /// A thread or a draft opened.
     pub(crate) fn thread_opened(&mut self) {
-        self.terminals.keyboard.wanted = None;
+        self.forget_wanted_terminal();
         self.return_keyboard();
     }
 
@@ -163,7 +168,7 @@ impl App {
     }
 
     /// Called as each frame starts. A page took the thread's place, or the palette or a dialog was
-    /// drawn over it: the thread has the keyboard back when it is gone.
+    /// drawn over it: the thread, the active one of two, has the keyboard back when it is gone.
     pub(crate) fn follow_keyboard(&mut self, ctx: &Context) {
         let away = self.settings_page.is_some() || self.page.is_some();
         // Until a dialog's layer is gone too, egui gives the keyboard to nothing under it.
@@ -176,12 +181,16 @@ impl App {
             return;
         }
         if was_covered && keyboard.back {
-            self.return_keyboard();
+            if self.panel_thread_active() {
+                self.in_panel_pane(|app| app.composer_focus.opened());
+            } else {
+                self.return_keyboard();
+            }
         }
         let holder = self.focused_widget();
-        self.terminals.keyboard.back = holder.is_some_and(|holder| {
-            self.cite.editor_id == Some(holder) || self.terminals.has(holder)
-        });
+        let fields = [self.cite.editor_id, self.field_beside()];
+        self.terminals.keyboard.back = holder
+            .is_some_and(|holder| fields.contains(&Some(holder)) || self.terminals.has(holder));
     }
 
     /// Whether the terminal `id`, drawn as `response`, has the keyboard in this frame: as a field,

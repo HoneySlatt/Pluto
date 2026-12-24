@@ -66,7 +66,7 @@ pub(crate) enum Mode {
 
 /// The title of a message's thread: its text, or its first image's name
 /// (`truncate(titleSeed)`, 50 characters).
-fn title_seed(
+pub(crate) fn title_seed(
     text: &str,
     images: &[crate::ui::attachments::ComposerImage],
     files: &[crate::ui::attachments::ComposerFile],
@@ -102,13 +102,23 @@ pub(crate) fn toggle_width(label_width: f32) -> f32 {
     (10.0 + 16.0 + 6.0 + label_width + 10.0).ceil()
 }
 
+/// A group of the footer's controls, after the model picker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Block {
+    Traits,
+    /// Access, and Build or Plan.
+    Mode,
+    Research,
+    Image,
+}
+
 /// How the footer controls fit their room.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Fit {
     /// Trailing blocks showing only their icons.
     pub icon_only: usize,
-    /// The last (mode) block moved behind "…".
-    pub mode_hidden: bool,
+    /// How many trailing blocks moved behind "…".
+    pub hidden: usize,
     /// The model picker's width, its gap included.
     pub model_width: f32,
     pub model_shrunk: bool,
@@ -116,31 +126,34 @@ pub(crate) struct Fit {
 
 /// `resolveRestingComposerControlsLayout`: the blocks after the model picker
 /// (`(natural, icon-only)` widths) drop their labels from the end, then the
-/// mode block moves into the overflow menu; past that the model label
-/// truncates, down to `MODEL_MIN`. Not ported: the traits block also moving
-/// into the overflow menu.
+/// last one moves into the overflow menu; past that the model label
+/// truncates, down to `MODEL_MIN`, and only then the other blocks follow the
+/// last one into the menu.
 pub(crate) fn fit_controls(model: f32, blocks: &[(f32, f32)], overflow: f32, room: f32) -> Fit {
     let n = blocks.len();
-    let width = |icon_only: usize, hidden: bool| {
-        let shown = if hidden { n.saturating_sub(1) } else { n };
-        let blocks: f32 = blocks[..shown]
+    let width = |icon_only: usize, hidden: usize| {
+        let blocks: f32 = blocks[..n - hidden]
             .iter()
             .enumerate()
             .map(|(i, (natural, icon))| if i + icon_only >= n { *icon } else { *natural })
             .sum();
-        blocks + if hidden { overflow } else { 0.0 }
+        blocks + if hidden > 0 { overflow } else { 0.0 }
     };
-    let (icon_only, mode_hidden) = (0..=n)
-        .map(|k| (k, false))
-        .chain((n > 0).then_some((n, true)))
+    let least = MODEL_MIN.min(model);
+    let (icon_only, hidden) = (0..=n)
+        .map(|k| (k, 0))
+        .chain((n > 0).then_some((n, 1)))
         .find(|&(k, hidden)| model + width(k, hidden) <= room)
-        .unwrap_or((n, n > 0));
-    let model_width = model
-        .min(room - width(icon_only, mode_hidden))
-        .max(MODEL_MIN.min(model));
+        .or_else(|| {
+            (1..=n)
+                .map(|hidden| (n, hidden))
+                .find(|&(k, hidden)| least + width(k, hidden) <= room)
+        })
+        .unwrap_or((n, n));
+    let model_width = model.min(room - width(icon_only, hidden)).max(least);
     Fit {
         icon_only,
-        mode_hidden,
+        hidden,
         model_width,
         model_shrunk: model_width < model,
     }
@@ -150,6 +163,7 @@ pub(crate) fn fit_controls(model: f32, blocks: &[(f32, f32)], overflow: f32, roo
 /// first (`assets.persistChatAttachments`), then the commands it waits on
 /// go one after another, each after the last one's receipt
 /// (`persistThreadSettingsForNextTurn`), then the message itself.
+#[derive(Clone)]
 pub(crate) struct TurnSend {
     pub(crate) thread_id: String,
     pub(crate) before: Vec<Value>,
@@ -582,12 +596,11 @@ impl App {
         if self.typed_here(ui) && !self.launcher_takes_key(ui) {
             self.composer_focus.opened();
         }
+        let field = (!locked).then_some(editor_id);
         if self.pane_has_keys() {
-            self.composer_focus
-                .follow(ui, (!locked).then_some(editor_id));
+            self.composer_focus.follow(ui, field);
         } else {
-            // The panel's thread has the keyboard: a field that changes here does not take it.
-            self.composer_focus.rest(ui);
+            self.composer_focus.pass(ui, field);
         }
         let focused = ui.memory(|m| m.has_focus(editor_id));
         if focused {
@@ -596,7 +609,8 @@ impl App {
         if normal {
             // A citation's comment is part of the prompt: a request does not cut
             // it short either, nor take a digit typed there for its answer.
-            let commenting = ui.memory(|m| m.has_focus(cite::comment_field()));
+            let comment = cite::comment_field(self.in_panel());
+            let commenting = ui.memory(|m| m.has_focus(comment));
             self.typing_guard.focus(focused || commenting);
         }
         let rich = normal && self.client_setting("composerRichTextEnabled") != false;
@@ -606,10 +620,14 @@ impl App {
             self.refresh_skill_metas(draft);
             self.command_menu_keys(ui, editor_id, draft);
         }
-        // The Enter that chose this thread, or closed a dialog, sends nothing while it is held.
-        let dialog = ui.memory(|memory| memory.top_modal_layer().is_some());
-        let opened = (self.composer_key(draft), dialog);
-        widgets::fresh_answers(ui.ctx(), egui::Id::new("composer-keys"), opened);
+        // The Enter that chose this thread, or closed a dialog, sends nothing while it is held. The
+        // keys are the active thread's: the other one leaves them to it.
+        if self.pane_has_keys() {
+            let dialog = ui.memory(|memory| memory.top_modal_layer().is_some());
+            let opened = (self.composer_key(draft), dialog);
+            let keys = egui::Id::new(("composer-keys", self.in_panel()));
+            widgets::fresh_answers(ui.ctx(), keys, opened);
+        }
         // Ctrl or Cmd+Enter sends the other way during a turn.
         // `composerRequiresModifier`: the Send shortcut setting decides
         // whether a plain Enter sends or starts a new line.
@@ -637,7 +655,9 @@ impl App {
         // Citation links are edited as chips, one character each.
         cite::pad_chips(&mut self.composer);
         let collapsed = cite::collapse(&self.composer);
-        cite::set_copy_tokens(&collapsed);
+        if focused {
+            cite::set_copy_tokens(&collapsed);
+        }
         let chips: Vec<cite::Chip> = collapsed.tokens.iter().map(|(c, _)| c.clone()).collect();
         let mut display = collapsed.display.clone();
         // A large paste goes as a file (`pastedTextDisposition`), unless
@@ -729,11 +749,14 @@ impl App {
         if pasted {
             crate::ui::attachments::paste_clipboard_image(&self.incoming_images, ui.ctx());
         }
-        // Image files dropped on the composer.
+        // Image files dropped on the composer. Where they fell is not always known: they are then for
+        // the active thread.
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
-        let over = ui
-            .input(|i| i.pointer.latest_pos())
-            .is_none_or(|pos| surface.contains(pos));
+        let at = ui.input(|i| i.pointer.latest_pos());
+        let over = match at {
+            Some(at) => surface.contains(at) && self.reaches_pane(at),
+            None => self.pane_has_keys(),
+        };
         if normal && !dropped.is_empty() && over {
             crate::ui::attachments::add_dropped_files(&self.incoming_images, ui.ctx(), dropped);
         }
@@ -839,7 +862,9 @@ impl App {
             picker_width(icon, widgets::text_width(ui, label, label_font.clone()))
         };
         let mut blocks = Vec::new();
+        let mut kinds = Vec::new();
         if let Some(label) = &trait_label {
+            kinds.push(Block::Traits);
             blocks.push((7.0 + labelled(false, label) + 6.0, 7.0 + ICON_PICKER + 6.0));
         }
         let interaction = if self.composer_interaction_mode(draft) == "plan" {
@@ -861,22 +886,25 @@ impl App {
         let chat = self.chat_context(draft);
         let research = chat && !self.temporary_context();
         if !chat {
+            kinds.push(Block::Mode);
             blocks.push((
                 7.0 + labelled(true, runtime_text) + toggle(false),
                 7.0 + ICON_PICKER + toggle(true),
             ));
         } else {
             if research {
+                kinds.push(Block::Research);
                 let label = widgets::text_width(ui, "Research", label_font.clone());
                 blocks.push((7.0 + toggle_width(label), 7.0 + ICON_TOGGLE));
             }
+            kinds.push(Block::Image);
             let label = widgets::text_width(ui, "Image", label_font.clone());
             blocks.push((7.0 + toggle_width(label), 7.0 + ICON_TOGGLE));
         }
         let fit = fit_controls(
             labelled(provider_icon.is_some(), &model_label) + 6.0,
             &blocks,
-            7.0 + 28.0,
+            7.0 + OVERFLOW_TRIGGER,
             attach.left() - 8.0 - x,
         );
         let model_rect = self.picker(
@@ -890,76 +918,81 @@ impl App {
         );
         x = model_rect.right() + 6.0;
         let icon_only = |index: usize| index >= blocks.len() - fit.icon_only;
-        let mut traits_rect = None;
-        if let Some(trait_label) = &trait_label {
-            self.separator(ui, x, bar_top);
-            x += 7.0;
-            let rect = if icon_only(0) {
-                self.icon_picker(ui, x, bar_top, "brain", trait_label, "traits-picker")
-            } else {
-                self.picker(ui, x, bar_top, None, trait_label, "traits-picker", None)
-            };
-            x = rect.right() + 6.0;
-            traits_rect = Some(rect);
-        }
-        let mode_index = blocks.len().saturating_sub(1);
+        let (shown, hidden) = kinds.split_at(kinds.len() - fit.hidden);
         // What `composer.mode` and `composer.effort` open (`openControl`).
         self.composer_controls = (
-            (!chat).then_some(if fit.mode_hidden {
+            (!chat).then_some(if hidden.contains(&Block::Mode) {
                 "composer-overflow"
             } else {
                 "runtime-picker"
             }),
             trait_label.as_ref().map(|_| "traits-picker"),
         );
-        if !chat && fit.mode_hidden {
+        let mut traits_rect = None;
+        for (index, block) in shown.iter().enumerate() {
             self.separator(ui, x, bar_top);
             x += 7.0;
-            // `CompactComposerControlsMenu`: Mode and Access behind "…".
+            match block {
+                Block::Traits => {
+                    let label = trait_label.as_deref().unwrap_or_default();
+                    let rect = if icon_only(index) {
+                        self.icon_picker(ui, x, bar_top, "brain", label, "traits-picker")
+                    } else {
+                        self.picker(ui, x, bar_top, None, label, "traits-picker", None)
+                    };
+                    x = rect.right() + 6.0;
+                    traits_rect = Some(rect);
+                }
+                Block::Mode => {
+                    let rect = if icon_only(index) {
+                        self.icon_picker(
+                            ui,
+                            x,
+                            bar_top,
+                            runtime_icon,
+                            runtime_text,
+                            "runtime-picker",
+                        )
+                    } else {
+                        self.picker(
+                            ui,
+                            x,
+                            bar_top,
+                            Some(runtime_icon),
+                            runtime_text,
+                            "runtime-picker",
+                            None,
+                        )
+                    };
+                    if plan_toggle {
+                        let x = rect.right() + 6.0;
+                        self.separator(ui, x, bar_top);
+                        self.interaction_toggle(ui, x + 7.0, bar_top, draft, icon_only(index));
+                    }
+                    self.runtime_menu(ui, rect, draft);
+                }
+                Block::Research => {
+                    x = self.research_toggle(ui, x, bar_top, icon_only(index)) + 6.0;
+                }
+                Block::Image => self.image_toggle(ui, x, bar_top, icon_only(index)),
+            }
+        }
+        if !hidden.is_empty() {
+            self.separator(ui, x, bar_top);
+            // `CompactComposerControlsMenu`: what has no room, behind "…".
             let rect = self.icon_picker(
                 ui,
-                x,
+                x + 7.0,
                 bar_top,
                 "ellipsis",
                 "More composer controls",
                 "composer-overflow",
             );
-            self.composer_overflow_menu(ui, rect, draft, plan_toggle, &runtime);
-        } else if !chat {
-            self.separator(ui, x, bar_top);
-            x += 7.0;
-            let runtime_rect = if icon_only(mode_index) {
-                self.icon_picker(ui, x, bar_top, runtime_icon, runtime_text, "runtime-picker")
-            } else {
-                self.picker(
-                    ui,
-                    x,
-                    bar_top,
-                    Some(runtime_icon),
-                    runtime_text,
-                    "runtime-picker",
-                    None,
-                )
-            };
-            if plan_toggle {
-                let x = runtime_rect.right() + 6.0;
-                self.separator(ui, x, bar_top);
-                self.interaction_toggle(ui, x + 7.0, bar_top, draft, icon_only(mode_index));
+            if hidden.contains(&Block::Traits) {
+                traits_rect = Some(rect);
             }
-            self.runtime_menu(ui, runtime_rect, draft);
-        }
-        if chat {
-            let mut x = x;
-            // The Image toggle is the last block; Research comes before it.
-            let mut index = mode_index - usize::from(research);
-            if research {
-                self.separator(ui, x, bar_top);
-                x = self.research_toggle(ui, x + 7.0, bar_top, icon_only(index) || fit.mode_hidden)
-                    + 6.0;
-                index += 1;
-            }
-            self.separator(ui, x, bar_top);
-            self.image_toggle(ui, x + 7.0, bar_top, icon_only(index) || fit.mode_hidden);
+            let traits = trait_label.as_deref().unwrap_or_default();
+            self.composer_overflow_menu(ui, rect, draft, hidden, traits, plan_toggle, &runtime);
         }
         self.model_picker(ui, model_rect, draft);
         if let Some(rect) = traits_rect {
@@ -1636,35 +1669,83 @@ impl App {
 
     /// `CompactComposerControlsMenu`: the Mode (with plan mode) and Access
     /// choices of the controls that no longer fit.
+    #[allow(clippy::too_many_arguments)]
     fn composer_overflow_menu(
         &mut self,
         ui: &mut Ui,
         anchor: Rect,
         draft: bool,
+        hidden: &[Block],
+        traits: &str,
         plan_toggle: bool,
         runtime: &str,
     ) {
         use crate::ui::pickers::RUNTIME_MODES;
         use crate::ui::widgets::{MenuEntry, MenuItem};
-        let plan = self.composer_interaction_mode(draft) == "plan";
-        let mut entries = Vec::new();
-        if plan_toggle {
-            entries.push(MenuEntry::Header("Mode"));
-            for (label, selected) in [("Chat", !plan), ("Plan", plan)] {
-                entries.push(MenuEntry::Item(MenuItem {
-                    checked: Some(selected),
-                    ..MenuItem::new(label)
-                }));
-            }
-            entries.push(MenuEntry::Separator);
+        #[derive(Clone, Copy)]
+        enum Pick {
+            Traits,
+            Interaction(&'static str),
+            Runtime(&'static str),
+            Research,
+            Image,
         }
-        let access = entries.len() + 1;
-        entries.push(MenuEntry::Header("Access"));
-        for (mode, label, _, _) in RUNTIME_MODES {
-            entries.push(MenuEntry::Item(MenuItem {
-                checked: Some(mode == runtime),
+        let plan = self.composer_interaction_mode(draft) == "plan";
+        // What each entry does; None for a title and a separator.
+        let mut picks: Vec<Option<Pick>> = Vec::new();
+        let mut entries = Vec::new();
+        let ticked = |label, on| {
+            MenuEntry::Item(MenuItem {
+                checked: Some(on),
                 ..MenuItem::new(label)
-            }));
+            })
+        };
+        for block in hidden {
+            if !entries.is_empty() && *block == Block::Mode {
+                entries.push(MenuEntry::Separator);
+                picks.push(None);
+            }
+            match block {
+                Block::Traits => {
+                    entries.push(MenuEntry::Item(MenuItem {
+                        icon: Some("brain"),
+                        ..MenuItem::new(traits)
+                    }));
+                    picks.push(Some(Pick::Traits));
+                }
+                Block::Mode => {
+                    if plan_toggle {
+                        entries.push(MenuEntry::Header("Mode"));
+                        entries.push(ticked("Chat", !plan));
+                        entries.push(ticked("Plan", plan));
+                        entries.push(MenuEntry::Separator);
+                        picks.extend([
+                            None,
+                            Some(Pick::Interaction("default")),
+                            Some(Pick::Interaction("plan")),
+                            None,
+                        ]);
+                    }
+                    entries.push(MenuEntry::Header("Access"));
+                    picks.push(None);
+                    for (mode, label, _, _) in RUNTIME_MODES {
+                        entries.push(ticked(label, mode == runtime));
+                        picks.push(Some(Pick::Runtime(mode)));
+                    }
+                }
+                Block::Research => {
+                    entries.push(ticked("Research", self.chat_mode.research));
+                    picks.push(Some(Pick::Research));
+                }
+                Block::Image => {
+                    entries.push(MenuEntry::Item(MenuItem {
+                        checked: Some(self.chat_mode.image),
+                        disabled: self.image_model().is_none() && !self.chat_mode.image,
+                        ..MenuItem::new("Image")
+                    }));
+                    picks.push(Some(Pick::Image));
+                }
+            }
         }
         let Some(index) = widgets::menu(
             ui,
@@ -1677,12 +1758,17 @@ impl App {
             return;
         };
         let key = self.composer_key(draft);
-        if index >= access {
-            self.composer_runtime
-                .insert(key, RUNTIME_MODES[index - access].0.to_owned());
-        } else {
-            let next = if index == 1 { "default" } else { "plan" };
-            self.composer_interaction.insert(key, next.into());
+        match picks[index] {
+            Some(Pick::Traits) => self.open_menu = Some("traits-picker".to_owned()),
+            Some(Pick::Interaction(mode)) => {
+                self.composer_interaction.insert(key, mode.to_owned());
+            }
+            Some(Pick::Runtime(mode)) => {
+                self.composer_runtime.insert(key, mode.to_owned());
+            }
+            Some(Pick::Research) => self.toggle_research(),
+            Some(Pick::Image) => self.toggle_image(),
+            None => {}
         }
     }
 
@@ -2112,6 +2198,9 @@ impl App {
             );
             return;
         }
+        if self.send_aside() {
+            return;
+        }
         self.typing_guard.idle();
         // Too long for a provider turn: refused here, the text stays.
         if let Some(error) = prompt_length_message(&text) {
@@ -2456,6 +2545,7 @@ impl App {
             );
             return false;
         }
+        self.side_chats.follow_first_message(&send);
         if !send.uploads.is_empty() {
             let key = format!("persist:{}", send.message_id());
             let payload = json!({
@@ -2604,12 +2694,16 @@ mod tests {
         assert_eq!(fit(400.0).icon_only, 0);
         assert_eq!(fit(340.0).icon_only, 1);
         assert_eq!(fit(290.0).icon_only, 2);
-        assert!(!fit(290.0).mode_hidden);
+        assert_eq!(fit(290.0).hidden, 0);
         let hidden = fit(260.0);
-        assert!(hidden.mode_hidden && !hidden.model_shrunk);
+        assert!(hidden.hidden == 1 && !hidden.model_shrunk);
         let shrunk = fit(210.0);
-        assert!(shrunk.mode_hidden && shrunk.model_shrunk);
+        assert!(shrunk.hidden == 1 && shrunk.model_shrunk);
         assert_eq!(shrunk.model_width, 210.0 - 60.0 - 43.0);
+        // The model at its narrowest would push them out: the traits go too.
+        let bare = fit(MODEL_MIN + 60.0 + 42.0);
+        assert!(bare.hidden == 2 && bare.model_width <= 150.0);
+        assert_eq!(fit(MODEL_MIN + 43.0).model_width, MODEL_MIN);
         assert_eq!(fit(10.0).model_width, MODEL_MIN);
     }
 }

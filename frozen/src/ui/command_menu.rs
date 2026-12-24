@@ -4,8 +4,9 @@
 //! `composerSlashCommandSearch.ts`, `providerSkillSearch.ts`,
 //! `providerSkills.ts` and `shared/searchRanking.ts`).
 //!
-//! "/" at the start of a line lists `/model`, `/plan` and `/default` (plan
-//! mode on), the provider's commands (at the prompt's start) and its skills;
+//! "/" at the start of a line lists `/model`, `/side` and `/btw` (a side chat,
+//! where one can be had), `/plan` and `/default` (plan mode on), the
+//! provider's commands (at the prompt's start) and its skills;
 //! "@" searches the workspace's files and folders (`projects.searchEntries`)
 //! and inserts a file link; "$" lists the provider's skills. Arrows move the
 //! highlight, Enter or Tab picks, Escape closes. "#" lists the
@@ -351,9 +352,23 @@ pub(crate) struct MenuState {
     shown: Option<(Trigger, Vec<Item>, bool)>,
     /// What the skill chips' names were built from.
     skills_key: Option<(String, usize, Option<String>, Option<String>)>,
+    /// Those names, while another thread's are the ones in use (`cite::skill_meta`).
+    skills: std::collections::HashMap<String, cite::SkillMeta>,
     /// `pullRequests.list` answers by (project, text query).
     pr_lists: std::collections::HashMap<String, Result<Value, String>>,
     pr_requested: std::collections::HashSet<String>,
+}
+
+impl MenuState {
+    /// Exchanges the menu of the thread being drawn with that of another. The pull requests stay,
+    /// for both: they are kept by project, and are answered outside a thread's drawing.
+    pub(crate) fn trade(&mut self, other: &mut Self) {
+        std::mem::swap(self, other);
+        std::mem::swap(&mut self.pr_lists, &mut other.pr_lists);
+        std::mem::swap(&mut self.pr_requested, &mut other.pr_requested);
+        std::mem::swap(&mut self.skills, &mut other.skills);
+        cite::trade_skill_metas(&mut other.skills);
+    }
 }
 
 fn search_key(trigger: &Trigger) -> String {
@@ -426,7 +441,7 @@ impl App {
         if self.command_menu.skills_key.as_ref() == Some(&key) {
             return;
         }
-        let metas = skills
+        let mut metas = skills
             .iter()
             .filter_map(|skill| {
                 let name = skill["name"].as_str()?.to_owned();
@@ -445,7 +460,7 @@ impl App {
                 Some((name, meta))
             })
             .collect();
-        cite::set_skill_metas(metas);
+        cite::trade_skill_metas(&mut metas);
         self.command_menu.skills_key = Some(key);
     }
 
@@ -746,6 +761,21 @@ impl App {
             label: "/model".into(),
             description: "Switch response model for this thread".into(),
         }];
+        if self.side_chat_offered() {
+            // Why none can start now takes the place of what it does.
+            let blocked = self.side_chat_blocked();
+            for (command, does) in [
+                ("side", "Ask a side question in a new side chat"),
+                ("btw", "Same as /side"),
+            ] {
+                items.push(Item {
+                    id: format!("slash:{command}"),
+                    kind: ItemKind::Builtin(command),
+                    label: format!("/{command}"),
+                    description: blocked.unwrap_or(does).to_owned(),
+                });
+            }
+        }
         if self.plan_mode_enabled(draft) {
             items.push(Item {
                 id: "slash:plan".into(),
@@ -974,6 +1004,12 @@ impl App {
                     self.composer_contexts.push(record);
                 }
                 format!("{reference} ")
+            }
+            ItemKind::Builtin(command @ ("side" | "btw")) => {
+                if self.side_chat_blocked().is_some() {
+                    return;
+                }
+                format!("/{command} ")
             }
             ItemKind::Builtin(command) => {
                 match *command {

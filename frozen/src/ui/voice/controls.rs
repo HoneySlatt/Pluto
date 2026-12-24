@@ -33,22 +33,85 @@ pub(super) struct Hold {
     since: Instant,
 }
 
-/// What of the dictation has a place on screen.
+/// What of the dictation has a place in one of the two views.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Drawn {
     /// A composer, over which its state is told.
-    pub(super) composer: bool,
+    composer: bool,
     /// One that takes a prompt, with the microphone's button.
-    pub(super) button: bool,
+    button: bool,
+}
+
+/// The same for both.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Views {
+    main: Drawn,
+    panel: Drawn,
+}
+
+impl Views {
+    fn of(&mut self, panel: bool) -> &mut Drawn {
+        if panel {
+            &mut self.panel
+        } else {
+            &mut self.main
+        }
+    }
 }
 
 impl App {
-    /// The shortcut's press. False when there is nothing to dictate into, so that the keys go on.
+    /// What the main view, or the `panel`, had in sight of it: a main view under the panel has
+    /// nothing.
+    fn in_sight_of(&self, panel: bool) -> Drawn {
+        let views = self.voice.shown;
+        if panel {
+            views.panel
+        } else if self.main_composer_covered() {
+            Drawn::default()
+        } else {
+            views.main
+        }
+    }
+
+    /// Whether the composer `key` is in sight, with what it shows of the dictation.
+    pub(super) fn composer_in_sight(&self, key: &str) -> bool {
+        let side = self.composer_side(key);
+        side.is_some_and(|panel| self.in_sight_of(panel).composer)
+    }
+
+    /// Whether a composer is in sight to show the dictation in, its own or another.
+    pub(super) fn dictation_in_sight(&self) -> bool {
+        [false, true].map(|panel| self.in_sight_of(panel).composer) != [false, false]
+    }
+
+    /// Whether the composer being drawn is the one that shows the dictation: its own while it is in
+    /// sight, else the active thread's, else the one there is.
+    fn shows_dictation(&self, dictation: &Dictation) -> bool {
+        if self.composer_in_sight(&dictation.composer) {
+            return dictation.composer == self.composer_key(false);
+        }
+        let other = self.in_sight_of(!self.in_panel()).composer;
+        self.pane_has_keys() || !other
+    }
+
+    /// Whether the dictation on its way is shown in the other composer.
+    fn dictating_beside(&self) -> bool {
+        let dictation = self.voice.dictation.as_ref();
+        dictation.is_some_and(|dictation| !self.shows_dictation(dictation))
+    }
+
+    /// The shortcut's press, for the active thread. False when there is nothing to dictate into, so
+    /// that the keys go on.
     pub(crate) fn dictation_shortcut(&mut self, key: Key, modifiers: Modifiers) -> bool {
         let ends = self.voice.dictation.is_some();
-        let starts = self.voice.shown.button && self.dictation_offered() && !self.dialog_shown();
+        let sight = self.in_sight_of(self.in_panel());
+        let starts = sight.button && self.dictation_offered() && !self.dialog_shown();
         if self.palette.open || !(ends || starts) {
             return false;
+        }
+        if self.dictating_beside() {
+            // It is the other thread's, as its own button says here.
+            return true;
         }
         self.press_dictation();
         self.voice.hold = (!ends).then(|| Hold {
@@ -124,7 +187,8 @@ impl App {
         if !self.dictation_offered() && self.voice.dictation.is_none() {
             return right;
         }
-        self.voice.drawn.button = true;
+        let panel = self.in_panel();
+        self.voice.drawn.of(panel).button = true;
         let rect = Rect::from_min_size(Pos2::new(right - 36.0, top), Vec2::splat(28.0));
         let shortcut = crate::ui::shortcuts::effective_shortcut_label(
             &self.state.config["keybindings"],
@@ -134,8 +198,15 @@ impl App {
         let shortcut = shortcut
             .map(|label| format!(" ({label})"))
             .unwrap_or_default();
-        let phase = self.voice.dictation.as_ref().map(|it| &it.phase);
+        let dictation = self.voice.dictation.as_ref();
+        let beside = dictation.filter(|it| !self.shows_dictation(it));
+        let beside = beside.map(|it| {
+            let place = self.spoken_for(it);
+            format!("Voice input is running for {place}")
+        });
+        let phase = dictation.map(|it| &it.phase).filter(|_| beside.is_none());
         let (name, tip, busy) = match phase {
+            _ if let Some(beside) = &beside => (beside.as_str(), beside.clone(), false),
             None if self.kept_here() => (
                 "Retry transcription",
                 format!("Retry transcription{shortcut}"),
@@ -156,11 +227,16 @@ impl App {
             Some(Phase::CleaningUp(_)) => ("Cleaning up…", "Cleaning up…".into(), true),
         };
         let recording = matches!(phase, Some(Phase::Recording(_)));
-        let id = Id::new("dictation-button");
-        let response = if busy {
+        let id = Id::new(("dictation-button", panel));
+        let response = if busy || beside.is_some() {
             let response = ui.interact(rect, id, Sense::hover());
             named(&response, name, false);
-            paint_spinner(ui, rect.center(), 16.0);
+            if busy {
+                paint_spinner(ui, rect.center(), 16.0);
+            } else {
+                let color = theme::alpha(theme::muted_foreground(), 0.5);
+                theme::paint_icon(ui, "mic", rect, 16.0, color);
+            }
             response.on_hover_text(tip)
         } else {
             let response = ui.interact(rect, id, Sense::click());
@@ -191,15 +267,17 @@ impl App {
     }
 
     /// Escape drops the recording, or closes what went wrong, unless something over the thread, a
-    /// menu or its search, is there to take it. It closes an open microphone from any thread, and
-    /// touches nothing else that belongs to another one.
+    /// menu or its search, is there to take it. It closes an open microphone from any thread whose
+    /// composer shows it, and touches nothing else that belongs to another one.
     fn dictation_escape(&mut self, ui: &Ui) {
         let here = self.composer_key(false);
         let noted = self.voice.note.as_ref();
         let noted = noted.is_some_and(|note| note.composer == here);
         let dictated = self.voice.dictation.as_ref();
-        let dictated = dictated
-            .is_some_and(|it| it.composer == here || matches!(it.phase, Phase::Recording(_)));
+        let dictated = dictated.is_some_and(|it| {
+            self.shows_dictation(it)
+                && (it.composer == here || matches!(it.phase, Phase::Recording(_)))
+        });
         if !(noted || dictated) {
             return;
         }
@@ -224,12 +302,14 @@ impl App {
     /// The state of the dictation, over the composer drawn at `surface`, from `bottom` up. With
     /// `prompt` the composer has the microphone's button too.
     pub(crate) fn dictation_pill(&mut self, ui: &mut Ui, surface: Rect, bottom: f32, prompt: bool) {
-        self.voice.drawn.composer = true;
+        let panel = self.in_panel();
+        self.voice.drawn.of(panel).composer = true;
         if !prompt {
             self.dictation_escape(ui);
         }
         let end = Pos2::new(surface.right() - 8.0, bottom - 8.0);
         match &self.voice.dictation {
+            Some(dictation) if !self.shows_dictation(dictation) => {}
             Some(dictation) => {
                 let act = pill(
                     ui,
@@ -256,15 +336,17 @@ impl App {
         let place = self.dictation_leaves_for().filter(|_| recording);
         let place = place.map(|place| format!("to {place}"));
         let elsewhere = dictation.composer != self.composer_key(false);
-        let whose = elsewhere.then(|| {
-            let mut threads = self.state.threads.iter();
-            let thread = threads.find(|thread| thread.id == dictation.composer);
-            thread.map_or("for another draft".to_owned(), |thread| {
-                format!("for “{}”", thread.title)
-            })
-        });
+        let whose = elsewhere.then(|| format!("for {}", self.spoken_for(dictation)));
         let said: Vec<String> = place.into_iter().chain(whose).collect();
         (!said.is_empty()).then(|| said.join(", "))
+    }
+
+    /// Whose draft it is for.
+    fn spoken_for(&self, dictation: &Dictation) -> String {
+        let thread = self.listed_thread(&dictation.composer);
+        thread.map_or("another draft".to_owned(), |thread| {
+            format!("“{}”", thread.title)
+        })
     }
 
     fn dictation_note(&mut self, ui: &mut Ui, end: Pos2, room: f32) {

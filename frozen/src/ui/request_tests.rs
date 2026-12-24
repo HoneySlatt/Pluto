@@ -206,7 +206,8 @@ impl Scene {
         self.harness.run_steps(2);
     }
 
-    /// The requests sent since the last call: key, method and payload.
+    /// The requests sent since the last call: key, method and payload. Not the favicons': what is
+    /// known of them is shared by the whole process, so a test beside this one has them asked again.
     fn requests(&self) -> Vec<(String, &'static str, Value)> {
         self.actions
             .try_iter()
@@ -215,7 +216,7 @@ impl Scene {
                     key,
                     method,
                     payload,
-                } => Some((key, method, payload)),
+                } if !key.starts_with("favicon:") => Some((key, method, payload)),
                 _ => None,
             })
             .collect()
@@ -607,7 +608,7 @@ fn another_server_gets_nothing_typed_for_the_last_one() {
         assert!(!scene.app().secrets.holds_values());
         scene.open(json!([secret(json!({}))]), json!([]));
         scene.click("Save securely");
-        assert!(scene.requests().is_empty());
+        assert_eq!(scene.requests(), []);
         scene.click("Decline");
         assert_eq!(scene.requests()[0].2["answer"], json!({"type": "decline"}));
     }

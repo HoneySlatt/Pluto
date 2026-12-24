@@ -22,7 +22,7 @@ struct Surface {
     hint: &'static str,
 }
 
-const SURFACES: [Surface; 7] = [
+const SURFACES: [Surface; 8] = [
     Surface {
         label: "Browser",
         icon: "earth",
@@ -65,6 +65,13 @@ const SURFACES: [Surface; 7] = [
         key: Key::A,
         hint: "No subagents in this thread yet.",
     },
+    Surface {
+        label: SIDE_CHAT,
+        icon: "messages-square",
+        shortcut: "S",
+        key: Key::S,
+        hint: "Available after the first message.",
+    },
     // Pluto: the thread's published pages (`crate::ui::design`).
     Surface {
         label: "Design",
@@ -75,16 +82,27 @@ const SURFACES: [Surface; 7] = [
     },
 ];
 
+/// The one that is not there at all where the server or the thread has none.
+const SIDE_CHAT: &str = "Side chat";
+
 pub(crate) const ADD_MENU: &str = "add-surface";
 const ROW: f32 = 32.0; // h-8
 const ROW_GAP: f32 = 2.0; // gap-0.5
 const WIDTH: f32 = 320.0; // max-w-xs
 
 impl App {
+    /// The surfaces to choose from, those that cannot open now included.
+    fn surfaces(&self) -> Vec<&'static Surface> {
+        let side_chats = self.side_chat_offered();
+        let offered = |surface: &&Surface| side_chats || surface.label != SIDE_CHAT;
+        SURFACES.iter().filter(offered).collect()
+    }
+
     /// Which surfaces can open: the browser needs the desktop app, the
     /// linked pull requests a linked pull request, the diff a repository.
     fn surface_available(&self, surface: &Surface) -> bool {
         match surface.label {
+            SIDE_CHAT => self.side_chat_blocked().is_none(),
             // The browser needs a Chromium-based browser to run headless.
             "Browser" => {
                 self.server_browser_enabled() || crate::preview::browser_binary().is_some()
@@ -100,13 +118,27 @@ impl App {
         }
     }
 
+    /// Why `surface` cannot open.
+    fn surface_hint(&self, surface: &Surface) -> &'static str {
+        let reason = self.side_chat_blocked();
+        reason
+            .filter(|_| surface.label == SIDE_CHAT)
+            .unwrap_or(surface.hint)
+    }
+
     /// `view.reopenClosed`: the last closed panel tab whose thread is
     /// still there opens again, in that thread (a browser tab on its last
     /// page); false when none.
     pub(crate) fn reopen_closed_view(&mut self) -> bool {
         while !self.closed_views.is_empty() {
             let (thread, tab, url) = self.closed_views.remove(0);
-            if !self.state.threads.iter().any(|t| t.id == thread) {
+            if self.listed_thread(&thread).is_none() {
+                continue;
+            }
+            // A side chat that nobody used went with its tab.
+            if let crate::app::PanelTab::Thread { id } = &tab
+                && self.listed_thread(id).is_none()
+            {
                 continue;
             }
             if self.selected.as_deref() != Some(thread.as_str()) {
@@ -146,6 +178,8 @@ impl App {
             self.show_linked_pull_requests();
         } else if label == "Subagents" {
             self.open_subagents();
+        } else if label == SIDE_CHAT {
+            self.start_side_chat(crate::ui::side_chat::Opening::Nothing);
         } else if label == "Design" {
             self.open_design(None);
         } else if label == "Files"
@@ -161,7 +195,8 @@ impl App {
     pub(crate) fn launcher_takes_key(&self, ui: &Ui) -> bool {
         self.panel_open()
             && self.panel().active_tab().is_none()
-            && SURFACES
+            && self
+                .surfaces()
                 .iter()
                 .any(|s| self.surface_available(s) && ui.input(|i| i.key_pressed(s.key)))
     }
@@ -169,12 +204,13 @@ impl App {
     /// The empty panel's centered surface list with letter shortcuts;
     /// `body` is the panel below its `topbar`-tall tab bar.
     pub(crate) fn surface_launcher(&mut self, ui: &mut Ui, body: Rect, topbar: f32) {
-        let available: Vec<usize> = (0..SURFACES.len())
-            .filter(|&i| self.surface_available(&SURFACES[i]))
+        let surfaces = self.surfaces();
+        let available: Vec<usize> = (0..surfaces.len())
+            .filter(|&i| self.surface_available(surfaces[i]))
             .collect();
         // The list centers against the whole panel: the bottom padding
         // matches the topbar above the body.
-        let content = 24.0 + 20.0 + 12.0 + SURFACES.len() as f32 * (ROW + ROW_GAP) - ROW_GAP + 24.0;
+        let content = 24.0 + 20.0 + 12.0 + surfaces.len() as f32 * (ROW + ROW_GAP) - ROW_GAP + 24.0;
         let center_y = (body.top() + body.bottom() - topbar) / 2.0;
         let top = (center_y - content / 2.0).max(body.top());
         let left = body.center().x - WIDTH / 2.0;
@@ -197,7 +233,7 @@ impl App {
                     return;
                 }
                 for &index in &available {
-                    if i.key_pressed(SURFACES[index].key) {
+                    if i.key_pressed(surfaces[index].key) {
                         chosen = Some(index);
                     }
                 }
@@ -229,7 +265,7 @@ impl App {
             20.0,
         );
         let mut y = top + 24.0 + 20.0 + 12.0;
-        for (index, surface) in SURFACES.iter().enumerate() {
+        for (index, surface) in surfaces.iter().enumerate() {
             let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(WIDTH, ROW));
             y += ROW + ROW_GAP;
             let slot = available.iter().position(|&i| i == index);
@@ -297,7 +333,7 @@ impl App {
                 theme::alpha(theme::muted_foreground(), alpha),
             );
             let response = if slot.is_none() {
-                response.on_hover_text(surface.hint)
+                response.on_hover_text(self.surface_hint(surface))
             } else {
                 response
             };
@@ -306,7 +342,7 @@ impl App {
             }
         }
         if let Some(index) = chosen {
-            self.open_surface(SURFACES[index].label);
+            self.open_surface(surfaces[index].label);
         }
     }
 
@@ -315,9 +351,14 @@ impl App {
     /// (`pl-1.5 pr-2`, a 12px glyph that turns into a close button while the
     /// tab is hovered) and the "+" surface menu.
     pub(crate) fn panel_tab_bar(&mut self, ui: &mut Ui, inner: Rect) {
+        let mut left = inner.left() + 8.0;
+        if !self.sidebar_docked() {
+            // A panel that reaches the window's edge has the sidebar's own button there.
+            left = left.max(self.titlebar_left(ui.max_rect()));
+        }
         // The tabs scroll before the "+" and the panel's own buttons.
         let strip = Rect::from_min_max(
-            Pos2::new(inner.left() + 8.0, 14.0),
+            Pos2::new(left, 14.0),
             Pos2::new(inner.right() - CONTROLS - 28.0, 38.0),
         );
         let mut room = ui.new_child(UiBuilder::new().max_rect(strip));
@@ -522,6 +563,9 @@ impl App {
             }
             _ => None,
         };
+        if let crate::app::PanelTab::Thread { id } = &tab {
+            self.side_chat_closed(id);
+        }
         if let Some(panel) = self.panel_mut() {
             let shown = panel.active_tab() == Some(&tab);
             panel.close(index);
@@ -626,7 +670,8 @@ impl App {
         {
             self.open_menu = if open { None } else { Some(ADD_MENU.into()) };
         }
-        let entries: Vec<MenuEntry> = SURFACES
+        let surfaces = self.surfaces();
+        let entries: Vec<MenuEntry> = surfaces
             .iter()
             .map(|surface| {
                 let available = self.surface_available(surface);
@@ -635,7 +680,7 @@ impl App {
                     icon_size: 16.0,
                     shortcut: Some(surface.shortcut),
                     disabled: !available,
-                    tooltip: (!available).then_some(surface.hint),
+                    tooltip: (!available).then(|| self.surface_hint(surface)),
                     ..MenuItem::new(surface.label)
                 })
             })
@@ -645,7 +690,7 @@ impl App {
         if let Some(index) =
             widgets::menu(ui, &mut self.open_menu, ADD_MENU, anchor, false, &entries)
         {
-            self.open_surface(SURFACES[index].label);
+            self.open_surface(surfaces[index].label);
         }
     }
 }

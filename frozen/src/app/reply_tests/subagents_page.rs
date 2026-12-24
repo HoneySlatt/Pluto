@@ -316,19 +316,20 @@ fn an_empty_list_says_why() {
     assert_eq!(desk.subscriptions(), ["select b"]);
 }
 
+/// How long the window waits before it draws again, once nothing is done in it.
+pub(super) fn rests(desk: &mut Desk) -> Duration {
+    desk.harness.event(egui::Event::PointerGone);
+    // The drafts are saved a moment after a change, by the real clock.
+    std::thread::sleep(Duration::from_millis(900));
+    // Past the time that a text cursor blinks: a step is a quarter of a second.
+    desk.steps(4 * 11);
+    let output = desk.harness.output();
+    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+}
+
 /// With one at work the seconds tick, once a second; with none, and with a tab hidden, nothing.
 #[test]
 fn nothing_is_drawn_again_at_rest() {
-    // The shortest wait of the frames that follow the last input.
-    let rests = |desk: &mut Desk| -> Duration {
-        desk.harness.event(egui::Event::PointerGone);
-        // The drafts are saved a moment after a change, by the real clock.
-        std::thread::sleep(Duration::from_millis(900));
-        // Past the time that a text cursor blinks: a step is a quarter of a second.
-        desk.steps(4 * 11);
-        let output = desk.harness.output();
-        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
-    };
     let mut desk = many();
     let working = rests(&mut desk);
     assert!(
@@ -522,6 +523,24 @@ fn both_threads_are_drawn_at_every_width() {
             },
             main: &["Ask "],
             panel: &["rm s", "Approve", "Decline"],
+        },
+        Shot {
+            name: "side-chat",
+            open: super::side_chats::two_composers::at_work,
+            main: &["a line 199", "a prompt", "queued in a"],
+            panel: &[
+                "Aside s",
+                "Add to chat",
+                "s line 199",
+                "a side prompt",
+                "queued in s",
+            ],
+        },
+        Shot {
+            name: "new-side-chat",
+            open: super::side_chats::two_composers::unused,
+            main: &["a line 199"],
+            panel: &["Aside s", "Add to chat", "Ask "],
         },
         Shot {
             name: "empty",

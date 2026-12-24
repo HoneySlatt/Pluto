@@ -564,7 +564,7 @@ impl App {
                 let (backdrop, _) = widgets::dialog_backdrop(ui, screen.size());
                 ui.painter()
                     .rect_filled(backdrop, 0.0, Color32::from_black_alpha(140));
-                let width = 400.0;
+                let width = 400.0_f32.min(screen.width() - 32.0);
                 let message = widgets::galley(
                     ui,
                     &confirm.message,
@@ -678,6 +678,10 @@ impl App {
                     }
                     if confirm.command["type"] == crate::ui::force_stop::COMMAND {
                         self.force_stop(&confirm.command);
+                        return;
+                    }
+                    if confirm.command["type"] == crate::ui::side_chat::DELETE_COMMAND {
+                        self.delete_side_chat(&confirm.command);
                         return;
                     }
                     if confirm.command["type"] == crate::ui::memory_settings::CLEAR_COMMAND {

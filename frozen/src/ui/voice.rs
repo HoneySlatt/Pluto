@@ -3,9 +3,12 @@
 //! spoken for, whichever thread is open by then.
 //!
 //! One dictation at a time. It goes from phase to phase in `watch_voice`, once a frame; the
-//! requests run on threads of their own and the sound is recorded by a program (`recorder`). The
+//! requests run on threads of their own and the sound is recorded by a program (`recorder`). Its
 //! composer draws it (`controls`), and the first press opens `setup` when the server lacks a model
 //! that knows the person's language.
+//!
+//! Two composers can be on screen, the main view's and the panel's: what is about the dictation runs
+//! in the one it was started from (`in_its_composer`), never in the one that happens to be drawn.
 
 mod controls;
 mod recorder;
@@ -79,10 +82,10 @@ pub(crate) struct Voice {
     asked_models: Option<Instant>,
     /// Counts the dictations.
     number: u64,
-    /// What was drawn of it in this frame, and in the last one: a recording always has its
+    /// What each view drew of it in this frame, and in the last one: a recording always has its
     /// controls on screen.
-    drawn: controls::Drawn,
-    shown: controls::Drawn,
+    drawn: controls::Views,
+    shown: controls::Views,
     /// What the settings page has open.
     pub(super) page: crate::ui::voice_settings::VoiceSettings,
     /// The programs that record and the system's languages, when a test gives them.
@@ -202,6 +205,13 @@ impl Voice {
             .is_some_and(|dictation| dictation.composer == composer)
     }
 
+    /// Whether something said for `composer` is not written yet: its transcript is to come, or can
+    /// be asked for again.
+    pub(crate) fn holds_words_for(&self, composer: &str) -> bool {
+        let note = self.note.as_ref().filter(|note| note.kept.is_some());
+        self.awaited_in(composer) || note.is_some_and(|note| note.composer == composer)
+    }
+
     /// The request for `matching` is on its way.
     pub(super) fn asking(&self, matching: impl Fn(&Call) -> bool) -> bool {
         self.jobs.iter().any(|job| matching(&job.call))
@@ -275,9 +285,9 @@ impl App {
     /// Every frame: takes the answers, and follows the recording and the downloads on screen.
     pub(crate) fn watch_voice(&mut self, ctx: &egui::Context) {
         self.voice.shown = std::mem::take(&mut self.voice.drawn);
-        if self.voice.sending.take().is_some() {
-            // No composer was there to send it, or an approval had taken its place.
-            self.dictation_out_of_reach();
+        if let Some(pending) = self.voice.sending.take() {
+            // Its composer was not there to send it, or an approval had taken its place.
+            self.dictation_out_of_reach(&pending.composer);
         }
         self.keep_to_its_place(ctx);
         self.take_voice_answers();
@@ -298,12 +308,15 @@ impl App {
     /// A recording that was asked for starts in front of whoever asked, or not at all: the server
     /// may answer long after they left the composer, or the window.
     fn keep_to_its_place(&mut self, ctx: &egui::Context) {
-        let Some(dictation) = &self.voice.dictation else {
+        let dictation = self.voice.dictation.as_ref();
+        let waits = dictation.filter(|it| matches!(it.phase, Phase::Preparing(None)));
+        let Some((composer, queued)) = waits.map(|it| (it.composer.clone(), it.queued.clone()))
+        else {
             return;
         };
-        let here = self.voice.shown.composer && self.is_open_for(dictation);
-        let waits = matches!(dictation.phase, Phase::Preparing(None));
-        if waits && !(here && ctx.input(|i| i.focused)) {
+        let open = self.in_its_composer(&composer, queued.as_deref(), |_| ());
+        let here = open.is_some() && self.composer_in_sight(&composer);
+        if !(here && ctx.input(|i| i.focused)) {
             self.cancel_dictation();
         }
     }
@@ -533,8 +546,8 @@ impl App {
         match recording.progress() {
             // Its controls left the screen, for the settings or another page: nothing is recorded
             // out of sight, and what was said is kept.
-            Progress::Starting if !self.voice.shown.composer => self.cancel_dictation(),
-            Progress::Listening if !self.voice.shown.composer => self.finish_dictation(),
+            Progress::Starting if !self.dictation_in_sight() => self.cancel_dictation(),
+            Progress::Listening if !self.dictation_in_sight() => self.finish_dictation(),
             Progress::Starting | Progress::Listening => {}
             Progress::Full => {
                 self.finish_dictation();
@@ -585,10 +598,13 @@ impl App {
                 return;
             }
         };
-        // The text goes where the cursor is now, unless another composer is open.
+        // The text goes where the cursor is now, unless its composer holds something else, or is no
+        // longer open.
         dictation.phase = Phase::Preparing(None);
-        if self.is_open_for(&dictation) {
-            dictation.place = self.caret_place();
+        let queued = dictation.queued.as_deref();
+        let place = self.in_its_composer(&dictation.composer, queued, |app| app.caret_place());
+        if let Some(place) = place {
+            dictation.place = place;
         }
         let take = recording.finish();
         if take.sound.is_empty() || take.mute {
@@ -717,38 +733,18 @@ impl App {
         };
         let language = self.written_language();
         let place = &dictation.place;
-        if self.is_open_for(&dictation) {
-            let caret = self.caret_place().selection.end;
-            let Some(done) = commit(place, &self.composer, transcript, &language) else {
-                return;
-            };
-            // The cursor goes after the words, or stays with what is written elsewhere.
-            let replaced = self.composer.len() + done.inserted.len() - done.text.len();
-            let end = done.inserted.start + replaced;
-            let caret = if caret < done.inserted.start {
-                caret
-            } else {
-                done.inserted.end + caret.saturating_sub(end)
-            };
-            self.composer = done.text;
-            self.set_composer_caret(caret);
-            let Some(send) = dictation.send else {
-                self.say_where_it_went();
-                return;
-            };
-            self.voice.sending = Some(Pending {
-                composer: dictation.composer,
-                queued: dictation.queued,
-                send,
-            });
-            // The next frame says it when no composer sent it in this one.
-            if let Some(ctx) = &self.egui_ctx {
-                ctx.request_repaint();
-            }
-            return;
-        }
         let composer = &dictation.composer;
-        if self.composer_key(false) == *composer || self.rehoused(composer).is_some() {
+        // The composer of a thread that is gone can still be there, where nobody sees it.
+        let gone = self.rehoused(composer).is_some();
+        if !gone {
+            let open = self.in_its_composer(composer, dictation.queued.as_deref(), |app| {
+                app.write_transcript(&dictation, transcript, &language);
+            });
+            if open.is_some() {
+                return;
+            }
+        }
+        if gone || self.composer_on_screen(composer) {
             // Its thread is gone, or another message is being edited in its place.
             let draft = ComposerDraft {
                 text: transcript.trim().to_owned(),
@@ -773,26 +769,65 @@ impl App {
         self.toasts.add(toast);
     }
 
+    /// Writes the transcript in the composer of `dictation`, where it was spoken.
+    fn write_transcript(&mut self, dictation: &Dictation, transcript: &str, language: &str) {
+        let caret = self.caret_place().selection.end;
+        let done = commit(&dictation.place, &self.composer, transcript, language);
+        let Some(done) = done else {
+            return;
+        };
+        // The cursor goes after the words, or stays with what is written elsewhere.
+        let replaced = self.composer.len() + done.inserted.len() - done.text.len();
+        let end = done.inserted.start + replaced;
+        let caret = if caret < done.inserted.start {
+            caret
+        } else {
+            done.inserted.end + caret.saturating_sub(end)
+        };
+        self.composer = done.text;
+        self.set_composer_caret(caret);
+        let Some(send) = dictation.send else {
+            self.say_where_it_went();
+            return;
+        };
+        self.voice.sending = Some(Pending {
+            composer: dictation.composer.clone(),
+            queued: dictation.queued.clone(),
+            send,
+        });
+        // The next frame says it when its composer did not send it in this one.
+        if let Some(ctx) = &self.egui_ctx {
+            ctx.request_repaint();
+        }
+    }
+
     /// The send that waited for the text just written. It is for the message it was pressed for: a
-    /// question, an approval or another queued message would take it for theirs.
+    /// question, an approval or another queued message would take it for theirs. The other composer on
+    /// screen leaves it to its own.
     pub(super) fn dictated_send(&mut self, draft: bool, mode: &Mode) -> Option<Send> {
+        let composer = &self.voice.sending.as_ref()?.composer;
+        let own = *composer == self.composer_key(draft);
+        if !own && self.composer_on_screen(composer) {
+            return None;
+        }
         let pending = self.voice.sending.take()?;
-        let here = pending.composer == self.composer_key(draft)
-            && pending.queued == self.queued_message_open();
-        if here && matches!(mode, Mode::Normal | Mode::Plan(_)) {
+        let same = own && pending.queued == self.queued_message_open();
+        if same && matches!(mode, Mode::Normal | Mode::Plan(_)) {
             return Some(pending.send);
         }
-        self.dictation_out_of_reach();
+        self.dictation_out_of_reach(&pending.composer);
         None
     }
 
-    /// The composer that would have sent it left the screen, or holds something else.
-    fn dictation_out_of_reach(&mut self) {
-        let asked = matches!(
-            self.composer_mode(false),
-            Mode::Question(_) | Mode::Approval(..)
-        );
-        self.dictation_not_sent(if asked {
+    /// `composer`, which would have sent it, left the screen, or holds something else.
+    fn dictation_out_of_reach(&mut self, composer: &str) {
+        let asked = self.in_composer(composer, |app| {
+            matches!(
+                app.composer_mode(false),
+                Mode::Question(_) | Mode::Approval(..)
+            )
+        });
+        self.dictation_not_sent(if asked == Some(true) {
             "The composer shows it once the agent's request is answered."
         } else {
             "Its composer had left the screen. Send it when you are ready."
@@ -839,7 +874,7 @@ impl App {
                 project: dictation.project,
             });
         }
-        if self.composer_key(false) != note.composer || !self.voice.shown.composer {
+        if !self.composer_in_sight(&note.composer) {
             self.toasts
                 .add(Toast::new(Kind::Error, note.title).description(&note.detail));
         }
@@ -867,10 +902,25 @@ impl App {
         });
     }
 
-    /// Whether the composer on screen is the one it was started from, with the same message in it.
+    /// Whether the composer being drawn is the one it was started from, with the same message in it.
     fn is_open_for(&self, dictation: &Dictation) -> bool {
         dictation.composer == self.composer_key(false)
             && dictation.queued == self.queued_message_open()
+    }
+
+    /// Runs `act` in `composer`, whichever view has it. None when it is not open, or no longer with
+    /// the message, a `queued` one or its own, that was there when the dictation started.
+    fn in_its_composer<R>(
+        &mut self,
+        composer: &str,
+        queued: Option<&str>,
+        act: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        let done = self.in_composer(composer, |app| {
+            let same = app.queued_message_open().as_deref() == queued;
+            same.then(|| act(app))
+        });
+        done.flatten()
     }
 
     /// The queued message being edited in the composer.
