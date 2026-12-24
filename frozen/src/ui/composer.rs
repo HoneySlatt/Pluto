@@ -550,12 +550,7 @@ impl App {
             || matches!(mode, Mode::Approval(..))
         {
             // Painted here so it shares the editor's 22.75px line box.
-            let wrap = if retired.is_some() {
-                text_rect.width()
-            } else {
-                f32::INFINITY
-            };
-            let galley = placeholder_galley(ui, placeholder, wrap);
+            let galley = placeholder_galley(ui, placeholder, text_rect.width());
             ui.painter()
                 .galley(text_rect.min, galley, theme::muted_foreground());
         }

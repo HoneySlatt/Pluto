@@ -94,6 +94,9 @@ pub struct State {
     centered: bool,
     /// Ending at `at` (`align="end"`).
     end: bool,
+    /// Not shown yet. A touchpad's tap presses and releases in one frame: that press opened the
+    /// menu, and must not close it as one outside it.
+    fresh: bool,
 }
 
 impl State {
@@ -108,6 +111,7 @@ impl State {
             dropdown: false,
             centered: false,
             end: false,
+            fresh: true,
         }
     }
 
@@ -317,7 +321,8 @@ pub fn show(ui: &mut Ui, open: &mut Option<State>, items: &[Item]) -> Option<Str
     let mut clicked: Option<String> = None;
     let mut close = ui.input(|i| i.key_pressed(Key::Escape));
     let pressed = ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed());
-    if pressed && level_under.is_none() {
+    let fresh = std::mem::take(&mut state.fresh);
+    if pressed && level_under.is_none() && !fresh {
         close = true;
     }
     let released = ui.input(|i| i.pointer.primary_released());
@@ -533,4 +538,50 @@ pub fn show(ui: &mut Ui, open: &mut Option<State>, items: &[Item]) -> Option<Str
         *open = None;
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Event, Modifiers, PointerButton};
+    use egui_kittest::Harness;
+
+    use super::*;
+
+    #[test]
+    fn a_click_on_its_button_opens_it_and_one_outside_closes_it() {
+        // A mouse's press and release reach two frames, a touchpad's tap only one.
+        for frames in [vec![vec![true], vec![false]], vec![vec![true, false]]] {
+            for button in [PointerButton::Primary, PointerButton::Secondary] {
+                let mut harness = Harness::new_ui_state(
+                    |ui, open: &mut Option<State>| {
+                        let response = ui.button("Menu");
+                        if response.clicked() || response.secondary_clicked() {
+                            *open = Some(State::dropdown(response.rect.left_bottom()));
+                        }
+                        show(ui, open, &[Item::new("copy", "Copy")]);
+                    },
+                    None,
+                );
+                for (pos, open) in [
+                    (Pos2::new(20.0, 16.0), true),
+                    (Pos2::new(500.0, 400.0), false),
+                ] {
+                    harness.event(Event::PointerMoved(pos));
+                    harness.step();
+                    for pressed in &frames {
+                        let events = pressed.iter().map(|pressed| Event::PointerButton {
+                            pos,
+                            button,
+                            pressed: *pressed,
+                            modifiers: Modifiers::NONE,
+                        });
+                        harness.input_mut().events.extend(events);
+                        harness.step();
+                    }
+                    harness.step();
+                    assert_eq!(harness.state().is_some(), open, "{button:?} {frames:?}");
+                }
+            }
+        }
+    }
 }

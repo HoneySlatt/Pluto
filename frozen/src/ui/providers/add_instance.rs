@@ -793,7 +793,7 @@ fn identity_step(
         }
     }
     if let Some(picker) = dialog.picker.as_mut() {
-        match picker.show(ui, swatch) {
+        match picker.show(ui, &response) {
             PickerEvent::None => {}
             PickerEvent::Commit(value) => dialog.accent = value,
             PickerEvent::Close(pending) => {

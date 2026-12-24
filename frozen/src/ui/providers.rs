@@ -1283,7 +1283,7 @@ impl App {
             ));
         }
         if let Some(picker) = self.accent_picker.as_mut().filter(|p| p.row == row.id) {
-            match picker.show(ui, pipette) {
+            match picker.show(ui, &pick) {
                 PickerEvent::None => {}
                 PickerEvent::Commit(value) => self.save_accent_color(row, &value),
                 PickerEvent::Close(pending) => {

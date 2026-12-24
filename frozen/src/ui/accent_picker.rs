@@ -30,6 +30,8 @@ pub(crate) struct AccentPicker {
     pub(crate) value: String,
     /// The value waiting for its delayed commit, and when it was set.
     pending: Option<(String, f64)>,
+    /// Not shown yet: the click that opened it must not close it.
+    fresh: bool,
 }
 
 /// What the popover asks the caller to save.
@@ -50,6 +52,7 @@ impl AccentPicker {
             hex_draft: None,
             value: value.clone(),
             pending: None,
+            fresh: true,
         }
     }
 
@@ -66,8 +69,11 @@ impl AccentPicker {
         self.change(&hex, now);
     }
 
-    /// The popover below `anchor`; returns what to save this frame.
-    pub(crate) fn show(&mut self, ui: &mut Ui, anchor: Rect) -> PickerEvent {
+    /// The popover below `button`, whose click opened it and closes it; returns what to save this
+    /// frame.
+    pub(crate) fn show(&mut self, ui: &mut Ui, button: &egui::Response) -> PickerEvent {
+        let anchor = button.rect;
+        let button_closes = !std::mem::take(&mut self.fresh) && button.clicked();
         let now = ui.input(|i| i.time);
         let rect = Rect::from_min_size(
             Pos2::new(anchor.left(), anchor.bottom() + 6.0),
@@ -117,11 +123,8 @@ impl AccentPicker {
         let pressed_outside = ui.input(|i| i.pointer.any_pressed())
             && !area.response.contains_pointer()
             && !ui.rect_contains_pointer(anchor);
-        let anchor_clicked = ui.input(|i| i.pointer.any_pressed())
-            && ui.rect_contains_pointer(anchor)
-            && !area.response.contains_pointer();
         if pressed_outside
-            || anchor_clicked
+            || button_closes
             || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             return PickerEvent::Close(self.pending.take().map(|(v, _)| v));
@@ -419,7 +422,48 @@ fn clear_button(ui: &Ui, rect: Rect, enabled: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::{Event, Modifiers, PointerButton};
+    use egui_kittest::Harness;
+
     use super::*;
+
+    #[test]
+    fn a_click_on_its_button_opens_it_then_closes_it() {
+        let mut harness = Harness::new_ui_state(
+            |ui, picker: &mut Option<AccentPicker>| {
+                let button = ui.button("Color");
+                if button.clicked() && picker.is_none() {
+                    *picker = Some(AccentPicker::new("row".into(), None));
+                }
+                if let Some(open) = picker
+                    && matches!(open.show(ui, &button), PickerEvent::Close(_))
+                {
+                    *picker = None;
+                }
+            },
+            None,
+        );
+        let pos = Pos2::new(20.0, 16.0);
+        harness.event(Event::PointerMoved(pos));
+        harness.step();
+        let event = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // A mouse's press and release reach two frames, a touchpad's tap only one.
+        for frames in [vec![vec![true], vec![false]], vec![vec![true, false]]] {
+            for open in [true, false] {
+                for pressed in &frames {
+                    let events = pressed.iter().map(|pressed| event(*pressed));
+                    harness.input_mut().events.extend(events);
+                    harness.step();
+                }
+                assert_eq!(harness.state().is_some(), open, "{frames:?}");
+            }
+        }
+    }
 
     #[test]
     fn hex_and_hsv_round_trip_like_upstream() {
