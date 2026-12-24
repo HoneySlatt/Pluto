@@ -5,7 +5,7 @@
   [0017](0017-pluto-measured-against-the-market.md) (safe images and icons of answers loaded), and
   [0018](0018-the-markets-features-and-the-triage.md) (the terminal kept; family 1's direction); amended
   by [0024](0024-cuts-kept-in-the-egui-client-until-uwui.md) (three cuts kept in the egui client) and [0040](0040-out-of-the-plan.md) (the modal navigation waits for the editor's core or a decision of its own); superseded in part by [0072](0072-privacy-secrets-and-the-sandbox.md) (the safe images and icons of
-  answers)
+  answers) and [0088](0088-grok-through-t3s-grok-build.md) (Cursor's driver cut)
 - Date: 2026-11-10
 
 ## Context

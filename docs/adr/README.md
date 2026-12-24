@@ -25,7 +25,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 |---|---|---|
 | [0001](0001-a-native-client-on-egui-until-uwui.md) | A native client, on egui until uwui | Accepted; amended by 0016 and 0038 |
 | [0002](0002-the-android-app-until-uwui.md) | The Android app, in Kotlin until uwui | Accepted; amended by 0018 and 0038 |
-| [0003](0003-what-pluto-is-to-become.md) | What Pluto is to become | Accepted; superseded in part by 0062, 0079 and 0087; amended by 0011, 0016, 0018, 0019, 0020, 0022, 0030 and 0040 |
+| [0003](0003-what-pluto-is-to-become.md) | What Pluto is to become | Accepted; superseded in part by 0062, 0079, 0087 and 0088; amended by 0011, 0016, 0018, 0019, 0020, 0022, 0030 and 0040 |
 | [0004](0004-plutos-own-server-in-rust.md) | Pluto's own server, in Rust, in front of the frozen fork | Superseded by 0038 |
 | [0005](0005-plutos-own-typed-protocol.md) | Pluto's own typed protocol | Superseded by 0067; amended by 0033 |
 | [0006](0006-agents-drivers.md) | Agents' drivers | Superseded by 0062; amended by 0011, 0021 and 0031 |
@@ -44,10 +44,10 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; superseded in part by 0072; amends 0003 and 0009; amended by 0040 |
 | [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052 and 0062; amends 0003; amended by 0040 |
 | [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; superseded in part by 0086; amends 0006 and 0010 |
-| [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
+| [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072 and 0088; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
 | [0024](0024-cuts-kept-in-the-egui-client-until-uwui.md) | Cuts kept in the egui client until uwui | Accepted; amends 0022 |
-| [0025](0025-agents-sessions-recorded-and-replayed.md) | Agents' sessions recorded and replayed | Accepted; superseded in part by 0047; amends 0012 |
+| [0025](0025-agents-sessions-recorded-and-replayed.md) | Agents' sessions recorded and replayed | Accepted; superseded in part by 0047 and 0088; amends 0012 |
 | [0026](0026-the-rivals-measured-how.md) | How the rivals are measured | Accepted; amends 0014, 0015 and 0017; amended by 0028 |
 | [0027](0027-the-rivals-measures-set-aside.md) | The rivals' measures set aside until the owner's go | Accepted; amends 0017; amended by 0039 |
 | [0028](0028-the-open-rivals-and-the-web-chats-measured.md) | How the open rivals and the web chats are measured | Accepted; amends 0026; amended by 0029 |
@@ -110,3 +110,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0085](0085-a-torn-tail-is-a-last-line-never-finished.md) | A torn tail is a last line never finished; any other bad line is damage | Accepted; supersedes in part 0076 |
 | [0086](0086-probe-deepseek-harness-compatibility.md) | Probe DeepSeek Harness compatibility rather than pin its version | Accepted; supersedes in part 0021 |
 | [0087](0087-pluto-follows-t3-code-with-its-own-client.md) | Pluto follows T3 Code's server, with a client of its own | Accepted; supersedes 0030, 0038, 0079, 0082 and 0083; supersedes in part 0003 and 0010 |
+| [0088](0088-grok-through-t3s-grok-build.md) | Grok runs through T3's Grok Build | Accepted; supersedes in part 0003, 0022 and 0025 |

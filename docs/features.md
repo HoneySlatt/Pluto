@@ -352,7 +352,7 @@ next.
 | 16.19 | server: the drivers' contract | `provider-core` | — | C | Keep, in Rust ([ADR-0062](adr/0062-engines-plutos-loop-and-their-seams.md)) |
 | 16.20 | server: Codex | `CodexDriver.ts` | — | C | Keep |
 | 16.21 | server: Claude | `ClaudeDriver.ts` | — | C | Keep |
-| 16.22 | server: Cursor | `provider-cursor` | — | — | Cut (ADR-0003) |
+| 16.22 | server: Cursor, now T3's Grok Build | `provider-cursor` | — | — | Keep (ADR-0088) |
 | 16.23 | server: Grok | `provider-grok` | — | C | Keep |
 | 16.24 | server: OpenCode | `provider-opencode` | — | C | Keep |
 | 16.25 | server: Antigravity | `AntigravityDriver.ts` | — | C | Keep |
