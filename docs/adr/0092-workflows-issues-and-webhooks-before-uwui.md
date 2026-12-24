@@ -1,7 +1,8 @@
 # 0092. Everything but 1Password before uwui
 
 - Status: Accepted; supersedes [0091](0091-workflows-issues-and-webhooks-wait-for-uwui.md); amends
-  [0087](0087-pluto-follows-t3-code-with-its-own-client.md) (what the client gets before uwui)
+  [0087](0087-pluto-follows-t3-code-with-its-own-client.md) (what the client gets before uwui);
+  amended by [0093](0093-no-guest-links.md)
 - Date: 2026-12-24
 
 ## Context

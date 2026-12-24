@@ -114,4 +114,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0089](0089-the-pull-request-in-the-right-panel.md) | The pull request comes back to the right panel | Accepted; supersedes in part 0022 |
 | [0090](0090-the-android-app-stays-plutos-own.md) | The Android app stays Pluto's own, and catches up later | Accepted; amends 0087 |
 | [0091](0091-workflows-issues-and-webhooks-wait-for-uwui.md) | Workflows, issues and webhook tasks wait for uwui; no 1Password | Superseded by 0092 |
-| [0092](0092-workflows-issues-and-webhooks-before-uwui.md) | Everything but 1Password before uwui | Accepted; supersedes 0091; amends 0087 |
+| [0092](0092-workflows-issues-and-webhooks-before-uwui.md) | Everything but 1Password before uwui | Accepted; supersedes 0091; amends 0087; amended by 0093 |
+| [0093](0093-no-guest-links.md) | No guest links | Accepted; amends 0092 |

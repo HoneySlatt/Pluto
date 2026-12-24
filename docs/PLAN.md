@@ -17,7 +17,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Stage A runs.** The server is moved onto T3 v0.1.17 in a worktree of its own,
   `~/Projects/pluto-server-next`, branch `pluto-0.1.17`. The owner's live server stays on the old
   fork until A3.
-- The egui client is worked on again: repairs first (A2), T3's missing features next (Stage B).
+- The egui client is worked on again: repairs first (A2). T3's missing features, Stage B of the
+  [roadmap](ROADMAP.md), are already being added alongside, by several agents at once.
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and catches up with T3's after Stage B
   ([ADR-0090](adr/0090-the-android-app-stays-plutos-own.md)). Until then it takes fixes only, and
