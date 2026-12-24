@@ -851,7 +851,24 @@ fn run(
     }
 }
 
-fn remote_error(exit: &Value) -> String {
+/// What `remote_error` says of a refusal that carries no words.
+pub const UNNAMED_ERROR: &str = "The server rejected the request";
+/// What it says of a method the server does not have, being older than this client.
+pub const UNKNOWN_REQUEST: &str = "The server does not know this request";
+
+/// What a request the server ended in failure says to the user, from the `exit` it sent.
+pub fn remote_error(exit: &Value) -> String {
+    // Effect's `RpcServer` ends a method it has no handler for with this defect, and no error.
+    let unknown = |cause: &Value| {
+        let defect = cause["defect"].as_str();
+        defect.is_some_and(|words| words.starts_with("Unknown request tag:"))
+    };
+    if exit["cause"]
+        .as_array()
+        .is_some_and(|causes| causes.iter().any(unknown))
+    {
+        return UNKNOWN_REQUEST.to_owned();
+    }
     let errors = || {
         exit["cause"]
             .as_array()
@@ -873,7 +890,7 @@ fn remote_error(exit: &Value) -> String {
         .flat_map(|error| [&error["message"], &error["detail"]])
         .filter_map(Value::as_str)
         .find(|words| !words.trim().is_empty())
-        .unwrap_or("The server rejected the request")
+        .unwrap_or(UNNAMED_ERROR)
         .to_owned()
 }
 
@@ -943,6 +960,27 @@ mod tests {
             refused(&[json!({"_tag": "SecretRequestError", "reason": "not_found"})]),
             "This secret request no longer exists."
         );
+    }
+
+    #[test]
+    fn a_method_the_server_does_not_have_is_told_from_a_refusal() {
+        let ended = |cause: Value| remote_error(&json!({"_tag": "Failure", "cause": cause}));
+        let unknown = "Unknown request tag: provider.auth.subscribe";
+        assert_eq!(
+            ended(json!([{"_tag": "Die", "defect": unknown}])),
+            UNKNOWN_REQUEST
+        );
+        for cause in [
+            json!([{"_tag": "Die", "defect": "a bug"}]),
+            json!([{"_tag": "Die", "defect": {"name": "Error", "message": "a bug"}}]),
+            json!([{"_tag": "Interrupt"}]),
+            json!([{"_tag": "Fail", "error": {"_tag": "EnvironmentScopeRequiredError"}}]),
+            json!([]),
+            json!("odd"),
+            Value::Null,
+        ] {
+            assert_eq!(ended(cause.clone()), UNNAMED_ERROR, "{cause}");
+        }
     }
 
     #[test]

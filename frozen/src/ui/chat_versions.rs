@@ -401,6 +401,10 @@ impl App {
         let attachments = original.map_or(Value::Null, |item| item.get("attachments").clone());
         let context = original.map_or(Value::Null, |item| item.get("context").clone());
         let model = self.composer_model_json(false);
+        // Before the version is written, whose thread would never exist.
+        if !self.may_start_turn(model["instanceId"].as_str().unwrap_or_default()) {
+            return;
+        }
         let version = uuid::Uuid::new_v4().to_string();
         let send = match point {
             BranchPoint::After { thread: owner, run } => TurnSend {

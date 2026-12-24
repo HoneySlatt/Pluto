@@ -969,13 +969,17 @@ impl App {
             self.inline_message_context(),
         );
         let before = self.mode_commands(&thread, &runtime, mode);
-        self.start_turn(crate::ui::composer::TurnSend {
+        let started = self.start_turn(crate::ui::composer::TurnSend {
             thread_id: thread.id.clone(),
             before,
             message: command,
             launch: false,
             uploads: Vec::new(),
         });
+        // What was written stays with a plan that nobody takes.
+        if !started {
+            return;
+        }
         self.composer.clear();
         self.composer_contexts.clear();
         let key = self.composer_key(false);
@@ -1019,14 +1023,16 @@ impl App {
             crate::ui::composer::message_dispatch(&thread_id, &prompt, &model, "auto");
         command["titleSeed"] = json!(title);
         command["sourcePlanRef"] = json!({"threadId": thread.id, "planId": plan.id});
-        self.start_turn(crate::ui::composer::TurnSend {
+        let started = self.start_turn(crate::ui::composer::TurnSend {
             thread_id: thread_id.clone(),
             before: vec![create],
             message: command,
             launch: false,
             uploads: Vec::new(),
         });
-        self.select_thread(Some(thread_id));
+        if started {
+            self.select_thread(Some(thread_id));
+        }
     }
 }
 
@@ -1052,6 +1058,27 @@ mod tests {
             strip_displayed_plan_markdown(PLAN),
             "Remplacer le moteur.\n\n## Étapes\n\n1. Un\n2. Deux"
         );
+    }
+
+    #[test]
+    fn a_plan_for_the_retired_agent_leaves_all_as_it_was() {
+        let plan = ProposedPlan {
+            id: "plan".into(),
+            plan_markdown: PLAN.into(),
+            ..Default::default()
+        };
+        let mut client = crate::ui::providers::testing::Client::on_retired_agent();
+        let app = client.harness.state_mut();
+        app.composer = "Shorter".into();
+        app.submit_plan_follow_up(&plan);
+        assert_eq!(app.composer, "Shorter", "the feedback is lost");
+        client.assert_no_turn();
+        client.harness.state_mut().composer.clear();
+        client.harness.state_mut().submit_plan_follow_up(&plan);
+        client.assert_no_turn();
+        let app = client.harness.state_mut();
+        app.implement_plan_in_new_thread(&plan);
+        client.assert_no_turn();
     }
 
     #[test]

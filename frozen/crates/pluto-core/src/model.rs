@@ -1671,13 +1671,19 @@ pub fn command(kind: &str, thread_id: &str) -> Value {
     json!({"type":kind,"commandId":uuid::Uuid::new_v4().to_string(),"threadId":thread_id})
 }
 
-/// Whether Pluto's clients hide a provider instance from every list they
-/// draw and every choice they make: its driver was cut by the triage
-/// (ADR-0022), though the frozen fork still offers it. A thread already on
-/// it keeps its mark and its model's name.
-pub fn is_cut_driver(provider: &Value) -> bool {
-    const CUT_DRIVERS: [&str; 1] = ["cursor"];
-    CUT_DRIVERS.contains(&provider["driver"].as_str().unwrap_or_default())
+/// The driver T3 retired for Grok Build, whose own driver is `cursor` (ADR-0088).
+pub const RETIRED_DRIVER: &str = "grok";
+
+/// Whether a provider instance is of the retired driver, and the server does
+/// not run it (`reportedLegacyGrokStillRuns`): the clients then offer it for
+/// no choice. An older server can still have it signed in and ready. What a
+/// snapshot leaves out counts for it.
+pub fn is_retired(provider: &Value) -> bool {
+    provider["driver"] == RETIRED_DRIVER
+        && (provider["enabled"] == false
+            || provider["installed"] == false
+            || provider["availability"] == "unavailable"
+            || provider["auth"]["status"] == "unauthenticated")
 }
 
 #[cfg(test)]
@@ -1703,6 +1709,34 @@ mod tests {
             "userMessageId":"m","rootNodeId":null,"activeAttemptId":null,"status":status,
             "requestedAt":AT,"startedAt":null,"completedAt":null,"checkpointId":null,
             "contextHandoffId":null})
+    }
+
+    #[test]
+    fn the_retired_driver_is_kept_only_where_the_server_still_runs_it() {
+        let grok = |fields: Value| {
+            let mut provider = json!({"instanceId": "grok", "driver": "grok", "enabled": true,
+                "installed": true, "auth": {"status": "authenticated"}});
+            for (key, value) in fields.as_object().unwrap() {
+                provider[key] = value.clone();
+            }
+            is_retired(&provider)
+        };
+        assert!(!grok(json!({})));
+        assert!(!grok(json!({"auth": {"status": "unknown"}})));
+        assert!(!grok(json!({"availability": "available"})));
+        assert!(grok(json!({"enabled": false})));
+        assert!(grok(json!({"installed": false})));
+        assert!(grok(json!({"availability": "unavailable"})));
+        assert!(grok(json!({"auth": {"status": "unauthenticated"}})));
+        // Absent or malformed fields say nothing against it.
+        assert!(!is_retired(&json!({"driver": "grok"})));
+        assert!(!is_retired(
+            &json!({"driver": "grok", "enabled": "no", "installed": null, "auth": []})
+        ));
+        // The other drivers have their own switches.
+        assert!(!is_retired(&json!({"driver": "cursor", "enabled": false})));
+        assert!(!is_retired(&json!({"driver": 4, "enabled": false})));
+        assert!(!is_retired(&Value::Null));
     }
 
     fn detail() -> State {

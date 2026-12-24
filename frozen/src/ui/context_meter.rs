@@ -747,6 +747,13 @@ mod tests {
     }
 
     #[test]
+    fn the_retired_agent_does_not_compact() {
+        let mut client = crate::ui::providers::testing::Client::on_retired_agent();
+        client.harness.state_mut().compact_context();
+        client.assert_no_turn();
+    }
+
+    #[test]
     fn offers_compaction_once_the_cache_expired() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-27T12:00:00Z")
             .unwrap()

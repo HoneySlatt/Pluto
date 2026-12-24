@@ -9,10 +9,9 @@ use serde_json::{Value, json};
 pub(crate) use pluto_core::commands::{launch_input, message_dispatch};
 
 use crate::app::App;
-use crate::model::ModelSelection;
+use crate::model::{ModelSelection, RETIRED_DRIVER, is_retired};
 use crate::requests::{PendingApproval, PendingUserInput};
 use crate::theme::{self, Weight, font};
-use crate::ui::pickers::is_cut_driver;
 use crate::ui::requests_panel::OVERLAP;
 use crate::ui::{cite, widgets};
 
@@ -84,6 +83,13 @@ fn title_seed(
     } else {
         format!("{}...", chars[..50].iter().collect::<String>())
     }
+}
+
+/// The empty prompt's text, in the prompt's own type.
+fn placeholder_galley(ui: &Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
+    let color = theme::alpha(theme::muted_foreground(), 0.75);
+    let line = theme::composer_line();
+    widgets::galley(ui, text, theme::composer_font(), color, line, wrap)
 }
 
 /// Width of a labelled picker (`picker`).
@@ -166,6 +172,12 @@ impl TurnSend {
                 self.message["commandId"].as_str().unwrap_or_default()
             )
         }
+    }
+
+    /// The agent that would run the turn.
+    fn instance_id(&self) -> String {
+        let instance = self.message["modelSelection"]["instanceId"].as_str();
+        instance.unwrap_or_default().to_owned()
     }
 
     fn message_id(&self) -> String {
@@ -258,8 +270,16 @@ impl App {
             .map_or(&self.composer, |draft| &draft.custom);
         let collapsed = cite::collapse(text);
         let chips: Vec<cite::Chip> = collapsed.tokens.iter().map(|(c, _)| c.clone()).collect();
-        let galley = cite::composer_galley(ui, &collapsed.display, &chips, width - 34.0);
-        galley.size().y.clamp(MIN_TEXT_HEIGHT, MAX_TEXT_HEIGHT)
+        let mut height = cite::composer_galley(ui, &collapsed.display, &chips, width - 34.0)
+            .size()
+            .y;
+        // Why the agent takes no message stands in the empty prompt, whole.
+        if self.composer.is_empty()
+            && let Some(reason) = self.composer_retired(self.selected.is_none())
+        {
+            height = height.max(placeholder_galley(ui, reason, width - 34.0).size().y);
+        }
+        height.clamp(MIN_TEXT_HEIGHT, MAX_TEXT_HEIGHT)
     }
 
     /// The attached images' row above the prompt (`mb-3 flex flex-wrap
@@ -499,6 +519,7 @@ impl App {
             !self.providers().is_empty() && self.composer_provider(draft).is_none();
         // `phase === "disconnected"`: a thread that never ran (or a draft).
         let never_ran = draft || self.current_thread().is_none_or(|t| t.runtime.is_none());
+        let retired = self.composer_retired(draft).map(str::to_owned);
         let placeholder = match mode {
             Mode::Approval(..) => "Resolve this approval request to continue",
             Mode::Question(_) if question.is_none() => "This question cannot be answered here",
@@ -507,10 +528,11 @@ impl App {
             Mode::Question(_) => {
                 "Type your own answer, or leave this blank to use the selected option"
             }
-            Mode::Plan(_) => "Add feedback to refine the plan, or leave this blank to implement it",
             Mode::Normal if draft && self.draft_project().is_none() => {
                 "Choose a project above to start a thread"
             }
+            Mode::Normal | Mode::Plan(_) if let Some(reason) = &retired => reason.as_str(),
+            Mode::Plan(_) => "Add feedback to refine the plan, or leave this blank to implement it",
             Mode::Normal if provider_unavailable => {
                 "Enable a provider in Settings to send a message"
             }
@@ -528,14 +550,14 @@ impl App {
             || matches!(mode, Mode::Approval(..))
         {
             // Painted here so it shares the editor's 22.75px line box.
-            widgets::text(
-                ui,
-                text_rect.min,
-                placeholder,
-                theme::composer_font(),
-                theme::alpha(theme::muted_foreground(), 0.75),
-                theme::composer_line(),
-            );
+            let wrap = if retired.is_some() {
+                text_rect.width()
+            } else {
+                f32::INFINITY
+            };
+            let galley = placeholder_galley(ui, placeholder, wrap);
+            ui.painter()
+                .galley(text_rect.min, galley, theme::muted_foreground());
         }
         if matches!(mode, Mode::Approval(..)) {
             return;
@@ -726,7 +748,10 @@ impl App {
             Mode::Question(input) => {
                 self.question_actions(ui, right, bar_top, input, &thread_id, submit)
             }
-            Mode::Plan(plan) => self.plan_actions(ui, right, bar_top, plan, submit),
+            // A plan's own buttons would send to an agent that takes nothing more.
+            Mode::Plan(plan) if retired.is_none() => {
+                self.plan_actions(ui, right, bar_top, plan, submit)
+            }
             _ => self.send_actions(ui, right, bar_top, draft, submit),
         };
         // The context window meter sits between the attach button and the actions.
@@ -1189,6 +1214,10 @@ impl App {
             return send.left();
         }
         let resume = !draft && !has_content && !editing && self.can_resume();
+        let retired = self
+            .composer_retired(draft)
+            .filter(|_| !editing)
+            .map(str::to_owned);
         // `submitStatus`: why the button is off, shown as its tooltip.
         let status = if !self.connected() {
             Some(if self.connecting() {
@@ -1199,6 +1228,7 @@ impl App {
         } else {
             self.worktree_send_block()
                 .or_else(|| self.clone_send_block())
+                .or(retired.as_deref())
         };
         let can_send = (has_content || resume) && status.is_none();
         // `compactBeforeSendTokens`: a stale Claude session offers to compact
@@ -1293,6 +1323,9 @@ impl App {
                 let alternate = ui.input(|i| i.modifiers.command);
                 self.submit_message(draft, alternate);
             }
+        } else if let Some(reason) = retired.filter(|_| submit && has_content) {
+            // The prompt hides the reason, and the button's tooltip is out of the keyboard's reach.
+            self.notify(crate::ui::toasts::Kind::Warning, reason);
         }
         left
     }
@@ -1771,12 +1804,16 @@ impl App {
     }
 
     /// The driver whose mark shows for `instance_id`: Ollama's for its
-    /// OpenCode companion.
+    /// OpenCode companion. The retired agent's default instance keeps its own
+    /// where the server lists it no more.
     pub(crate) fn provider_driver(&self, instance_id: &str) -> Option<String> {
         let provider = self
             .providers()
             .iter()
-            .find(|p| p["instanceId"] == instance_id)?;
+            .find(|p| p["instanceId"] == instance_id);
+        let Some(provider) = provider else {
+            return (instance_id == RETIRED_DRIVER).then(|| instance_id.to_owned());
+        };
         if crate::ui::pickers::is_ollama_companion(self.providers(), provider) {
             return Some("ollama".into());
         }
@@ -1858,10 +1895,7 @@ impl App {
         };
         if let Ok(selection) = serde_json::from_value::<ModelSelection>(settings)
             && !selection.model.is_empty()
-            && !self
-                .providers()
-                .iter()
-                .any(|p| p["instanceId"] == selection.instance_id.as_str() && is_cut_driver(p))
+            && self.retired_agent(&selection.instance_id).is_none()
         {
             return selection;
         }
@@ -1870,7 +1904,7 @@ impl App {
             return selection;
         }
         for provider in self.providers() {
-            if provider["status"] != "ready" || is_cut_driver(provider) {
+            if provider["status"] != "ready" || is_retired(provider) {
                 continue;
             }
             let models = provider["models"]
@@ -2344,14 +2378,20 @@ impl App {
     }
 
     /// Sends a message: persists its images, then each command it waits on,
-    /// then the message (`startThreadTurn`).
-    pub(crate) fn start_turn(&mut self, mut send: TurnSend) {
+    /// then the message (`startThreadTurn`). False when nothing leaves, as its
+    /// agent takes no message (`may_start_turn`) or turns may not start in
+    /// this run: what was typed for it stays, or comes back.
+    pub(crate) fn start_turn(&mut self, mut send: TurnSend) -> bool {
+        if !self.may_start_turn(&send.instance_id()) {
+            self.give_back(&send.send_key());
+            return false;
+        }
         if self.blocks_turn_starts() {
             self.notify(
                 crate::ui::toasts::Kind::Warning,
                 "Turn starts are blocked in this run",
             );
-            return;
+            return false;
         }
         if !send.uploads.is_empty() {
             let key = format!("persist:{}", send.message_id());
@@ -2362,21 +2402,18 @@ impl App {
             });
             self.turn_sends.insert(key.clone(), send);
             self.send_request(key, "assets.persistChatAttachments", payload);
-            return;
-        }
-        if !send.before.is_empty() {
+        } else if !send.before.is_empty() {
             let command = send.before.remove(0);
             let id = command["commandId"].as_str().unwrap_or_default().to_owned();
             self.turn_sends.insert(format!("after:{id}"), send);
             self.dispatch(command);
-            return;
-        }
-        if send.launch {
+        } else if send.launch {
             let key = format!("launch:{}", send.thread_id);
             self.send_request(key, "orchestration.launchThread", send.message);
         } else {
             self.dispatch(send.message);
         }
+        true
     }
 
     /// The persisted images of a message on its way, a launch's outcome or a

@@ -733,6 +733,10 @@ impl App {
     /// Starts creating the design: the project first, unless the folder
     /// already is one.
     fn create_design(&mut self, selection: &ModelSelection) {
+        // Before the project is made, that the turn would leave empty.
+        if !self.may_start_turn(&selection.instance_id) {
+            return;
+        }
         // The references go with the brief once their files are uploaded.
         let files = match self.file_attachments() {
             Ok(files) => files,
@@ -1004,5 +1008,24 @@ mod tests {
             "design-a-pricing-page-for"
         );
         assert_eq!(slug("   "), "untitled-design");
+    }
+
+    #[test]
+    fn a_design_for_the_retired_agent_makes_no_project() {
+        let mut client = crate::ui::providers::testing::Client::on_retired_agent();
+        let app = client.harness.state_mut();
+        app.design_home.brief = "A pricing page".into();
+        app.design_home.folder = "/fixture/designs/pricing".into();
+        let on = |instance: &str| ModelSelection {
+            instance_id: instance.into(),
+            model: "m".into(),
+            options: None,
+        };
+        app.create_design(&on("grok"));
+        assert!(app.design_home.creating.is_none());
+        assert_eq!(app.design_home.brief, "A pricing page", "the brief is lost");
+        client.assert_no_turn();
+        client.harness.state_mut().create_design(&on("codex"));
+        assert_eq!(client.turns(), ["projects.mutate"]);
     }
 }

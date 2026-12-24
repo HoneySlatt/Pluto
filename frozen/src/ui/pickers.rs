@@ -5,7 +5,7 @@ use eframe::egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind,
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::model::ModelSelection;
+use crate::model::{ModelSelection, is_retired};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
@@ -42,7 +42,7 @@ pub fn provider_icon(driver: &str) -> Option<(&'static str, Color32)> {
     match driver {
         "codex" => Some(("openai", theme::foreground())),
         "claudeAgent" => Some(("claude", Color32::from_rgb(0xd9, 0x77, 0x57))),
-        "cursor" => Some(("provider-cursor", Color32::from_rgb(0xed, 0xec, 0xec))),
+        "cursor" => Some(("provider-cursor", Color32::from_rgb(0xf5, 0xf5, 0xf5))),
         "grok" => Some(("provider-grok", Color32::from_rgb(0xf5, 0xf5, 0xf5))),
         "opencode" => Some(("opencode", Color32::WHITE)),
         "antigravity" => Some(("provider-antigravity", Color32::WHITE)),
@@ -65,8 +65,6 @@ pub fn provider_icon(driver: &str) -> Option<(&'static str, Color32)> {
 /// Pluto: drivers whose models run only in chats (the Ollama driver's server
 /// refuses other projects; their code runs through its OpenCode companion).
 const CHAT_ONLY_DRIVERS: [&str; 1] = ["ollama"];
-
-pub(crate) use pluto_core::model::is_cut_driver;
 
 /// Pluto: whether `provider` is the OpenCode instance the server runs beside
 /// an Ollama instance for code projects (`<ollama id>_code`, provider-ollama's
@@ -154,7 +152,7 @@ impl App {
             .any(|p| {
                 p["instanceId"] == selection.instance_id.as_str()
                     && p["enabled"] != false
-                    && !is_cut_driver(p)
+                    && !is_retired(p)
             })
             .then(|| selection.clone())
     }
@@ -409,6 +407,10 @@ impl App {
             .map(|r| r.provider_instance_id.clone())
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| thread.model_selection.instance_id.clone());
+        // An agent T3 retired holds no thread back: the server hands its text to the next one.
+        if self.retired_agent(&instance).is_some() {
+            return None;
+        }
         self.providers()
             .iter()
             .find(|p| p["instanceId"] == instance.as_str())
@@ -441,7 +443,7 @@ impl App {
         let providers = sort_instances(
             self.providers()
                 .iter()
-                .filter(|p| p["enabled"] != false && !is_cut_driver(p))
+                .filter(|p| p["enabled"] != false && !is_retired(p))
                 .filter(|p| {
                     chats || !CHAT_ONLY_DRIVERS.contains(&p["driver"].as_str().unwrap_or(""))
                 })
@@ -506,7 +508,12 @@ impl App {
             self.picker_query.clear();
         }
         if self.picker_provider.is_none() {
-            self.picker_provider = Some(selection.instance_id.clone());
+            // A retired agent has no place on the rail: the picker opens on the first ready one.
+            let first = providers.iter().find(|p| ready(p));
+            let first = first
+                .and_then(|p| p["instanceId"].as_str())
+                .filter(|_| self.retired_agent(&selection.instance_id).is_some());
+            self.picker_provider = Some(first.unwrap_or(&selection.instance_id).to_owned());
         }
         let active = self.picker_provider.clone().unwrap_or_default();
         let rect = Rect::from_min_size(
@@ -1377,18 +1384,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn cut_drivers_are_hidden_even_when_enabled() {
-        use serde_json::json;
-        assert!(is_cut_driver(
-            &json!({"instanceId": "cursor", "driver": "cursor", "enabled": true})
-        ));
-        assert!(!is_cut_driver(
-            &json!({"instanceId": "codex", "driver": "codex"})
-        ));
-        assert!(!is_cut_driver(&json!({})));
-    }
 
     #[test]
     fn a_driver_without_a_bundled_logo_has_the_neutral_mark() {

@@ -175,7 +175,7 @@ fn limit_pools(providers: &[Value], now: i64, environment: Option<&str>) -> Vec<
     for provider in providers {
         let limits = &provider["usageLimits"];
         let usable = provider["enabled"] != false
-            && !crate::ui::pickers::is_cut_driver(provider)
+            && !crate::model::is_retired(provider)
             && provider["installed"] != false
             && limits.is_object()
             && limits["unavailable"].is_null()
@@ -288,7 +288,7 @@ fn limit_notices(providers: &[Value], settings: &Value) -> Vec<String> {
             p["enabled"] == true
                 && p["installed"] == true
                 && p["availability"] != "unavailable"
-                && !crate::ui::pickers::is_cut_driver(p)
+                && !crate::model::is_retired(p)
         })
         .filter_map(|provider| {
             let limits = provider["usageLimits"].as_object()?;
@@ -368,7 +368,8 @@ pub(crate) fn driver_label(driver: &str) -> &str {
     match driver {
         "codex" => "Codex",
         "claudeAgent" => "Claude",
-        "grok" => "Grok",
+        "cursor" => "Grok Build",
+        "grok" => "Grok Build (legacy ACP)",
         "opencode" => "OpenCode",
         "antigravity" => "Antigravity",
         "kiro" => "Kiro",
@@ -1146,7 +1147,7 @@ mod tests {
         assert_eq!(
             limit_notices(&providers, &Value::Null),
             [
-                "Grok: No limits reported.",
+                "Grok Build (legacy ACP): No limits reported.",
                 "Z Code: Could not read limits."
             ]
         );
@@ -1157,6 +1158,8 @@ mod tests {
         for (driver, label) in [
             ("codex", "Codex"),
             ("claudeAgent", "Claude"),
+            ("cursor", "Grok Build"),
+            ("grok", "Grok Build (legacy ACP)"),
             ("opencode", "OpenCode"),
             ("antigravity", "Antigravity"),
             ("fx", "fx"),
@@ -1192,14 +1195,30 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_driver_has_no_limits_pool_or_notice() {
-        let cursor = json!({"driver": "cursor", "enabled": true, "installed": true,
-            "usageLimits": {"windows": [{"id": "p", "kind": "session", "label": "Session",
-                "usedPercent": 10, "windowDurationMins": 300}]}});
-        assert!(limit_pools(std::slice::from_ref(&cursor), 0, None).is_empty());
-        let failing = json!({"driver": "cursor", "enabled": true, "installed": true,
-            "usageLimits": {"windows": [], "unavailable": {"reason": "probeFailed"}}});
-        assert!(limit_notices(&[cursor, failing], &Value::Null).is_empty());
+    fn grok_build_has_its_limits_and_the_retired_agent_only_where_it_still_runs() {
+        let agent = |driver: &str, limits: Value| json!({"driver": driver, "enabled": true, "installed": true, "usageLimits": limits});
+        let windows = json!({"windows": [{"id": "p", "kind": "session", "label": "Session",
+            "usedPercent": 10, "windowDurationMins": 300}]});
+        let failed = json!({"windows": [], "unavailable": {"reason": "probeFailed"}});
+        let pools = |agent: Value| -> Vec<String> {
+            let pools = limit_pools(&[agent], 0, None);
+            pools.into_iter().map(|pool| pool.driver).collect()
+        };
+        assert_eq!(pools(agent("cursor", windows.clone())), ["cursor"]);
+        assert_eq!(
+            limit_notices(&[agent("cursor", failed.clone())], &Value::Null),
+            ["Grok Build: Could not read limits."]
+        );
+        // An older server still runs the agent T3 retired, until it is signed out.
+        let running = agent("grok", windows);
+        assert_eq!(pools(running.clone()), ["grok"]);
+        let signed_out = |mut agent: Value| {
+            agent["auth"] = json!({"status": "unauthenticated"});
+            agent
+        };
+        assert!(pools(signed_out(running)).is_empty());
+        let failing = signed_out(agent("grok", failed));
+        assert!(limit_notices(&[failing], &Value::Null).is_empty());
     }
 
     #[test]

@@ -4,24 +4,31 @@
 //!
 //! Ported: the provider instance list (status, version, update marker,
 //! enable switch), the selected instance's editor (display name with the
-//! redacted account, the driver's runtime fields, models with favorites,
-//! visibility and ordering). Edits are saved
-//! as `server.updateSettings` patches like upstream's
+//! redacted account, usage access, the sign-in and the dedicated API key of
+//! `setup`, the driver's runtime fields, environment variables, models with
+//! favorites, visibility and ordering) and adding or deleting an instance.
+//! Edits are saved as `server.updateSettings` patches like upstream's
 //! `buildProviderInstanceUpdatePatch` (without resetting the legacy
-//! `providers` mirror); model preferences are client settings.
+//! `providers` mirror), and taken back when they are refused (`saving`);
+//! model preferences are client settings.
 //!
-//! Not ported (a notice shows instead): adding or deleting instances, the
-//! accent color picker, environment variable editing, custom models, update
-//! installs and the Codex/Antigravity setup flows.
+//! An instance of a driver without a form here, one of a later server or the
+//! one T3 retired (`retired`), is listed and kept as it is.
+//!
+//! Not ported: installing or updating a provider's program, and the ChatGPT
+//! accounts Codex keeps itself.
 //! Credential fields (`control: "password"`) are write-only where
 //! `driver_secrets` lists them (Z Code's API key): the server sends only a
 //! redaction, and a typed value is saved, then dropped. The others (the
-//! Antigravity API key, the OpenCode server password) and environment
-//! variable values are not editable here. None is ever read or shown.
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+//! Antigravity API key, the OpenCode server password) are not editable here.
+//! None is ever read or shown.
+use eframe::egui::{
+    self, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+};
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::model::{RETIRED_DRIVER, is_retired};
 use crate::theme::{self, Weight, font};
 use crate::ui::accent_picker::{self, AccentPicker, PickerEvent};
 use crate::ui::custom_model_editor::{CustomModelEditor, EditorEvent};
@@ -33,10 +40,24 @@ use crate::ui::widgets;
 
 pub(crate) mod add_instance;
 mod environment;
+#[cfg(test)]
+mod page_tests;
+mod retired;
+mod saving;
+mod setup;
+mod sign_in;
+#[cfg(test)]
+pub(crate) mod testing;
 pub(crate) use add_instance::AddInstance;
 pub(crate) use environment::EnvDraft;
+pub(crate) use saving::ProviderSaves;
+pub(crate) use sign_in::{ProviderSignIn, SIGN_OUT_COMMAND};
 
 const WIDTH: f32 = 976.0;
+/// The page's margin in a window too narrow for `WIDTH`.
+const GUTTER: f32 = 20.0;
+/// `@min-[48rem]/providers:grid`: under it the list stands above the editor.
+const SIDE_BY_SIDE: f32 = 768.0;
 /// `providerCardHeightClassName`: the list and editor share a fixed height.
 const CARD_HEIGHT: f32 = 704.0;
 /// `grid-cols-[17rem_…]`.
@@ -47,7 +68,7 @@ const ACCENT_DEFAULT: Color32 = Color32::from_rgb(37, 99, 235); // blue-600
 /// `DEFAULT_DISABLED_PROVIDER_DRIVERS` (contracts `settings.ts`): built-in
 /// drivers that stay off until the user turns them on.
 const DEFAULT_DISABLED_DRIVERS: [&str; 10] = [
-    "grok",
+    "cursor",
     "muse",
     "kimiCode",
     "deepseekHarness",
@@ -140,7 +161,8 @@ fn driver_secrets(driver: &str) -> &'static [Field] {
 const DRIVERS: [(&str, &str, &str, Option<&str>); 10] = [
     ("codex", "Codex", "openai", None),
     ("claudeAgent", "Claude", "claude", None),
-    ("grok", "Grok", "provider-grok", Some("Early Access")),
+    // T3's own name for its `cursor` driver, which runs Grok (ADR-0088).
+    ("cursor", "Grok Build", "provider-cursor", None),
     ("opencode", "OpenCode", "opencode", None),
     ("antigravity", "Antigravity", "provider-antigravity", None),
     // Pluto's own drivers (packages/provider-kimi-code, provider-mistral-vibe,
@@ -221,12 +243,6 @@ fn driver_fields(driver: &str) -> &'static [Field] {
                 "e.g. --chrome",
             ),
         ],
-        "grok" => &[(
-            "binaryPath",
-            "Binary path",
-            "Path to the Grok CLI binary.",
-            "grok",
-        )],
         "opencode" => &[
             (
                 "binaryPath",
@@ -237,7 +253,7 @@ fn driver_fields(driver: &str) -> &'static [Field] {
             (
                 "serverUrl",
                 "Server URL",
-                "Leave blank to let T3 Code spawn the server when needed.",
+                "Leave blank to let Pluto spawn the server when needed.",
                 "http://127.0.0.1:4096",
             ),
         ],
@@ -324,14 +340,18 @@ struct InstanceRow {
 }
 
 impl InstanceRow {
-    /// `resolveProviderInstanceEnabled`: an explicit false on the envelope
+    /// `resolveReportedProviderEnabled`: an explicit false on the envelope
     /// or the config wins, then the envelope, the config, and the driver's
-    /// default.
-    fn enabled(&self) -> bool {
+    /// default. The retired driver is on only where the server, as `live`
+    /// tells, still runs it.
+    fn enabled(&self, live: Option<&Value>) -> bool {
         let envelope = self.instance["enabled"].as_bool();
         let config = self.instance["config"]["enabled"].as_bool();
         if envelope == Some(false) || config == Some(false) {
             return false;
+        }
+        if self.driver == RETIRED_DRIVER {
+            return live.is_some_and(|provider| !is_retired(provider));
         }
         envelope
             .or(config)
@@ -523,13 +543,14 @@ fn section_title(ui: &Ui, pos: Pos2, text: &str) {
 }
 
 fn paint_card(ui: &Ui, rect: Rect) {
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(14),
-        card_fill(),
-        Stroke::new(1.0, card_border()),
-        StrokeKind::Inside,
-    );
+    ui.painter().add(card_shape(rect));
+}
+
+/// The card alone, for one painted once its content gave its height.
+fn card_shape(rect: Rect) -> egui::epaint::RectShape {
+    let stroke = Stroke::new(1.0, card_border());
+    let radius = CornerRadius::same(14);
+    egui::epaint::RectShape::new(rect, radius, card_fill(), stroke, StrokeKind::Inside)
 }
 
 /// `readCustomModelEntries`: slugs (strings or `{slug, name}`), first
@@ -627,18 +648,24 @@ impl App {
     /// driver's default slot (an explicit `providerInstances` entry, one
     /// synthesized from the legacy `providers` blob, or, for Codex and
     /// Claude, which run unconfigured, the driver's default config), its
-    /// custom instances, then instances of drivers this build does not know.
+    /// custom instances, then instances of drivers this build does not know,
+    /// the retired one among them.
     fn provider_rows(&self) -> Vec<InstanceRow> {
         let settings = &self.state.config["settings"];
         let instances = settings["providerInstances"].as_object();
+        let synthesize = |driver: &str| {
+            settings["providers"][driver].as_object().map(|legacy| {
+                let mut config = legacy.clone();
+                let enabled = config
+                    .remove("enabled")
+                    .unwrap_or_else(|| json!(!DEFAULT_DISABLED_DRIVERS.contains(&driver)));
+                json!({"driver": driver, "enabled": enabled, "config": config})
+            })
+        };
         let mut rows = Vec::new();
         for (driver, ..) in DRIVERS {
             let explicit = instances.and_then(|i| i.get(driver)).cloned();
-            let synthesized = settings["providers"][driver].as_object().map(|legacy| {
-                let mut config = legacy.clone();
-                let enabled = config.remove("enabled").unwrap_or(json!(true));
-                json!({"driver": driver, "enabled": enabled, "config": config})
-            });
+            let synthesized = synthesize(driver);
             let unconfigured =
                 matches!(driver, "codex" | "claudeAgent").then(|| json!({"driver": driver}));
             if let Some(instance) = explicit.or(synthesized).or(unconfigured) {
@@ -660,13 +687,27 @@ impl App {
         }
         for (id, instance) in instances.into_iter().flatten() {
             let driver = instance["driver"].as_str().unwrap_or_default();
-            if driver_meta(driver).is_none() && !crate::ui::pickers::is_cut_driver(instance) {
+            if driver_meta(driver).is_none() {
                 rows.push(InstanceRow {
                     id: id.clone(),
                     driver: driver.into(),
                     instance: instance.clone(),
                 });
             }
+        }
+        // An older server that still runs the retired agent may hold its
+        // settings where they were before instances.
+        let listed = rows.iter().any(|row| row.id == RETIRED_DRIVER);
+        let live = self.live_provider(RETIRED_DRIVER);
+        if !listed
+            && live.is_some_and(|provider| !is_retired(&provider))
+            && let Some(instance) = synthesize(RETIRED_DRIVER)
+        {
+            rows.push(InstanceRow {
+                id: RETIRED_DRIVER.into(),
+                driver: RETIRED_DRIVER.into(),
+                instance,
+            });
         }
         rows
     }
@@ -689,12 +730,15 @@ impl App {
 
     /// Saves one instance (`usePersistEnvironmentProviderInstanceMutation`):
     /// an `upsert` the server applies to its latest settings, so edits made
-    /// elsewhere meanwhile stay.
+    /// elsewhere meanwhile stay. So does what was saved since `row` was read:
+    /// the click that leaves a field may do something else in the same frame.
     fn save_instance(&mut self, row: &InstanceRow, instance: Value) {
+        let mut latest = self.saved_instance(&row.id).unwrap_or_default();
+        saving::apply_changes(&mut latest, &row.instance, &instance);
         self.mutate_provider_instance(json!({
             "operation": "upsert",
             "instanceId": row.id,
-            "instance": instance,
+            "instance": latest,
         }));
     }
 
@@ -708,32 +752,6 @@ impl App {
             .as_object()
             .cloned()
             .unwrap_or_default()
-    }
-
-    /// One instance's `create`, `upsert` or `remove`, applied here at once
-    /// and sent as `server.updateSettings`' `providerInstanceMutation`.
-    pub(crate) fn mutate_provider_instance(&mut self, mutation: Value) {
-        let mut instances = self.provider_instances_map();
-        let id = mutation["instanceId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        if mutation["operation"] == "remove" {
-            instances.remove(&id);
-        } else {
-            instances.insert(id.clone(), mutation["instance"].clone());
-        }
-        // Replace locally first: the settings merge would keep removed
-        // instances or keys until the server's echo.
-        if !self.state.config["settings"].is_object() {
-            self.state.config["settings"] = json!({});
-        }
-        self.state.config["settings"]["providerInstances"] = Value::Object(instances);
-        self.send_request(
-            format!("settings:providerInstances:{id}"),
-            "server.updateSettings",
-            json!({"patch": {}, "providerInstanceMutation": mutation}),
-        );
     }
 
     /// `updateAccentColor`: set when valid, otherwise dropped from the instance.
@@ -766,6 +784,9 @@ impl App {
     /// The Providers page from `top` (the scope sentence's top); returns the
     /// bottom of its last card.
     pub(crate) fn providers_page(&mut self, ui: &mut Ui, left: f32, top: f32) -> f32 {
+        // The caller centers `WIDTH`; a narrower window gets the page it has room for.
+        let width = (ui.max_rect().width() - 2.0 * GUTTER).min(WIDTH);
+        let left = left + (WIDTH - width) / 2.0;
         let y = self.providers_scope_sentence(ui, left, top);
         let rows = self.provider_rows();
         let selected = self
@@ -776,7 +797,7 @@ impl App {
 
         // Header: "Providers", the last check (refresh) and add.
         section_title(ui, Pos2::new(left + 16.0, y), "Providers");
-        let right = left + WIDTH - 16.0;
+        let right = left + width - 16.0;
         let add = Rect::from_min_size(Pos2::new(right - 24.0, y + 2.0), Vec2::splat(24.0));
         if widgets::icon_button(
             ui,
@@ -835,8 +856,15 @@ impl App {
             theme::muted_foreground(),
         );
 
+        let row = rows
+            .iter()
+            .find(|r| Some(r.id.as_str()) == selected.as_deref())
+            .cloned();
         // The two-pane card.
-        let card = Rect::from_min_size(Pos2::new(left, y + 38.0), Vec2::new(WIDTH, CARD_HEIGHT));
+        let card = Rect::from_min_size(Pos2::new(left, y + 38.0), Vec2::new(width, CARD_HEIGHT));
+        if let Some(row) = row.as_ref().filter(|_| width < SIDE_BY_SIDE) {
+            return self.providers_stacked(ui, card.min, width, &rows, row);
+        }
         paint_card(ui, card);
         let list = Rect::from_min_size(
             card.min + Vec2::splat(1.0),
@@ -865,8 +893,8 @@ impl App {
             let height = self.provider_list_row(
                 ui,
                 row,
-                row_top,
-                list.left(),
+                Pos2::new(list.left(), row_top),
+                LIST_WIDTH - 1.0,
                 selected.as_deref() == Some(row.id.as_str()),
             );
             row_top += height;
@@ -875,11 +903,7 @@ impl App {
             Pos2::new(list.right(), card.top() + 1.0),
             card.max - Vec2::splat(1.0),
         );
-        if let Some(row) = rows
-            .iter()
-            .find(|r| Some(r.id.as_str()) == selected.as_deref())
-            .cloned()
-        {
+        if let Some(row) = row {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
             child.set_clip_rect(editor.intersect(ui.clip_rect()));
             egui::ScrollArea::vertical()
@@ -887,8 +911,8 @@ impl App {
                 .auto_shrink([false, false])
                 .show(&mut child, |ui| {
                     let inner_left = editor.left() + 16.0;
-                    let content_top = ui.max_rect().top() + 16.0;
-                    let bottom = self.provider_editor(ui, &row, inner_left, content_top);
+                    let content = Pos2::new(inner_left, ui.max_rect().top() + 16.0);
+                    let bottom = self.provider_editor(ui, &row, content, editor.width() - 32.0);
                     ui.allocate_rect(
                         Rect::from_min_max(
                             Pos2::new(inner_left, ui.max_rect().top()),
@@ -908,6 +932,31 @@ impl App {
             );
         }
         card.bottom()
+    }
+
+    /// In a page narrower than `SIDE_BY_SIDE`, the card holds the list, then
+    /// the editor of `selected` under it, each as tall as it is; returns the
+    /// card's bottom.
+    fn providers_stacked(
+        &mut self,
+        ui: &mut Ui,
+        min: Pos2,
+        width: f32,
+        rows: &[InstanceRow],
+        selected: &InstanceRow,
+    ) -> f32 {
+        // Painted last, under the content, whose height decides it.
+        let backdrop = ui.painter().add(Shape::Noop);
+        let mut top = min.y + 1.0;
+        for row in rows {
+            let place = Pos2::new(min.x + 1.0, top);
+            top += self.provider_list_row(ui, row, place, width - 2.0, row.id == selected.id);
+        }
+        let content = Pos2::new(min.x + 16.0, top + 16.0);
+        let bottom = self.provider_editor(ui, selected, content, width - 32.0) + 17.0;
+        let card = Rect::from_min_max(min, Pos2::new(min.x + width, bottom));
+        ui.painter().set(backdrop, card_shape(card));
+        bottom
     }
 
     /// `SettingsScopeSentence` with one environment: "on" and its machine.
@@ -983,15 +1032,15 @@ impl App {
         &mut self,
         ui: &mut Ui,
         row: &InstanceRow,
-        top: f32,
-        left: f32,
+        Pos2 { x: left, y: top }: Pos2,
+        width: f32,
         selected: bool,
     ) -> f32 {
         let live = self.live_provider(&row.id);
-        let enabled = row.enabled();
+        let enabled = row.enabled(live.as_ref());
         let (headline, _) = summary(live.as_ref(), enabled);
         let text_left = left + 16.0 + 20.0 + 12.0;
-        let switch_left = left + LIST_WIDTH - 1.0 - 16.0 - 30.0;
+        let switch_left = left + width - 16.0 - 30.0;
         let summary_width = switch_left - 12.0 - text_left;
         let galley = widgets::galley(
             ui,
@@ -1004,7 +1053,7 @@ impl App {
         let lines = (galley.size().y / 18.0).round().clamp(1.0, 2.0);
         let natural = 12.0 + 20.0 + 2.0 + lines * 18.0 + 12.0 + 1.0;
         let height = natural.max(72.0);
-        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(LIST_WIDTH - 1.0, height));
+        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height));
         let response = ui.interact(
             rect,
             ui.id().with(("provider-row", &row.id)),
@@ -1067,8 +1116,14 @@ impl App {
             ),
             theme::muted_foreground(),
         );
+        // Nothing turns the retired agent on; an instance keeps what it held.
+        let place = egui::UiBuilder::new().max_rect(rect).id_salt(&row.id);
+        let mut control = ui.new_child(place);
+        if row.driver == RETIRED_DRIVER {
+            control.disable();
+        }
         if switch(
-            ui,
+            &control,
             switch_left + 30.0,
             rect.center().y,
             enabled,
@@ -1098,9 +1153,14 @@ impl App {
 
     /// The selected instance's editor (`mode === "editor"`); returns the
     /// bottom of its content.
-    fn provider_editor(&mut self, ui: &mut Ui, row: &InstanceRow, left: f32, top: f32) -> f32 {
+    fn provider_editor(
+        &mut self,
+        ui: &mut Ui,
+        row: &InstanceRow,
+        Pos2 { x: left, y: top }: Pos2,
+        width: f32,
+    ) -> f32 {
         let live = self.live_provider(&row.id);
-        let width = ui.max_rect().right() - 16.0 - left;
         let right = left + width;
         let name = row.display_name();
 
@@ -1166,9 +1226,25 @@ impl App {
             );
         }
 
-        // Display name: the status line, the accent color and the name input.
+        // Display name: the status line, the accent color and the name input;
+        // then usage access, in the same card.
         let card = Rect::from_min_size(Pos2::new(left, top + 38.0), Vec2::new(width, 85.0));
-        paint_card(ui, card);
+        let access = crate::ui::usage_access::reads_in_full(&row.driver)
+            .filter(|_| self.server_asks_usage_access())
+            .map(|description| Row {
+                id: format!("provider:{}:usageAccess", row.id),
+                title: "Usage access".into(),
+                description: description.into(),
+                status: None,
+                layers: false,
+                reset: false,
+                control: Control::Switch(row.instance["usageAccess"] == "allowed"),
+            });
+        let access_height = access
+            .as_ref()
+            .map_or(0.0, |access| row_height(ui, access, width));
+        let whole = Rect::from_min_size(card.min, card.size() + Vec2::new(0.0, access_height));
+        paint_card(ui, whole);
         let inner = card.left() + 17.0;
         widgets::text(
             ui,
@@ -1277,10 +1353,30 @@ impl App {
             Pos2::new(inner, card.top() + 39.0),
             pipette.left() - 32.0,
         );
+        if let Some(access) = access {
+            let place = Rect::from_min_size(
+                Pos2::new(left + 1.0, card.bottom() - 1.0),
+                Vec2::new(width - 2.0, access_height),
+            );
+            ui.painter().hline(
+                place.x_range(),
+                place.top(),
+                Stroke::new(1.0, row_divider()),
+            );
+            if let Some(RowAction::Toggle(allowed)) = self.settings_row(ui, place, &access, true) {
+                let agent = crate::ui::usage_access::Request {
+                    instance: row.id.clone(),
+                    driver: row.driver.clone(),
+                };
+                self.answer_usage_access(&[(agent, allowed)]);
+            }
+        }
+
+        // Setup: the sign-in and the key that replaces it.
+        let mut y = whole.bottom() + 24.0;
+        y = self.provider_setup(ui, row, live.as_ref(), Pos2::new(left, y), width);
 
         // Runtime: the driver's settings fields.
-        let mut y = card.bottom() + 24.0;
-        section_title(ui, Pos2::new(left + 16.0, y), "Runtime");
         let config = row.instance["config"].clone();
         let mut field_rows: Vec<Row> = driver_fields(&row.driver)
             .iter()
@@ -1330,37 +1426,43 @@ impl App {
                 status: None,
                 layers: false,
                 reset: false,
-                control: Control::Secret {
-                    saved: config[*key].as_str().is_some_and(|value| !value.is_empty()),
-                    placeholder: (*placeholder).into(),
-                    width: FIELD_WIDTH,
-                },
+                control: self.secret_control(row, placeholder, |instance| {
+                    let value = &instance["config"][*key];
+                    !value.is_null() && value != ""
+                }),
             });
         }
-        let reads = crate::ui::usage_access::reads_in_full(&row.driver)
-            .filter(|_| self.server_asks_usage_access());
-        if let Some(description) = reads {
+        // A driver neither this page nor the server knows, or the retired one.
+        let gone = driver_meta(&row.driver).is_none()
+            && live
+                .as_ref()
+                .is_none_or(|p| p["availability"] == "unavailable" || is_retired(p));
+        if gone {
             field_rows.push(Row {
-                id: format!("provider:{}:usageAccess", row.id),
-                title: "Usage access".into(),
-                description: description.into(),
+                id: format!("provider:{}:driver", row.id),
+                title: "Driver".into(),
+                description: self
+                    .retired_agent(&row.id)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "This instance uses `{}`, which is not available in this build. Its configuration is preserved.",
+                            row.driver
+                        )
+                    }),
                 status: None,
                 layers: false,
                 reset: false,
-                control: Control::Switch(row.instance["usageAccess"] == "allowed"),
+                control: Control::None,
             });
         }
-        let actions = self.provider_card_rows(ui, left, y + 38.0, width, &field_rows);
-        y += 38.0 + self.rows_height(ui, &field_rows, width) + 24.0;
+        let mut actions = Vec::new();
+        if !field_rows.is_empty() {
+            section_title(ui, Pos2::new(left + 16.0, y), "Runtime");
+            actions = self.provider_card_rows(ui, left, y + 38.0, width, &field_rows);
+            y += 38.0 + self.rows_height(ui, &field_rows, width) + 24.0;
+        }
         for (id, action) in actions {
-            if let RowAction::Toggle(allowed) = action {
-                let agent = crate::ui::usage_access::Request {
-                    instance: row.id.clone(),
-                    driver: row.driver.clone(),
-                };
-                self.answer_usage_access(&[(agent, allowed)]);
-                continue;
-            }
             if let (Some(key), RowAction::Text(value) | RowAction::Select(value)) =
                 (id.rsplit(':').next(), action)
             {
@@ -1381,7 +1483,11 @@ impl App {
 
         // Environment variables (sensitive values never reach the client).
         section_title(ui, Pos2::new(left + 16.0, y), "Environment");
-        y += 38.0 + self.provider_environment(ui, row, left, y + 38.0, width) + 24.0;
+        y += 38.0 + self.provider_environment(ui, row, left, y + 38.0, width);
+        if gone {
+            return y;
+        }
+        y += 24.0;
 
         // Models.
         section_title(ui, Pos2::new(left + 16.0, y), "Models");
@@ -1400,7 +1506,7 @@ impl App {
     ) {
         let small = font(12.0, Weight::Regular);
         let color = theme::muted_foreground();
-        let enabled = row.enabled();
+        let enabled = row.enabled(live);
         let email = live
             .and_then(|p| p["auth"]["email"].as_str())
             .map(str::trim)
@@ -1591,12 +1697,21 @@ impl App {
         } else {
             display.len() as f32 * 28.0 + labels + editor_height
         };
+        let caption = widgets::galley(
+            ui,
+            "Favorites, visibility, and ordering are saved on this device. Custom models are saved on the selected environment.",
+            font(12.0, Weight::Regular),
+            theme::muted_foreground(),
+            16.0,
+            width - 34.0,
+        );
+        let caption_height = caption.size().y;
         let card = Rect::from_min_size(
             Pos2::new(left, top),
             Vec2::new(
                 width,
                 1.0 + 12.0
-                    + 16.0
+                    + caption_height
                     + 12.0
                     + 24.0
                     + 8.0
@@ -1611,15 +1726,12 @@ impl App {
         paint_card(ui, card);
         let inner_left = card.left() + 17.0;
         let inner_right = card.right() - 17.0;
-        widgets::text(
-            ui,
+        ui.painter().galley(
             Pos2::new(inner_left, card.top() + 13.0),
-            "Favorites, visibility, and ordering are saved on this device. Custom models are saved on the selected environment.",
-            font(12.0, Weight::Regular),
+            caption,
             theme::muted_foreground(),
-            16.0,
         );
-        let toolbar = card.top() + 41.0;
+        let toolbar = card.top() + 13.0 + caption_height + 12.0;
         let built_in: Vec<String> = models
             .iter()
             .filter(|m| m["isCustom"] != true)
@@ -2038,6 +2150,7 @@ impl App {
             let placeholder = match row.driver.as_str() {
                 "codex" => "gpt-6.7-codex-ultra-preview",
                 "claudeAgent" => "claude-sonnet-5",
+                "cursor" => "claude-sonnet-4-6",
                 "opencode" => "openai/gpt-5",
                 _ => "model-slug",
             };
@@ -2318,15 +2431,27 @@ mod tests {
             driver: instance["driver"].as_str().unwrap().into(),
             instance,
         };
-        assert!(row(json!({"driver": "codex"})).enabled());
-        assert!(!row(json!({"driver": "kimiCode"})).enabled());
-        assert!(!row(json!({"driver": "deepseekHarness"})).enabled());
-        assert!(row(json!({"driver": "deepseekHarness", "enabled": true})).enabled());
-        assert!(row(json!({"driver": "kimiCode", "config": {"enabled": true}})).enabled());
-        assert!(
-            !row(json!({"driver": "codex", "enabled": true, "config": {"enabled": false}}))
-                .enabled()
-        );
+        let on = |instance: Value| row(instance).enabled(None);
+        assert!(on(json!({"driver": "codex"})));
+        assert!(!on(json!({"driver": "kimiCode"})));
+        assert!(!on(json!({"driver": "deepseekHarness"})));
+        assert!(on(json!({"driver": "deepseekHarness", "enabled": true})));
+        assert!(on(
+            json!({"driver": "kimiCode", "config": {"enabled": true}})
+        ));
+        assert!(!on(
+            json!({"driver": "codex", "enabled": true, "config": {"enabled": false}})
+        ));
+        assert!(!on(json!({"driver": "cursor"})));
+        assert!(on(json!({"driver": "cursor", "enabled": true})));
+        // The retired driver: what the server runs decides, and never over an explicit false.
+        let grok = |instance: Value, live: Value| row(instance).enabled(Some(&live));
+        let runs = || json!({"driver": "grok", "enabled": true, "installed": true});
+        let gone = json!({"driver": "grok", "enabled": false});
+        assert!(!on(json!({"driver": "grok", "enabled": true})));
+        assert!(!grok(json!({"driver": "grok", "enabled": true}), gone));
+        assert!(grok(json!({"driver": "grok"}), runs()));
+        assert!(!grok(json!({"driver": "grok", "enabled": false}), runs()));
     }
 
     #[test]

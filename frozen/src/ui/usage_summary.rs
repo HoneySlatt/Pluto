@@ -37,8 +37,12 @@ const PROVIDERS: [(&str, &str, Color32); 12] = [
     ("codex", "Codex", Color32::PLACEHOLDER),
     ("claude", "Claude Code", Color32::from_rgb(0xd9, 0x77, 0x57)),
     // `color-mix(in oklab, var(--contrast-foreground) 72%, var(--background))`.
-    ("grok", "Grok Build", Color32::from_rgb(179, 179, 179)),
-    ("cursor", "Cursor", Color32::from_rgb(0x8b, 0x8b, 0x8b)),
+    (
+        "grok",
+        "Grok Build (legacy ACP)",
+        Color32::from_rgb(179, 179, 179),
+    ),
+    ("cursor", "Grok Build", Color32::from_rgb(0x8b, 0x8b, 0x8b)),
     ("opencode", "OpenCode", Color32::from_rgb(0x5b, 0x9b, 0xbd)),
     (
         "antigravity",
@@ -81,7 +85,9 @@ fn mark(provider: &str) -> Option<(&'static str, Color32)> {
         "kimi" => "kimiCode",
         "vibe" => "mistralVibe",
         "deepseek" => "deepseekHarness",
-        "codex" | "opencode" | "antigravity" | "pi" | "muse" | "zcode" => provider,
+        "codex" | "cursor" | "grok" | "opencode" | "antigravity" | "pi" | "muse" | "zcode" => {
+            provider
+        }
         _ => return None,
     };
     crate::ui::pickers::provider_icon(driver)
@@ -1569,9 +1575,13 @@ mod tests {
 
     #[test]
     fn every_usage_kind_of_the_server_has_a_label_and_a_mark() {
+        assert_eq!(presentation("cursor").0, "Grok Build");
+        assert_eq!(presentation("grok").0, "Grok Build (legacy ACP)");
         for kind in [
             "claude",
             "codex",
+            "cursor",
+            "grok",
             "opencode",
             "antigravity",
             "pi",

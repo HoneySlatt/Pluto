@@ -238,6 +238,8 @@ pub struct App {
     pub(crate) agent_requests: crate::ui::agent_requests::AgentRequests,
     /// The sign-in to an MCP server under way (`ui/chat/mcp_sign_in.rs`).
     pub(crate) mcp_sign_ins: crate::ui::chat::mcp_sign_in::McpSignIns,
+    /// The sign-in of the provider on its settings page (`ui/providers/sign_in.rs`).
+    pub(crate) provider_sign_in: crate::ui::providers::ProviderSignIn,
     /// Prompts put aside (`ui/stash.rs`).
     pub(crate) stash: crate::ui::stash::Stash,
     /// Holds a request back while the user types (`ui/typing_guard.rs`).
@@ -342,6 +344,8 @@ pub struct App {
     pub(crate) custom_model_editor: Option<crate::ui::custom_model_editor::CustomModelEditor>,
     /// Environment variable drafts per provider instance.
     pub(crate) env_drafts: std::collections::HashMap<String, crate::ui::providers::EnvDraft>,
+    /// The provider instances sent to the server and not confirmed yet.
+    pub(crate) provider_saves: crate::ui::providers::ProviderSaves,
     /// The open "Add provider instance" wizard.
     pub(crate) add_instance: Option<crate::ui::providers::AddInstance>,
     /// Source control rows with their details open (by kind).
@@ -461,6 +465,8 @@ pub struct App {
     pub(crate) archive_menu: Option<(String, crate::ui::context_menu::State)>,
     /// Settings text fields being edited, by row id.
     pub(crate) settings_edits: std::collections::HashMap<String, String>,
+    /// What is typed in the settings' secret fields.
+    pub(crate) secret_fields: crate::ui::secret_field::SecretFields,
     pub(crate) highlighter: Highlighter,
     pub(crate) now: chrono::DateTime<chrono::Utc>,
     pub(crate) vcs: Option<(String, Value)>,
@@ -809,6 +815,7 @@ impl App {
             secrets: Default::default(),
             agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
+            provider_sign_in: Default::default(),
             background_launches: Default::default(),
             restoring_branch: None,
             notice_busy: Default::default(),
@@ -873,6 +880,7 @@ impl App {
             accent_picker: None,
             custom_model_editor: None,
             env_drafts: Default::default(),
+            provider_saves: Default::default(),
             add_instance: None,
             source_control_expanded: Default::default(),
             settings_scope: Default::default(),
@@ -951,6 +959,7 @@ impl App {
             archived: None,
             archive_menu: None,
             settings_edits: Default::default(),
+            secret_fields: Default::default(),
             vcs_init: None,
             reply_commands: Default::default(),
             search: String::new(),
@@ -1024,6 +1033,7 @@ impl App {
                             self.restore_open_draft();
                         }
                         if matches!(value["type"].as_str(), Some("snapshot" | "settingsUpdated")) {
+                            self.provider_settings_told();
                             self.turn_off_provider_update_checks();
                         }
                     }
@@ -1156,6 +1166,7 @@ impl App {
                 );
             }
             self.answers_lost();
+            self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
             self.connection = None;
             self.synced = false;
@@ -1245,6 +1256,12 @@ impl App {
     pub(crate) fn use_connection_for_tests(&mut self, connection: Connection) {
         self.connection = Some(connection);
         self.synced = true;
+    }
+
+    /// Lets messages leave, for a test whose connection is a fake.
+    #[cfg(test)]
+    pub(crate) fn allow_turn_starts(&mut self) {
+        self.block_turn_starts = false;
     }
 
     /// `PermissionUpdateNotice`: a connection paired with the old
@@ -1729,6 +1746,10 @@ impl App {
             self.send_request(key, "projects.mutate", command);
             return;
         }
+        if command["type"] == crate::ui::providers::SIGN_OUT_COMMAND {
+            self.provider_sign_out(command["instanceId"].as_str().unwrap_or_default());
+            return;
+        }
         self.send(Action::Dispatch(command));
     }
 
@@ -1914,6 +1935,7 @@ impl App {
         self.terminal_metadata_open = false;
         self.discovery_stream = false;
         self.mcp_sign_ins.forget_server();
+        self.provider_saves = Default::default();
     }
 
     fn sync_vcs_watch(&mut self) {
@@ -2217,6 +2239,7 @@ impl eframe::App for App {
                 self.scheduled_task_editor(ui, rect);
             }
         }
+        self.settle_provider_page(ui.ctx());
         // Relative times tick; repaint at least once a minute.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(30));
@@ -2441,6 +2464,7 @@ impl App {
             || self.secret_result(&key, &result)
             || self.agent_request_result(&key, &result)
             || self.mcp_sign_in_result(&key, &result)
+            || self.provider_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
             || self.clone_result(&key, &result)
             || self.worktree_setup_result(&key, &result)
@@ -2528,7 +2552,7 @@ impl App {
                 self.send_request(summary.to_owned(), "server.getUsageSummary", window);
             }
         } else if let Some(id) = key.strip_prefix("settings:providerInstances:") {
-            self.usage_access_saved(id, result.err());
+            self.provider_instance_saved(id, result);
         } else if key.starts_with("project-mutation:") {
             if let Err(error) = result {
                 self.notify(crate::ui::toasts::Kind::Error, error);

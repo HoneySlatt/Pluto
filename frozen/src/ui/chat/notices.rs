@@ -195,6 +195,13 @@ impl App {
         let icon = Some(("rotate-ccw", theme::foreground()));
         let id = ("retry-preparation", &run_id);
         if widgets::outline_button(ui, button, id, icon, label, CornerRadius::same(6)).clicked() {
+            let detail = self.current_detail();
+            let run = detail
+                .as_ref()
+                .and_then(|detail| detail.runs.iter().find(|run| run.id == run_id));
+            if !run.is_none_or(|run| self.may_start_turn(&run.model_selection.instance_id)) {
+                return;
+            }
             let mut command = crate::model::command("prepared-run.retry", &item.thread_id);
             command["runId"] = run_id.into();
             self.dispatch(command);

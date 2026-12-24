@@ -379,6 +379,16 @@ impl App {
 
     /// `scheduledTasks.setEnabled` or `scheduledTasks.runNow` for `task`.
     pub(crate) fn scheduled_task_action(&mut self, task: &str, method: &'static str, extra: Value) {
+        if method == "scheduledTasks.runNow" {
+            let tasks = self.scheduled_task_list().and_then(|t| t.as_ref().ok());
+            let agent = tasks
+                .and_then(|tasks| tasks.iter().find(|t| t["id"] == task))
+                .and_then(|t| t["modelSelection"]["instanceId"].as_str());
+            let agent = agent.unwrap_or_default().to_owned();
+            if !self.may_start_turn(&agent) {
+                return;
+            }
+        }
         let mut input = json!({"id": task});
         if let (Some(input), Some(extra)) = (input.as_object_mut(), extra.as_object()) {
             input.extend(extra.clone());
@@ -531,11 +541,9 @@ impl App {
         let picked = context_menu::show(ui, &mut open, &items);
         match picked.as_deref() {
             Some("edit") => self.edit_scheduled_task(&task),
-            Some("run") => self.send_request(
-                format!("scheduled-mutation:{task}"),
-                "scheduledTasks.runNow",
-                json!({"id": task}),
-            ),
+            Some("run") => {
+                self.scheduled_task_action(&task, "scheduledTasks.runNow", json!({}));
+            }
             Some("delete") => self.send_request(
                 format!("scheduled-mutation:{task}"),
                 "scheduledTasks.delete",

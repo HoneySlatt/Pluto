@@ -54,9 +54,16 @@ pub(crate) struct QueueUi {
     /// The run whose grip is dragged, and the queue index it would land at.
     drag: Option<(String, Option<usize>)>,
     pub(crate) editing: Option<QueuedEdit>,
-    /// A resume's continuation (its command id) and its thread, whose queue
-    /// is released once the server takes it.
-    resume_after: Option<(String, String)>,
+    /// A resume's continuation (its command id) and the queue that is
+    /// released once the server takes it.
+    resume_after: Option<(String, HeldQueue)>,
+}
+
+/// A queue that Stop held.
+struct HeldQueue {
+    thread_id: String,
+    /// The agent of its first message.
+    instance_id: String,
 }
 
 /// A queued message open in the composer; the thread's own draft waits.
@@ -817,11 +824,18 @@ impl App {
             .runtime
             .as_ref()
             .and_then(|r| r.last_error_class.as_deref());
-        let held = workflow(&detail).held;
-        let resume = crate::model::command("queue.resume", &thread.id);
+        let queue = workflow(&detail);
+        let first = queue.queued.first();
+        let first = first.and_then(|queued| detail.runs.iter().find(|run| run.id == queued.run_id));
+        let held = queue.held.then(|| HeldQueue {
+            thread_id: thread.id.clone(),
+            instance_id: first
+                .map(|run| run.model_selection.instance_id.clone())
+                .unwrap_or_default(),
+        });
         let Some(run_id) = resumable_run(&detail, class) else {
-            if held {
-                self.dispatch(resume);
+            if let Some(held) = held {
+                self.release_queue(&held);
             }
             return;
         };
@@ -835,18 +849,24 @@ impl App {
             "start",
         );
         message["manualContinuationOfRunId"] = json!(run_id);
-        if held {
-            let id = message["commandId"].as_str().unwrap_or_default().to_owned();
-            self.queue.resume_after = Some((id, thread.id.clone()));
-        }
+        let id = message["commandId"].as_str().unwrap_or_default().to_owned();
         let before = self.mode_commands(&thread, &runtime, &interaction);
-        self.start_turn(crate::ui::composer::TurnSend {
+        let started = self.start_turn(crate::ui::composer::TurnSend {
             thread_id: thread.id.clone(),
             before,
             message,
             launch: false,
             uploads: Vec::new(),
         });
+        if started && let Some(held) = held {
+            self.queue.resume_after = Some((id, held));
+        }
+    }
+
+    fn release_queue(&mut self, held: &HeldQueue) {
+        if self.may_start_turn(&held.instance_id) {
+            self.dispatch(crate::model::command("queue.resume", &held.thread_id));
+        }
     }
 
     /// The continuation a resume sent was received: its held queue goes on.
@@ -856,10 +876,10 @@ impl App {
             .resume_after
             .as_ref()
             .is_some_and(|(id, _)| id == command_id)
-            && let Some((_, thread_id)) = self.queue.resume_after.take()
+            && let Some((_, held)) = self.queue.resume_after.take()
             && ok
         {
-            self.dispatch(crate::model::command("queue.resume", &thread_id));
+            self.release_queue(&held);
         }
     }
 

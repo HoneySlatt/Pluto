@@ -3,69 +3,184 @@
 //!
 //! The server never returns sensitive values: it sends an empty value with
 //! `valueRedacted`, shown as "Stored secret, enter a new value to replace".
-//! A value typed here only lives in the draft until the server echoes the
-//! redacted entry back, which resets the draft. Values are never logged.
+//! A value typed here lives in the draft until it is sent, or until its row,
+//! its page or the connection is gone. Values are never logged.
+//!
+//! A variable is sent back as it came but for what was changed in its row,
+//! what this client does not know of it included: a reference to a secret of
+//! another store, a field of a later server.
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
+use super::saving::SAVING;
 use super::{InstanceRow, paint_card};
 use crate::app::App;
 use crate::theme::{self, Weight, font};
+use crate::ui::secret_field::forget_undo;
 use crate::ui::settings::{Control, Row, RowAction};
 use crate::ui::widgets;
 
-/// `EnvironmentDraftRow`, with the text being typed in each field
-/// (`DraftInput` commits on Enter or blur).
-pub(crate) struct EnvRow {
+/// `EnvironmentDraftRow`: a variable, what was changed of it, and the text
+/// being typed in each field (`DraftInput` commits on Enter or blur).
+struct EnvRow {
     key: u64,
+    /// The variable as the server told it or was last sent it, null for a new one.
+    stored: Value,
     name: String,
-    value: String,
+    /// The value typed in place of the stored one.
+    value: Option<Zeroizing<String>>,
     sensitive: bool,
-    value_redacted: Option<bool>,
     name_edit: String,
-    value_edit: String,
+    value_edit: Zeroizing<String>,
+}
+
+impl EnvRow {
+    /// `makeEnvironmentDraftRow`; null makes a new one, sensitive until it is told otherwise.
+    fn new(key: u64, stored: Value) -> Self {
+        let name = stored["name"].as_str().unwrap_or_default();
+        Self {
+            key,
+            name: name.to_owned(),
+            value: None,
+            sensitive: is_sensitive(&stored),
+            name_edit: name.to_owned(),
+            value_edit: Zeroizing::new(shown_value(&stored).to_owned()),
+            stored,
+        }
+    }
+
+    /// The variable to send: the stored one, with what was changed.
+    fn variable(&self) -> Value {
+        let mut variable = if self.stored.is_object() || !self.is_changed() {
+            self.stored.clone()
+        } else {
+            json!({"value": "", "sensitive": self.sensitive})
+        };
+        if self.name != self.stored["name"].as_str().unwrap_or_default() {
+            variable["name"] = json!(self.name);
+        }
+        if let Some(value) = &self.value {
+            variable["value"] = json!(value.as_str());
+            variable["valueRedacted"] = false.into();
+            if let Some(variable) = variable.as_object_mut() {
+                variable.remove("secret");
+            }
+        }
+        if self.sensitive != is_sensitive(&self.stored) {
+            variable["sensitive"] = json!(self.sensitive);
+            if !self.sensitive {
+                variable["valueRedacted"] = false.into();
+            }
+        }
+        variable
+    }
+
+    fn is_changed(&self) -> bool {
+        self.name != self.stored["name"].as_str().unwrap_or_default()
+            || self.value.is_some()
+            || self.sensitive != is_sensitive(&self.stored)
+    }
+
+    /// A new row where nothing is entered yet.
+    fn is_blank(&self) -> bool {
+        self.stored.is_null() && !self.is_changed()
+    }
+
+    /// Drops the value typed, and what egui keeps of its field to undo.
+    fn forget_value(&mut self, ctx: &egui::Context, instance: &str) {
+        self.value = None;
+        self.value_edit = Zeroizing::new(shown_value(&self.stored).to_owned());
+        forget_undo(ctx, field_id(instance, self.key, VALUE));
+    }
 }
 
 /// The draft rows of one instance and what they were derived from.
 #[derive(Default)]
 pub(crate) struct EnvDraft {
     rows: Vec<EnvRow>,
-    /// The environment the rows were last reset from.
+    /// The environment the rows are of: last told or last sent.
     source: Value,
-    /// The environment last sent (`lastPublishedEnvironmentRef`).
-    published: Option<Value>,
     next_key: u64,
+    /// The rows were drawn since the last `settle`.
+    drawn: bool,
 }
 
 impl EnvDraft {
-    /// `makeEnvironmentDraftRow` for each stored variable.
-    fn reset(&mut self, environment: &Value) {
-        self.rows = environment
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|variable| {
-                self.next_key += 1;
-                let value = variable["value"].as_str().unwrap_or_default().to_owned();
-                let value_redacted = variable["valueRedacted"].as_bool();
-                EnvRow {
-                    key: self.next_key,
-                    name: variable["name"].as_str().unwrap_or_default().to_owned(),
-                    value_edit: if value_redacted == Some(true) {
-                        String::new()
-                    } else {
-                        value.clone()
-                    },
-                    value,
-                    sensitive: variable["sensitive"].as_bool().unwrap_or(false),
-                    value_redacted,
-                    name_edit: variable["name"].as_str().unwrap_or_default().to_owned(),
-                }
-            })
-            .collect();
-        self.source = environment.clone();
+    /// Shows `environment`, which came from elsewhere.
+    fn reset(&mut self, ctx: &egui::Context, instance: &str, environment: Value) {
+        for row in &mut self.rows {
+            row.forget_value(ctx, instance);
+        }
+        self.rows.clear();
+        for variable in environment.as_array().into_iter().flatten() {
+            self.add(variable.clone());
+        }
+        self.source = environment;
     }
+
+    fn add(&mut self, stored: Value) {
+        self.next_key += 1;
+        self.rows.push(EnvRow::new(self.next_key, stored));
+    }
+
+    /// The rows were sent, and `environment` is what the settings hold of them: their secrets
+    /// are only marked there.
+    fn sent(&mut self, ctx: &egui::Context, instance: &str, environment: Value) {
+        let kept = environment.as_array().map_or(&[][..], Vec::as_slice);
+        let rows = self.rows.iter_mut().filter(|row| !row.is_blank());
+        let rows: Vec<&mut EnvRow> = rows.collect();
+        if rows.len() != kept.len() {
+            // One of them has a field of its own now.
+            return self.reset(ctx, instance, environment);
+        }
+        for (row, stored) in rows.into_iter().zip(kept) {
+            row.stored = stored.clone();
+            if is_sensitive(stored) {
+                row.forget_value(ctx, instance);
+            }
+            row.value = None;
+        }
+        self.source = environment;
+    }
+
+    /// Forgets what is typed, after the rest of the frame: all of it once the rows are no longer
+    /// drawn, the secrets once the connection dropped. False when nothing is left to keep.
+    pub(super) fn settle(&mut self, ctx: &egui::Context, instance: &str, connected: bool) -> bool {
+        let drawn = std::mem::take(&mut self.drawn);
+        for row in &mut self.rows {
+            if !drawn || (!connected && row.sensitive) {
+                row.forget_value(ctx, instance);
+            }
+        }
+        drawn
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds(&self, text: &str) -> bool {
+        self.rows.iter().any(|row| {
+            row.value_edit.contains(text) || row.value.as_ref().is_some_and(|v| v.contains(text))
+        })
+    }
+}
+
+/// Whether `variable` is a secret; a new one is.
+fn is_sensitive(variable: &Value) -> bool {
+    variable.is_null() || variable["sensitive"] == true
+}
+
+/// Whether the value of `variable` is a reference to a secret of another store: beside an empty
+/// value on the wire, or in its place.
+pub(super) fn is_reference(variable: &Value) -> bool {
+    variable["secret"].is_object() || variable["value"].is_object()
+}
+
+/// The value of `variable` that its field starts from.
+fn shown_value(variable: &Value) -> &str {
+    let shown = variable["valueRedacted"] != true && !is_reference(variable);
+    let value = variable["value"].as_str().filter(|_| shown);
+    value.unwrap_or_default()
 }
 
 /// `ENVIRONMENT_VARIABLE_NAME_PATTERN`: `^[a-zA-Z_][a-zA-Z0-9_]*$`.
@@ -77,38 +192,20 @@ fn valid_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `publishRows`: None while a row is half filled with an invalid name;
-/// blank new rows are skipped.
+/// `publishRows`: None while a row is half filled with an invalid name; blank
+/// new rows are skipped, and a name that the server gave is its own to judge.
 fn published(rows: &[EnvRow]) -> Option<Vec<Value>> {
-    let mut out = Vec::new();
-    for row in rows {
-        let name = row.name.trim();
-        if !valid_name(name) {
-            if !name.is_empty()
-                || !row.value.is_empty()
-                || !row.sensitive
-                || row.value_redacted.is_some()
-            {
-                return None;
-            }
-            continue;
-        }
-        let mut variable = Map::new();
-        variable.insert("name".into(), json!(name));
-        variable.insert("value".into(), json!(row.value));
-        variable.insert("sensitive".into(), json!(row.sensitive));
-        if let Some(redacted) = row.value_redacted {
-            variable.insert("valueRedacted".into(), json!(redacted));
-        }
-        out.push(Value::Object(variable));
-    }
-    Some(out)
+    let filled = rows.iter().filter(|row| !row.is_blank());
+    filled
+        .map(|row| (!row.is_changed() || valid_name(&row.name)).then(|| row.variable()))
+        .collect()
 }
 
 const ROW_STEP: f32 = 36.0;
 
 impl App {
-    /// The Variables card; returns its height.
+    /// The Variables card, without the one that has a field of its own
+    /// ([`dedicated_variable`]); returns its height.
     pub(super) fn provider_environment(
         &mut self,
         ui: &mut Ui,
@@ -117,24 +214,26 @@ impl App {
         top: f32,
         width: f32,
     ) -> f32 {
-        let environment = if row.instance["environment"].is_array() {
-            row.instance["environment"].clone()
-        } else {
-            json!([])
-        };
-        let draft = self.env_drafts.entry(row.id.clone()).or_default();
-        if draft.rows.is_empty() && draft.source.is_null() {
-            draft.reset(&environment);
-        } else if environment != draft.source {
-            // A change from elsewhere (or the server's redacted echo of what
-            // was sent) replaces the draft; our own echo does not.
-            if draft.published.as_ref() != Some(&environment) {
-                draft.reset(&environment);
-            }
-            draft.source = environment.clone();
-            draft.published = None;
+        // As it is after the field above, which this frame's click may have left.
+        let latest = self.saved_instance(&row.id).unwrap_or_default();
+        let (dedicated, listed) = split_variables(&row.driver, &latest);
+        let mut draft = self.env_drafts.remove(&row.id).unwrap_or_default();
+        draft.drawn = true;
+        // The echo of what was sent is what the rows are of already.
+        if draft.source != listed {
+            draft.reset(ui.ctx(), &row.id, listed);
         }
         let count = draft.rows.len();
+        let locked = |row: &EnvRow| row.stored["valueRedacted"] == true;
+        let footer = if draft.rows.iter().any(locked) {
+            "Sensitive values are stored separately and never returned to the app. To rename a \
+             saved one or make it plain text, remove it and add it again."
+        } else {
+            "Sensitive values are stored separately and never returned to the app."
+        };
+        let small = font(12.0, Weight::Regular);
+        let muted = theme::muted_foreground();
+        let footer = widgets::galley(ui, footer, small, muted, 16.0, width - 34.0);
 
         let header = Row {
             id: format!("provider:{}:variables", row.id),
@@ -153,7 +252,7 @@ impl App {
         let height = if count == 0 {
             header_height
         } else {
-            header_height + count as f32 * ROW_STEP + 28.0
+            header_height + count as f32 * ROW_STEP + footer.size().y + 12.0
         };
         let card = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height));
         paint_card(ui, card);
@@ -166,7 +265,8 @@ impl App {
             Some(RowAction::Click)
         );
 
-        let draft = self.env_drafts.get_mut(&row.id).expect("inserted above");
+        // Without the server there is nowhere to send what would be typed.
+        let connected = self.connected();
         let mut changed = false;
         let mut remove: Option<usize> = None;
         let inner_left = card.left() + 17.0;
@@ -174,17 +274,20 @@ impl App {
         let mut y = card.top() + header_height - 1.0;
         for (index, variable) in draft.rows.iter_mut().enumerate() {
             let name_rect = Rect::from_min_size(Pos2::new(inner_left, y), Vec2::new(176.0, 28.0));
-            if let Some(name) = field(
+            let locked = locked(variable);
+            if field(
                 ui,
                 name_rect,
-                (&row.id, variable.key, "name"),
+                field_id(&row.id, variable.key, NAME),
                 &mut variable.name_edit,
                 "VARIABLE_NAME",
                 false,
+                connected && !locked,
             ) {
-                variable.name = name.trim().to_owned();
-                variable.name_edit = variable.name.clone();
-                changed = true;
+                let name = variable.name_edit.trim().to_owned();
+                changed |= name != variable.name;
+                variable.name_edit = name.clone();
+                variable.name = name;
             }
             let equals = widgets::text_width(ui, "=", font(12.0, Weight::Regular));
             widgets::text(
@@ -205,23 +308,35 @@ impl App {
                 Pos2::new(name_rect.right() + 6.0 + equals + 6.0, y),
                 Pos2::new(lock.left() - 6.0, y + 28.0),
             );
-            let placeholder = if variable.value_redacted == Some(true) {
+            let value = &variable.stored["value"];
+            let placeholder = if locked && self.is_saving_variable(&row.id, &variable.name) {
+                SAVING
+            } else if locked {
                 "Stored secret, enter a new value to replace"
-            } else {
+            } else if is_reference(&variable.stored) {
+                "Kept in another secret store, enter a new value to replace"
+            } else if value.is_null() || value.is_string() {
                 "value"
+            } else {
+                "Unknown value, enter a new one to replace it"
             };
-            if let Some(value) = field(
+            if field(
                 ui,
                 value_rect,
-                (&row.id, variable.key, "value"),
+                field_id(&row.id, variable.key, VALUE),
                 &mut variable.value_edit,
                 placeholder,
                 variable.sensitive,
+                connected,
             ) {
-                // A typed value replaces the stored one (`valueRedacted: false`).
-                variable.value = value;
-                variable.value_redacted = Some(false);
-                changed = true;
+                // A field left as it was changes nothing: an empty one is no new secret.
+                let before = variable.value.as_ref().map(|value| value.as_str());
+                if before.unwrap_or(shown_value(&variable.stored)) != variable.value_edit.as_str() {
+                    let typed = Some(variable.value_edit.clone());
+                    variable.value =
+                        typed.filter(|value| value.as_str() != shown_value(&variable.stored));
+                    changed = true;
+                }
             }
             let tooltip = if variable.sensitive {
                 "Sensitive, stored separately"
@@ -233,27 +348,18 @@ impl App {
             } else {
                 "lock-open"
             };
-            if widgets::icon_button(
-                ui,
-                lock,
-                ("env-lock", &row.id, variable.key),
-                icon,
-                12.0,
-                theme::muted_foreground(),
-                tooltip,
-            )
-            .clicked()
-            {
-                let sensitive = !variable.sensitive;
-                variable.sensitive = sensitive;
-                if !(sensitive && variable.value_redacted.is_none()) {
-                    variable.value_redacted = Some(if sensitive {
-                        variable.value_redacted.unwrap_or(false)
-                    } else {
-                        false
-                    });
+            // A reference is always one to a secret.
+            if !is_reference(&variable.stored) {
+                let mut place = ui.new_child(egui::UiBuilder::new().max_rect(lock));
+                if locked || !connected {
+                    place.disable();
                 }
-                changed = true;
+                let id = ("env-lock", &row.id, variable.key);
+                if widgets::icon_button(&mut place, lock, id, icon, 12.0, muted, tooltip).clicked()
+                {
+                    variable.sensitive = !variable.sensitive;
+                    changed = true;
+                }
             }
             if remove_button(ui, close, (&row.id, variable.key)) {
                 remove = Some(index);
@@ -261,63 +367,87 @@ impl App {
             y += ROW_STEP;
         }
         if count > 0 {
-            widgets::text(
-                ui,
-                Pos2::new(inner_left, y),
-                "Sensitive values are stored separately and never returned to the app.",
-                font(12.0, Weight::Regular),
-                theme::muted_foreground(),
-                16.0,
-            );
+            ui.painter().galley(Pos2::new(inner_left, y), footer, muted);
         }
         if let Some(index) = remove {
-            draft.rows.remove(index);
+            draft.rows.remove(index).forget_value(ui.ctx(), &row.id);
             changed = true;
         }
         if add {
             // `addVariable`: a sensitive blank row, published once named.
-            draft.next_key += 1;
-            draft.rows.push(EnvRow {
-                key: draft.next_key,
-                name: String::new(),
-                value: String::new(),
-                sensitive: true,
-                value_redacted: None,
-                name_edit: String::new(),
-                value_edit: String::new(),
-            });
+            draft.add(Value::Null);
         }
-        if changed && let Some(variables) = published(&draft.rows) {
-            // `updateEnvironment`: named variables, or no key at all.
-            let cleaned: Vec<Value> = variables
-                .into_iter()
-                .filter(|v| !v["name"].as_str().unwrap_or_default().trim().is_empty())
-                .collect();
-            draft.published = Some(Value::Array(cleaned.clone()));
-            let mut instance = row.instance.clone();
-            if let Some(object) = instance.as_object_mut() {
-                if cleaned.is_empty() {
-                    object.remove("environment");
-                } else {
-                    object.insert("environment".into(), Value::Array(cleaned));
-                }
-            }
-            self.save_instance(row, instance);
+        if changed && let Some(listed) = published(&draft.rows) {
+            // `updateGenericEnvironment`: the variable of the field above
+            // stays, unless the list now gives it itself.
+            let retyped = listed.iter().any(|v| is_dedicated(&row.driver, v));
+            let kept = dedicated.into_iter().filter(|_| !retyped);
+            self.save_environment(row, kept.chain(listed).collect());
+            let saved = self.saved_instance(&row.id).unwrap_or_default();
+            let (_, listed) = split_variables(&row.driver, &saved);
+            draft.sent(ui.ctx(), &row.id, listed);
         }
+        self.env_drafts.insert(row.id.clone(), draft);
         height
+    }
+
+    /// `updateEnvironment`: the variables, or no key at all without any.
+    pub(super) fn save_environment(&mut self, row: &InstanceRow, variables: Vec<Value>) {
+        let mut instance = row.instance.clone();
+        if let Some(object) = instance.as_object_mut() {
+            if variables.is_empty() {
+                object.remove("environment");
+            } else {
+                object.insert("environment".into(), Value::Array(variables));
+            }
+        }
+        self.save_instance(row, instance);
     }
 }
 
+/// The variables of `instance`, as the server holds them.
+pub(super) fn variables(instance: &Value) -> Vec<Value> {
+    let variables = instance["environment"].as_array();
+    variables.cloned().unwrap_or_default()
+}
+
+/// The variables of `instance` that have a field of their own, and the list of the others.
+fn split_variables(driver: &str, instance: &Value) -> (Vec<Value>, Value) {
+    let (dedicated, listed): (Vec<Value>, Vec<Value>) = variables(instance)
+        .into_iter()
+        .partition(|variable| is_dedicated(driver, variable));
+    (dedicated, Value::Array(listed))
+}
+
+/// The variable a driver has a field of its own for (`environmentFields` of
+/// T3's client definitions), in the Setup section instead of the list here.
+pub(super) fn dedicated_variable(driver: &str) -> Option<&'static str> {
+    (driver == "cursor").then_some("CURSOR_API_KEY")
+}
+
+pub(super) fn is_dedicated(driver: &str, variable: &Value) -> bool {
+    dedicated_variable(driver).is_some_and(|name| variable["name"] == name)
+}
+
+/// The two fields of a row.
+const NAME: &str = "name";
+const VALUE: &str = "value";
+
+fn field_id(instance: &str, row: u64, what: &str) -> egui::Id {
+    egui::Id::new(("provider-env", instance, row, what))
+}
+
 /// A mono `Input size="sm"` that commits on Enter or blur; masked when
-/// `password`. Returns the committed text.
+/// `password`. Whether its text is committed.
 fn field(
     ui: &mut Ui,
     rect: Rect,
-    id: impl std::hash::Hash + std::fmt::Debug,
+    id: egui::Id,
     text: &mut String,
     placeholder: &str,
     password: bool,
-) -> Option<String> {
+    enabled: bool,
+) -> bool {
     ui.painter().rect(
         rect,
         CornerRadius::same(8),
@@ -331,9 +461,10 @@ fn field(
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
-    let response = child.add(
+    let response = child.add_enabled(
+        enabled,
         egui::TextEdit::singleline(text)
-            .id(egui::Id::new(("provider-env", id)))
+            .id(id)
             .password(password)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
@@ -353,11 +484,15 @@ fn field(
             theme::muted_foreground(),
         );
     }
-    response.lost_focus().then(|| text.clone())
+    enabled && response.lost_focus()
 }
 
 /// `Button size="icon-micro" variant="ghost-destructive"` with an X.
-fn remove_button(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug) -> bool {
+pub(super) fn remove_button(
+    ui: &Ui,
+    rect: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+) -> bool {
     let response = ui.interact(rect, ui.id().with(("env-remove", id)), Sense::click());
     let color = if response.hovered() {
         let destructive = Color32::from_rgb(251, 65, 74);
@@ -381,16 +516,12 @@ fn remove_button(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug
 mod tests {
     use super::*;
 
-    fn row(name: &str, value: &str, sensitive: bool, redacted: Option<bool>) -> EnvRow {
-        EnvRow {
-            key: 0,
-            name: name.into(),
-            value: value.into(),
-            sensitive,
-            value_redacted: redacted,
-            name_edit: String::new(),
-            value_edit: String::new(),
-        }
+    /// A row where `name` and `value` were typed over `stored`.
+    fn row(stored: Value, name: &str, value: &str) -> EnvRow {
+        let mut row = EnvRow::new(0, stored);
+        row.name = name.into();
+        row.value = (!value.is_empty()).then(|| Zeroizing::new(value.into()));
+        row
     }
 
     #[test]
@@ -399,19 +530,34 @@ mod tests {
             valid_name("_FOO1") && !valid_name("1FOO") && !valid_name("A-B") && !valid_name("")
         );
         // A blank new row is skipped; a half-filled invalid one holds everything back.
-        let rows = [row("FOO", "bar", false, None), row("", "", true, None)];
+        let foo = json!({"name": "FOO", "value": "bar", "sensitive": false});
+        let rows = [
+            EnvRow::new(0, foo.clone()),
+            EnvRow::new(1, Value::Null),
+            row(Value::Null, "NEW", ""),
+        ];
+        let new = json!({"name": "NEW", "value": "", "sensitive": true});
+        assert_eq!(published(&rows), Some(vec![foo.clone(), new]));
+        assert_eq!(published(&[row(Value::Null, "", "x")]), None);
+        assert_eq!(published(&[row(foo.clone(), "", "")]), None);
+        assert_eq!(published(&[row(foo.clone(), "1FOO", "")]), None);
+        let key = json!({"name": "KEY", "value": "", "sensitive": true, "valueRedacted": true});
         assert_eq!(
-            published(&rows),
-            Some(vec![
-                json!({"name": "FOO", "value": "bar", "sensitive": false})
-            ])
+            published(&[EnvRow::new(0, key.clone())]),
+            Some(vec![key.clone()])
         );
-        assert_eq!(published(&[row("", "x", true, None)]), None);
-        assert_eq!(
-            published(&[row("KEY", "", true, Some(true))]),
-            Some(vec![
-                json!({"name": "KEY", "value": "", "sensitive": true, "valueRedacted": true})
-            ])
-        );
+        let typed = json!({"name": "KEY", "value": "x", "sensitive": true,
+            "valueRedacted": false});
+        assert_eq!(published(&[row(key, "KEY", "x")]), Some(vec![typed]));
+        // Made secret, its value is what it was; made plain, it says that it is not hidden.
+        let mut secret = EnvRow::new(0, foo.clone());
+        secret.sensitive = true;
+        let sent = json!({"name": "FOO", "value": "bar", "sensitive": true});
+        assert_eq!(published(&[secret]), Some(vec![sent]));
+        let mut plain = row(Value::Null, "FOO", "bar");
+        plain.sensitive = false;
+        let sent = json!({"name": "FOO", "value": "bar", "sensitive": false,
+            "valueRedacted": false});
+        assert_eq!(published(&[plain]), Some(vec![sent]));
     }
 }

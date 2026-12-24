@@ -39,7 +39,7 @@ pub(crate) fn unanswered(
     };
     providers
         .iter()
-        .filter(|p| p["enabled"] == true && !crate::ui::pickers::is_cut_driver(p))
+        .filter(|p| p["enabled"] == true && !crate::model::is_retired(p))
         .filter_map(|p| {
             let id = p["instanceId"].as_str()?;
             let waits = p["usageLimits"]["needsUsageAccess"] == true || asked(id);
@@ -67,6 +67,7 @@ fn answered(saved: Value, driver: &str, allowed: bool) -> Value {
 fn reads(driver: &str) -> &'static str {
     match driver {
         "claudeAgent" | "grok" | "antigravity" => "Session history and sign-in",
+        "cursor" => "Account usage from Cursor",
         "opencode" => "Usage database and Go key",
         _ => "Session history",
     }
@@ -84,6 +85,9 @@ pub(crate) fn reads_in_full(driver: &str) -> Option<&'static str> {
         }
         "antigravity" => {
             Some("Reads its conversation history, and its sign-in to ask Google for your limits.")
+        }
+        "cursor" => {
+            Some("Asks Grok Build for your account's usage, using the API key you gave Pluto.")
         }
         "codex" | "deepseekHarness" | "grok" | "kimiCode" | "mistralVibe" | "muse" | "pi"
         | "zcode" => Some("Reads its session history."),
@@ -135,7 +139,11 @@ impl App {
             return;
         };
         if let Some(error) = error {
-            self.state.config["settings"]["providerInstances"][id]["usageAccess"] = before;
+            let instances = &mut self.state.config["settings"]["providerInstances"];
+            // One that this answer had made is gone already (`provider_instance_saved`).
+            if let Some(instance) = instances.get_mut(id) {
+                instance["usageAccess"] = before;
+            }
             self.notify(
                 crate::ui::toasts::Kind::Error,
                 format!("Could not save usage access: {error}"),
@@ -305,19 +313,42 @@ mod tests {
             "usageAccess": "denied"}}});
         assert_eq!(
             ids(&unanswered(None, &providers, &settings)),
-            ["claudeAgent"]
+            ["claudeAgent", "cursor"]
         );
         // The summary adds the agents whose history it left unread, never one that is gone.
         let summary = json!({"accessRequests": [{"instanceId": "codex"}, {"instanceId": "second"},
             {"instanceId": "removed"}]});
         assert_eq!(
             ids(&unanswered(Some(&summary), &providers, &settings)),
-            ["claudeAgent", "codex"]
+            ["claudeAgent", "codex", "cursor"]
         );
         assert!(unanswered(Some(&summary), &providers, &Value::Null).is_empty());
         // A server that does not ask.
         let older = json!({"buckets": []});
         assert!(unanswered(Some(&older), &[agent("codex", "codex", false)], &json!({})).is_empty());
+    }
+
+    #[test]
+    fn grok_build_says_what_the_server_would_read() {
+        assert_eq!(reads("cursor"), "Account usage from Cursor");
+        assert_eq!(
+            reads_in_full("cursor"),
+            Some("Asks Grok Build for your account's usage, using the API key you gave Pluto.")
+        );
+        // The agent T3 retired left transcripts, which an answer still lets the server read.
+        assert_eq!(reads_in_full("grok"), Some("Reads its session history."));
+        // Signed out on an older server, it is not asked about.
+        let mut signed_out = agent("grok", "grok", true);
+        assert_eq!(
+            ids(&unanswered(
+                None,
+                std::slice::from_ref(&signed_out),
+                &json!({})
+            )),
+            ["grok"]
+        );
+        signed_out["auth"] = json!({"status": "unauthenticated"});
+        assert!(unanswered(None, &[signed_out], &json!({})).is_empty());
     }
 
     #[test]

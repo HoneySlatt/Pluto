@@ -428,7 +428,7 @@ impl App {
                     .as_str()
                     .is_some_and(|d| d.eq_ignore_ascii_case(&driver))
                     && p["enabled"] != false
-                    && !crate::ui::pickers::is_cut_driver(p)
+                    && !crate::model::is_retired(p)
             })
             .min_by_key(|p| match p["status"].as_str() {
                 Some("ready") => 0,
@@ -599,6 +599,27 @@ mod tests {
         assert_eq!(app.repo_project("acme", "app").as_deref(), Some("open"));
         load(app, serde_json::json!([archived]));
         assert_eq!(app.repo_project("acme", "app"), None);
+    }
+
+    #[test]
+    fn a_link_picks_grok_build_and_not_the_agent_t3_retired() {
+        let provider = |driver: &str, enabled: bool| {
+            serde_json::json!({"instanceId": driver, "driver": driver, "enabled": enabled,
+                "installed": enabled, "status": if enabled { "ready" } else { "disabled" },
+                "models": [{"slug": "fast", "isDefault": true}]})
+        };
+        let mut signed_out = provider("grok", true);
+        signed_out["auth"]["status"] = "unauthenticated".into();
+        let providers = serde_json::json!([signed_out, provider("cursor", true)]);
+        let mut client =
+            crate::ui::providers::testing::Client::new(serde_json::json!({}), providers, "cursor");
+        let app = client.harness.state_mut();
+        assert_eq!(app.link_model("cursor", Some("fast")), Vec::<String>::new());
+        assert_eq!(app.composer_model_selection(true).instance_id, "cursor");
+        assert_eq!(
+            app.link_model("grok", None),
+            ["The link asked for grok, which is not set up here, so your default model is used."]
+        );
     }
 
     #[test]

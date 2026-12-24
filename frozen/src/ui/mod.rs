@@ -84,6 +84,7 @@ pub mod requests_panel;
 pub mod rewind;
 pub mod scheduled_tasks;
 pub mod scratch;
+pub mod secret_field;
 pub mod secret_request;
 pub mod server_browser;
 pub mod setting_inheritance;

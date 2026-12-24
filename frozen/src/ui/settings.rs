@@ -19,6 +19,7 @@ use crate::ui::context_menu;
 use crate::ui::memory_settings::MEMORY_PAGE;
 use crate::ui::projects_page::PROJECT_PAGE;
 use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
+use crate::ui::secret_field::{REDACTED, field_id};
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
 /// `SETTINGS_SECTION_LABELS` with their icons (`SETTINGS_SECTION_ICONS`).
@@ -261,7 +262,8 @@ pub(crate) enum Control {
     },
     /// A write-only password input (`control: "password"`): the server never
     /// sends the secret, only whether one is saved, and the typed value is
-    /// committed on blur, then dropped.
+    /// committed on blur, then dropped; it does not outlive its field either
+    /// (`secret_field`).
     Secret {
         saved: bool,
         placeholder: String,
@@ -3074,23 +3076,23 @@ impl App {
                     Vec2::new(*width, 28.0),
                 );
                 // A saved secret shows as the server's redaction, like upstream's input.
-                let hint = if *saved {
-                    "\u{2022}".repeat(6)
-                } else {
-                    placeholder.clone()
-                };
-                let text = self.settings_edits.entry(row.id.to_owned()).or_default();
-                let (_, done, buffer) = text_input(ui, field, &row.id, text, &hint, true);
-                *self
-                    .settings_edits
-                    .get_mut(&row.id)
-                    .expect("inserted above") = buffer;
-                if done {
-                    let typed = self.settings_edits.remove(&row.id).unwrap_or_default();
-                    let typed = typed.trim();
-                    return (!typed.is_empty()).then(|| RowAction::Text(typed.to_owned()));
+                let hint = if *saved { REDACTED } else { placeholder };
+                // Without the server there is nowhere to send what would be typed.
+                let connected = self.connected();
+                let mut place = ui.new_child(egui::UiBuilder::new().max_rect(field));
+                if !connected {
+                    place.disable();
                 }
-                None
+                let text = self.secret_fields.draw(&row.id);
+                let response = text_input(&mut place, field, text, hint, |edit| {
+                    edit.id(field_id(&row.id)).password(true)
+                });
+                if !(response.lost_focus() && connected) {
+                    return None;
+                }
+                let typed = self.secret_fields.take(&row.id, ui.ctx());
+                let typed = typed.trim();
+                (!typed.is_empty()).then(|| RowAction::Text(typed.to_owned()))
             }
             Control::Text(value) => {
                 let field = Rect::from_min_size(
@@ -3447,17 +3449,20 @@ pub(crate) fn number_or_text_field(
     text: &mut String,
     placeholder: &str,
 ) -> (bool, bool, String) {
-    text_input(ui, rect, id, text, placeholder, false)
+    let response = text_input(ui, rect, text, placeholder, |edit| {
+        edit.id_salt(("settings-field", id))
+    });
+    (response.changed(), response.lost_focus(), text.clone())
 }
 
+/// The field itself; `named` gives the text edit its id, and what else sets it apart.
 fn text_input(
     ui: &mut Ui,
     rect: Rect,
-    id: &str,
     text: &mut String,
     placeholder: &str,
-    password: bool,
-) -> (bool, bool, String) {
+    named: impl for<'t> FnOnce(egui::TextEdit<'t>) -> egui::TextEdit<'t>,
+) -> egui::Response {
     ui.painter().rect(
         rect,
         CornerRadius::same(10),
@@ -3471,15 +3476,13 @@ fn text_input(
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     let response = child.add(
-        egui::TextEdit::singleline(text)
-            .id_salt(("settings-field", id))
+        named(egui::TextEdit::singleline(text))
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .font(font(14.0, Weight::Regular))
             .text_color(theme::foreground())
             .desired_width(rect.width() - 20.0)
-            .vertical_align(egui::Align::Center)
-            .password(password),
+            .vertical_align(egui::Align::Center),
     );
     // The placeholder goes through the shared text path: egui's hint text
     // renders lighter than the same muted color elsewhere.
@@ -3493,8 +3496,7 @@ fn text_input(
             20.0,
         );
     }
-    let committed = response.lost_focus();
-    (response.changed(), committed, text.clone())
+    response
 }
 
 fn control_width(ui: &Ui, control: &Control) -> f32 {

@@ -35,7 +35,7 @@ pub fn providers(all: &[Value], chat: bool) -> Vec<Provider> {
     for provider in all {
         if provider["enabled"] == false
             || provider["status"] != "ready"
-            || pluto_core::model::is_cut_driver(provider)
+            || pluto_core::model::is_retired(provider)
         {
             continue;
         }
@@ -345,8 +345,8 @@ pub fn driver_label(driver: &str) -> String {
         "zcode" => "Z Code".into(),
         "ollama" => "Ollama".into(),
         "opencode" => "OpenCode".into(),
-        "cursor" => "Cursor".into(),
-        "grok" => "Grok".into(),
+        "cursor" => "Grok Build".into(),
+        "grok" => "Grok Build (legacy ACP)".into(),
         "gemini" => "Gemini".into(),
         other => other.to_owned(),
     }
@@ -370,6 +370,36 @@ mod tests {
     }
 
     #[test]
+    fn grok_build_is_offered_and_the_agent_t3_retired_only_where_it_still_runs() {
+        let grok = |fields: Value| {
+            let mut grok = json!({"instanceId": "grok", "driver": "grok", "status": "ready",
+                "models": [{"slug": "g"}]});
+            for (key, value) in fields.as_object().expect("the fields") {
+                grok[key] = value.clone();
+            }
+            grok
+        };
+        let offered = |grok: Value| -> Vec<String> {
+            let all = [config().pop().expect("Grok Build"), grok];
+            let groups = model_groups(&all, false, None);
+            groups.into_iter().map(|group| group.instance_id).collect()
+        };
+        // An older server: signed in, or saying less of it.
+        assert_eq!(offered(grok(json!({}))), ["cursor", "grok"]);
+        let runs = json!({"enabled": true, "installed": true, "auth": {"status": "unknown"}});
+        assert_eq!(offered(grok(runs)), ["cursor", "grok"]);
+        for gone in [
+            json!({"availability": "unavailable"}),
+            json!({"installed": false}),
+            json!({"auth": {"status": "unauthenticated"}}),
+        ] {
+            assert_eq!(offered(grok(gone.clone())), ["cursor"], "{gone}");
+        }
+        assert_eq!(driver_label("cursor"), "Grok Build");
+        assert_eq!(driver_label("grok"), "Grok Build (legacy ACP)");
+    }
+
+    #[test]
     fn chats_take_ollama_and_code_its_companion() {
         let all = config();
         let chat: Vec<String> = providers(&all, true)
@@ -380,12 +410,13 @@ mod tests {
             .into_iter()
             .map(|p| (p.instance_id, p.driver))
             .collect();
-        assert_eq!(chat, ["claude", "ollama"]);
+        assert_eq!(chat, ["claude", "ollama", "cursor"]);
         assert_eq!(
             code,
             [
                 ("claude".into(), "claudeAgent".into()),
-                ("ollama_code".into(), "ollama".into())
+                ("ollama_code".into(), "ollama".into()),
+                ("cursor".into(), "cursor".into())
             ]
         );
     }

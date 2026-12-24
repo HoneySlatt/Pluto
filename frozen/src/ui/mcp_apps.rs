@@ -36,6 +36,7 @@ use crate::mcp_app;
 use crate::theme::{self, Weight, font};
 use crate::timeline::McpAppEntry;
 use crate::ui::action_editor::{self, Kind};
+use crate::ui::composer::{TurnSend, message_dispatch};
 use crate::ui::tool_images::ToolOutput;
 use crate::ui::widgets;
 
@@ -725,10 +726,18 @@ impl App {
                     return;
                 };
                 let model = self.composer_model_json(false);
-                let command =
-                    crate::ui::composer::message_dispatch(&thread.id, &text, &model, "queue");
-                self.dispatch(command);
-                self.respond_mcp(entry, approval.id, json!({}));
+                let started = self.start_turn(TurnSend {
+                    thread_id: thread.id.clone(),
+                    before: Vec::new(),
+                    message: message_dispatch(&thread.id, &text, &model, "queue"),
+                    launch: false,
+                    uploads: Vec::new(),
+                });
+                if started {
+                    self.respond_mcp(entry, approval.id, json!({}));
+                } else {
+                    self.fail_mcp(entry, approval.id, -32000, "The message was not sent.");
+                }
             }
         }
     }
@@ -892,6 +901,37 @@ pub(crate) fn fuzz(url: &str, allow: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_s_message_does_not_go_to_the_retired_agent() {
+        let mut client = crate::ui::providers::testing::Client::on_retired_agent();
+        let entry = McpAppEntry {
+            id: "app".into(),
+            run_id: None,
+            created_at: String::new(),
+            source_thread_id: "t".into(),
+            item: Default::default(),
+            app: mcp_app::McpApp {
+                attachment_id: String::new(),
+                server: "notes".into(),
+                tool: "show".into(),
+                resource_uri: String::new(),
+                permissions: Vec::new(),
+                csp: Value::Null,
+                prefers_border: false,
+            },
+        };
+        let approval = Approval {
+            id: json!(1),
+            text: String::new(),
+            action: Approve::Message("Go on".into()),
+        };
+        let app = client.harness.state_mut();
+        let state = app.mcp_apps.apps.entry(entry.id.clone()).or_default();
+        state.approval = Some(approval);
+        app.answer_mcp_approval(&entry, true);
+        client.assert_no_turn();
+    }
 
     #[test]
     fn results_and_messages_follow_the_spec() {

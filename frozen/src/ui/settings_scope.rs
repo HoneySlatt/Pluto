@@ -183,10 +183,12 @@ impl App {
     /// `isModelSelectionProviderEnabled`.
     fn model_provider_enabled(&self, selection: &Value) -> bool {
         let id = selection["instanceId"].as_str().unwrap_or_default();
-        self.providers()
-            .iter()
-            .find(|p| p["instanceId"] == id)
-            .is_none_or(|p| p["enabled"] != false && !crate::ui::pickers::is_cut_driver(p))
+        self.retired_agent(id).is_none()
+            && self
+                .providers()
+                .iter()
+                .find(|p| p["instanceId"] == id)
+                .is_none_or(|p| p["enabled"] != false)
     }
 
     /// Whether `key`'s effective value comes from the scoped project's
