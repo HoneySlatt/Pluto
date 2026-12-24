@@ -1,12 +1,14 @@
 //! Edit from here (`MessagesTimeline.tsx`'s `RevertUserMessageButton`,
 //! `ChatView.tsx`'s `onRevertToTurnCount` and its "Edit from here?" dialog,
 //! `deriveRevertTurnCountByUserMessageId`): a user message that started a
-//! turn with a ready checkpoint rewinds the thread to before it
-//! (`checkpoint.rollback`), restoring the workspace's files too or keeping
-//! the changes, and its prompt returns to the composer once the server took
-//! the rollback.
+//! turn rewinds the thread to before it (`checkpoint.rollback`), keeping the
+//! workspace's changes or, where the server restores files, undoing them
+//! too. Its prompt returns to the composer once the server took the
+//! rollback, and the thread later says what became of it.
 //!
-//! Not ported: the message's attachments returning to the composer.
+//! Not ported: the message's attachments returning to the composer, and
+//! "Revert repositories too", for a task folder whose project folder has no
+//! snapshot.
 
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -16,9 +18,12 @@ use serde_json::json;
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::timeline::Message;
+use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
-/// A rewind asked for, then on its way.
+mod targets;
+
+/// A rewind asked for, on its way, then taken by the server.
 pub(crate) enum Rewind {
     Confirm {
         thread: String,
@@ -31,11 +36,13 @@ pub(crate) enum Rewind {
         thread: String,
         text: String,
     },
+    /// The server took it and writes the outcome on the thread, which it names by the command.
+    Settling { command: String, thread: String },
 }
 
 impl App {
     /// The checkpoint a user message rewinds to, when the thread's provider can
-    /// roll its conversation back: the ready one of the run before the one it
+    /// roll its conversation back: the one of the run before the one it
     /// started, or the thread's start (`deriveRevertTurnCountByUserMessageId`).
     /// The server keeps a checkpoint's own run, so the message's would leave it.
     pub(crate) fn rewind_checkpoint(&self, message: &Message) -> Option<(String, String)> {
@@ -54,44 +61,22 @@ impl App {
         if !supported {
             return None;
         }
-        let run = message.run_id.as_deref()?;
         let detail = self.current_detail()?;
-        let ordinal = detail.runs.iter().find(|r| r.id == run)?.ordinal;
-        let previous = detail
-            .runs
-            .iter()
-            .filter(|r| {
-                r.ordinal < ordinal
-                    && r.status != "rolled_back"
-                    // Cancelled in the queue: it never ran, so nothing was captured.
-                    && !(r.status == "cancelled" && r.started_at.is_none())
-            })
-            .max_by_key(|r| r.ordinal);
-        if previous.is_none() && detail.history.partial() {
-            return None;
-        }
-        // An added repository's checkpoints follow the thread's own.
-        let of_repository = |scope: &str| {
-            detail
-                .checkpoint_scopes
-                .iter()
-                .any(|s| s["id"] == scope && s["repositoryPath"].is_string())
-        };
-        detail
-            .checkpoints
-            .iter()
-            .rev()
-            .find(|c| {
-                c.status == "ready"
-                    && !of_repository(&c.scope_id)
-                    && match previous {
-                        Some(run) => {
-                            c.run_id.as_deref() == Some(&run.id) && c.app_run_ordinal.is_some()
-                        }
-                        None => c.app_run_ordinal == Some(0),
-                    }
-            })
+        targets::target(&detail, message.run_id.as_deref()?)
             .map(|c| (c.id.clone(), c.scope_id.clone()))
+    }
+
+    /// Whether the open thread's files can go back to a checkpoint with its conversation. The
+    /// server refuses it in a folder that other threads share.
+    fn restores_files(&self, checkpoint: &str, scope: &str) -> bool {
+        self.current_thread()
+            .is_some_and(|thread| thread.worktree_path.is_some())
+            && self.current_detail().is_some_and(|detail| {
+                detail
+                    .checkpoints
+                    .iter()
+                    .any(|c| c.id == checkpoint && c.scope_id == scope && targets::holds_files(c))
+            })
     }
 
     /// The Edit from here button: the dialog, unless a turn is under way.
@@ -143,20 +128,16 @@ impl App {
             self.notify(crate::ui::toasts::Kind::Error, error.to_owned());
             return;
         }
-        // The prompt returns after what the thread's draft already holds: the composer, or the
-        // draft a queued message open in it set aside.
-        if self.selected.as_deref() == Some(thread.as_str()) && !text.trim().is_empty() {
+        self.rewind = Some(Rewind::Settling {
+            command: command.to_owned(),
+            thread: thread.clone(),
+        });
+        if !text.trim().is_empty() {
             let prompt = crate::ui::drafts::ComposerDraft {
                 text,
                 ..Default::default()
             };
-            if let Some(edit) = self.queue.editing.as_mut() {
-                edit.saved.take_back(prompt);
-            } else if self.composer.trim().is_empty() {
-                self.composer = prompt.text;
-            } else {
-                self.composer = format!("{}\n\n{}", self.composer, prompt.text);
-            }
+            self.return_to_composer(&thread, prompt);
         }
     }
 
@@ -165,11 +146,64 @@ impl App {
         matches!(self.rewind, Some(Rewind::Pending { .. }))
     }
 
+    /// Tells what became of the rewind the server took, once its thread says so
+    /// (`waitForRevertedMessage`): it failed, or it left repositories as they were.
+    fn rewind_outcome(&mut self, ctx: &egui::Context) {
+        let Some(Rewind::Settling { command, thread }) = &self.rewind else {
+            return;
+        };
+        let Some(detail) = self.current_detail().filter(|d| d.id() == thread) else {
+            return;
+        };
+        let outcome = |field: &str| {
+            Some(&detail.thread[field]).filter(|outcome| outcome["requestId"] == command.as_str())
+        };
+        let toast = if let Some(failure) = outcome("rollbackFailure") {
+            let message = failure["message"].as_str();
+            Toast::new(
+                Kind::Error,
+                message.unwrap_or("Could not rewind this thread."),
+            )
+        } else if let Some(unrestored) = outcome("rollbackUnrestored") {
+            let repositories: Vec<&str> = unrestored["repositories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str())
+                .collect();
+            if repositories.is_empty() {
+                self.rewind = None;
+                return;
+            }
+            let keep = if repositories.len() == 1 {
+                "it keeps"
+            } else {
+                "they keep"
+            };
+            Toast::new(Kind::Warning, "Some repositories were not rewound").description(format!(
+                "{} had no snapshot from before these turns, so {keep} the changes. \
+                 Check the uncommitted changes there.",
+                repositories.join(", ")
+            ))
+        } else {
+            return;
+        };
+        self.rewind = None;
+        self.toasts.add(toast);
+        // This frame's toasts are drawn already.
+        ctx.request_repaint();
+    }
+
     /// "Edit from here?": Cancel, Revert files too, Revert and keep changes.
     pub(crate) fn rewind_dialog(&mut self, ui: &mut Ui, screen: Rect) {
-        if !matches!(self.rewind, Some(Rewind::Confirm { .. })) {
+        self.rewind_outcome(ui.ctx());
+        let Some(Rewind::Confirm {
+            checkpoint, scope, ..
+        }) = &self.rewind
+        else {
             return;
-        }
+        };
+        let restores_files = self.restores_files(checkpoint, scope);
         let mut decision: Option<Option<bool>> = None;
         egui::Area::new(ui.id().with("rewind-dialog"))
             .order(egui::Order::Foreground)
@@ -189,7 +223,8 @@ impl App {
                 );
                 let message = widgets::galley(
                     ui,
-                    "Rewind chat to before this message. Your prompt and attachments return to the composer.",
+                    "Rewind chat to before this message. Your prompt and attachments return to the \
+                     composer. “Revert files too” also undoes your own edits.",
                     font(14.0, Weight::Regular),
                     theme::muted_foreground(),
                     20.0,
@@ -205,8 +240,11 @@ impl App {
                     StrokeKind::Inside,
                 );
                 let title_height = title.size().y;
-                ui.painter()
-                    .galley(dialog.min + Vec2::new(24.0, 24.0), title, theme::foreground());
+                ui.painter().galley(
+                    dialog.min + Vec2::new(24.0, 24.0),
+                    title,
+                    theme::foreground(),
+                );
                 ui.painter().galley(
                     dialog.min + Vec2::new(24.0, 24.0 + title_height + 8.0),
                     message,
@@ -227,7 +265,16 @@ impl App {
                         Pos2::new(right - button_width, top),
                         Vec2::new(button_width, 32.0),
                     );
-                    let response = ui.interact(rect, ui.id().with(("rewind", index)), Sense::click());
+                    let enabled = index != 1 || restores_files;
+                    let sense = if enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    };
+                    let response = ui.interact(rect, ui.id().with(("rewind", index)), sense);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
+                    });
                     let destructive = Color32::from_rgb(251, 65, 74);
                     let (fill, color, stroke) = match index {
                         0 => (
@@ -237,6 +284,11 @@ impl App {
                                 theme::primary()
                             },
                             theme::primary_foreground(),
+                            Stroke::NONE,
+                        ),
+                        1 if !enabled => (
+                            theme::alpha(destructive, 0.9 * 0.64),
+                            theme::alpha(Color32::WHITE, 0.64),
                             Stroke::NONE,
                         ),
                         1 => (
@@ -258,8 +310,13 @@ impl App {
                             Stroke::new(1.0, theme::input()),
                         ),
                     };
-                    ui.painter()
-                        .rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(8),
+                        fill,
+                        stroke,
+                        StrokeKind::Inside,
+                    );
                     widgets::text_in(
                         ui,
                         Rect::from_min_max(rect.min + Vec2::new(12.0, 0.0), rect.max),
@@ -316,6 +373,9 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::Options;
+    use crate::ui::changed_files::tests::{click_text, open_thread};
+
+    const AT: &str = "2026-10-01T00:00:00.000Z";
 
     #[test]
     fn a_message_rewinds_to_the_turn_before_it_and_its_prompt_returns() {
@@ -395,5 +455,207 @@ mod tests {
         });
         app.rewind_done("cmd", None);
         assert_eq!(app.composer, "Draft\n\nFix the bug");
+    }
+
+    /// The message that started a run.
+    fn prompt(run: &str) -> Message {
+        Message {
+            id: format!("prompt-{run}"),
+            role: "user".into(),
+            text: "Fix the bug".into(),
+            run_id: Some(run.into()),
+            input_intent: Some("turn_start".into()),
+            ..Default::default()
+        }
+    }
+
+    /// A thread as the server sends it, three turns in, on the provider thread `live`. The first
+    /// turn's checkpoint is missing, as in a folder without Git; the second's snapshot failed.
+    fn three_turns() -> serde_json::Value {
+        let run = |n: u64| {
+            json!({"id": format!("r{n}"), "threadId": "a", "ordinal": n,
+            "status": "completed", "startedAt": AT, "activeAttemptId": format!("try{n}"),
+            "providerThreadId": "live"})
+        };
+        let attempt = |n: u64| json!({"id": format!("try{n}"), "runId": format!("r{n}")});
+        let turn = |n: u64| {
+            json!({"id": format!("turn{n}"), "providerThreadId": "live",
+            "runAttemptId": format!("try{n}"), "ordinal": n})
+        };
+        json!({
+            "thread": {"activeProviderThreadId": "live", "worktreePath": "/work/tree",
+                "modelSelection": {"instanceId": "codex", "model": "gpt"}},
+            "runs": [run(1), run(2), run(3)],
+            "attempts": [attempt(1), attempt(2), attempt(3)],
+            "providerThreads": [{"id": "live", "providerSessionId": "session",
+                "providerInstanceId": "codex", "firstRunOrdinal": 1}],
+            "providerTurns": [turn(1), turn(2), turn(3)],
+            "checkpointScopes": [{"id": "s", "cwd": "/work/tree"}],
+            "checkpoints": [
+                {"id": "start", "scopeId": "s", "runId": null, "ordinalWithinScope": 0,
+                    "appRunOrdinal": null, "status": "missing", "files": []},
+                {"id": "c1", "scopeId": "s", "runId": "r1", "ordinalWithinScope": 1,
+                    "appRunOrdinal": 1, "status": "missing", "files": []},
+                {"id": "c2", "scopeId": "s", "runId": "r2", "ordinalWithinScope": 2,
+                    "appRunOrdinal": 2, "status": "error", "files": []}]})
+    }
+
+    fn target(projection: serde_json::Value, run: &str) -> Option<String> {
+        let harness = open_thread(projection);
+        let target = harness.state().rewind_checkpoint(&prompt(run));
+        target.map(|(checkpoint, _)| checkpoint)
+    }
+
+    /// Inventory 1.6: the conversation goes back without a snapshot of the files.
+    #[test]
+    fn the_conversation_rewinds_without_a_ready_checkpoint() {
+        assert_eq!(target(three_turns(), "r1").as_deref(), Some("start"));
+        assert_eq!(target(three_turns(), "r2").as_deref(), Some("c1"));
+        assert_eq!(target(three_turns(), "r3").as_deref(), Some("c2"));
+        let mut discarded = three_turns();
+        discarded["checkpoints"][1]["status"] = json!("stale");
+        assert_eq!(target(discarded, "r2"), None);
+    }
+
+    /// Inventory 1.6: files are restored only where the server restores them.
+    #[test]
+    fn a_rewind_offers_the_files_only_where_the_server_restores_them() {
+        let restores = |projection: serde_json::Value| {
+            let mut harness = open_thread(projection);
+            harness.state_mut().rewind = Some(Rewind::Confirm {
+                thread: "a".into(),
+                checkpoint: "c1".into(),
+                scope: "s".into(),
+                text: "Fix the bug".into(),
+            });
+            // egui measures a new area for a frame before it draws it.
+            harness.run_steps(2);
+            click_text(&mut harness, "Revert files too");
+            matches!(harness.state().rewind, Some(Rewind::Pending { .. }))
+        };
+        let mut ready = three_turns();
+        ready["checkpoints"][1]["status"] = json!("ready");
+        assert!(restores(ready.clone()));
+        assert!(!restores(three_turns()), "nothing was recorded");
+        let mut conversation = ready.clone();
+        conversation["checkpoints"][1]["conversationOnly"] = json!(true);
+        assert!(!restores(conversation), "a place in the conversation alone");
+        let mut shared = ready;
+        shared["thread"]["worktreePath"] = json!(null);
+        assert!(!restores(shared), "the project's own folder");
+    }
+
+    /// Inventory 1.6: the server says on the thread what became of the rewind it took.
+    #[test]
+    fn a_rewind_names_the_repositories_it_left_as_they_were() {
+        let after = |outcome: serde_json::Value| {
+            let mut harness = open_thread(three_turns());
+            let app = harness.state_mut();
+            app.rewind = Some(Rewind::Pending {
+                command: "cmd".into(),
+                thread: "a".into(),
+                text: String::new(),
+            });
+            app.rewind_done("cmd", None);
+            let mut thread = three_turns()["thread"].clone();
+            thread["id"] = json!("a");
+            for (field, value) in outcome.as_object().unwrap() {
+                thread[field] = value.clone();
+            }
+            let event = json!({"kind": "event", "sequence": 3, "event": {"id": "e", "threadId": "a",
+                "type": "thread.metadata-updated", "occurredAt": AT, "payload": thread}});
+            app.load_offline_thread(&event).unwrap();
+            harness.run_steps(3);
+            let texts = crate::ui::changed_files::tests::shown_texts(&harness);
+            let texts: Vec<String> = texts.into_iter().map(|(text, _)| text).collect();
+            texts.join("\n")
+        };
+        let title = "Some repositories were not rewound";
+        let one = after(json!({"rollbackUnrestored":
+            {"requestId": "cmd", "repositories": ["api"]}}));
+        assert!(one.contains(title), "{one}");
+        assert!(
+            one.contains("api had no snapshot from before these turns, so it keeps the changes."),
+            "{one}"
+        );
+        let two = after(json!({"rollbackUnrestored":
+            {"requestId": "cmd", "repositories": ["api", "web"]}}));
+        assert!(
+            two.contains(
+                "api, web had no snapshot from before these turns, so they keep the changes."
+            ),
+            "{two}"
+        );
+        let failed = after(json!({"rollbackFailure":
+            {"requestId": "cmd", "message": "Could not rewind this thread."}}));
+        assert!(failed.contains("Could not rewind this thread."), "{failed}");
+        // Another client's rewind, nothing left behind, or nothing that can be read.
+        for silent in [
+            json!({"rollbackUnrestored": {"requestId": "other", "repositories": ["api"]}}),
+            json!({"rollbackUnrestored": {"requestId": "cmd", "repositories": []}}),
+            json!({"rollbackUnrestored": {"requestId": "cmd", "repositories": "api"}}),
+            json!({"rollbackUnrestored": null, "rollbackFailure": null}),
+            json!({}),
+        ] {
+            assert!(!after(silent.clone()).contains(title), "{silent}");
+        }
+    }
+
+    /// The server sends the runs of a window of rows, and its older pages bring rows without
+    /// their runs: once every page is loaded, a run that is not listed still came before.
+    #[test]
+    fn a_turn_after_runs_that_were_never_sent_does_not_rewind_the_whole_thread() {
+        let mut late = three_turns();
+        late["runs"] = json!([late["runs"][2]]);
+        late["attempts"] = json!([late["attempts"][2]]);
+        late["providerTurns"] = json!([late["providerTurns"][2]]);
+        // The server always sends the thread's start when it is ready.
+        late["checkpoints"] = json!([late["checkpoints"][0]]);
+        late["checkpoints"][0]["status"] = json!("ready");
+        let mut harness = open_thread(late.clone());
+        let app = harness.state_mut();
+        late["thread"]["id"] = json!("a");
+        late["thread"]["projectId"] = json!("p");
+        late["updatedAt"] = json!(AT);
+        let window = json!({"kind": "snapshot", "snapshotSequence": 3, "historyCursor": "older",
+            "hasMoreHistory": true, "projection": late});
+        app.load_offline_thread(&window).unwrap();
+        assert_eq!(app.rewind_checkpoint(&prompt("r3")), None, "still partial");
+        let row = |n: u64| {
+            json!({"position": n, "visibility": "local", "sourceThreadId": "a",
+            "sourceItemId": format!("i{n}"), "item": {"id": format!("i{n}"), "threadId": "a",
+                "runId": format!("r{n}"), "ordinal": n, "status": "completed",
+                "type": "user_message", "messageId": format!("prompt-r{n}"), "text": "earlier",
+                "inputIntent": "turn_start"}})
+        };
+        let page = json!({"items": [row(1), row(2)], "nextCursor": null, "hasMoreHistory": false});
+        app.state.history_page("a", "older", &page, true).unwrap();
+        let detail = app.current_detail().unwrap();
+        assert!(!detail.history.partial());
+        assert_eq!((detail.visible.len(), detail.runs.len()), (2, 1));
+        let target = app.rewind_checkpoint(&prompt("r3"));
+        let files = target.as_ref().map(|(c, s)| app.restores_files(c, s));
+        assert_eq!((target, files), (None, None), "turns 1 and 2 would be lost");
+    }
+
+    /// The prompt of a rewind belongs to its thread, wherever the user went meanwhile.
+    #[test]
+    fn a_prompt_returns_to_its_thread_while_another_is_open() {
+        let mut harness = open_thread(three_turns());
+        let app = harness.state_mut();
+        app.composer = "a's draft".into();
+        app.rewind = Some(Rewind::Pending {
+            command: "cmd".into(),
+            thread: "a".into(),
+            text: "Fix the bug".into(),
+        });
+        app.select_thread(Some("b".into()));
+        app.composer = "b's draft".into();
+        app.rewind_done("cmd", None);
+        assert_eq!(app.composer, "b's draft");
+        app.select_thread(Some("a".into()));
+        assert_eq!(app.composer, "a's draft\n\nFix the bug");
+        app.select_thread(Some("b".into()));
+        assert_eq!(app.composer, "b's draft");
     }
 }

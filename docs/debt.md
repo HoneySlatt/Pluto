@@ -45,8 +45,11 @@ the server's new version.
 - `pluto_core::durable::write`, which the clients use today, flushes a folder's entry by opening
   the folder, which works on Linux and Android alone; M2.0's durable write is designed for
   Windows and macOS too.
-- The recordings are replayed through the adapters of the old fork: the replay has not been moved to
-  T3 v0.1.17's, so their stamp, and `pluto-recording`'s dependencies, cannot change until it is.
+- An answer's row in `pluto-core`'s timeline holds its changed files twice: `changes`, the old shape,
+  which `pluto-ffi` reads, and `run_changes`, by repository. The old one goes with the Android app's
+  next change, or with the app.
+- `checkpoint_rollback_row` in the desktop client's `ui/chat.rs` is dead: the timeline skips every
+  checkpoint item.
 - `frozen/deny.toml` ignores eight advisories of unmaintained crates with no maintained release
   their parents accept: bincode (syntect), ttf-parser and rustybuzz (resvg 0.45, which egui_extras
   requires), zvariant, zvariant_derive and zbus_names (AccessKit's zbus 5), all still required by

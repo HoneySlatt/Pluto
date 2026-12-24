@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::diff::{self, Block, FileDiff, FileStatus, LineKind};
 use crate::theme::{self, Weight, font};
+use crate::timeline::repository_file_path;
 use crate::ui::context_menu::{self, Item};
 use crate::ui::widgets;
 
@@ -88,11 +89,27 @@ pub enum DiffLoad {
 }
 
 impl DiffLoad {
+    /// A turn's diff: the patch of the thread's folder, then one for each repository the turn
+    /// changed, whose files are named from the thread's folder (`getRenderablePatchSections`).
     pub fn from_result(result: Result<Value, String>) -> Self {
-        match result {
-            Ok(value) => DiffLoad::Loaded(diff::parse(value["diff"].as_str().unwrap_or_default())),
-            Err(message) => DiffLoad::Failed(message),
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => return DiffLoad::Failed(message),
+        };
+        let patch = |section: &Value| diff::parse(section["diff"].as_str().unwrap_or_default());
+        let mut files = patch(&value);
+        for repository in value["repositories"].as_array().into_iter().flatten() {
+            let folder = repository["relativePath"]
+                .as_str()
+                .or(repository["name"].as_str())
+                .unwrap_or_default();
+            files.extend(patch(repository).into_iter().map(|file| FileDiff {
+                path: repository_file_path(folder, &file.path),
+                old_path: file.old_path.map(|old| repository_file_path(folder, &old)),
+                ..file
+            }));
         }
+        DiffLoad::Loaded(files)
     }
 
     /// The `kind` source ("working-tree" or "branch-range") of a
@@ -204,7 +221,8 @@ impl App {
             .map(|d| {
                 d.checkpoints
                     .iter()
-                    .filter(|c| c.run_id.is_some())
+                    // A rewind keeps the checkpoints of the turns it discarded, marked stale.
+                    .filter(|c| c.run_id.is_some() && c.status != "stale")
                     .filter_map(|c| Some((c.app_run_ordinal?, c.captured_at.clone())))
                     .collect()
             })
@@ -2478,6 +2496,45 @@ mod tests {
             deletions: 0,
             binary: false,
         }
+    }
+
+    /// Inventory 1.8: a turn's diff has one patch for the thread's folder and one a repository.
+    #[test]
+    fn a_turns_diff_lists_the_files_of_every_repository() {
+        let patch = |path: &str| {
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"
+            )
+        };
+        let paths = |reply: Value| match DiffLoad::from_result(Ok(reply)) {
+            DiffLoad::Loaded(files) => files.into_iter().map(|f| f.path).collect::<Vec<_>>(),
+            _ => panic!("a reply loads"),
+        };
+        let renamed = "diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\n\
+            rename to new.rs\n";
+        assert_eq!(
+            paths(json!({"diff": patch("main.rs"), "repositories": [
+                {"name": "lib", "repositoryPath": "/work/lib", "relativePath": "../lib",
+                    "diff": patch("main.rs")},
+                {"name": "api", "repositoryPath": "/work/shop/api", "relativePath": "api",
+                    "diff": renamed},
+                {"name": "empty", "repositoryPath": "/e", "relativePath": "e", "diff": ""}]})),
+            ["main.rs", "../lib/main.rs", "api/new.rs"]
+        );
+        // A project of one repository, or a reply that says less than it should.
+        assert_eq!(paths(json!({"diff": patch("a")})), ["a"]);
+        assert_eq!(
+            paths(json!({"diff": patch("a"), "repositories": null})),
+            ["a"]
+        );
+        assert_eq!(
+            paths(json!({"diff": "", "repositories": [3, {"name": "lib", "diff": patch("a")}]})),
+            ["lib/a"]
+        );
+        let load = DiffLoad::from_result(Ok(json!({"diff": "", "repositories": [
+            {"name": "api", "repositoryPath": "/api", "relativePath": "api", "diff": renamed}]})));
+        assert!(matches!(load, DiffLoad::Loaded(files)
+            if files[0].old_path.as_deref() == Some("api/old.rs")));
     }
 
     #[test]

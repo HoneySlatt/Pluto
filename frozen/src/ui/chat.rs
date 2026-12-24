@@ -1242,9 +1242,11 @@ impl App {
             Row::Assistant {
                 message,
                 show_meta,
-                changes,
+                run_changes,
+                ..
             } => {
-                self.assistant_row(ui, message, header, *show_meta, changes.as_ref(), width);
+                let changes = run_changes.as_ref();
+                self.assistant_row(ui, message, header, *show_meta, changes, width);
                 ui.add_space(if *show_meta { 16.0 } else { 8.0 });
             }
             Row::TurnFold {
@@ -1936,7 +1938,7 @@ impl App {
         message: &Message,
         header: Option<&str>,
         show_meta: bool,
-        changes: Option<&(String, Vec<crate::model::CheckpointFile>)>,
+        changes: Option<&crate::timeline::RunChanges>,
         width: f32,
     ) {
         let top = ui.cursor().top();
@@ -2029,9 +2031,9 @@ impl App {
                 });
                 self.run_project_script(&project, &script);
             }
-            if let Some((turn_id, files)) = changes {
+            if let Some(changes) = changes {
                 ui.add_space(16.0);
-                self.changed_files_card(ui, turn_id, files, width - 8.0);
+                self.changed_files_card(ui, changes, width - 8.0);
             }
         });
         ui.add_space(2.0);

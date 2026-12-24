@@ -540,6 +540,12 @@ impl App {
         let Some((composer, draft)) = self.drafts.sent.remove(send_key) else {
             return false;
         };
+        self.return_to_composer(&composer, draft);
+        true
+    }
+
+    /// Puts a message back in the composer it came from, open or not, after what is there now.
+    pub(crate) fn return_to_composer(&mut self, composer: &str, draft: ComposerDraft) {
         let open = self.composer_key(false) == composer;
         if open && let Some(edit) = self.queue.editing.as_mut() {
             // A queued message holds the composer: the thread's own draft waits in the edit,
@@ -573,7 +579,7 @@ impl App {
                 self.composer_contexts.extend(contexts);
             }
         } else {
-            let scope = self.draft_scope(&composer);
+            let scope = self.draft_scope(composer);
             self.drafts
                 .stored
                 .entry(scope)
@@ -581,7 +587,6 @@ impl App {
                 .take_back(draft);
         }
         self.drafts.revision += 1;
-        true
     }
 
     /// A linked prompt takes the open thread's draft's place (the toast's "Replace draft").

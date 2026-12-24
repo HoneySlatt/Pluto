@@ -21,6 +21,11 @@ use serde_json::{Value, json};
 use crate::model::{CheckpointFile, Detail, RunAttempt, RunSummary, Thread, TurnItem};
 
 pub mod notices;
+mod run_changes;
+
+pub use run_changes::{
+    FolderChanges, Repository, RunChanges, repository_file_path, repository_scope,
+};
 
 /// `ChatMessage`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -255,9 +260,12 @@ pub enum Row {
     Assistant {
         message: Message,
         show_meta: bool,
-        /// The run's checkpoint files (`turnDiffSummaryByAssistantMessageId`),
-        /// with the run id.
+        /// The files the run changed in the thread's own folder, with the run
+        /// id: what the Android app lists.
         changes: Option<(String, Vec<CheckpointFile>)>,
+        /// What the run changed in every folder
+        /// (`turnDiffSummaryByAssistantMessageId`).
+        run_changes: Option<RunChanges>,
     },
     TurnFold {
         run_id: String,
@@ -2535,22 +2543,17 @@ fn turn_folds(
 
 /// `deriveThreadCheckpointSummaries` keyed by the run's last answer: the
 /// files a run changed, shown under that answer.
-fn changes_by_message(detail: &Detail) -> HashMap<String, (String, Vec<CheckpointFile>)> {
+fn changes_by_message(detail: &Detail) -> HashMap<String, RunChanges> {
     let mut out = HashMap::new();
-    for checkpoint in &detail.checkpoints {
-        let (Some(run), Some(_)) = (&checkpoint.run_id, checkpoint.app_run_ordinal) else {
-            continue;
-        };
+    for changes in run_changes::changes_by_run(detail) {
         let answer = detail
             .messages
             .iter()
             .rev()
-            .find(|m| m["runId"] == run.as_str() && m["role"] == "assistant")
+            .find(|m| m["runId"] == changes.run_id.as_str() && m["role"] == "assistant")
             .and_then(|m| m["id"].as_str());
-        if let Some(answer) = answer
-            && !checkpoint.files.is_empty()
-        {
-            out.insert(answer.to_owned(), (run.clone(), checkpoint.files.clone()));
+        if let Some(answer) = answer {
+            out.insert(answer.to_owned(), changes);
         }
     }
     out
@@ -2892,10 +2895,12 @@ pub fn rows(thread: &Thread, detail: &Detail, expansion: &Expansion) -> Vec<Row>
                     .run_id
                     .as_ref()
                     .is_some_and(|r| active_runs.contains(r));
+                let run_changes = changes.get(&message.id);
                 out.push(Row::Assistant {
                     message: message.clone(),
                     show_meta: terminal.contains(&message.id) && !in_progress,
-                    changes: changes.get(&message.id).cloned(),
+                    changes: run_changes.and_then(RunChanges::own_files),
+                    run_changes: run_changes.cloned(),
                 });
             }
             Entry::Plan(plan) => out.push(Row::Plan(Box::new(plan.clone()))),

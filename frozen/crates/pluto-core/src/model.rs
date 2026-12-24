@@ -10,6 +10,7 @@
 //! compact snapshots get their local items back (`boundedSnapshotProjection`).
 use std::sync::Arc;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
@@ -130,6 +131,12 @@ fn terminal_run_status(status: &str) -> bool {
 /// Distinguishes an absent field (`None`) from a null one (`Some(None)`).
 fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(d).map(Some)
+}
+
+/// A field the client can do without: a value it cannot read counts as absent, so that the
+/// thread still opens.
+fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
 /// A shell thread (`EnvironmentThreadShell`), presented from the server's
@@ -536,10 +543,26 @@ pub struct Checkpoint {
     /// The hidden Git ref holding the workspace at this checkpoint.
     #[serde(rename = "ref")]
     pub git_ref: String,
+    /// A place in the conversation that a later run marked: no file can be restored from it.
+    #[serde(deserialize_with = "readable")]
+    pub conversation_only: Option<bool>,
     /// `ready`, `missing`, `error` or `stale`.
     pub status: String,
+    /// The first files only, when `files_total` counts more.
     pub files: Vec<CheckpointFile>,
+    /// Sent only when `files` is cut (at 200 files).
+    #[serde(deserialize_with = "readable")]
+    pub files_total: Option<CheckpointFileTotals>,
     pub captured_at: String,
+}
+
+/// `OrchestrationV2CheckpointFileTotals`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CheckpointFileTotals {
+    pub count: u64,
+    pub additions: u64,
+    pub deletions: u64,
 }
 
 /// The turn item types this client knows; others are dropped like upstream's
