@@ -109,7 +109,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0084](0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md) | Carbonfox and the amber logo in the frozen apps | Accepted; supersedes in part 0010 and 0013 |
 | [0085](0085-a-torn-tail-is-a-last-line-never-finished.md) | A torn tail is a last line never finished; any other bad line is damage | Accepted; supersedes in part 0076 |
 | [0086](0086-probe-deepseek-harness-compatibility.md) | Probe DeepSeek Harness compatibility rather than pin its version | Accepted; supersedes in part 0021 |
-| [0087](0087-pluto-follows-t3-code-with-its-own-client.md) | Pluto follows T3 Code's server, with a client of its own | Accepted; supersedes 0030, 0038, 0079, 0082 and 0083; supersedes in part 0003 and 0010; amended by 0090 and 0092 |
+| [0087](0087-pluto-follows-t3-code-with-its-own-client.md) | Pluto follows T3 Code's server, with a client of its own | Accepted; supersedes 0030, 0038, 0079, 0082 and 0083; supersedes in part 0003 and 0010; amended by 0090, 0092 and 0097 |
 | [0088](0088-grok-through-t3s-grok-build.md) | Grok runs through T3's Grok Build | Accepted; supersedes in part 0003, 0022 and 0025 |
 | [0089](0089-the-pull-request-in-the-right-panel.md) | The pull request comes back to the right panel | Accepted; supersedes in part 0022 |
 | [0090](0090-the-android-app-stays-plutos-own.md) | The Android app stays Pluto's own, and catches up later | Accepted; amends 0087; amended by 0094 |
@@ -119,3 +119,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0094](0094-the-android-app-moves-to-uwui-too.md) | The Android app moves to uwui too | Accepted; amends 0090 |
 | [0095](0095-dictation-follows-the-languages-spoken.md) | Dictation follows the languages spoken, and says where the sound goes | Accepted |
 | [0096](0096-the-images-of-a-pull-request.md) | The images of a pull request: its forge's load, the others wait | Accepted |
+| [0097](0097-the-interface-stays-in-english.md) | The interface stays in English | Accepted; amends 0087 |
