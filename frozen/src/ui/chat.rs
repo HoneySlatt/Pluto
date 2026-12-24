@@ -952,7 +952,7 @@ impl App {
         }
         // `pageScrollController`: PageUp and PageDown page the timeline (from
         // the composer too), a page less 36px; Home and End go to its ends
-        // when nothing editable has the focus.
+        // when nothing editable has the focus. A terminal's keys are its own.
         let composer_focused = self
             .cite
             .editor_id

@@ -586,8 +586,23 @@ pub(crate) enum Attached {
     File(ComposerFile),
 }
 
-/// Attachments read off the UI thread, or why one was refused.
+/// Attachments read off the UI thread, or why one was refused. Each reader
+/// holds it until it is done: they are for the composer it was open on.
 pub(crate) type Incoming = Arc<Mutex<Vec<Result<Attached, String>>>>;
+
+/// Whether something was read, or still is.
+pub(crate) fn expected(incoming: &Incoming) -> bool {
+    Arc::strong_count(incoming) > 1 || incoming.lock().is_ok_and(|read| !read.is_empty())
+}
+
+pub(crate) fn read_so_far(incoming: &Incoming) -> Vec<Result<Attached, String>> {
+    let read = incoming.lock();
+    read.map(|mut read| std::mem::take(&mut *read))
+        .unwrap_or_default()
+}
+
+/// The key of a request for a file's upload address, before the file's id.
+pub(crate) const FILE_UPLOAD: &str = "file-upload:";
 
 /// Finished file uploads: the file's id, and the stored attachment id or
 /// why the upload failed.
@@ -982,50 +997,78 @@ impl App {
     /// Moves read attachments into the composer, starting file uploads and
     /// reporting refusals, then records finished uploads.
     pub(crate) fn take_incoming_images(&mut self) {
-        let arrived: Vec<_> = match self.incoming_images.lock() {
-            Ok(mut incoming) => incoming.drain(..).collect(),
-            Err(_) => return,
-        };
-        for attached in arrived {
-            match attached {
-                Ok(_)
-                    if self.composer_images.len() + self.composer_files.len()
-                        >= MAX_ATTACHMENTS =>
-                {
-                    self.notify(
-                        crate::ui::toasts::Kind::Error,
-                        format!("You can attach up to {MAX_ATTACHMENTS} files per message."),
-                    );
-                }
-                Ok(Attached::Image(image)) => self.composer_images.push(image),
-                Ok(Attached::File(file)) => {
-                    // `attachments.createUploadUrl`, then the bytes to it.
-                    self.send_request(
-                        format!("file-upload:{}", file.id),
-                        "attachments.createUploadUrl",
-                        json!({"type": "file", "name": file.name, "mimeType": file.mime_type,
-                            "sizeBytes": file.size}),
-                    );
-                    self.composer_files.push(file);
-                }
-                Err(error) => self.notify(crate::ui::toasts::Kind::Error, error),
+        let mut joined = false;
+        for attached in read_so_far(&self.incoming_images) {
+            let held = self.composer_images.len() + self.composer_files.len();
+            match self.accept(attached, held) {
+                Some(Attached::Image(image)) => self.composer_images.push(image),
+                Some(Attached::File(file)) => self.composer_files.push(file),
+                None => continue,
             }
+            joined = true;
         }
+        if joined {
+            self.say_where_it_went();
+        }
+        self.take_incoming_elsewhere();
         let finished: Vec<_> = match self.file_uploads.lock() {
             Ok(mut uploads) => uploads.drain(..).collect(),
             Err(_) => return,
         };
         for (id, result) in finished {
-            match self.composer_files.iter_mut().find(|file| file.id == id) {
-                Some(file) => file.upload = Some(result),
-                // Removed while it uploaded.
-                None => {
-                    if let Ok(attachment) = result {
-                        self.delete_upload(&attachment);
-                    }
+            self.finish_upload(&id, result);
+        }
+    }
+
+    /// What was read for a composer that already holds `held` attachments:
+    /// starts a file's upload, or says why it is refused.
+    pub(crate) fn accept(
+        &mut self,
+        attached: Result<Attached, String>,
+        held: usize,
+    ) -> Option<Attached> {
+        let refusal = match attached {
+            Ok(_) if held >= MAX_ATTACHMENTS => {
+                format!("You can attach up to {MAX_ATTACHMENTS} files per message.")
+            }
+            Ok(attached) => {
+                if let Attached::File(file) = &attached {
+                    // `attachments.createUploadUrl`, then the bytes to it.
+                    self.send_request(
+                        format!("{FILE_UPLOAD}{}", file.id),
+                        "attachments.createUploadUrl",
+                        json!({"type": "file", "name": file.name, "mimeType": file.mime_type,
+                            "sizeBytes": file.size}),
+                    );
+                }
+                return Some(attached);
+            }
+            Err(error) => error,
+        };
+        self.notify(crate::ui::toasts::Kind::Error, refusal);
+        None
+    }
+
+    /// The upload of the file `id` ended, whichever composer holds it.
+    fn finish_upload(&mut self, id: &str, result: Result<String, String>) {
+        match self.attached_file(id) {
+            Some(file) => {
+                file.upload = Some(result);
+                self.attachment_changed();
+            }
+            // Removed while it uploaded.
+            None => {
+                if let Ok(attachment) = result {
+                    self.delete_upload(&attachment);
                 }
             }
         }
+    }
+
+    /// The connection dropped before the upload of the file `id` had an
+    /// address.
+    pub(crate) fn upload_lost(&mut self, id: &str) {
+        self.finish_upload(id, Err("The connection dropped.".into()));
     }
 
     /// An upload URL arrived: send the file's bytes to it off the UI thread.
@@ -1033,7 +1076,7 @@ impl App {
         if key.starts_with("file-delete:") {
             return true;
         }
-        let Some(id) = key.strip_prefix("file-upload:") else {
+        let Some(id) = key.strip_prefix(FILE_UPLOAD) else {
             return false;
         };
         let base = url::Url::parse(self.connect.server.trim()).ok();
@@ -1047,18 +1090,17 @@ impl App {
                 .ok_or("The upload URL is invalid.")?;
             Ok((attachment.to_owned(), url))
         });
-        let Some(file) = self.composer_files.iter_mut().find(|file| file.id == id) else {
-            if let Ok((attachment, _)) = target {
-                self.delete_upload(&attachment);
-            }
-            return true;
-        };
         let (attachment, url) = match target {
             Ok(target) => target,
             Err(error) => {
-                file.upload = Some(Err(error));
+                self.finish_upload(id, Err(error));
                 return true;
             }
+        };
+        let Some(file) = self.attached_file(id) else {
+            // Removed meanwhile.
+            self.delete_upload(&attachment);
+            return true;
         };
         let (id, source, mime) = (file.id.clone(), file.source.clone(), file.mime_type.clone());
         let uploads = self.file_uploads.clone();

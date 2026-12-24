@@ -92,6 +92,8 @@ pub(crate) struct ThreadFind {
     edited_at: f64,
     /// The request in flight or last answered, and its RPC key.
     sent: Option<(String, Request)>,
+    /// Never starts again: a late answer to another thread's search has no
+    /// request here.
     next_key: u64,
     answer: Option<Answer>,
     /// The request has not finished (a streamed one may have answered).
@@ -442,6 +444,7 @@ impl App {
             self.find = ThreadFind {
                 thread_id: Some(thread.id.clone()),
                 revision: self.find_content(),
+                next_key: self.find.next_key,
                 ..Default::default()
             };
         } else if !self.find.trimmed().is_empty() {
@@ -456,7 +459,10 @@ impl App {
         if let Some((key, _)) = self.find.sent.take() {
             self.send(Action::StopStream(key));
         }
-        self.find = ThreadFind::default();
+        self.find = ThreadFind {
+            next_key: self.find.next_key,
+            ..Default::default()
+        };
     }
 
     /// The first searchable entry in view (`readThreadFindPosition`).

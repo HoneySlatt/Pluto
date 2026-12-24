@@ -1,0 +1,1 @@
+- Alt and a number pick an option while you write your own answer to a question.

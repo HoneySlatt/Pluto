@@ -214,6 +214,7 @@ impl App {
             }
             drawer.active = id.to_owned();
         }
+        self.focus_drawer(thread);
     }
 
     /// The card.

@@ -10,6 +10,9 @@ use crate::protocol::{Action, Connection, Event, Route};
 use crate::theme;
 use crate::timeline::Expansion;
 
+mod replies;
+pub(crate) use replies::not_done;
+
 /// A lost connection's way back (`WsTransport`'s reconnection): attempts
 /// one after another, from 1.5 s apart up to 15 s, until the server answers
 /// or the user changes server.
@@ -104,10 +107,13 @@ pub struct App {
     offline_failures: Vec<Event>,
     pub(crate) state: State,
     pub(crate) selected: Option<String>,
-    /// The open thread, when its subscription failed before the server had
-    /// created it (a launch and its subscription race), with the attempts
-    /// made and whether a new one is due once the shell lists the thread.
-    thread_retry: Option<(String, u8, bool)>,
+    /// The open and followed threads whose subscription failed before the
+    /// server had created them (a launch and its subscription race), with the
+    /// attempts made and whether a new one is due once the shell lists the
+    /// thread.
+    thread_retry: std::collections::BTreeMap<String, (u8, bool)>,
+    /// Which composer each request and command on its way came from.
+    replies: replies::Replies,
     /// Project of the open new-thread draft; `None` follows the latest project.
     pub(crate) draft_project_id: Option<String>,
     /// The open new-thread draft's composer key (`draft`, `draft:<id>`), and
@@ -127,6 +133,9 @@ pub struct App {
     pub(crate) draft_workspace: Option<crate::ui::branch_picker::DraftWorkspace>,
     pub(crate) branch_picker: crate::ui::branch_picker::BranchPicker,
     pub(crate) composer: String,
+    /// The composer (`composer_key`) that what is being written is for:
+    /// `send_message` sends it nowhere else.
+    pub(crate) composer_owner: String,
     /// Images attached to the composer, sent with the next message.
     pub(crate) composer_images: Vec<crate::ui::attachments::ComposerImage>,
     /// Files attached to the composer, uploading or uploaded.
@@ -223,6 +232,8 @@ pub struct App {
     pub(crate) navigating: bool,
     /// Edit from here: its dialog, then the rollback on its way.
     pub(crate) rewind: Option<crate::ui::rewind::Rewind>,
+    /// The rewinds other threads still wait for, one each at most.
+    pub(crate) other_rewinds: Vec<crate::ui::rewind::Rewind>,
     /// Composer notices dismissed for the run, by id.
     pub(crate) dismissed_notices: std::collections::HashSet<String>,
     /// Branch notices shown once (they stay while the mismatch lasts), and
@@ -741,7 +752,8 @@ impl App {
             offline_failures: Vec::new(),
             state: State::default(),
             selected: None,
-            thread_retry: None,
+            thread_retry: Default::default(),
+            replies: Default::default(),
             draft_project_id: None,
             draft_key: "draft".into(),
             draft_listed: false,
@@ -752,6 +764,7 @@ impl App {
             draft_workspace: None,
             branch_picker: Default::default(),
             composer: String::new(),
+            composer_owner: "draft".into(),
             composer_images: Vec::new(),
             composer_files: Vec::new(),
             file_uploads: Default::default(),
@@ -810,6 +823,7 @@ impl App {
             nav_forward: Vec::new(),
             navigating: false,
             rewind: None,
+            other_rewinds: Vec::new(),
             dismissed_notices:
                 read_ui_state(options.client_settings_path.as_deref())["dismissedNotices"]
                     .as_array()
@@ -1040,8 +1054,12 @@ impl App {
                             if let Some(connection) = &self.connection {
                                 connection.load_auth_session("auth-session");
                             }
-                            self.shell_server = Some(self.connect.server.trim().to_owned());
-                            self.reconnected();
+                            let server = self.connect.server.trim().to_owned();
+                            if self.shell_server.replace(server).is_some()
+                                || self.reconnect.is_some()
+                            {
+                                self.reconnected();
+                            }
                         }
                         if self.connect.busy && snapshot {
                             self.connect.busy = false;
@@ -1061,9 +1079,26 @@ impl App {
                                 .selected
                                 .as_deref()
                                 .is_some_and(|id| value["threadId"] == id);
+                        let followed = value["threadId"]
+                            .as_str()
+                            .filter(|_| value["kind"] == "thread.removed")
+                            .filter(|id| self.state.followed().any(|followed| followed == *id));
                         let project = self.current_thread().map(|t| t.project_id.clone());
+                        if let Some(id) = followed {
+                            let unfollowed = self.state.unfollow(id);
+                            self.send(unfollowed);
+                        }
+                        let about = value["threadId"].as_str();
+                        let about = about.or(value["thread"]["id"].as_str()).and_then(|id| {
+                            let mut threads = self.state.threads.iter();
+                            let listed = threads.find(|thread| thread.id == id)?;
+                            Some((id, listed.project_id.clone()))
+                        });
                         if let Err(error) = self.state.shell(&value) {
                             self.notify(crate::ui::toasts::Kind::Error, error);
+                        }
+                        if let Some((thread, project)) = about {
+                            self.rehouse_messages_of(thread, project);
                         }
                         if removed {
                             self.start_draft(project);
@@ -1075,13 +1110,7 @@ impl App {
                         self.forget_ended_secrets();
                     }
                     Route::Thread(id) => {
-                        if self
-                            .thread_retry
-                            .as_ref()
-                            .is_some_and(|(retry, ..)| *retry == id)
-                        {
-                            self.thread_retry = None;
-                        }
+                        self.thread_retry.remove(&id);
                         if let Err(error) = self.state.thread(&id, &value) {
                             self.notify(crate::ui::toasts::Kind::Error, error);
                         }
@@ -1089,15 +1118,15 @@ impl App {
                     }
                     Route::Vcs(cwd) => self.vcs_event(cwd, &value),
                     Route::Lifecycle => self.lifecycle_event(&value),
-                    Route::Command(id) => {
-                        self.link_pull_request_settled(&id, None);
-                        self.command_settled(&id, None);
-                        self.finish_reply(&id, true);
-                        self.rewind_done(&id, None);
-                        self.sent_done(&format!("command:{id}"));
-                        self.turn_command_done(&id, true);
-                    }
-                    Route::Rpc(key) => self.rpc_result(key, Ok(value)),
+                    Route::Command(id) => self.answer_for(&id, |app| {
+                        app.link_pull_request_settled(&id, None);
+                        app.command_settled(&id, None);
+                        app.finish_reply(&id, None);
+                        app.rewind_done(&id, None);
+                        app.sent_done(&format!("command:{id}"));
+                        app.turn_command_done(&id, true);
+                    }),
+                    Route::Rpc(key) => self.answer_rpc(key, Ok(value)),
                     Route::History {
                         thread_id,
                         cursor,
@@ -1125,34 +1154,21 @@ impl App {
                 Event::Failed(Route::Rpc(key), message) => {
                     // A stream that failed is not opened again.
                     self.streams.retain(|(open, ..)| *open != key);
-                    self.rpc_result(key, Err(message))
+                    self.answer_rpc(key, Err(message))
                 }
-                Event::Failed(Route::Command(id), message)
-                    if self.link_pull_request_settled(&id, Some(&message)) => {}
-                Event::Failed(Route::Command(id), message)
-                    if self.command_settled(&id, Some(&message)) => {}
                 Event::Failed(Route::Command(id), message) => {
-                    self.finish_reply(&id, false);
-                    self.rewind_done(&id, Some(&message));
-                    let waiting = self.turn_command_done(&id, false);
-                    let text = if waiting || self.give_back(&format!("command:{id}")) {
-                        format!("Message not sent: {message} Your text is back in the composer.")
-                    } else {
-                        message
-                    };
-                    self.notify(crate::ui::toasts::Kind::Error, text);
+                    self.answer_for(&id, |app| app.command_refused(&id, message));
                 }
+                // Left meanwhile: nothing here waits for it.
+                Event::Failed(Route::Thread(id), _) if !self.state.is_open(&id) => {}
                 Event::Failed(Route::Thread(id), message) => {
-                    let attempts = match &self.thread_retry {
-                        Some((retry, attempts, _)) if *retry == id => *attempts,
-                        _ => 0,
-                    };
+                    let attempts = self.thread_retry.get(&id).map_or(0, |(made, _)| *made);
                     // `orchestration.launchThread` and the new thread's
                     // subscription go out together, and the server can load
                     // the thread before it has created it: subscribe again
                     // once the shell lists it.
-                    if self.selected.as_deref() == Some(id.as_str()) && attempts < 3 {
-                        self.thread_retry = Some((id, attempts + 1, true));
+                    if attempts < 3 {
+                        self.thread_retry.insert(id, (attempts + 1, true));
                     } else {
                         self.notify(crate::ui::toasts::Kind::Error, message);
                     }
@@ -1162,25 +1178,13 @@ impl App {
                 Event::Slow(requests) => self.slow_requests(&requests),
             }
         }
-        if let Some((id, _, due)) = &mut self.thread_retry {
-            if self.selected.as_deref() != Some(id.as_str()) {
-                self.thread_retry = None;
-            } else if *due && self.state.threads.iter().any(|thread| thread.id == *id) {
-                *due = false;
-                let id = id.clone();
-                self.send(Action::Select(Some(id)));
-            }
-        }
+        self.retry_threads();
         self.poll_scratch();
         self.poll_chat_mode();
         self.poll_advance();
         if let Some(message) = disconnected {
             // What was on its way may not have arrived: it comes back.
-            if self.give_back_all() > 0 {
-                self.notify(crate::ui::toasts::Kind::Warning,
-                    "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",
-                );
-            }
+            self.replies_lost();
             self.answers_lost();
             self.provider_saves_lost();
             self.mcp_sign_ins.connection_lost();
@@ -1194,6 +1198,53 @@ impl App {
                 self.connect.error = Some(message);
                 self.connect.busy = false;
                 self.screen = Screen::Connect;
+            }
+        }
+    }
+
+    /// The reply to a request, handled for the composer that asked.
+    fn answer_rpc(&mut self, key: String, result: Result<Value, String>) {
+        let asked = key.clone();
+        self.answer_for(&asked, |app| app.rpc_result(key, result));
+    }
+
+    fn command_refused(&mut self, id: &str, message: String) {
+        if self.link_pull_request_settled(id, Some(&message))
+            || self.command_settled(id, Some(&message))
+        {
+            return;
+        }
+        self.finish_reply(id, Some(&message));
+        let rewound = self.rewind_done(id, Some(&message));
+        if self.turn_command_done(id, false) {
+            // It never left: it waited on this command.
+            self.refused(format!("Message not sent: {message}"), true);
+        } else if self.give_back(&format!("command:{id}")) {
+            self.refused(not_done("Message not sent", &message), true);
+        } else {
+            self.refused(message, rewound);
+        }
+    }
+
+    /// Subscribes again to the open and followed threads whose subscription
+    /// failed, once the shell lists them.
+    fn retry_threads(&mut self) {
+        let state = &self.state;
+        self.thread_retry.retain(|id, _| state.is_open(id));
+        let mut listed = Vec::new();
+        for (id, (_, due)) in &mut self.thread_retry {
+            if *due && state.threads.iter().any(|thread| thread.id == *id) {
+                *due = false;
+                listed.push(id.clone());
+            }
+        }
+        for id in listed {
+            // Selected first: selecting it once it is followed would subscribe twice.
+            if self.selected.as_deref() == Some(id.as_str()) {
+                self.send(Action::Select(Some(id.clone())));
+            }
+            if self.state.followed().any(|followed| followed == id) {
+                self.send(Action::Follow(id));
             }
         }
     }
@@ -1244,17 +1295,17 @@ impl App {
         }
     }
 
-    /// The server synchronized again: the streams open again, the open
-    /// thread and the VCS status are followed again.
+    /// The server synchronized again: the streams open again, the open and
+    /// followed threads and the VCS status are followed again.
     fn reconnected(&mut self) {
-        let Some(reconnect) = self.reconnect.take() else {
-            return;
-        };
-        let _ = reconnect;
-        let mut toast =
-            crate::ui::toasts::Toast::new(crate::ui::toasts::Kind::Success, "Reconnected");
-        toast.timeout = Some(3.0);
-        self.toasts.add(toast);
+        // Without an attempt of its own, the connection screen brought back
+        // the server it had left: `forget_server` ran for any other.
+        if self.reconnect.take().is_some() {
+            let mut toast =
+                crate::ui::toasts::Toast::new(crate::ui::toasts::Kind::Success, "Reconnected");
+            toast.timeout = Some(3.0);
+            self.toasts.add(toast);
+        }
         for (key, method, payload) in self.streams.clone() {
             self.send(Action::Stream {
                 key,
@@ -1263,9 +1314,11 @@ impl App {
             });
         }
         self.watched_vcs = None;
-        if let Some(id) = self.selected.clone() {
-            self.thread_retry = Some((id, 0, true));
-        }
+        let followed = self.state.followed().map(str::to_owned);
+        self.thread_retry = followed
+            .chain(self.selected.clone())
+            .map(|id| (id, (0, true)))
+            .collect();
     }
 
     /// A synchronized fake connection, for the tests of other modules.
@@ -1501,8 +1554,8 @@ impl App {
         self.usage_open = false;
         self.pull_requests_open = false;
         self.design_home.open = false;
-        self.composer_focus.opened();
         if self.selected == id {
+            self.thread_opened();
             return;
         }
         // Opening another thread is a step the history can go back over.
@@ -1521,12 +1574,13 @@ impl App {
         let to = id.clone().unwrap_or_else(|| self.draft_key.clone());
         self.swap_drafts(&from, &to);
         self.selected = id.clone();
-        self.state.switch_detail(id.as_deref());
+        let selected = self.state.select(id.as_deref());
         self.expansion = Expansion::default();
         if id.is_some() {
             self.draft_project_id = None;
         }
-        self.send(Action::Select(id));
+        self.thread_opened();
+        self.send(selected);
     }
 
     /// Reading a thread clears its Done badge. A server that tracks visits
@@ -1804,14 +1858,21 @@ impl App {
                 self.streams.retain(|(open, ..)| open != key);
                 self.streams.push((key.clone(), method, payload.clone()));
             }
-            Action::StopStream(key) => self.streams.retain(|(open, ..)| open != key),
+            Action::StopStream(key) => {
+                self.streams.retain(|(open, ..)| open != key);
+                // A request may be stopped too (a search): no reply will come.
+                self.replies.asked.remove(key);
+            }
             _ => {}
         }
         // Without a synchronized server a command fails at once (sent
         // early it would end the connection); subscriptions open once it is.
         // With no session at all (the connection screen), nothing goes.
+        let session = self.connection.is_some() || self.reconnect.is_some();
+        if session {
+            self.note_asked(&action);
+        }
         if !self.synced {
-            let session = self.connection.is_some() || self.reconnect.is_some();
             match action {
                 _ if !session => {}
                 Action::Dispatch(command) => {
@@ -1946,7 +2007,10 @@ impl App {
         self.shell_server = None;
         self.state = State::default();
         self.selected = None;
-        self.thread_retry = None;
+        // What was being written stays in the composer, now a new thread's.
+        self.composer_owner = self.draft_key.clone();
+        self.forget_replies();
+        self.thread_retry.clear();
         self.streams.clear();
         self.vcs = None;
         self.watched_vcs = None;
@@ -2076,6 +2140,7 @@ impl eframe::App for App {
         self.poll_thread_find(ui.ctx());
         self.thread_notifications(ui.ctx());
         self.egui_ctx = Some(ui.ctx().clone());
+        self.follow_keyboard(ui.ctx());
         self.apply_typography(ui.ctx());
         if self.connected() {
             self.request_favicons();
@@ -2811,6 +2876,9 @@ pub(crate) fn offline_harness() -> egui_kittest::Harness<'static, App> {
         )
     })
 }
+
+#[cfg(test)]
+mod reply_tests;
 
 #[cfg(test)]
 mod write_tests {

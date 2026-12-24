@@ -1232,6 +1232,7 @@ impl App {
                     self.composer.push(' ');
                 }
                 self.composer.push_str(&format!("{mention} "));
+                self.say_where_it_went();
             }
             action => {
                 let absolute = format!("{}/{path}", cwd.trim_end_matches('/'));

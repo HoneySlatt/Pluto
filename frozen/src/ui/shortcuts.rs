@@ -142,11 +142,7 @@ impl App {
             .as_deref()
             .is_some_and(|menu| menu.contains("model"));
         let thread = self.current_thread();
-        let terminal_open = self
-            .selected
-            .as_ref()
-            .and_then(|id| self.drawers.get(id))
-            .is_some_and(|drawer| drawer.open);
+        let terminal_open = self.drawer_open();
         let panel_open = thread.is_some() && self.panel_open();
         let preview_open =
             panel_open && matches!(self.panel().active_tab(), Some(PanelTab::Browser { .. }));
@@ -261,6 +257,7 @@ impl App {
             "rightPanel.toggle" if thread.is_some() => {
                 if let Some(panel) = self.panel_mut() {
                     panel.open = !panel.open;
+                    self.focus_panel_terminal();
                 }
             }
             "rightPanel.close" => {

@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Strok
 use serde_json::json;
 
 use crate::app::App;
+use crate::protocol::NO_RECEIPT;
 use crate::requests::{self, ApprovalOption, PendingApproval, PendingUserInput, Question};
 use crate::theme::{self, Weight, font};
 use crate::ui::request_card::Stack;
@@ -39,7 +40,7 @@ fn max_body_height(ui: &Ui) -> f32 {
 }
 
 /// One option's wrapped label and description (`px-2.5 py-2`, the text
-/// column beside the 20px shortcut slot) and its row height, then what
+/// column beside the shortcut slot) and its row height, then what
 /// choosing it would give, under the row.
 struct OptionLayout {
     label: std::sync::Arc<egui::Galley>,
@@ -55,7 +56,13 @@ impl OptionLayout {
 }
 
 fn option_layouts(ui: &Ui, question: &Question, width: f32) -> Vec<OptionLayout> {
-    let text_width = width - 10.0 - 8.0 - 20.0 - 10.0;
+    // `Alt+1` is wider than the check mark and the digit alone.
+    let slot = if question.allow_custom_answer {
+        30.0
+    } else {
+        20.0
+    };
+    let text_width = width - 10.0 - 8.0 - slot - 10.0;
     question
         .options
         .iter()
@@ -103,6 +110,72 @@ fn option_layouts(ui: &Ui, question: &Question, width: f32) -> Vec<OptionLayout>
             }
         })
         .collect()
+}
+
+/// How a number key picks an option (`ComposerPendingUserInputPanel`).
+#[derive(Clone, Copy, PartialEq)]
+enum OptionKeys {
+    /// Nothing has the keyboard: the digit alone.
+    Digit,
+    /// The answer's field has it, where a digit types: Alt and the digit.
+    AltDigit,
+}
+
+/// Which of the `options` a number key pressed this frame picks. The key and
+/// the character it types are taken, so that nothing drawn after reads them
+/// too; held down, it is one press.
+fn take_option_key(ui: &Ui, options: usize, keys: OptionKeys) -> Option<usize> {
+    const DIGITS: [egui::Key; 9] = [
+        egui::Key::Num1,
+        egui::Key::Num2,
+        egui::Key::Num3,
+        egui::Key::Num4,
+        egui::Key::Num5,
+        egui::Key::Num6,
+        egui::Key::Num7,
+        egui::Key::Num8,
+        egui::Key::Num9,
+    ];
+    let mut picked = None;
+    let mut typed = false;
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            // Its character comes right after the key.
+            if std::mem::take(&mut typed) && matches!(event, egui::Event::Text(_)) {
+                return false;
+            }
+            let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat,
+                modifiers,
+            } = event
+            else {
+                return true;
+            };
+            let (key, held) = match keys {
+                // Shift types the digits on some layouts.
+                OptionKeys::Digit => (*key, !modifiers.alt),
+                // Where the digits need Shift, the key's place tells.
+                OptionKeys::AltDigit => (
+                    physical_key.unwrap_or(*key),
+                    modifiers.alt && !modifiers.shift,
+                ),
+            };
+            let held = held && !(modifiers.ctrl || modifiers.command || modifiers.mac_cmd);
+            let digit = DIGITS.iter().take(options).position(|digit| *digit == key);
+            let Some(index) = digit.filter(|_| held) else {
+                return true;
+            };
+            if !repeat {
+                picked = Some(index);
+            }
+            typed = true;
+            false
+        });
+    });
+    picked
 }
 
 /// The question body's full height at `width`: the question, the
@@ -636,6 +709,7 @@ impl App {
             let draft = self.question_draft(&question);
             let custom_active = !draft.custom.trim().is_empty();
             let layouts = option_layouts(ui, &question, body_width);
+            let keys = self.option_keys(ui, &question).filter(|_| !responding);
             let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
             egui::ScrollArea::vertical()
                 .id_salt(("question-body", &question.id))
@@ -727,15 +801,19 @@ impl App {
                         if selected {
                             theme::paint_icon(ui, "check", slot, 14.0, theme::primary());
                         } else if index < 9 {
-                            let digit = (index + 1).to_string();
-                            let digit_width = widgets::text_width(ui, &digit, theme::mono(10.0));
+                            let shortcut = match keys {
+                                Some(OptionKeys::AltDigit) => format!("Alt+{}", index + 1),
+                                _ => (index + 1).to_string(),
+                            };
+                            let width = widgets::text_width(ui, &shortcut, theme::mono(10.0));
+                            let left = slot.center().x - width / 2.0;
                             widgets::text_in(
                                 ui,
                                 Rect::from_min_max(
-                                    Pos2::new(slot.center().x - digit_width / 2.0, slot.top()),
+                                    Pos2::new(left.min(slot.right() - width), slot.top()),
                                     slot.max,
                                 ),
-                                &digit,
+                                &shortcut,
                                 theme::mono(10.0),
                                 theme::muted_foreground(),
                             );
@@ -751,29 +829,9 @@ impl App {
                         }
                     }
                 });
-            // Number keys pick options while the prompt editor is not
-            // focused; a choice-only question's editor takes no text.
-            let editor_focused =
-                question.allow_custom_answer && ui.memory(|m| m.focused().is_some());
-            if !responding && !editor_focused {
-                for (index, key) in [
-                    egui::Key::Num1,
-                    egui::Key::Num2,
-                    egui::Key::Num3,
-                    egui::Key::Num4,
-                    egui::Key::Num5,
-                    egui::Key::Num6,
-                    egui::Key::Num7,
-                    egui::Key::Num8,
-                    egui::Key::Num9,
-                ]
-                .iter()
-                .enumerate()
-                {
-                    if index < question.options.len() && ui.input(|i| i.key_pressed(*key)) {
-                        selected_value = Some(question.options[index].value.clone());
-                    }
-                }
+            let picked = keys.and_then(|keys| take_option_key(ui, question.options.len(), keys));
+            if let Some(option) = picked.and_then(|index| question.options.get(index)) {
+                selected_value = Some(option.value.clone());
             }
         }
 
@@ -799,21 +857,67 @@ impl App {
         }
     }
 
-    /// The receipt of a reply. A request whose reply was taken stays
-    /// "responding" until its thread shows it ended
-    /// (`forget_ended_requests`): shown again before that, it asks nothing.
-    pub(crate) fn finish_reply(&mut self, command_id: &str, taken: bool) {
-        if let Some(request_id) = self.reply_commands.remove(command_id)
-            && !taken
-        {
-            self.reply_not_taken(&request_id);
+    /// The number keys that are for `question` on this frame, none when another
+    /// field, a terminal, a dialog or a menu has the keyboard.
+    fn option_keys(&self, ui: &Ui, question: &Question) -> Option<OptionKeys> {
+        if self.thread_covered(ui) {
+            return None;
+        }
+        let focused = ui.memory(|memory| memory.focused());
+        let answering = focused == self.cite.editor_id && self.cite.holds_answer;
+        match focused {
+            None => Some(OptionKeys::Digit),
+            Some(_) if answering && question.allow_custom_answer => Some(OptionKeys::AltDigit),
+            // A choice-only question's field takes no text.
+            Some(_) if answering => Some(OptionKeys::Digit),
+            Some(_) => None,
         }
     }
 
-    /// The request can be answered again, with what was picked and typed.
-    fn reply_not_taken(&mut self, request_id: &str) {
-        self.responding.remove(request_id);
-        self.drafts.questions.not_sent(request_id);
+    /// Whether a dialog, a menu or the large video is over the thread: the keys are for it.
+    pub(crate) fn thread_covered(&self, ui: &Ui) -> bool {
+        // These float over the thread and leave the keys alone until a field
+        // of theirs has the focus.
+        let passive = ["thread-find-bar", "cite-toolbar"].map(egui::Id::new);
+        let covered = ui.memory(|memory| {
+            let layers = memory.areas().visible_layer_ids();
+            layers
+                .iter()
+                .any(|layer| layer.order == egui::Order::Foreground && !passive.contains(&layer.id))
+        });
+        // The large video is no layer of egui's.
+        covered || self.video_overlay.is_some()
+    }
+
+    /// The receipt of a reply. A request whose reply was taken stays
+    /// "responding" until its thread shows it ended
+    /// (`forget_ended_requests`): shown again before that, it asks nothing.
+    pub(crate) fn finish_reply(&mut self, command_id: &str, error: Option<&str>) {
+        let Some(request_id) = self.reply_commands.remove(command_id) else {
+            return;
+        };
+        let Some(error) = error else {
+            self.drafts.questions.taken(&request_id);
+            return;
+        };
+        // It can be answered again, with what was picked and typed.
+        self.responding.remove(&request_id);
+        if error == NO_RECEIPT {
+            self.drafts.questions.unconfirmed(&request_id);
+        } else {
+            self.drafts.questions.not_sent(&request_id);
+        }
+    }
+
+    /// No receipt will come for the replies on their way: each request can be
+    /// answered again, though its first answer may have arrived. How many.
+    fn replies_unconfirmed(&mut self) -> usize {
+        let lost = std::mem::take(&mut self.reply_commands);
+        for request_id in lost.values() {
+            self.responding.remove(request_id);
+            self.drafts.questions.unconfirmed(request_id);
+        }
+        lost.len()
     }
 
     /// The connection dropped: the answers on their way get no receipt. Their
@@ -821,9 +925,7 @@ impl App {
     pub(crate) fn answers_lost(&mut self) {
         self.secrets.answers_lost();
         self.agent_requests.answers_lost();
-        let lost = std::mem::take(&mut self.reply_commands);
-        if !lost.is_empty() {
-            lost.values().for_each(|id| self.reply_not_taken(id));
+        if self.replies_unconfirmed() > 0 {
             // Beside the notice of a message given back, not in its place.
             self.toasts.notice(Kind::Warning, ANSWER_LOST.into());
         }
@@ -835,8 +937,7 @@ impl App {
     pub(crate) fn forget_requests(&mut self) {
         self.secrets = Default::default();
         self.agent_requests = Default::default();
-        let lost = std::mem::take(&mut self.reply_commands);
-        lost.values().for_each(|id| self.reply_not_taken(id));
+        self.replies_unconfirmed();
         self.responding.clear();
         self.question_advance = None;
         // Its answers are kept with its drafts, for when it is back.

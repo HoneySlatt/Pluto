@@ -103,13 +103,20 @@ pub(crate) fn drawers_from_json(
 }
 
 impl App {
+    /// Whether the open thread's drawer is open.
+    pub(crate) fn drawer_open(&self) -> bool {
+        let drawer = self.selected.as_ref().and_then(|id| self.drawers.get(id));
+        drawer.is_some_and(|drawer| drawer.open)
+    }
+
     /// `terminal.toggle`: opens the drawer with its default session, or
     /// shows and hides it.
     pub(crate) fn toggle_terminal_drawer(&mut self) {
         let Some(thread) = self.selected.clone() else {
             return;
         };
-        let drawer = self.drawers.entry(thread).or_insert_with(|| Drawer {
+        let drawer = self.drawers.entry(thread.clone());
+        let drawer = drawer.or_insert_with(|| Drawer {
             open: false,
             height: DEFAULT_HEIGHT,
             groups: vec![Group {
@@ -119,6 +126,7 @@ impl App {
             active: "default".into(),
         });
         drawer.open = !drawer.open;
+        self.focus_drawer(&thread);
         crate::app::save_ui_state(self);
     }
 
@@ -139,6 +147,7 @@ impl App {
             });
         drawer.open = true;
         let active = drawer.active.clone();
+        self.focus_drawer(thread);
         crate::app::save_ui_state(self);
         active
     }
@@ -550,6 +559,7 @@ impl App {
                 self.close_terminal(thread, &id);
             }
         }
+        self.focus_drawer(thread);
         crate::app::save_ui_state(self);
     }
 }

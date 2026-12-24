@@ -1043,7 +1043,7 @@ impl Session {
         if self.selected == id {
             return;
         }
-        self.state.switch_detail(id.as_deref());
+        let selected = self.state.select(id.as_deref());
         self.selected = id.clone();
         self.expansion = Expansion::default();
         self.thread_error = None;
@@ -1055,9 +1055,9 @@ impl Session {
         }
         // Offline, the thread is followed once the server is back.
         let online = self.net.online();
-        self.resubscribe = if online { None } else { id.clone() };
+        self.resubscribe = if online { None } else { id };
         if online {
-            self.send(Action::Select(id));
+            self.send(selected);
         }
         self.sweep_temporary();
     }
@@ -1147,7 +1147,8 @@ impl Session {
             self.give_back(sent.0, sent.1, sent.2);
             if self.selected.as_deref() == Some(thread.as_str()) {
                 self.selected = None;
-                self.state.switch_detail(None);
+                let selected = self.state.select(None);
+                self.send(selected);
                 self.resubscribe = None;
             }
             self.show_toast(format!(
@@ -1383,5 +1384,30 @@ mod tests {
             session.select(Some("other".into()));
             assert_eq!(session.left_temporary(), ["T"], "left {id}");
         }
+    }
+
+    /// The server may have taken a launch whose reply was lost: its thread's stream ends when the
+    /// phone goes home, or the thread opened again would have no snapshot and a hole in its events.
+    #[test]
+    fn a_thread_whose_launch_failed_is_no_longer_followed() {
+        let mut session = session_with(json!([]));
+        let (connection, actions, _events) = Connection::fake(pluto_core::Repaint::new(|_| {}));
+        session.connection = Some(connection);
+        session.synced = true;
+        session.net = Net::Connected;
+        session.select(Some("t".into()));
+        let text = ("new".to_owned(), "hi".to_owned(), Vec::new());
+        session.sends.insert("launch:t".into(), text);
+        session.rpc_result("launch:t".into(), Err("No receipt received.".into()));
+        assert_eq!(session.selected, None);
+        session.select(Some("t".into()));
+        let selected: Vec<_> = std::iter::from_fn(|| actions.try_recv().ok())
+            .filter_map(|action| match action {
+                Action::Select(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(selected, [Some("t".into()), None, Some("t".into())]);
+        assert_eq!(session.unsent["new"], ["hi"]);
     }
 }

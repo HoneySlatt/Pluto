@@ -3,7 +3,7 @@
 use crate::Repaint;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{TcpStream, ToSocketAddrs},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::{Arc, mpsc},
@@ -34,7 +34,18 @@ pub enum Route {
 }
 
 pub enum Action {
+    /// Opens a thread in place of the one selected before, whose
+    /// subscription ends unless it is followed too. A followed thread keeps
+    /// its subscription; the selected one, selected again, starts over from
+    /// a snapshot. `State::select` makes it, so that what the state holds
+    /// and what the server sends change together.
     Select(Option<String>),
+    /// Subscribes to a thread beside the selected one, until `Unfollow`: one
+    /// whose subscription is alive keeps it, one whose subscription failed
+    /// gets another. `State::follow` and `State::unfollow` make the two. How
+    /// many are followed is the caller's to bound.
+    Follow(String),
+    Unfollow(String),
     Dispatch(Value),
     /// One-shot RPC; the reply arrives as `Route::Rpc(key)`.
     Request {
@@ -509,6 +520,26 @@ fn connect(url: &url::Url, token: &str) -> Result<Socket, String> {
     Ok(socket)
 }
 
+/// What the server still has to answer, by request id: where the answer
+/// goes, and since when a reply is awaited (`None` for a subscription).
+type Pending = BTreeMap<u64, (Route, Option<Instant>)>;
+
+/// Ends the requests whose route is one of `ended`; what the server already
+/// sent for them is dropped.
+fn interrupt(
+    socket: &mut Socket,
+    pending: &mut Pending,
+    ended: impl Fn(&Route) -> bool,
+) -> Result<(), String> {
+    for (id, _) in pending.extract_if(.., |_, (route, _)| ended(route)) {
+        send(
+            socket,
+            json!({"_tag":"Interrupt","requestId":id.to_string()}),
+        )?;
+    }
+    Ok(())
+}
+
 fn run(
     url: url::Url,
     token: Zeroizing<String>,
@@ -519,12 +550,15 @@ fn run(
     let mut socket = connect(&url, &token)?;
     drop(token);
     let mut next_id = 1_u64;
-    let mut pending: BTreeMap<u64, (Route, Option<Instant>)> = BTreeMap::new();
+    let mut pending = Pending::new();
+    // The threads subscribed to: the selected one and those followed.
+    let mut selected: Option<String> = None;
+    let mut followed: BTreeSet<String> = BTreeSet::new();
     // Requests timed for the slow-request notice, and the last list sent.
     let mut watched: BTreeMap<u64, SlowRequest> = BTreeMap::new();
     let mut reported_slow: Vec<SlowRequest> = Vec::new();
     let mut subscribe =
-        |socket: &mut Socket, pending: &mut BTreeMap<_, _>, route, method, payload, stream| {
+        |socket: &mut Socket, pending: &mut Pending, route, method, payload, stream| {
             let id = next_id;
             next_id += 1;
             send(socket, request(id, method, payload))?;
@@ -557,20 +591,38 @@ fn run(
                     probe.get_or_insert_with(Instant::now);
                 }
                 Ok(action) if negotiated => match action {
-                    Action::Select(thread_id) => {
-                        let obsolete: Vec<_> = pending
-                            .iter()
-                            .filter(|(_, (route, _))| matches!(route, Route::Thread(_)))
-                            .map(|(id, _)| *id)
-                            .collect();
-                        for id in obsolete {
-                            send(
-                                &mut socket,
-                                json!({"_tag":"Interrupt","requestId":id.to_string()}),
-                            )?;
-                            pending.remove(&id);
-                        }
-                        if let Some(id) = thread_id {
+                    Action::Select(_) | Action::Follow(_) | Action::Unfollow(_) => {
+                        let opened = match action {
+                            Action::Select(id) => {
+                                if id.is_some() && id == selected {
+                                    interrupt(
+                                        &mut socket,
+                                        &mut pending,
+                                        |route| matches!(route, Route::Thread(open) if Some(open) == id.as_ref()),
+                                    )?;
+                                }
+                                selected.clone_from(&id);
+                                id
+                            }
+                            Action::Follow(id) => {
+                                followed.insert(id.clone());
+                                Some(id)
+                            }
+                            Action::Unfollow(id) => {
+                                followed.remove(&id);
+                                None
+                            }
+                            _ => None,
+                        };
+                        interrupt(&mut socket, &mut pending, |route| {
+                            matches!(route, Route::Thread(id)
+                                if selected.as_ref() != Some(id) && !followed.contains(id))
+                        })?;
+                        if let Some(id) = opened
+                            && !pending.values().any(
+                                |(route, _)| matches!(route, Route::Thread(open) if *open == id),
+                            )
+                        {
                             subscribe(
                                 &mut socket,
                                 &mut pending,
@@ -634,33 +686,13 @@ fn run(
                         )?;
                     }
                     Action::StopStream(key) => {
-                        let route = Route::Rpc(key);
-                        let ids: Vec<_> = pending
-                            .iter()
-                            .filter(|(_, (r, _))| *r == route)
-                            .map(|(id, _)| *id)
-                            .collect();
-                        for id in ids {
-                            send(
-                                &mut socket,
-                                json!({"_tag":"Interrupt","requestId":id.to_string()}),
-                            )?;
-                            pending.remove(&id);
-                        }
+                        let stopped = Route::Rpc(key);
+                        interrupt(&mut socket, &mut pending, |route| *route == stopped)?;
                     }
                     Action::WatchVcs(cwd) => {
-                        let obsolete: Vec<_> = pending
-                            .iter()
-                            .filter(|(_, (route, _))| matches!(route, Route::Vcs(_)))
-                            .map(|(id, _)| *id)
-                            .collect();
-                        for id in obsolete {
-                            send(
-                                &mut socket,
-                                json!({"_tag":"Interrupt","requestId":id.to_string()}),
-                            )?;
-                            pending.remove(&id);
-                        }
+                        interrupt(&mut socket, &mut pending, |route| {
+                            matches!(route, Route::Vcs(_))
+                        })?;
                         if let Some(cwd) = cwd {
                             subscribe(
                                 &mut socket,
@@ -711,7 +743,7 @@ fn run(
             .collect();
         for id in expired {
             if let Some((route, _)) = pending.remove(&id) {
-                emit(Event::Failed(route,"No receipt received. The operation may have been accepted; check the conversation before retrying.".into()));
+                emit(Event::Failed(route, NO_RECEIPT.into()));
                 send(
                     &mut socket,
                     json!({"_tag":"Interrupt","requestId":id.to_string()}),
@@ -851,6 +883,9 @@ fn run(
     }
 }
 
+/// Why a request fails when its answer did not come in time. It is no refusal: the server may have
+/// done what was asked.
+pub const NO_RECEIPT: &str = "No receipt received. The operation may have been accepted; check the conversation before retrying.";
 /// What `remote_error` says of a refusal that carries no words.
 pub const UNNAMED_ERROR: &str = "The server rejected the request";
 /// What it says of a method the server does not have, being older than this client.
@@ -906,6 +941,9 @@ fn secret_request_error(reason: &str) -> &'static str {
         _ => "Could not answer the request. Try again.",
     }
 }
+
+#[cfg(test)]
+mod following_tests;
 
 #[cfg(test)]
 mod tests {

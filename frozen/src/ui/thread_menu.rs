@@ -416,6 +416,8 @@ impl App {
             .show(ui.ctx(), |ui| {
                 // The backdrop swallows clicks so the app behind stays inert.
                 let (backdrop, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                // Nor does it keep the keyboard: Enter and Escape answer here only.
+                ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
                 ui.painter()
                     .rect_filled(backdrop, 0.0, Color32::from_black_alpha(140));
                 let width = 400.0;
@@ -517,6 +519,10 @@ impl App {
                     decision = Some(false);
                 }
             });
+        if decision.is_some() {
+            // What was under it has the keyboard back in the next frames.
+            ui.ctx().request_repaint();
+        }
         match decision {
             Some(true) => {
                 if let Some(confirm) = self.confirm.take() {

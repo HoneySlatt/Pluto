@@ -16,6 +16,7 @@ use eframe::egui::{
 use serde_json::json;
 
 use crate::app::App;
+use crate::protocol::NO_RECEIPT;
 use crate::theme::{self, Weight, font};
 use crate::timeline::Message;
 use crate::ui::toasts::{Kind, Toast};
@@ -42,6 +43,35 @@ pub(crate) enum Rewind {
     },
     /// The server took it and writes the outcome on the thread, which it names by the command.
     Settling { command: String, thread: String },
+}
+
+impl Rewind {
+    fn thread(&self) -> &str {
+        match self {
+            Rewind::Confirm { thread, .. }
+            | Rewind::Pending { thread, .. }
+            | Rewind::Settling { thread, .. } => thread,
+        }
+    }
+
+    /// The server answered, or never will: the thread says what became of it. Gives the prompt
+    /// back.
+    fn settle(&mut self) -> Option<String> {
+        let Rewind::Pending {
+            command,
+            thread,
+            text,
+        } = self
+        else {
+            return None;
+        };
+        let text = std::mem::take(text);
+        *self = Rewind::Settling {
+            command: std::mem::take(command),
+            thread: std::mem::take(thread),
+        };
+        Some(text)
+    }
 }
 
 impl App {
@@ -105,6 +135,14 @@ impl App {
         let Some((checkpoint, scope)) = self.rewind_checkpoint(message) else {
             return;
         };
+        // Another thread's goes on beside this one.
+        if let Some(under_way) = self.rewind.take()
+            && !matches!(under_way, Rewind::Confirm { .. })
+        {
+            self.other_rewinds
+                .retain(|other| other.thread() != under_way.thread());
+            self.other_rewinds.push(under_way);
+        }
         self.rewind = Some(Rewind::Confirm {
             thread: thread.id.clone(),
             checkpoint,
@@ -113,50 +151,94 @@ impl App {
         });
     }
 
-    /// The server took (or refused) a command: a rewind on its way ends.
-    pub(crate) fn rewind_done(&mut self, command: &str, error: Option<&str>) {
-        let Some(Rewind::Pending {
-            command: pending,
-            thread,
-            text,
-        }) = &self.rewind
-        else {
-            return;
-        };
-        if pending != command {
-            return;
-        }
-        let (thread, text) = (thread.clone(), text.clone());
-        self.rewind = None;
-        if let Some(error) = error {
-            self.notify(crate::ui::toasts::Kind::Error, error.to_owned());
-            return;
-        }
-        self.rewind = Some(Rewind::Settling {
-            command: command.to_owned(),
-            thread: thread.clone(),
-        });
-        if !text.trim().is_empty() {
-            let prompt = crate::ui::drafts::ComposerDraft {
-                text,
-                ..Default::default()
-            };
-            self.return_to_composer(&thread, prompt);
-        }
+    fn rewinds(&self) -> impl Iterator<Item = &Rewind> {
+        self.rewind.iter().chain(&self.other_rewinds)
     }
 
-    /// Whether a rewind is on its way (the buttons wait).
+    /// The server took a command, refused it, or did not say in time: a rewind on its way ends.
+    /// Whether its prompt is back.
+    pub(crate) fn rewind_done(&mut self, command: &str, error: Option<&str>) -> bool {
+        let mut rewinds = self.rewind.iter_mut().chain(&mut self.other_rewinds);
+        let Some(rewind) = rewinds.find(
+            |rewind| matches!(rewind, Rewind::Pending { command: sent, .. } if sent == command),
+        ) else {
+            return false;
+        };
+        let Some(text) = rewind.settle() else {
+            return false;
+        };
+        let thread = rewind.thread().to_owned();
+        if error.is_some_and(|error| error != NO_RECEIPT) {
+            self.forget_rewind_of(&thread);
+            return false;
+        }
+        self.return_rewound_prompt(&thread, text)
+    }
+
+    /// Whether there was a prompt to return.
+    fn return_rewound_prompt(&mut self, thread: &str, text: String) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        let prompt = crate::ui::drafts::ComposerDraft {
+            text,
+            ..Default::default()
+        };
+        self.return_to_composer(thread, prompt);
+        true
+    }
+
+    /// The connection dropped: no receipt will come for the rewinds on their way. Each prompt
+    /// returns, and the thread tells whether the server took it. Gives their threads.
+    pub(crate) fn rewinds_lost(&mut self) -> Vec<String> {
+        let rewinds = self.rewind.iter_mut().chain(&mut self.other_rewinds);
+        let lost: Vec<_> = rewinds
+            .filter_map(|rewind| Some((rewind.settle()?, rewind.thread().to_owned())))
+            .collect();
+        lost.into_iter()
+            .map(|(text, thread)| {
+                self.return_rewound_prompt(&thread, text);
+                thread
+            })
+            .collect()
+    }
+
+    /// Another server: its threads were not rewound.
+    pub(crate) fn forget_rewinds(&mut self) {
+        self.rewind = None;
+        self.other_rewinds.clear();
+    }
+
+    /// Nothing more is expected of the rewind the server took in `thread`.
+    fn forget_rewind_of(&mut self, thread: &str) {
+        let ended =
+            |rewind: &Rewind| matches!(rewind, Rewind::Settling { thread: of, .. } if of == thread);
+        self.rewind.take_if(|rewind| ended(rewind));
+        self.other_rewinds.retain(|rewind| !ended(rewind));
+    }
+
+    /// Whether a rewind of the open thread is on its way (its buttons wait).
     pub(crate) fn rewinding(&self) -> bool {
-        matches!(self.rewind, Some(Rewind::Pending { .. }))
+        let open = self.selected.as_deref();
+        open.is_some_and(|open| self.rewind_on_its_way(open))
+    }
+
+    pub(crate) fn rewind_on_its_way(&self, thread: &str) -> bool {
+        self.rewinds()
+            .any(|rewind| matches!(rewind, Rewind::Pending { thread: of, .. } if of == thread))
     }
 
     /// Tells what became of the rewind the server took, once its thread says so
     /// (`waitForRevertedMessage`): it failed, or it left repositories as they were.
     fn rewind_outcome(&mut self, ctx: &egui::Context) {
-        let Some(Rewind::Settling { command, thread }) = &self.rewind else {
+        let open = self.selected.as_deref();
+        let Some(command) = self.rewinds().find_map(|rewind| match rewind {
+            Rewind::Settling { command, thread } if open == Some(thread.as_str()) => Some(command),
+            _ => None,
+        }) else {
             return;
         };
-        let Some(detail) = self.current_detail().filter(|d| d.id() == thread) else {
+        let Some(detail) = self.current_detail() else {
             return;
         };
         let outcome = |field: &str| {
@@ -176,7 +258,7 @@ impl App {
                 .filter_map(|name| name.as_str())
                 .collect();
             if repositories.is_empty() {
-                self.rewind = None;
+                self.forget_rewind_of(detail.id());
                 return;
             }
             let keep = if repositories.len() == 1 {
@@ -192,7 +274,7 @@ impl App {
         } else {
             return;
         };
-        self.rewind = None;
+        self.forget_rewind_of(detail.id());
         self.toasts.add(toast);
         // This frame's toasts are drawn already.
         ctx.request_repaint();

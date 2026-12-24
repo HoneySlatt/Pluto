@@ -3,11 +3,11 @@
 //! Here each has a field of its own, so the focus goes from one to the next: what is typed after a
 //! send, or once a question is answered, is never lost.
 
-use eframe::egui::{Id, Ui};
+use eframe::egui::{Event, Id, Ui};
 
-/// How long its cursor blinks after the last input, in seconds: past it, it stays still, so that
+/// How long its cursor, and a terminal's, blinks after the last input, in seconds: past it, it stays still, so that
 /// nothing is redrawn while nothing happens.
-const BLINK_FOR: f64 = 10.0;
+pub(crate) const BLINK_FOR: f64 = 10.0;
 
 /// The frames a new field waits for the focus. A menu that opened the thread still holds it for a
 /// frame or two after it closed; a name being edited keeps it.
@@ -20,6 +20,14 @@ pub(crate) struct ComposerFocus {
     waits: u8,
     /// egui's time of the last input.
     last_input: f64,
+}
+
+/// Whether text was typed or pasted while nothing has the keyboard: it is for the composer, as in T3
+/// (`shouldTypeToFocusComposer`). What acts on a key alone, such as a question's options, took it
+/// before.
+pub(crate) fn typed_to_nobody(ui: &Ui) -> bool {
+    let typed = |event: &Event| matches!(event, Event::Text(_) | Event::Paste(_));
+    ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(typed))
 }
 
 impl ComposerFocus {

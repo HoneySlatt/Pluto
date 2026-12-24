@@ -13,7 +13,7 @@ use crate::model::{ModelSelection, RETIRED_DRIVER, is_retired};
 use crate::requests::{PendingApproval, PendingUserInput};
 use crate::theme::{self, Weight, font};
 use crate::ui::requests_panel::OVERLAP;
-use crate::ui::{cite, widgets};
+use crate::ui::{cite, composer_focus, widgets};
 
 const MIN_TEXT_HEIGHT: f32 = 70.0;
 /// An icon-only picker: padding, 16px icon, 4px gap, chevron, padding.
@@ -393,6 +393,9 @@ impl App {
         let surface = Rect::from_min_size(top_left, Vec2::new(width, height));
         self.composer_rect = Some(surface);
         let thread_id = self.selected.clone().unwrap_or_default();
+        // Ctrl+Enter in a citation's comment sends the prompt it is in. While a
+        // request has the composer it sends nothing, then or later.
+        let comment_sent = std::mem::take(&mut self.cite.send);
 
         // Attached banners sit behind the surface's top edge, the queue's
         // behind the mode's banner.
@@ -567,11 +570,24 @@ impl App {
             asked.map(|request| (request, self.question_index)),
         ));
         self.cite.editor_id = Some(editor_id);
+        self.cite.holds_answer = waiting.is_some();
+        if composer_focus::typed_to_nobody(ui)
+            && !self.thread_covered(ui)
+            && !self.launcher_takes_key(ui)
+        {
+            self.composer_focus.opened();
+        }
         self.composer_focus
             .follow(ui, (!locked).then_some(editor_id));
         let focused = ui.memory(|m| m.has_focus(editor_id));
+        if focused {
+            self.composer_has_keyboard();
+        }
         if normal {
-            self.typing_guard.focus(focused);
+            // A citation's comment is part of the prompt: a request does not cut
+            // it short either, nor take a digit typed there for its answer.
+            let commenting = ui.memory(|m| m.has_focus(cite::comment_field()));
+            self.typing_guard.focus(focused || commenting);
         }
         let rich = normal && self.client_setting("composerRichTextEnabled") != false;
         self.prompt_editor_keys(ui, editor_id, rich, focused && !locked);
@@ -580,7 +596,6 @@ impl App {
             self.refresh_skill_metas(draft);
             self.command_menu_keys(ui, editor_id, draft);
         }
-        // Ctrl+Enter in a citation's comment editor sends too.
         // Ctrl or Cmd+Enter sends the other way during a turn.
         // `composerRequiresModifier`: the Send shortcut setting decides
         // whether a plain Enter sends or starts a new line.
@@ -601,7 +616,7 @@ impl App {
             && ui.input_mut(|i| !modifier && i.consume_key(Modifiers::NONE, Key::Enter)))
             || alt_enter
             || mod_enter
-            || std::mem::take(&mut self.cite.send);
+            || (comment_sent && normal);
         if focused && normal && self.composer_images.is_empty() && self.composer_files.is_empty() {
             self.recall_prompt(ui, editor_id, text_rect.width());
         }
@@ -2051,6 +2066,15 @@ impl App {
         if text.is_empty() && self.composer_images.is_empty() && self.composer_files.is_empty() {
             return;
         }
+        if self.composer_owner != self.composer_key(draft) {
+            // No path leads here (`swap_drafts`): a mistake in the client must
+            // not hand one thread's words to another's agent.
+            self.notify(
+                crate::ui::toasts::Kind::Error,
+                "This text was written for another thread, so it was not sent. Copy it to the thread it is for.",
+            );
+            return;
+        }
         self.typing_guard.idle();
         // Too long for a provider turn: refused here, the text stays.
         if let Some(error) = prompt_length_message(&text) {
@@ -2437,7 +2461,8 @@ impl App {
                     }
                 }
                 Err(error) => {
-                    self.refused_send(key, thread, &format!("Could not start the thread: {error}"));
+                    let failure = crate::app::not_done("Could not start the thread", error);
+                    self.refused_send(key, thread, &failure);
                 }
             }
             return true;
@@ -2468,15 +2493,15 @@ impl App {
     /// A message that did not go: a new thread that will not exist leaves
     /// for the draft, and the text comes back to its composer.
     fn refused_send(&mut self, key: &str, thread: &str, error: &str) {
-        if key.starts_with("launch:") && self.selected.as_deref() == Some(thread) {
-            self.select_thread(None);
-        }
-        let text = if self.give_back(key) {
-            format!("{error} Your text is back in the composer.")
+        let given_back = if key.starts_with("launch:") {
+            if self.selected.as_deref() == Some(thread) {
+                self.select_thread(None);
+            }
+            self.give_back_launch(key, thread)
         } else {
-            error.to_owned()
+            self.give_back(key)
         };
-        self.notify(crate::ui::toasts::Kind::Error, text);
+        self.refused(error.to_owned(), given_back);
     }
 
     /// A command a message waited on was received: the message goes on, or

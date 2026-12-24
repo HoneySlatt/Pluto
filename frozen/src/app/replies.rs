@@ -1,0 +1,165 @@
+//! The replies the server owes: which composer each request and command on its way came from, so
+//! that its reply acts there, whatever thread is open by then, and says where when it is not the
+//! one in sight.
+
+use std::collections::HashMap;
+
+use super::App;
+use crate::protocol::{Action, NO_RECEIPT};
+use crate::ui::attachments::FILE_UPLOAD;
+use crate::ui::toasts::{Action as ToastAction, Kind, Toast};
+
+#[derive(Default)]
+pub(super) struct Replies {
+    /// The composer (`App::composer_key`), by command id or request key.
+    pub(super) asked: HashMap<String, String>,
+    /// The composer of the reply being handled: what it sends on is that composer's too.
+    answering: Option<String>,
+}
+
+/// What failed and why, or only why when the server may have done it all the same.
+pub(crate) fn not_done(failure: &str, error: &str) -> String {
+    if error == NO_RECEIPT {
+        error.to_owned()
+    } else {
+        format!("{failure}: {error}")
+    }
+}
+
+impl App {
+    /// Notes whose `action` is, as it leaves: its thread's, else the reply's it follows on, else,
+    /// for a request, the open composer's. A command names its thread, or is about none.
+    pub(super) fn note_asked(&mut self, action: &Action) {
+        let (key, composer) = match action {
+            Action::Dispatch(command) => {
+                let thread = command["threadId"].as_str().map(str::to_owned);
+                (
+                    command["commandId"].as_str(),
+                    thread.or_else(|| self.replies.answering.clone()),
+                )
+            }
+            Action::Request { key, .. } => {
+                let answering = self.replies.answering.clone();
+                let composer = answering.unwrap_or_else(|| self.composer_key(false));
+                (Some(key.as_str()), Some(composer))
+            }
+            _ => return,
+        };
+        if let (Some(key), Some(composer)) = (key, composer) {
+            self.replies.asked.insert(key.to_owned(), composer);
+        }
+    }
+
+    /// Handles the reply to `key` with `act`, on behalf of the composer that asked.
+    pub(super) fn answer_for(&mut self, key: &str, act: impl FnOnce(&mut Self)) {
+        let composer = self.replies.asked.remove(key);
+        self.on_behalf_of(composer, act);
+    }
+
+    /// What `act` sends and refuses is `composer`'s, open or not.
+    pub(crate) fn on_behalf_of<R>(
+        &mut self,
+        composer: Option<String>,
+        act: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let before = std::mem::replace(&mut self.replies.answering, composer);
+        let done = act(self);
+        self.replies.answering = before;
+        done
+    }
+
+    /// Says that the server refused what the reply's composer asked, and whether that composer
+    /// has its message back.
+    pub(crate) fn refused(&mut self, message: String, given_back: bool) {
+        let composer = self.replies.answering.clone();
+        match composer.filter(|composer| !self.in_sight(composer)) {
+            Some(composer) => {
+                let toast = Toast::new(Kind::Error, message);
+                self.toasts
+                    .add(self.elsewhere(toast, &composer, given_back));
+            }
+            None if given_back => self.notify(
+                Kind::Error,
+                format!("{message} Your text is back in the composer."),
+            ),
+            None => self.notify(Kind::Error, message),
+        }
+    }
+
+    fn in_sight(&self, composer: &str) -> bool {
+        self.composer_key(false) == composer
+    }
+
+    /// `toast` about a composer that is not in sight: it names its thread, and opens it.
+    fn elsewhere(&self, toast: Toast, composer: &str, given_back: bool) -> Toast {
+        let thread = self.state.threads.iter().find(|t| t.id == composer);
+        // A thread that left the list keeps nothing: what comes back is in a draft.
+        let rehoused = self.rehoused(composer).filter(|_| given_back);
+        let place = match (thread, rehoused) {
+            (Some(thread), _) => format!("“{}”", thread.title),
+            (None, Some((_, project))) => match self.state.project(project) {
+                Some(project) => {
+                    format!("a new draft of “{}”, in the Code sidebar", project.title)
+                }
+                None => "a new draft, in the Code sidebar".into(),
+            },
+            (None, None) if composer.starts_with("draft") => {
+                "the new thread you were writing".into()
+            }
+            (None, None) => "another thread".into(),
+        };
+        let mut toast = toast.description(if given_back {
+            format!("Your text is back in {place}.")
+        } else {
+            format!("In {place}.")
+        });
+        toast.action = thread.map(|thread| {
+            let open = ToastAction::OpenThread(thread.id.clone());
+            ("Open thread".into(), open)
+        });
+        toast
+    }
+
+    /// The connection dropped, and the replies to come with it: what may not have arrived goes
+    /// back where it was written, and says so.
+    pub(super) fn replies_lost(&mut self) {
+        let asked = std::mem::take(&mut self.replies).asked;
+        for file in asked.keys().filter_map(|key| key.strip_prefix(FILE_UPLOAD)) {
+            self.upload_lost(file);
+        }
+        self.queue.forget_resumes();
+        for thread in self.rewinds_lost() {
+            self.dropped(
+                &thread,
+                "The connection dropped while rewinding: your prompt is back in the composer. Check the thread before rewinding it again.",
+                "The connection dropped while rewinding: check the thread before trying again.",
+            );
+        }
+        for composer in self.give_back_all() {
+            self.dropped(
+                &composer,
+                "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",
+                "The connection dropped while sending: check the thread before sending your message again.",
+            );
+        }
+    }
+
+    /// Tells what the connection took with it: `here` for the composer in sight, else
+    /// `there`, about a thread the notice names.
+    fn dropped(&mut self, composer: &str, here: &str, there: &str) {
+        if self.in_sight(composer) {
+            self.toasts.notice(Kind::Warning, here.into());
+        } else {
+            let toast = Toast::new(Kind::Warning, there);
+            self.toasts.add(self.elsewhere(toast, composer, true));
+        }
+    }
+
+    /// Another server: nothing the last one owes will come.
+    pub(super) fn forget_replies(&mut self) {
+        self.replies = Replies::default();
+        self.queue.forget_resumes();
+        self.forget_rewinds();
+        self.forget_rehoused();
+    }
+}

@@ -16,6 +16,7 @@
 //! Not ported: the Kitty keyboard protocol, links opening in the preview
 //! browser, server session labels and the read-only mode.
 use std::collections::HashMap;
+use std::time::Duration;
 
 use eframe::egui::{
     self, Color32, CornerRadius, Event, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
@@ -27,6 +28,8 @@ use crate::app::{App, PanelTab};
 use crate::terminal::{self, Color, Terminal};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
+
+mod focus;
 
 const PADDING: f32 = 4.0;
 const CURSOR: Color32 = Color32::from_rgb(180, 203, 255);
@@ -347,8 +350,7 @@ impl TerminalView {
 #[derive(Default)]
 pub struct Terminals {
     views: HashMap<String, TerminalView>,
-    /// The terminal that has keyboard focus.
-    focused: Option<String>,
+    keyboard: focus::Keyboard,
     /// The open selection or right-click menu: its terminal and state.
     menu: Option<(String, crate::ui::context_menu::State)>,
     /// Input typed once a terminal has attached (a project action's command).
@@ -431,10 +433,10 @@ impl App {
                 if let Some(view) = self.terminals.views.get_mut(key) {
                     view.selection = None;
                 }
-                self.terminals.focused = Some(key.to_owned());
+                self.focus_terminal(thread, id);
             }
             Some("paste") => {
-                self.terminals.focused = Some(key.to_owned());
+                self.focus_terminal(thread, id);
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
@@ -444,34 +446,16 @@ impl App {
                     let last = screen.len().saturating_sub(1);
                     view.selection = Some(((0, 0), (last, screen.cols)));
                 }
-                self.terminals.focused = Some(key.to_owned());
+                self.focus_terminal(thread, id);
             }
             Some("scroll-to-bottom") => {
                 if let Some(view) = self.terminals.views.get_mut(key) {
                     view.offset = 0;
                 }
-                self.terminals.focused = Some(key.to_owned());
+                self.focus_terminal(thread, id);
             }
             _ => {}
         }
-    }
-
-    /// Whether a terminal holds the keyboard: the focused one is the open
-    /// panel's active surface.
-    pub(crate) fn terminal_focused(&self) -> bool {
-        let panel = self.panel();
-        let in_drawer = self.selected.as_ref().is_some_and(|thread| {
-            self.drawers.get(thread).is_some_and(|drawer| {
-                drawer.open
-                    && drawer.groups.iter().flat_map(|g| g.ids.iter()).any(|id| {
-                        self.terminals.focused.as_deref() == Some(&format!("term:{thread}\0{id}"))
-                    })
-            })
-        });
-        in_drawer
-            || self.terminals.focused.is_some()
-                && panel.open
-                && matches!(panel.active_tab(), Some(PanelTab::Terminal { .. }))
     }
 }
 
@@ -690,6 +674,7 @@ impl App {
             vertical: false,
         });
         panel.active = panel.tabs.len() - 1;
+        self.focus_panel_terminal();
     }
 
     /// `splitPanelTerminal`: a new session beside the group's (at most four),
@@ -708,12 +693,10 @@ impl App {
         }) = panel.tabs.get_mut(index)
             && split.len() + 1 < MAX_TERMINALS_PER_GROUP
         {
-            split.push(next.clone());
+            split.push(next);
             *active = split.len();
             *stacked = vertical;
-            if let Some(thread) = self.selected.clone() {
-                self.terminals.focused = Some(format!("term:{thread}\0{next}"));
-            }
+            self.focus_panel_terminal();
         }
     }
 
@@ -852,7 +835,6 @@ impl App {
                     blink_since: std::time::Instant::now(),
                 },
             );
-            self.terminals.focused = Some(key.clone());
             self.send(crate::protocol::Action::Stream {
                 key: key.clone(),
                 method: "terminal.attach",
@@ -896,14 +878,9 @@ impl App {
         }
 
         // Focus, keyboard and paste, wheel scrolling.
-        let response = ui.interact(
-            body,
-            ui.id().with(("terminal", &key)),
-            Sense::click_and_drag(),
-        );
-        if response.clicked() {
-            self.terminals.focused = Some(key.clone());
-        }
+        let response = ui.interact(body, focus::field(&key), Sense::click_and_drag());
+        // egui makes a click of Enter and Space too: they are the program's.
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
         // A program that asked for the mouse gets it; Shift keeps it for
         // selecting.
         let shift = ui.input(|i| i.modifiers.shift);
@@ -980,7 +957,6 @@ impl App {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 let cell = cell_at(view, pos);
                 view.selection = Some((cell, cell));
-                self.terminals.focused = Some(key.clone());
             } else if response.dragged_by(egui::PointerButton::Primary)
                 && let Some((anchor, _)) = view.selection
             {
@@ -1048,7 +1024,7 @@ impl App {
         }
         if let Some((_, url, text)) = &hovered_link {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            if response.clicked() {
+            if clicked {
                 if *url {
                     crate::ui::widgets::open_external(text);
                 } else {
@@ -1060,9 +1036,7 @@ impl App {
                 }
             }
         }
-        if response.clicked()
-            && let Some(view) = self.terminals.views.get_mut(&key)
-        {
+        if clicked && let Some(view) = self.terminals.views.get_mut(&key) {
             view.selection = None;
         }
         if response.secondary_clicked()
@@ -1071,9 +1045,10 @@ impl App {
         {
             self.terminals.menu = Some((key.clone(), crate::ui::context_menu::State::new(pos)));
         }
+        let menu = self.terminals.menu.as_ref();
+        let menu_open = menu.is_some_and(|(of, _)| *of == key);
         self.terminal_menu(ui, &key, &thread, id);
-        let focused =
-            self.terminals.focused.as_deref() == Some(key.as_str()) && self.open_menu.is_none();
+        let focused = self.terminal_keyboard(ui, id, &response) && self.open_menu.is_none();
         if focused {
             let (app_cursor, bracketed) = self
                 .terminals
@@ -1086,17 +1061,16 @@ impl App {
                     )
                 })
                 .unwrap_or((false, false));
-            // Ctrl+Shift+C copies the selection (`hasSelection` / `getSelection`).
-            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C))
-                && let Some(text) = self
-                    .terminals
-                    .views
-                    .get(&key)
-                    .and_then(TerminalView::selected_text)
-            {
-                ui.ctx().copy_text(text);
-            }
             let mut out = String::new();
+            // The platform gives Ctrl+C and Ctrl+X as a copy and a cut, which are the program's:
+            // but not with a selection to copy, nor with Shift.
+            let copying = ui.input(|i| i.events.contains(&Event::Copy));
+            // Ctrl may be up again by the time a slow frame is drawn: it changed in that frame.
+            let changed = |event: &Event| matches!(event, Event::ModifiersChanged(_));
+            let ctrl = ui.input(|i| i.modifiers.ctrl || i.events.iter().any(changed));
+            let to_program = ctrl && !shift;
+            let view = self.terminals.views.get(&key).filter(|_| copying);
+            let selection = view.and_then(TerminalView::selected_text);
             ui.input_mut(|input| {
                 input.events.retain(|event| match event {
                     Event::Text(text) => {
@@ -1107,6 +1081,24 @@ impl App {
                         out.push_str(&paste_bytes(text, bracketed));
                         false
                     }
+                    Event::Copy => {
+                        if selection.is_none() && to_program {
+                            out.push('\x03');
+                        }
+                        false
+                    }
+                    Event::Cut => {
+                        if to_program {
+                            out.push('\x18');
+                        }
+                        false
+                    }
+                    // The one that closed its menu.
+                    Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } if menu_open => true,
                     Event::Key {
                         key,
                         pressed: true,
@@ -1122,6 +1114,13 @@ impl App {
                     _ => true,
                 });
             });
+            if let Some(text) = selection {
+                ui.ctx().copy_text(text);
+                // The next Ctrl+C is the program's (`surface.ts`).
+                if !shift && let Some(view) = self.terminals.views.get_mut(&key) {
+                    view.selection = None;
+                }
+            }
             if !out.is_empty() {
                 if let Some(view) = self.terminals.views.get_mut(&key) {
                     view.blink_since = std::time::Instant::now();
@@ -1193,9 +1192,14 @@ impl App {
         }
         // The cursor: a block while focused, an outline otherwise.
         // `shouldBlinkTerminalCursor`: 500ms phases while focused.
-        let blink_off = focused
-            && screen.cursor_blinking()
-            && (view.blink_since.elapsed().as_millis() / 500) % 2 == 1;
+        let (blink_off, next) = if focused && screen.cursor_blinking() {
+            blink(view.blink_since.elapsed())
+        } else {
+            (false, None)
+        };
+        if let Some(next) = next {
+            ui.ctx().request_repaint_after(next);
+        }
         if screen.cursor_visible() && view.offset == 0 && !blink_off {
             let (row, col) = screen.cursor();
             let under = lines.get(row).and_then(|l| l.get(col));
@@ -1252,9 +1256,19 @@ impl App {
                 16.0,
             );
         }
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(100));
     }
+}
+
+/// Whether a blinking cursor is in its hidden phase this long after the last key, and when that
+/// changes. Like the composer's, it stops blinking, shown, once nothing was typed for a while.
+fn blink(idle: Duration) -> (bool, Option<Duration>) {
+    const PHASE: u128 = 500;
+    if idle.as_secs_f64() >= super::composer_focus::BLINK_FOR {
+        return (false, None);
+    }
+    let ms = idle.as_millis();
+    let next = Duration::from_millis((PHASE - ms % PHASE) as u64);
+    (ms / PHASE % 2 == 1, Some(next))
 }
 
 /// The floating toolbar (split right, split down, new terminal, close);
@@ -1530,6 +1544,7 @@ impl App {
         if empty {
             panel.close(index);
         }
+        self.focus_panel_terminal();
     }
 }
 
@@ -1559,6 +1574,16 @@ pub(crate) fn fuzz(output: &str, cols: usize, rows: usize, paste: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_blinks_after_a_key_then_stays_still() {
+        let at = |ms| blink(Duration::from_millis(ms));
+        assert_eq!(at(0), (false, Some(Duration::from_millis(500))));
+        assert_eq!(at(499), (false, Some(Duration::from_millis(1))));
+        assert_eq!(at(500), (true, Some(Duration::from_millis(500))));
+        assert_eq!(at(9_999), (true, Some(Duration::from_millis(1))));
+        assert_eq!(at(10_000), (false, None));
+    }
 
     #[test]
     fn session_ids_take_the_lowest_free_slot() {

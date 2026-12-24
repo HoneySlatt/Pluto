@@ -45,6 +45,9 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - The JSON sent with a secret answer is not erased from memory after sending, where the typed value is.
 - An approval's command is drawn whole, however long: one of a megabyte slows its frames. T3 cuts the
   middle of a text past 100,000 characters.
+- When a thread is deleted elsewhere, the text typed but not sent in it stays in a hidden draft.
+- An open terminal's Ctrl+V pastes on Linux, where T3's leaves it to the program.
+- The Android app still says that a thread could not start when only the receipt is late.
 - `checkpoint_rollback_row` in the desktop client's `ui/chat.rs` is dead: the timeline skips every
   checkpoint item.
 - `frozen/deny.toml` ignores eight advisories of unmaintained crates with no maintained release

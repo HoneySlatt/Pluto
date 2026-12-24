@@ -46,8 +46,11 @@ pub(crate) struct CiteState {
     pub(crate) comment: Option<CommentEditor>,
     /// A cited source being revealed.
     pub(crate) target: Option<Target>,
-    /// The composer's editor and its chips' rects this frame.
+    /// The composer's editor, whatever it holds, and its chips' rects this
+    /// frame.
     pub(crate) editor_id: Option<egui::Id>,
+    /// The editor holds the answer to a question, not the prompt.
+    pub(crate) holds_answer: bool,
     chip_rects: Vec<Rect>,
     /// The skill chip whose details are open (`ContextChipPopover`).
     pub(crate) skill_popover: Option<(usize, String)>,
@@ -55,6 +58,14 @@ pub(crate) struct CiteState {
     pub(crate) context_popover: Option<(usize, String)>,
     /// Ctrl+Enter in the comment editor sends the prompt.
     pub(crate) send: bool,
+}
+
+impl CiteState {
+    /// The composer's editor while it holds the prompt: a caret in an answer
+    /// says nothing of the prompt's.
+    pub(crate) fn prompt_field(&self) -> Option<egui::Id> {
+        self.editor_id.filter(|_| !self.holds_answer)
+    }
 }
 
 struct Pending {
@@ -75,6 +86,11 @@ struct Toolbar {
     row: Rect,
 }
 
+/// The field a citation's comment is written in.
+pub(crate) fn comment_field() -> egui::Id {
+    egui::Id::new("citation-comment-input")
+}
+
 pub(crate) enum Anchor {
     /// The cited selection's last row, right-aligned at its end.
     Selection(Rect),
@@ -91,6 +107,18 @@ pub(crate) struct CommentEditor {
     /// A fresh citation goes away on Cancel or Escape.
     remove_on_cancel: bool,
     focused: bool,
+}
+
+impl CommentEditor {
+    fn too_long(&self) -> bool {
+        citations::utf16_len(&self.draft) > citations::MAX_COMMENT_LENGTH
+    }
+
+    /// Its prompt now comes after `text`, whose chips come first.
+    pub(crate) fn moved_after(mut self, text: &str) -> Self {
+        self.index += chips(text).len();
+        self
+    }
 }
 
 pub(crate) struct Target {
@@ -1081,7 +1109,7 @@ impl App {
         let display_len = collapsed.display.chars().count();
         let caret = self
             .cite
-            .editor_id
+            .prompt_field()
             .and_then(|id| egui::TextEdit::load_state(ui.ctx(), id))
             .and_then(|state| state.cursor.char_range())
             .map_or(display_len, |range| range.primary.index.0.min(display_len));
@@ -1109,7 +1137,7 @@ impl App {
             .filter(|c| placeholder_index(*c).is_some())
             .count();
         // The caret goes after the chip and its space.
-        if let Some(id) = self.cite.editor_id {
+        if let Some(id) = self.cite.prompt_field() {
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             let after = caret + usize::from(lead) + 2;
             state
@@ -1467,6 +1495,29 @@ impl App {
         }
     }
 
+    /// The composer is about to hold another thread's draft: the comment being
+    /// written goes into its citation (`saveCitationDraftToPrompt`), or it
+    /// would be the other draft's. One that is too long cannot: it stays open,
+    /// and leaves with its draft (`closeCitationForHiddenThread`).
+    pub(crate) fn keep_comment(&mut self) {
+        // The chips of the draft that leaves.
+        self.cite.chip_rects.clear();
+        let Some(mut editor) = self.cite.comment.take() else {
+            return;
+        };
+        if editor.too_long() {
+            // What it quotes leaves the screen: only its chip will be there.
+            editor.anchor = Anchor::Chip;
+            self.cite.comment = Some(editor);
+            return;
+        }
+        let saved = editor.citation.comment.as_deref().unwrap_or_default();
+        if editor.draft.trim() != saved.trim() {
+            let next = editor.citation.with_comment(&editor.draft);
+            self.replace_composer_citation(editor.index, Some(&next));
+        }
+    }
+
     /// The comment editor (`PopoverPopup width="md" padding="compact"`):
     /// under the quote for a fresh citation, above its chip otherwise.
     fn citation_comment_editor(&mut self, ui: &mut Ui) {
@@ -1474,8 +1525,8 @@ impl App {
             return;
         };
         let size = Vec2::new(320.0, 0.0);
-        let input_id = egui::Id::new("citation-comment-input");
-        let too_long = citations::utf16_len(&editor.draft) > citations::MAX_COMMENT_LENGTH;
+        let input_id = comment_field();
+        let too_long = editor.too_long();
         let input_height = {
             let galley = widgets::galley(
                 ui,
@@ -1504,6 +1555,12 @@ impl App {
                     .copied()
                     .unwrap_or(Rect::NOTHING);
                 if !chip.is_finite() {
+                    // The prompt is not drawn (a request has its place): the
+                    // comment waits with its citation, or went with it.
+                    let chip = chips(&self.composer).into_iter().nth(editor.index);
+                    if matches!(chip, Some((Chip::Citation(_), _))) {
+                        self.cite.comment = Some(editor);
+                    }
                     return;
                 }
                 (chip.right(), chip.top() - 4.0 - height)
@@ -1593,6 +1650,9 @@ impl App {
                             widgets::center_rows(ui.fonts_mut(|f| f.layout_job(job)))
                         }),
                 );
+                if response.changed() {
+                    self.typing_guard.typed(std::time::Instant::now());
+                }
                 if !editor.focused {
                     response.request_focus();
                     editor.focused = true;
@@ -1722,7 +1782,7 @@ impl App {
 
     /// `onRestoreFocus`: the caret right after the chip.
     fn focus_composer_after_chip(&mut self, ui: &Ui, index: usize) {
-        let Some(id) = self.cite.editor_id else {
+        let Some(id) = self.cite.prompt_field() else {
             return;
         };
         let display = collapse(&self.composer).display;
@@ -1752,7 +1812,7 @@ impl App {
             record["label"].as_str().unwrap_or_default(),
         );
         let collapsed = collapse(&self.composer);
-        let caret = self.cite.editor_id.and_then(|id| {
+        let caret = self.cite.prompt_field().and_then(|id| {
             let range = egui::TextEdit::load_state(ctx, id)?.cursor.char_range()?;
             Some(display_to_prompt(
                 &collapsed.display,
@@ -1765,7 +1825,8 @@ impl App {
             crate::ui::composer_context::insert_reference(&self.composer, at, &reference);
         self.composer = prompt;
         self.composer_contexts.push(record);
-        if let Some(id) = self.cite.editor_id {
+        self.say_where_it_went();
+        if let Some(id) = self.cite.prompt_field() {
             let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
             let index = prompt_to_display(&self.composer, cursor);
             state

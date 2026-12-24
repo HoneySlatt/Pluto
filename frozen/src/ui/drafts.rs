@@ -15,7 +15,7 @@
 //! (dropped; upstream keeps a reattach row), and the drafts' model and
 //! mode picks (kept for the run only).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +24,8 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::ui::attachments::{ComposerFile, ComposerImage, FileSource};
+use crate::ui::attachments::{self, Attached, ComposerFile, ComposerImage, FileSource, Incoming};
+use crate::ui::cite::CommentEditor;
 
 /// The pause in typing before the drafts are written.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -36,6 +37,8 @@ pub(crate) struct ComposerDraft {
     pub(crate) images: Vec<ComposerImage>,
     pub(crate) files: Vec<ComposerFile>,
     pub(crate) contexts: Vec<Value>,
+    /// The comment open on one of its citations (`App::keep_comment`). For the run only.
+    pub(crate) comment: Option<CommentEditor>,
 }
 
 impl ComposerDraft {
@@ -53,6 +56,10 @@ impl ComposerDraft {
         if self.is_empty() {
             *self = message;
             return;
+        }
+        if self.comment.is_none() {
+            let text = &self.text;
+            self.comment = message.comment.map(|comment| comment.moved_after(text));
         }
         if !message.text.trim().is_empty() {
             if !self.text.trim().is_empty() {
@@ -125,6 +132,12 @@ pub(crate) struct Drafts {
     /// Messages on their way, by send key (`launch:<thread>`,
     /// `command:<id>`): their composer key and what it held.
     sent: HashMap<String, (String, ComposerDraft)>,
+    /// Threads that left the list with something on its way: the new draft it comes back to, and
+    /// that draft's project.
+    rehoused: HashMap<String, (String, String)>,
+    /// Attachments still being read for composers left meanwhile, by the same
+    /// scoped key.
+    incoming: HashMap<String, Incoming>,
     /// Bumped by every change outside the open composer.
     revision: u64,
     /// The fingerprint last seen, when it changed, and the one written.
@@ -228,6 +241,7 @@ pub(crate) fn read_draft(entry: &Value) -> ComposerDraft {
         images,
         files,
         contexts: entry["contexts"].as_array().cloned().unwrap_or_default(),
+        comment: None,
     }
 }
 
@@ -315,6 +329,7 @@ impl App {
             images: std::mem::take(&mut self.composer_images),
             files: std::mem::take(&mut self.composer_files),
             contexts: std::mem::take(&mut self.composer_contexts),
+            comment: self.cite.comment.take(),
         }
     }
 
@@ -323,6 +338,7 @@ impl App {
         self.composer_images = draft.images;
         self.composer_files = draft.files;
         self.composer_contexts = draft.contexts;
+        self.cite.comment = draft.comment;
     }
 
     fn composer_is_empty(&self) -> bool {
@@ -354,9 +370,11 @@ impl App {
         }
     }
 
-    /// Leaving the new-thread draft: one with content keeps its session.
+    /// Leaving the new-thread draft: one with content, read or about to be,
+    /// keeps its session.
     pub(crate) fn note_draft_session(&mut self) {
-        if self.selected.is_none() && !self.composer_is_empty() {
+        let empty = self.composer_is_empty() && !attachments::expected(&self.incoming_images);
+        if self.selected.is_none() && !empty {
             let session = self.open_session();
             let scope = self.draft_scope(&self.draft_key);
             self.drafts.sessions.insert(scope, session);
@@ -434,6 +452,7 @@ impl App {
         let scope = self.draft_scope(key);
         self.drafts.stored.remove(&scope);
         self.drafts.sessions.remove(&scope);
+        self.drafts.incoming.remove(&scope);
         if self.selected.is_none() && self.draft_key == key {
             let _ = self.take_composer();
             self.draft_listed = false;
@@ -502,10 +521,19 @@ impl App {
         if from == to {
             return;
         }
+        self.keep_comment();
         // A queued message open in the composer is not the thread's draft: the edit ends first.
         self.close_queued_edit();
         let current = self.take_composer();
+        self.composer_owner = to.to_owned();
         let (from, to) = (self.draft_scope(from), self.draft_scope(to));
+        if attachments::expected(&self.incoming_images) {
+            let left = std::mem::take(&mut self.incoming_images);
+            self.drafts.incoming.insert(from.clone(), left);
+        }
+        if let Some(incoming) = self.drafts.incoming.remove(&to) {
+            self.incoming_images = incoming;
+        }
         if current.is_empty() {
             self.drafts.stored.remove(&from);
         } else {
@@ -549,40 +577,62 @@ impl App {
         true
     }
 
+    /// `thread`, of `project`, changed, and left the list if it was deleted or archived: nobody
+    /// could read what would come back to its composer. A message or a rewound prompt on its way
+    /// will come back to a new draft of its project instead.
+    pub(crate) fn rehouse_messages_of(&mut self, thread: &str, project: String) {
+        let mut sent = self.drafts.sent.values();
+        let on_its_way =
+            sent.any(|(composer, _)| composer == thread) || self.rewind_on_its_way(thread);
+        if on_its_way && !self.is_listed(thread) {
+            let draft = format!("draft:{}", uuid::Uuid::new_v4());
+            let home = (draft, project);
+            self.drafts.rehoused.insert(thread.to_owned(), home);
+        }
+    }
+
+    fn is_listed(&self, thread: &str) -> bool {
+        self.state.threads.iter().any(|listed| listed.id == thread)
+    }
+
+    /// The draft that what comes back to `composer` goes to, and its project, when it is a thread
+    /// that left the list and is not back.
+    pub(crate) fn rehoused(&self, composer: &str) -> Option<&(String, String)> {
+        let home = self.drafts.rehoused.get(composer)?;
+        (!self.is_listed(composer)).then_some(home)
+    }
+
+    /// Another server: its threads left with it.
+    pub(crate) fn forget_rehoused(&mut self) {
+        self.drafts.rehoused.clear();
+    }
+
     /// Puts a message back in the composer it came from, open or not, after what is there now.
     pub(crate) fn return_to_composer(&mut self, composer: &str, draft: ComposerDraft) {
+        if let Some((home, project)) = self.rehoused(composer).cloned() {
+            let session = DraftSession {
+                project_id: Some(project),
+                created_at: crate::model::now_iso(),
+                ..Default::default()
+            };
+            let scope = self.draft_scope(&home);
+            self.drafts.sessions.entry(scope).or_insert(session);
+            self.put_back(&home, draft);
+        } else {
+            self.put_back(composer, draft);
+        }
+    }
+
+    fn put_back(&mut self, composer: &str, draft: ComposerDraft) {
         let open = self.composer_key(false) == composer;
         if open && let Some(edit) = self.queue.editing.as_mut() {
             // A queued message holds the composer: the thread's own draft waits in the edit,
             // and the composer takes it back when the edit ends.
             edit.saved.take_back(draft);
         } else if open {
-            // Empty means no text, image, file or context (`is_empty`).
-            let open_empty = self.composer.trim().is_empty()
-                && self.composer_images.is_empty()
-                && self.composer_files.is_empty()
-                && self.composer_contexts.is_empty();
-            if open_empty {
-                self.put_composer(draft);
-            } else {
-                // Something new was written: the message's text comes after it, and its
-                // images, files and contexts join the others.
-                let ComposerDraft {
-                    text,
-                    images,
-                    files,
-                    contexts,
-                } = draft;
-                if !text.trim().is_empty() {
-                    if !self.composer.trim().is_empty() {
-                        self.composer.push_str("\n\n");
-                    }
-                    self.composer.push_str(&text);
-                }
-                self.composer_images.extend(images);
-                self.composer_files.extend(files);
-                self.composer_contexts.extend(contexts);
-            }
+            let mut held = self.take_composer();
+            held.take_back(draft);
+            self.put_composer(held);
         } else {
             let scope = self.draft_scope(composer);
             self.drafts
@@ -613,10 +663,81 @@ impl App {
         self.return_to_composer(&composer, draft);
     }
 
-    /// The connection dropped: every message still on its way comes back.
-    pub(crate) fn give_back_all(&mut self) -> usize {
-        let keys: Vec<String> = self.drafts.sent.keys().cloned().collect();
-        keys.iter().filter(|key| self.give_back(key)).count()
+    /// The connection dropped: every message still on its way comes back. Gives
+    /// their composers.
+    pub(crate) fn give_back_all(&mut self) -> BTreeSet<String> {
+        let sent = std::mem::take(&mut self.drafts.sent);
+        let mut composers = BTreeSet::new();
+        for (composer, draft) in sent.into_values() {
+            self.return_to_composer(&composer, draft);
+            composers.insert(composer);
+        }
+        composers
+    }
+
+    /// The new thread `thread` will not exist: what was written in it since its
+    /// message `send_key` left goes back with that message.
+    pub(crate) fn give_back_launch(&mut self, send_key: &str, thread: &str) -> bool {
+        let sent = self.drafts.sent.get(send_key);
+        let Some(composer) = sent.map(|(composer, _)| composer.clone()) else {
+            return false;
+        };
+        self.give_back(send_key);
+        let written = self.drafts.stored.remove(&self.draft_scope(thread));
+        if let Some(written) = written {
+            self.return_to_composer(&composer, written);
+        }
+        true
+    }
+
+    /// The attached file `id`, whichever composer holds it: the open one, the
+    /// draft a queued message set aside, or another's.
+    pub(crate) fn attached_file(&mut self, id: &str) -> Option<&mut ComposerFile> {
+        let edits = self.queue.editing.iter_mut();
+        let set_aside = edits.flat_map(|edit| &mut edit.saved.files);
+        let stored = self.drafts.stored.values_mut();
+        let stored = stored.flat_map(|draft| &mut draft.files);
+        let mut files = self.composer_files.iter_mut().chain(set_aside);
+        files.by_ref().chain(stored).find(|file| file.id == id)
+    }
+
+    /// An attachment changed, whichever composer holds it: the drafts are saved.
+    pub(crate) fn attachment_changed(&mut self) {
+        self.drafts.revision += 1;
+    }
+
+    /// What was read for a composer after it was left joins its draft. That of
+    /// another server waits for it.
+    pub(crate) fn take_incoming_elsewhere(&mut self) {
+        if self.drafts.incoming.is_empty() {
+            return;
+        }
+        let server = self.draft_scope("");
+        let mut arrived = Vec::new();
+        self.drafts.incoming.retain(|scope, incoming| {
+            // Asked first: what is read in between is taken the next time.
+            let expected = attachments::expected(incoming);
+            if let Some(composer) = scope.strip_prefix(&server) {
+                let read = attachments::read_so_far(incoming).into_iter();
+                arrived.extend(read.map(|attached| (composer.to_owned(), attached)));
+            }
+            expected
+        });
+        for (composer, attached) in arrived {
+            let scope = self.draft_scope(&composer);
+            let draft = self.drafts.stored.get(&scope);
+            let held = draft.map_or(0, |draft| draft.images.len() + draft.files.len());
+            let accepted = self.on_behalf_of(Some(composer), |app| app.accept(attached, held));
+            let Some(attached) = accepted else {
+                continue;
+            };
+            let draft = self.drafts.stored.entry(scope).or_default();
+            match attached {
+                Attached::Image(image) => draft.images.push(image),
+                Attached::File(file) => draft.files.push(file),
+            }
+            self.attachment_changed();
+        }
     }
 
     /// The open thread's draft: the composer, or what it held before a queued message was

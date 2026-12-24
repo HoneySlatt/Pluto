@@ -140,6 +140,15 @@ impl App {
         }
     }
 
+    /// Whether the surface list is shown and a letter of its own was just pressed.
+    pub(crate) fn launcher_takes_key(&self, ui: &Ui) -> bool {
+        self.panel_open()
+            && self.panel().active_tab().is_none()
+            && SURFACES
+                .iter()
+                .any(|s| self.surface_available(s) && ui.input(|i| i.key_pressed(s.key)))
+    }
+
     /// The empty panel's centered surface list with letter shortcuts;
     /// `body` is the panel below its `topbar`-tall tab bar.
     pub(crate) fn surface_launcher(&mut self, ui: &mut Ui, body: Rect, topbar: f32) {
@@ -388,6 +397,7 @@ impl App {
             && let Some(panel) = self.panel_mut()
         {
             panel.active = index;
+            self.focus_panel_terminal();
         }
         self.panel_tab_menu(ui);
         let add = Rect::from_min_size(Pos2::new(x, 14.0), Vec2::splat(24.0));
@@ -430,7 +440,12 @@ impl App {
             _ => None,
         };
         if let Some(panel) = self.panel_mut() {
+            let shown = panel.active_tab() == Some(&tab);
             panel.close(index);
+            // `focusPanelTerminalAfterClose`: a terminal may show in its place.
+            if shown {
+                self.focus_panel_terminal();
+            }
         }
         self.closed_views
             .retain(|(t, v, _)| !(*t == thread && *v == tab));

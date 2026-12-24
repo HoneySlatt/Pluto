@@ -12,7 +12,6 @@ use serde_json::Value;
 use crate::app::App;
 use crate::model::Detail;
 use crate::requests::{self, DraftAnswer, PendingUserInput, Question};
-use crate::ui::cite::CommentEditor;
 use crate::ui::composer::Mode;
 use crate::ui::drafts::ComposerDraft;
 use crate::ui::toasts::{Kind, Toast};
@@ -30,11 +29,33 @@ struct Answers {
     /// They left for the server, which has not refused them.
     #[serde(skip)]
     sent: bool,
+    /// The server took them: they are the agent's.
+    #[serde(skip)]
+    taken: bool,
+    /// They left, and no receipt will come: the connection dropped, or the
+    /// program stopped before it. The server may have them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unconfirmed: bool,
 }
 
 impl Answers {
     fn is_empty(&self) -> bool {
         self.index == 0 && self.drafts.is_empty() && self.set_aside.is_empty()
+    }
+
+    /// What the next run finds: nothing the agent has, and the doubt over
+    /// what is still on its way.
+    fn saved(&self) -> Self {
+        let mut saved = Self {
+            set_aside: self.set_aside.clone(),
+            ..Self::default()
+        };
+        if !self.taken {
+            saved.index = self.index;
+            saved.drafts = self.drafts.clone();
+            saved.unconfirmed = self.unconfirmed || self.sent;
+        }
+        saved
     }
 }
 
@@ -68,6 +89,7 @@ impl Questions {
         for (thread, requests) in &self.answers {
             let kept: serde_json::Map<String, Value> = requests
                 .iter()
+                .map(|(request, answers)| (request, answers.saved()))
                 .filter(|(_, answers)| !answers.is_empty())
                 .map(|(request, answers)| (request.clone(), serde_json::json!(answers)))
                 .collect();
@@ -91,12 +113,31 @@ impl Questions {
         requests.entry(request).or_default()
     }
 
+    fn of_request(&mut self, request: &str) -> impl Iterator<Item = &mut Answers> {
+        self.revision += 1;
+        let requests = self.answers.values_mut();
+        requests.filter_map(move |requests| requests.get_mut(request))
+    }
+
     /// The answers to `request` did not arrive: they are the user's again.
     pub(crate) fn not_sent(&mut self, request: &str) {
-        for requests in self.answers.values_mut() {
-            if let Some(answers) = requests.get_mut(request) {
-                answers.sent = false;
-            }
+        for answers in self.of_request(request) {
+            answers.sent = false;
+        }
+    }
+
+    /// Whether the answers to `request` arrived will never be known: they are
+    /// the user's again, with that doubt.
+    pub(crate) fn unconfirmed(&mut self, request: &str) {
+        for answers in self.of_request(request) {
+            answers.unconfirmed |= std::mem::take(&mut answers.sent);
+        }
+    }
+
+    /// The server took the answers to `request`.
+    pub(crate) fn taken(&mut self, request: &str) {
+        for answers in self.of_request(request) {
+            answers.taken = answers.sent;
         }
     }
 
@@ -104,13 +145,6 @@ impl Questions {
     pub(crate) fn hide(&mut self) {
         self.shown = None;
     }
-}
-
-/// The prompt, out of the field while an answer is drawn there.
-pub(crate) struct Waiting {
-    prompt: ComposerDraft,
-    /// A citation's comment being written belongs to the prompt.
-    comment: Option<CommentEditor>,
 }
 
 /// The draft a question opens with.
@@ -211,27 +245,21 @@ impl App {
     }
 
     /// Gives the composer's field to the active question's text, to draw and
-    /// edit it there; the prompt waits for `take_field_back`.
-    pub(crate) fn lend_field(&mut self, mode: &Mode) -> Option<Waiting> {
+    /// edit it there; gives the prompt, which waits for `take_field_back`.
+    pub(crate) fn lend_field(&mut self, mode: &Mode) -> Option<ComposerDraft> {
         let question = self.active_question(mode)?;
         let text = self.question_draft(question).custom;
         let prompt = self.take_composer();
         self.composer = text;
-        Some(Waiting {
-            prompt,
-            comment: self.cite.comment.take(),
-        })
+        Some(prompt)
     }
 
-    pub(crate) fn take_field_back(&mut self, mode: &Mode, waiting: Option<Waiting>) {
-        let (Some(waiting), Some(question)) = (waiting, self.active_question(mode)) else {
+    pub(crate) fn take_field_back(&mut self, mode: &Mode, prompt: Option<ComposerDraft>) {
+        let (Some(prompt), Some(question)) = (prompt, self.active_question(mode)) else {
             return;
         };
         let text = std::mem::take(&mut self.composer);
-        self.put_composer(waiting.prompt);
-        self.cite.comment = waiting.comment;
-        // The caret in the field is not the prompt's.
-        self.cite.editor_id = None;
+        self.put_composer(prompt);
         let mut draft = self.question_draft(question);
         if draft.custom == text {
             return;
@@ -246,6 +274,20 @@ impl App {
             set_aside.remove(index);
         }
         self.keep_question_draft(question, draft);
+    }
+
+    /// Something joined the prompt from elsewhere: while a request has the
+    /// composer, nothing shows it, so a notice does.
+    pub(crate) fn say_where_it_went(&mut self) {
+        if matches!(
+            self.composer_mode(false),
+            Mode::Question(_) | Mode::Approval(..)
+        ) {
+            self.toasts.add(
+                Toast::new(Kind::Info, "Added to your prompt")
+                    .description("The composer shows it once the agent's request is answered."),
+            );
+        }
     }
 
     /// Next question, or submits every answer on the last one.
@@ -303,14 +345,16 @@ impl App {
             return;
         }
         let mut texts = Vec::new();
-        let mut unsent = false;
+        let (mut unsent, mut unconfirmed) = (false, false);
         for answers in ended.iter().filter_map(|id| requests.remove(id)) {
             texts.extend(answers.set_aside.into_iter().map(|(_, text)| text));
             if !answers.sent {
                 let typed = answers.drafts.into_values().map(|draft| draft.custom);
                 let before = texts.len();
                 texts.extend(typed.filter(|text| !text.trim().is_empty()));
-                unsent |= texts.len() > before;
+                let returned = texts.len() > before;
+                unsent |= returned && !answers.unconfirmed;
+                unconfirmed |= returned && answers.unconfirmed;
             }
         }
         if requests.is_empty() {
@@ -324,6 +368,14 @@ impl App {
             self.toasts.add(
                 Toast::new(Kind::Info, "The question ended before your answer was sent")
                     .description("What you typed is in the composer."),
+            );
+        }
+        if unconfirmed {
+            self.toasts.add(
+                Toast::new(Kind::Warning, "Your answer may have reached the agent").description(
+                    "The question ended without a receipt for it. What you typed is in the \
+                     composer: check the thread before sending it again.",
+                ),
             );
         }
     }

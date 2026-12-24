@@ -304,6 +304,7 @@ impl App {
         }
         self.composer.push_str(&reference);
         self.composer.push(' ');
+        self.say_where_it_went();
     }
 }
 

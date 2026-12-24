@@ -1,0 +1,2 @@
+- What you type or paste after a click elsewhere in the thread goes to the composer.
+- The terminal's button at the top right opens the terminal: only its shortcut did.

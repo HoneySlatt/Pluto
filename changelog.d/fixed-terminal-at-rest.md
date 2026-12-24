@@ -1,0 +1,1 @@
+- An open terminal no longer redraws the window ten times a second while nothing happens.

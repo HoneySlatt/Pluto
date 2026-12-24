@@ -1337,7 +1337,7 @@ impl App {
         let maximized = self.panel().maximized;
         let buttons = [
             ("panel-right", "Toggle right panel", self.panel_open()),
-            ("panel-bottom", "Toggle terminal", false),
+            ("panel-bottom", "Toggle terminal", self.drawer_open()),
             if maximized {
                 ("minimize-2", "Restore panel size", true)
             } else {
@@ -1345,7 +1345,13 @@ impl App {
             },
         ];
         for (icon, tip, active) in buttons {
-            if matches!(icon, "maximize-2" | "minimize-2") && !self.panel_open() {
+            let shown = match icon {
+                "maximize-2" | "minimize-2" => self.panel_open(),
+                // The drawer belongs to a thread.
+                "panel-bottom" => self.selected.is_some(),
+                _ => true,
+            };
+            if !shown {
                 continue;
             }
             let button = Rect::from_min_size(Pos2::new(x - 28.0, 12.0), Vec2::splat(28.0));
@@ -1369,17 +1375,15 @@ impl App {
                     "panel-right" => {
                         if let Some(panel) = self.panel_mut() {
                             panel.open = !panel.open;
+                            self.focus_panel_terminal();
                         }
                     }
-                    "maximize-2" | "minimize-2" => {
+                    "panel-bottom" => self.toggle_terminal_drawer(),
+                    _ => {
                         if let Some(panel) = self.panel_mut() {
                             panel.maximized = !panel.maximized;
                         }
                     }
-                    _ => self.notify(
-                        crate::ui::toasts::Kind::Info,
-                        format!("{tip} is not implemented yet"),
-                    ),
                 }
             }
         }

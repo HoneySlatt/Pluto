@@ -13,6 +13,8 @@
 //! way to the server, and changing a queued message's attachments (an edit
 //! sends its text and keeps them).
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::{Value, json};
 
@@ -54,9 +56,16 @@ pub(crate) struct QueueUi {
     /// The run whose grip is dragged, and the queue index it would land at.
     drag: Option<(String, Option<usize>)>,
     pub(crate) editing: Option<QueuedEdit>,
-    /// A resume's continuation (its command id) and the queue that is
-    /// released once the server takes it.
-    resume_after: Option<(String, HeldQueue)>,
+    /// The resumes' continuations, by command id, and the queues that are
+    /// released once the server takes them.
+    resume_after: HashMap<String, HeldQueue>,
+}
+
+impl QueueUi {
+    /// The connection is gone: no continuation will be received.
+    pub(crate) fn forget_resumes(&mut self) {
+        self.resume_after.clear();
+    }
 }
 
 /// A queue that Stop held.
@@ -859,7 +868,7 @@ impl App {
             uploads: Vec::new(),
         });
         if started && let Some(held) = held {
-            self.queue.resume_after = Some((id, held));
+            self.queue.resume_after.insert(id, held);
         }
     }
 
@@ -871,12 +880,7 @@ impl App {
 
     /// The continuation a resume sent was received: its held queue goes on.
     pub(crate) fn resume_queue_after(&mut self, command_id: &str, ok: bool) {
-        if self
-            .queue
-            .resume_after
-            .as_ref()
-            .is_some_and(|(id, _)| id == command_id)
-            && let Some((_, held)) = self.queue.resume_after.take()
+        if let Some(held) = self.queue.resume_after.remove(command_id)
             && ok
         {
             self.release_queue(&held);
@@ -933,6 +937,7 @@ impl App {
         self.composer_images.clear();
         self.composer_files.clear();
         self.composer_contexts.clear();
+        self.cite.comment = None;
         self.queue.editing = Some(QueuedEdit {
             thread_id: thread_id.to_owned(),
             run_id: run.run_id.clone(),
@@ -962,7 +967,7 @@ impl App {
     }
 
     fn place_composer_caret_at_end(&self, ctx: &egui::Context) {
-        let Some(id) = self.cite.editor_id else {
+        let Some(id) = self.cite.prompt_field() else {
             return;
         };
         let end = crate::ui::cite::collapse(&self.composer)

@@ -110,6 +110,13 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **State.** One `App` struct (`frozen/src/app.rs`) holds the server's state as
   `pluto_core::model::State` and every screen's own state. Each file of `frozen/src/ui/` adds an
   `impl App` block for its screen: there is no layer between the screens and the state.
+- **Replies.** `App::send` notes which composer asked for each request and command
+  (`frozen/src/app/replies.rs`); its reply is handled on that composer's behalf, whichever thread is
+  open by then. The core follows one thread or several (`State::select`, `State::follow`), each with
+  its own subscription; the desktop follows the open one.
+- **The keyboard.** egui's focus is its only owner: the composer (`composer_focus.rs`), a field, or a
+  terminal (`terminal_surface/focus.rs`). A key that acts on the thread first asks that no one holds
+  it.
 - **Each frame.** `App::ui` drains the connection's channel (`poll_events`), applies the events,
   then draws. egui redraws only when an input or a `request_repaint` asks it to.
 - **Work off the interface's thread.** Network, disk and slow work run on threads that send their

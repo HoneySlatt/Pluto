@@ -8,11 +8,16 @@
 //! Threads open on a bounded snapshot (the recent turns) and page in older
 //! turns on demand, like `state/threads.ts` and `state/threadHistoryMerge.ts`;
 //! compact snapshots get their local items back (`boundedSnapshotProjection`).
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
+
+mod open_thread;
+pub use open_thread::OpenThread;
+use open_thread::Selected;
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -1316,22 +1321,30 @@ pub struct State {
     /// Active shell threads. Shared so views can hold the list without
     /// copying it.
     pub threads: Vec<Arc<Thread>>,
-    /// The open thread's projection. Shared so a frame can hold it without
-    /// copying it.
+    /// The selected thread's projection. Shared so a frame can hold it
+    /// without copying it.
     pub detail: Option<Arc<Detail>>,
     pub config: Value,
     /// Counts changes to `threads` and `detail`, for views that cache what
     /// they derive from them.
     pub revision: u64,
-    /// Threads left in the last five minutes (projection, sequence, when
-    /// left): one opened again shows at once while its new subscription
-    /// catches up (`threadRetention.ts` `THREAD_SNAPSHOT_IDLE_TTL_MS`).
-    recent: Vec<(Arc<Detail>, Option<u64>, std::time::Instant)>,
     /// `detail` came from the current subscription's snapshot, not from
     /// the recent threads.
     pub detail_synced: bool,
     shell_sequence: Option<u64>,
+    /// The last event applied to `detail`.
     thread_sequence: Option<u64>,
+    /// `OpenThread::revision` of the selected thread.
+    detail_revision: u64,
+    selected: Selected,
+    /// The threads followed beside the selected one, by id. The entry of
+    /// one that is selected too is empty: its content is in `detail`.
+    followed: BTreeMap<String, OpenThread>,
+    /// The last threads left, with when: one opened again shows at once
+    /// while its new subscription catches up.
+    recent: Vec<(String, OpenThread, std::time::Instant)>,
+    /// The last `OpenThread::revision` given.
+    changes: u64,
 }
 
 fn decode<T: for<'de> Deserialize<'de>>(value: &Value) -> Result<T, String> {
@@ -1440,8 +1453,7 @@ impl State {
                 self.refresh_subagent_requests();
             }
             Some("thread.removed") => {
-                self.recent
-                    .retain(|(detail, ..)| detail.id() != item["threadId"]);
+                self.thread_deleted(item["threadId"].as_str().unwrap_or_default());
                 self.threads.retain(|t| t.id != item["threadId"]);
                 self.refresh_subagent_requests();
             }
@@ -1497,145 +1509,6 @@ impl State {
             }
         }
     }
-
-    pub fn clear_detail(&mut self) {
-        self.detail = None;
-        self.detail_synced = false;
-        self.thread_sequence = None;
-        self.revision += 1;
-    }
-
-    /// Leaves the open thread for `id`, keeping the one left among the
-    /// recent threads and showing `id` from them if it is there.
-    pub fn switch_detail(&mut self, id: Option<&str>) {
-        const IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-        self.recent.retain(|(.., left)| left.elapsed() < IDLE_TTL);
-        if let Some(detail) = self.detail.take() {
-            self.recent.retain(|(kept, ..)| kept.id() != detail.id());
-            let left = std::time::Instant::now();
-            self.recent.push((detail, self.thread_sequence, left));
-        }
-        self.clear_detail();
-        let found = id.and_then(|id| self.recent.iter().position(|(kept, ..)| kept.id() == id));
-        if let Some(index) = found {
-            let (detail, sequence, _) = self.recent.remove(index);
-            self.detail = Some(detail);
-            self.thread_sequence = sequence;
-        }
-    }
-
-    /// Applies an `OrchestrationV2ThreadStreamItem` of the selected thread.
-    pub fn thread(&mut self, selected: &str, item: &Value) -> Result<(), String> {
-        match item["kind"].as_str() {
-            Some("synchronized") => return Ok(()),
-            Some("snapshot") => {
-                let projection = &item["projection"];
-                if projection["thread"]["id"] == selected {
-                    let mut detail = Detail::decode(projection)?;
-                    if item["turnItemsOmitLocalVisible"] == true {
-                        detail.restore_local_visible_items();
-                    }
-                    // An older server's rows hold the queued messages too,
-                    // which the queue shows.
-                    detail.reconcile_visible();
-                    // A bounded snapshot carries its cursor; a full one
-                    // replaces progressive state.
-                    detail.history = History {
-                        cursor: item["historyCursor"].as_str().map(str::to_owned),
-                        has_more: item["hasMoreHistory"].as_bool().unwrap_or(false),
-                        latest_local_ordinal: item["latestLocalTurnOrdinal"].as_u64(),
-                        loading: false,
-                        error: None,
-                    };
-                    self.detail = Some(Arc::new(detail));
-                    self.detail_synced = true;
-                    self.revision += 1;
-                    self.thread_sequence = item["snapshotSequence"].as_u64();
-                }
-                return Ok(());
-            }
-            _ => {}
-        }
-        let sequence = item["sequence"]
-            .as_u64()
-            .ok_or("Missing thread event sequence")?;
-        if self.thread_sequence.is_some_and(|s| sequence <= s) {
-            return Ok(());
-        }
-        self.thread_sequence = Some(sequence);
-        let event = &item["event"];
-        let Some(detail) = self.detail.as_mut().filter(|d| d.id() == selected) else {
-            return Ok(());
-        };
-        if event["threadId"] != selected {
-            return Ok(());
-        }
-        Arc::make_mut(detail).apply(event)?;
-        self.revision += 1;
-        Ok(())
-    }
-
-    /// Starts loading older turns of the open thread: the cursor to request,
-    /// or `None` when there is nothing to load or a load is under way.
-    pub fn begin_history_load(&mut self, thread_id: &str) -> Option<String> {
-        let detail = self.detail.as_mut().filter(|d| d.id() == thread_id)?;
-        let history = &detail.history;
-        if !history.has_more || history.loading {
-            return None;
-        }
-        let cursor = history.cursor.clone()?;
-        let history = &mut Arc::make_mut(detail).history;
-        history.loading = true;
-        history.error = None;
-        self.revision += 1;
-        Some(cursor)
-    }
-
-    /// Merges an `OrchestrationV2ThreadHistoryPage`, unless a newer snapshot
-    /// replaced the cursor that requested it. Only a `complete` page
-    /// advances the cursor and ends the load.
-    pub fn history_page(
-        &mut self,
-        thread_id: &str,
-        cursor: &str,
-        page: &Value,
-        complete: bool,
-    ) -> Result<(), String> {
-        let Some(detail) = self
-            .detail
-            .as_mut()
-            .filter(|d| d.id() == thread_id && d.history.cursor.as_deref() == Some(cursor))
-        else {
-            return Ok(());
-        };
-        let rows: Vec<VisibleItem> = decode(&page["items"])?;
-        let detail = Arc::make_mut(detail);
-        detail.merge_older(rows.into_iter().filter(|row| row.item.is_known()).collect());
-        if !complete {
-            self.revision += 1;
-            return Ok(());
-        }
-        detail.history.cursor = page["nextCursor"].as_str().map(str::to_owned);
-        detail.history.has_more = page["hasMoreHistory"].as_bool().unwrap_or(false);
-        detail.history.loading = false;
-        detail.history.error = None;
-        self.revision += 1;
-        Ok(())
-    }
-
-    pub fn history_failed(&mut self, thread_id: &str, cursor: &str, message: String) {
-        let Some(detail) = self
-            .detail
-            .as_mut()
-            .filter(|d| d.id() == thread_id && d.history.cursor.as_deref() == Some(cursor))
-        else {
-            return;
-        };
-        let history = &mut Arc::make_mut(detail).history;
-        history.loading = false;
-        history.error = Some(message);
-        self.revision += 1;
-    }
 }
 
 /// `retainRepositoryIdentity`: enrichment is asynchronous, so a project
@@ -1689,6 +1562,9 @@ pub fn is_retired(provider: &Value) -> bool {
             || provider["availability"] == "unavailable"
             || provider["auth"]["status"] == "unauthenticated")
 }
+
+#[cfg(test)]
+mod open_thread_tests;
 
 #[cfg(test)]
 mod tests {

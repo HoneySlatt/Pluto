@@ -1705,7 +1705,8 @@ impl Core {
             s.listed = true;
             if let Some(id) = demo["thread"].as_str() {
                 s.selected = Some(id.to_owned());
-                s.state.switch_detail(Some(id));
+                // The demo's thread is on no server: nothing to subscribe to.
+                let _ = s.state.select(Some(id));
                 if let Err(error) = s.state.thread(id, &demo["detail"]) {
                     return Some(error);
                 }
