@@ -11,6 +11,7 @@ use super::{
 use crate::theme::{self, Weight, font};
 use crate::ui::providers::GENERATOR_ROW;
 use crate::ui::server_settings::{confirm_height, lines_height};
+use crate::ui::settings_parts::clamped;
 use crate::ui::widgets;
 
 /// The widest that the cards of a page are, and those of Providers and Connections
@@ -31,6 +32,8 @@ pub(crate) const TEXT_MAX: f32 = 576.0; // max-w-xl
 /// The height of a control, and what is above one that stands under its text.
 const CONTROL: f32 = 28.0;
 const CONTROL_GAP: f32 = 8.0;
+/// The most lines that a row's status takes; its tip has it whole.
+const STATUS_LINES: usize = 3;
 /// A small button beside the title, and what is before it.
 pub(super) const SLOT: f32 = 26.0;
 
@@ -161,7 +164,11 @@ impl RowLayout {
         let described = !row.description.is_empty();
         let description = described.then(|| small(&row.description, faint, 18.0, text));
         let status = row.status.as_deref();
-        let status = status.map(|status| small(status, theme::muted_foreground(), 16.0, line));
+        let status = status.map(|status| {
+            // What a server says may be of any length.
+            let (small, muted) = (font(12.0, Weight::Regular), theme::muted_foreground());
+            clamped(ui, status, small, muted, 16.0, line, STATUS_LINES)
+        });
 
         let children = row_children_height(ui, row, room);
         let mut height = 2.0 * ROW_PAD_Y + title_height(row, &title) + children;

@@ -345,6 +345,8 @@ fn answers() -> [(&'static str, Value); 13] {
                 json!({"type": "interval", "everyMs": 900_000}),
                 json!({"lastRunStatus": "failed", "lastRunError": "The agent stopped before the \
                     end: its session was closed by the server."})),
+            task("c", "Read each new issue", json!({"type": "webhook"}),
+                json!({"lastRunStatus": "failed", "lastRunError": "overlong ".repeat(60)})),
             ]}),
         ),
         (
@@ -1265,8 +1267,8 @@ fn the_narrowest_window_starts_a_task_and_saves_a_rule_that_deletes() {
     open(&mut client, SCHEDULED_TASKS_PAGE, false);
     resize(&mut client, NARROWEST, WHOLE);
     client.click("New task");
-    let editor = client.harness.state_mut().scheduled.editor.take();
-    assert!(editor.is_some(), "the editor is closed");
+    client.harness.run_steps(3);
+    client.assert_shows("Base branch");
 
     open(&mut client, STORAGE_PAGE, false);
     let switch = |client: &Client, title: &str| {

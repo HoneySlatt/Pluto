@@ -2177,6 +2177,7 @@ impl App {
         self.links.forget_server();
         self.handoffs.forget_server();
         self.diagnostics.forget_server();
+        self.scheduled.forget_server();
         self.text_generators.forget_server();
         self.voice.forget_server();
         self.workflows.forget_server();

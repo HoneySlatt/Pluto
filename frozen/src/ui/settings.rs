@@ -24,7 +24,7 @@ use crate::ui::projects_page::PROJECT_PAGE;
 use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::secret_field::{REDACTED, field_id};
 use crate::ui::server_settings::Place;
-use crate::ui::settings_parts::{follow_keyboard, told};
+use crate::ui::settings_parts::{follow_keyboard, paint_text, told};
 use crate::ui::tools_settings::TOOLS_PAGE;
 use crate::ui::voice_settings::VOICE_PAGE;
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
@@ -2899,12 +2899,8 @@ impl App {
             );
             y += 4.0 + height;
         }
-        if let Some(status) = layout.status.clone() {
-            ui.painter().galley(
-                Pos2::new(base_left, y + 6.0),
-                status,
-                theme::muted_foreground(),
-            );
+        if let (Some(status), Some(laid)) = (&row.status, layout.status.clone()) {
+            paint_text(ui, Pos2::new(base_left, y + 6.0), laid, status);
         }
         let right = rect.right() - ROW_PAD_X;
         let extra = layout.children;

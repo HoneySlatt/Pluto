@@ -1,9 +1,12 @@
 //! What the Connections and Diagnostics pages draw with: a page of cards from the top down, their
 //! buttons and lines, and the dialogs that open over them.
 
+use std::sync::Arc;
+
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Shape,
-    Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Color32, CornerRadius, FontId, Galley, Id, Key, Modifiers, Pos2, Rect, Response, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
 use crate::theme::{self, Weight, font};
@@ -114,13 +117,47 @@ pub(super) fn hairline(ui: &Ui, left: f32, right: f32, y: f32) {
     ui.painter().rect_filled(line, 0.0, row_divider());
 }
 
-/// Wrapped text at `at`; returns its height.
+/// Wrapped text at `at`, that a screen reader reads too; returns its height.
 pub(super) fn wrapped(ui: &Ui, at: Pos2, text: &str, size: f32, color: Color32, width: f32) -> f32 {
     let line = widgets::line_height_for(size);
-    let galley = widgets::galley(ui, text, font(size, Weight::Regular), color, line, width);
-    let height = galley.size().y;
-    ui.painter().galley(at, galley, color);
-    height
+    let laid = widgets::galley(ui, text, font(size, Weight::Regular), color, line, width);
+    paint_text(ui, at, laid, text).rect.height()
+}
+
+/// `text` wrapped on `rows` lines at most, its end cut: what a server says may be of any length.
+pub(super) fn clamped(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    line: f32,
+    width: f32,
+    rows: usize,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    job.append(text, 0.0, widgets::format(font, color, line));
+    job.wrap = TextWrapping {
+        max_width: width.max(1.0),
+        max_rows: rows,
+        overflow_character: Some('\u{2026}'),
+        ..TextWrapping::default()
+    };
+    widgets::center_rows(ui.fonts_mut(|fonts| fonts.layout_job(job)))
+}
+
+/// Paints `text` as it was `laid` out. A screen reader reads it whole, and a tip has it when it is
+/// cut.
+pub(super) fn paint_text(ui: &Ui, at: Pos2, laid: Arc<Galley>, text: &str) -> Response {
+    let (place, cut) = (Rect::from_min_size(at, laid.size()), laid.elided);
+    // It has its own colors.
+    ui.painter().galley(at, laid, Color32::PLACEHOLDER);
+    let painted = ui.interact(place, ui.id().with(("painted", text)), Sense::hover());
+    painted.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if cut {
+        painted.on_hover_text(text)
+    } else {
+        painted
+    }
 }
 
 /// Shows the control at `rect` that has the keyboard, by a ring around it (`focus-visible:ring-2`).
@@ -418,10 +455,9 @@ pub(super) fn dialog(
             .rect(frame, radius, theme::shade(12), edge, StrokeKind::Inside);
         let left = frame.left() + DIALOG_PAD;
         let mut at = Pos2::new(left, frame.top() + DIALOG_PAD - 2.0);
-        let title_height = title.size().y + 4.0;
-        ui.painter().galley(at, title, color);
-        at.y += title_height;
-        ui.painter().galley(at, about, muted);
+        for (laid, text) in [(title, heading.title), (about, heading.about)] {
+            at.y += paint_text(ui, at, laid, text).rect.height() + 4.0;
+        }
 
         let place = Rect::from_min_size(
             Pos2::new(left, frame.top() + header),

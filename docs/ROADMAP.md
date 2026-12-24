@@ -136,7 +136,7 @@ out, and Pluto keeps what T3 lacks.
   4. threads: groups and tags, snooze times (done);
   5. repositories: several in one project (3.3);
   6. pasted keys kept out of the conversation (3.14);
-  7. workflows (done), issues and webhook tasks (3.2, 3.6);
+  7. workflows and webhook tasks (done), issues (3.2);
   8. dictation (done), answers read aloud, mathematics, several environments, and the minor rows
      (the rest).
 - Of these rows only 1Password and guest links are left out, and none waits for uwui

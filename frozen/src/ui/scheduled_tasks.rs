@@ -2,275 +2,96 @@
 //! `scheduledTasksSettings.logic.ts`): the environment's tasks, followed live
 //! (`scheduledTasks.subscribe`), each with its schedule, next run and last
 //! outcome, a switch that pauses it (`scheduledTasks.setEnabled`), and an
-//! actions menu that runs it now (`scheduledTasks.runNow`) or deletes it
-//! (`scheduledTasks.delete`). A project scope keeps its project's tasks.
+//! actions menu that runs it now (`scheduledTasks.runNow`) or, once that is
+//! confirmed, deletes it (`scheduledTasks.delete`). A project scope keeps its
+//! project's tasks.
 //!
-//! "New task" and Edit open the editor (`ScheduledTaskEditorDialog`): name,
-//! project, workspace (a new worktree off a base branch, the project
+//! "New task" and Edit open the editor (`editor`, `ScheduledTaskEditorDialog`):
+//! name, project, workspace (a new worktree off a base branch, the project
 //! checkout, or a given checkout), prompt, model, the schedule (at a time on
-//! chosen days, once at a date, every interval, or on webhook with an age
-//! limit) and whether it runs, saved with `scheduledTasks.upsert`. What a
-//! stored schedule holds that the editor does not show is sent back as it was.
+//! chosen days, once at a date, every interval, or on webhook) and whether it
+//! runs, saved with `scheduledTasks.upsert`. What a stored schedule holds that
+//! the editor does not show is sent back as it was, and what the user did not
+//! change follows the server while the form is open (`draft`). A webhook's own
+//! fields are in `webhook`, and the requests it received in `deliveries`.
 //!
-//! Not ported: a webhook task's deliveries, endpoint, signature, filter and
-//! dedupe fields (an edit keeps them), the base branch picker (the branch is
-//! typed), and the environment selector (this client has one).
+//! Each request carries a number, so that a late answer changes nothing that
+//! was opened since.
+//!
+//! Not ported: T3 Connect's relay, which gives a webhook a public address, the
+//! base branch picker (the branch is typed), and the environment selector
+//! (this client has one).
 
-use std::collections::BTreeSet;
+mod deliveries;
+mod draft;
+mod editor;
+#[cfg(test)]
+mod page_tests;
+mod parts;
+mod webhook;
 
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{Rect, Ui};
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::model::ModelSelection;
-use crate::theme::{self, Weight, font};
-use crate::ui::action_editor::{self, Kind};
+use crate::protocol::{Action, NO_RECEIPT};
 use crate::ui::context_menu;
 use crate::ui::settings::{Control, Row, RowAction, Section};
-use crate::ui::widgets;
+use crate::ui::settings_parts::{Said, confirm};
+use crate::ui::toasts::{Kind, Toast};
+use deliveries::Deliveries;
+use draft::{Draft, Mode, Rotation};
 
 /// The page's index among the settings pages (after Pluto's own).
 pub const SCHEDULED_TASKS_PAGE: usize = 12;
 
 const WEEKDAY_LABELS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/// The page's state: the live list, the stream asked, an open actions menu.
+const STREAM: &str = "scheduled-tasks";
+/// The name that a dialog holds in `App::open_menu` while no menu of its own is open.
+const HOLD: &str = "scheduled-dialog";
+
+/// The page's state: the live list, an open actions menu, and the dialogs.
 #[derive(Default)]
 pub(crate) struct ScheduledTasks {
     tasks: Option<Result<Vec<Value>, String>>,
-    streaming: bool,
+    /// The server sends the list's changes.
+    following: bool,
+    /// Something showed the tasks in this frame.
+    watched: bool,
+    /// The number of the last request.
+    requests: u64,
     menu: Option<(String, context_menu::State)>,
-    pub(crate) editor: Option<Draft>,
+    editor: Option<Draft>,
+    deliveries: Option<Deliveries>,
+    /// The task to delete, by its id, once that is confirmed.
+    deleting: Option<String>,
 }
 
-/// `ScheduleMode`.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Mode {
-    Fixed,
-    Once,
-    Interval,
-    Webhook,
-    /// A kind this client does not know: shown, and saved as it was.
-    Unknown,
+impl ScheduledTasks {
+    fn next_request(&mut self) -> u64 {
+        self.requests += 1;
+        self.requests
+    }
+
+    /// Nothing of the last server's stays, nor of the answers to come from it.
+    pub(crate) fn forget_server(&mut self) {
+        *self = Self {
+            requests: self.requests,
+            ..Self::default()
+        };
+    }
+
+    /// The task `id`, as the server had it last.
+    fn task(&self, id: &str) -> Option<&Value> {
+        let tasks = self.tasks.as_ref()?.as_ref().ok()?;
+        tasks.iter().find(|task| task["id"] == id)
+    }
 }
 
-/// `DraftState`.
-pub(crate) struct Draft {
-    editing: Option<String>,
-    title: String,
-    prompt: String,
-    enabled: bool,
-    mode: Mode,
-    interval_minutes: String,
-    time_of_day: String,
-    weekdays: BTreeSet<u64>,
-    project_id: String,
-    thread_id: Option<String>,
-    /// `root`, `worktree` or `existing_worktree`.
-    workspace: &'static str,
-    base_ref: String,
-    start_from_origin: bool,
-    existing_path: String,
-    model: Option<ModelSelection>,
-    runtime_mode: String,
-    interaction_mode: String,
-    max_age: String,
-    /// Local date and time of a one-time task, as `YYYY-MM-DD HH:MM`.
-    run_at: String,
-    /// The schedule as the server stored it; null for a new task.
-    stored: Value,
-    error: Option<String>,
-    saving: bool,
-}
-
-/// `DEFAULT_WEBHOOK_PROMPT`.
-const DEFAULT_WEBHOOK_PROMPT: &str = "Handle this webhook:\n{{body}}";
-/// `MAX_WEBHOOK_DELIVERY_AGE_MINUTES`.
-const MAX_AGE_MINUTES: u64 = 24 * 60;
 const WEEKDAY_ORDER: [u64; 7] = [1, 2, 3, 4, 5, 6, 0];
 const WEEKDAY_SHORT: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-const DIALOG_WIDTH: f32 = 576.0;
-
-impl Draft {
-    fn new(project_id: String, model: Option<ModelSelection>) -> Self {
-        Self {
-            editing: None,
-            title: String::new(),
-            prompt: String::new(),
-            enabled: true,
-            mode: Mode::Fixed,
-            interval_minutes: "15".into(),
-            time_of_day: "09:00".into(),
-            weekdays: [1, 2, 3, 4, 5].into_iter().collect(),
-            project_id,
-            thread_id: None,
-            workspace: "worktree",
-            base_ref: "main".into(),
-            start_from_origin: true,
-            existing_path: String::new(),
-            model,
-            runtime_mode: "full-access".into(),
-            interaction_mode: "default".into(),
-            max_age: String::new(),
-            run_at: String::new(),
-            stored: Value::Null,
-            error: None,
-            saving: false,
-        }
-    }
-
-    /// `taskToDraft`.
-    fn from_task(task: &Value) -> Self {
-        let schedule = &task["schedule"];
-        let strategy = &task["workspaceStrategy"];
-        let weekdays: BTreeSet<u64> = schedule["weekdays"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .collect();
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-        Self {
-            editing: task["id"].as_str().map(str::to_owned),
-            title: text(&task["title"]),
-            prompt: text(&task["prompt"]),
-            enabled: task["enabled"] == true,
-            mode: match schedule["type"].as_str() {
-                Some("interval") => Mode::Interval,
-                Some("webhook") => Mode::Webhook,
-                Some("once") => Mode::Once,
-                Some("fixed_time") => Mode::Fixed,
-                _ => Mode::Unknown,
-            },
-            interval_minutes: schedule["everyMs"]
-                .as_f64()
-                .map(|ms| format!("{}", (ms / 60_000.0).max(1.0)))
-                .unwrap_or_else(|| "15".into()),
-            time_of_day: schedule["timeOfDay"].as_str().unwrap_or("09:00").to_owned(),
-            weekdays: if weekdays.is_empty() {
-                (0..7).collect()
-            } else {
-                weekdays
-            },
-            project_id: text(&task["projectId"]),
-            thread_id: task["threadId"].as_str().map(str::to_owned),
-            workspace: match strategy["type"].as_str() {
-                Some("root") => "root",
-                Some("existing_worktree") => "existing_worktree",
-                _ => "worktree",
-            },
-            base_ref: strategy["baseRef"].as_str().unwrap_or("main").to_owned(),
-            start_from_origin: if strategy["type"] == "worktree" {
-                strategy["startFromOrigin"] == true
-            } else {
-                true
-            },
-            existing_path: text(&strategy["worktreePath"]),
-            model: serde_json::from_value(task["modelSelection"].clone()).ok(),
-            runtime_mode: task["runtimeMode"]
-                .as_str()
-                .unwrap_or("full-access")
-                .to_owned(),
-            interaction_mode: task["interactionMode"]
-                .as_str()
-                .unwrap_or("default")
-                .to_owned(),
-            max_age: schedule["maxDeliveryAgeMinutes"]
-                .as_u64()
-                .map(|m| m.to_string())
-                .unwrap_or_default(),
-            run_at: local_run_at(schedule),
-            stored: schedule.clone(),
-            error: None,
-            saving: false,
-        }
-    }
-
-    /// `scheduleFromDraft`; `Err` names what is wrong.
-    fn schedule(&self) -> Result<Value, String> {
-        match self.mode {
-            Mode::Webhook => {
-                let max_age = match self.max_age.trim() {
-                    "" => Value::Null,
-                    typed => match typed.parse::<u64>() {
-                        Ok(m) if (1..=MAX_AGE_MINUTES).contains(&m) => json!(m),
-                        _ => {
-                            return Err(format!(
-                                "Enter whole minutes from 1 to {MAX_AGE_MINUTES}, or leave it blank."
-                            ));
-                        }
-                    },
-                };
-                let mut schedule = self.kept("webhook");
-                if let Some(signature) = schedule["signature"].as_object_mut() {
-                    // The stored secret stays on the server.
-                    signature.remove("secret");
-                }
-                schedule["maxDeliveryAgeMinutes"] = max_age;
-                Ok(schedule)
-            }
-            Mode::Once => {
-                if self.stored["type"] == "once" && self.run_at.trim() == local_run_at(&self.stored)
-                {
-                    return Ok(self.stored.clone());
-                }
-                let at = chrono::NaiveDateTime::parse_from_str(self.run_at.trim(), RUN_AT_FORMAT)
-                    .map_err(|_| "Enter the date and time as YYYY-MM-DD HH:MM.".to_owned())?
-                    .and_local_timezone(chrono::Local)
-                    .earliest()
-                    .ok_or("This time does not exist that day: the clocks change.")?
-                    .to_utc();
-                let mut schedule = self.kept("once");
-                schedule["runAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-                Ok(schedule)
-            }
-            Mode::Unknown => Ok(self.stored.clone()),
-            Mode::Interval => {
-                let minutes: f64 = self.interval_minutes.trim().parse().unwrap_or(0.0);
-                let every = (minutes * 60_000.0).round();
-                if every.is_nan() || every < 60_000.0 {
-                    return Err("Enter an interval of at least one minute.".into());
-                }
-                let mut schedule = self.kept("interval");
-                schedule["everyMs"] = json!(every as u64);
-                Ok(schedule)
-            }
-            Mode::Fixed => {
-                let time = if self.time_of_day.trim().is_empty() {
-                    "09:00".to_owned()
-                } else {
-                    self.time_of_day.trim().to_owned()
-                };
-                let valid = time.len() == 5
-                    && time.as_bytes()[2] == b':'
-                    && time[..2].parse::<u8>().is_ok_and(|h| h < 24)
-                    && time[3..].parse::<u8>().is_ok_and(|m| m < 60);
-                if !valid {
-                    return Err("Enter the time as HH:MM.".into());
-                }
-                let every_day = self.weekdays.is_empty() || self.weekdays.len() == 7;
-                let mut schedule = self.kept("fixed_time");
-                schedule["timeOfDay"] = json!(time);
-                if every_day {
-                    schedule.as_object_mut().map(|s| s.remove("weekdays"));
-                } else {
-                    schedule["weekdays"] = json!(self.weekdays.iter().collect::<Vec<_>>());
-                }
-                Ok(schedule)
-            }
-        }
-    }
-
-    /// The stored schedule when it is of `kind`, so that fields the editor does not show survive an
-    /// edit; an empty one otherwise.
-    fn kept(&self, kind: &str) -> Value {
-        if self.stored["type"] == kind {
-            self.stored.clone()
-        } else {
-            json!({"type": kind})
-        }
-    }
-}
 
 /// How the editor writes a one-time task's date and time.
 const RUN_AT_FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -359,17 +180,25 @@ pub(crate) fn relative_label(value: Option<&str>, now: chrono::DateTime<chrono::
 }
 
 impl App {
-    /// The page's rows, following the list once connected.
-    /// Follows the environment's tasks (`scheduledTasksLive`) once connected.
+    /// Follows the environment's tasks (`scheduledTasksLive`) once connected, for as long as this
+    /// is called at every frame.
     pub(crate) fn watch_scheduled_tasks(&mut self) {
-        if !self.scheduled.streaming && self.connected() {
-            self.scheduled.streaming = true;
-            self.send(crate::protocol::Action::Stream {
-                key: "scheduled-tasks".into(),
-                method: "scheduledTasks.subscribe",
-                payload: json!({}),
-            });
+        self.scheduled.watched = true;
+        if !self.connected() {
+            return;
         }
+        // A server that cannot list them is asked again once the page is opened again. Once open,
+        // a connection that comes back opens the stream again by itself.
+        let failed = matches!(self.scheduled.tasks, Some(Err(_)));
+        if self.scheduled.following || failed {
+            return;
+        }
+        self.scheduled.following = true;
+        self.send(Action::Stream {
+            key: STREAM.into(),
+            method: "scheduledTasks.subscribe",
+            payload: json!({}),
+        });
     }
 
     /// The live list, once it arrived.
@@ -380,10 +209,8 @@ impl App {
     /// `scheduledTasks.setEnabled` or `scheduledTasks.runNow` for `task`.
     pub(crate) fn scheduled_task_action(&mut self, task: &str, method: &'static str, extra: Value) {
         if method == "scheduledTasks.runNow" {
-            let tasks = self.scheduled_task_list().and_then(|t| t.as_ref().ok());
-            let agent = tasks
-                .and_then(|tasks| tasks.iter().find(|t| t["id"] == task))
-                .and_then(|t| t["modelSelection"]["instanceId"].as_str());
+            let task = self.scheduled.task(task);
+            let agent = task.and_then(|task| task["modelSelection"]["instanceId"].as_str());
             let agent = agent.unwrap_or_default().to_owned();
             if !self.may_start_turn(&agent) {
                 return;
@@ -448,7 +275,9 @@ impl App {
                             .map(|task| {
                                 let enabled = task["enabled"] == true;
                                 let webhook = task["schedule"]["type"] == "webhook";
-                                let when = if !enabled {
+                                let when = if let Some(why) = task["blockedByPolicy"].as_str() {
+                                    why.to_owned()
+                                } else if !enabled {
                                     "Paused".to_owned()
                                 } else if webhook {
                                     "Listening".to_owned()
@@ -517,22 +346,18 @@ impl App {
         }
     }
 
-    /// The actions menu: Run now (not for webhook tasks), Delete.
+    /// The actions menu: Edit, Run now, or the requests received for a webhook task, and Delete.
     pub(crate) fn scheduled_context_menu(&mut self, ui: &mut eframe::egui::Ui) {
         let Some((task, state)) = self.scheduled.menu.take() else {
             return;
         };
-        let webhook = self
-            .scheduled
-            .tasks
-            .as_ref()
-            .and_then(|t| t.as_ref().ok())
-            .and_then(|tasks| tasks.iter().find(|t| t["id"] == task.as_str()))
-            .is_some_and(|t| t["schedule"]["type"] == "webhook");
+        let webhook = self.scheduled.task(&task).is_some_and(is_webhook);
         let mut items = vec![context_menu::Item::new("edit", "Edit")];
-        if !webhook {
-            items.push(context_menu::Item::new("run", "Run now"));
-        }
+        items.push(if webhook {
+            context_menu::Item::new("deliveries", "Deliveries")
+        } else {
+            context_menu::Item::new("run", "Run now")
+        });
         items.push(context_menu::Item {
             destructive: true,
             ..context_menu::Item::new("delete", "Delete")
@@ -541,14 +366,11 @@ impl App {
         let picked = context_menu::show(ui, &mut open, &items);
         match picked.as_deref() {
             Some("edit") => self.edit_scheduled_task(&task),
+            Some("deliveries") => self.open_scheduled_deliveries(&task),
             Some("run") => {
                 self.scheduled_task_action(&task, "scheduledTasks.runNow", json!({}));
             }
-            Some("delete") => self.send_request(
-                format!("scheduled-mutation:{task}"),
-                "scheduledTasks.delete",
-                json!({"id": task}),
-            ),
+            Some("delete") => self.scheduled.deleting = Some(task.clone()),
             _ => {}
         }
         if let Some(state) = open {
@@ -572,581 +394,184 @@ impl App {
     }
 
     pub(crate) fn edit_scheduled_task(&mut self, id: &str) {
-        let task = self
-            .scheduled
-            .tasks
-            .as_ref()
-            .and_then(|t| t.as_ref().ok())
-            .and_then(|tasks| tasks.iter().find(|t| t["id"] == id))
-            .cloned();
-        if let Some(task) = task {
-            self.scheduled.editor = Some(Draft::from_task(&task));
-        }
-    }
-
-    /// `submit`: checks the draft, then `scheduledTasks.upsert`.
-    fn save_scheduled_task(&mut self, draft: &mut Draft) {
-        if draft.saving {
-            return;
-        }
-        let project_known = self.state.projects.iter().any(|p| p.id == draft.project_id);
-        let Some(model) = draft.model.clone().filter(|_| {
-            !draft.title.trim().is_empty() && !draft.prompt.trim().is_empty() && project_known
-        }) else {
-            draft.error = Some("Add a title, prompt, project, and model.".into());
-            return;
-        };
-        let schedule = match draft.schedule() {
-            Ok(schedule) => schedule,
-            Err(error) => {
-                draft.error = Some(error);
-                return;
-            }
-        };
-        if draft.workspace == "existing_worktree" && draft.existing_path.trim().is_empty() {
-            draft.error = Some("Enter the path of the checkout to run in.".into());
-            return;
-        }
-        let workspace = match draft.workspace {
-            "root" => json!({"type": "root"}),
-            "existing_worktree" => {
-                json!({"type": "existing_worktree", "worktreePath": draft.existing_path.trim()})
-            }
-            _ => json!({"type": "worktree",
-                "baseRef": if draft.base_ref.trim().is_empty() { "main" } else { draft.base_ref.trim() },
-                "startFromOrigin": draft.start_from_origin}),
-        };
-        let mut input = json!({
-            "title": draft.title.trim(),
-            "prompt": draft.prompt.trim(),
-            "enabled": draft.enabled,
-            "schedule": schedule,
-            "projectId": draft.project_id,
-            "threadId": draft.thread_id,
-            "workspaceStrategy": workspace,
-            "modelSelection": model,
-            "runtimeMode": draft.runtime_mode,
-            "interactionMode": draft.interaction_mode,
-            "creationSource": "web",
-        });
-        if let Some(id) = &draft.editing {
-            input["id"] = json!(id);
-            input["requireExisting"] = json!(true);
-        }
-        draft.error = None;
-        draft.saving = true;
-        self.send_request("scheduled-upsert".into(), "scheduledTasks.upsert", input);
-    }
-
-    /// `ScheduledTaskEditorDialog`.
-    pub(crate) fn scheduled_task_editor(&mut self, ui: &mut Ui, screen: Rect) {
-        let Some(mut draft) = self.scheduled.editor.take() else {
-            return;
-        };
-        let offers_once = self.capability("oneTimeSchedules");
-        let muted = theme::muted_foreground();
-        let label = |ui: &Ui, pos: Pos2, text: &str| {
-            widgets::text(
-                ui,
-                pos,
-                text,
-                font(14.0, Weight::Medium),
-                theme::foreground(),
-                16.0,
-            )
-        };
-        // Field heights, top to bottom.
-        let workspace_extra = if draft.workspace == "root" {
-            0.0
-        } else {
-            22.0 + 32.0 + 20.0
-        };
-        let origin_row = if draft.workspace == "worktree" {
-            32.0 + 12.0
-        } else {
-            0.0
-        };
-        let schedule_extra = match draft.mode {
-            Mode::Webhook => 16.0 * 3.0 + 12.0 + 22.0 + 32.0,
-            _ => 32.0,
-        };
-        let error: f32 = if draft.error.is_some() {
-            20.0 + 12.0
-        } else {
-            0.0
-        };
-        let body = 22.0 + 32.0 + 20.0 // name
-            + 22.0 + 32.0 + 20.0 // project and workspace
-            + workspace_extra + origin_row
-            + 22.0 + 96.0 + 20.0 // prompt
-            + 22.0 + 32.0 + 20.0 // model
-            + 32.0 + 12.0 + schedule_extra + 20.0 // schedule
-            + 40.0 // enabled
-            + error;
-        let description = "Run a prompt automatically — on an interval, at a fixed time, or when a webhook is called.";
-        let description_height = widgets::galley(
-            ui,
-            description,
-            font(14.0, Weight::Regular),
-            muted,
-            20.0,
-            DIALOG_WIDTH - 50.0,
-        )
-        .size()
-        .y;
-        let header = 25.0 + 24.0 + 8.0 + description_height + 20.0;
-        let height: f32 = (header + body + 8.0 + 20.0 + 32.0 + 20.0).min(screen.height() - 32.0);
-        let d = Rect::from_center_size(screen.center(), Vec2::new(DIALOG_WIDTH, height));
-        let mut close = false;
-        let mut save = false;
-        let mut open_menu = self.open_menu.take();
-        let mut pick_model: Option<Rect> = None;
-        // The chosen project stays listed after it is archived.
-        let chosen = self
-            .state
-            .project(&draft.project_id)
-            .filter(|p| p.archived_at.is_some());
-        let projects: Vec<(String, String)> = self
-            .pickable_projects()
-            .into_iter()
-            .chain(chosen)
-            .filter(|p| self.settings_project().is_none_or(|s| s.id == p.id))
-            .map(|p| (p.id.clone(), p.title.clone()))
-            .collect();
-        let model_label = draft.model.as_ref().map(|m| self.model_label(m));
-        egui::Area::new(ui.id().with("scheduled-task-editor"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ui.ctx(), |ui| {
-                let (backdrop, response) = widgets::dialog_backdrop(ui, screen.size());
-                ui.painter()
-                    .rect_filled(backdrop, 0.0, theme::alpha(theme::background(), 200.0 / 255.0));
-                if response.clicked() && !ui.rect_contains_pointer(d) && open_menu.is_none() && !draft.saving {
-                    close = true;
-                }
-                ui.painter().rect(
-                    d,
-                    CornerRadius::same(18),
-                    theme::shade(12),
-                    Stroke::new(1.0, theme::input()),
-                    StrokeKind::Inside,
-                );
-                let left = d.left() + 25.0;
-                let right = d.right() - 25.0;
-                let width = right - left;
-                widgets::text(
-                    ui,
-                    Pos2::new(left, d.top() + 25.0),
-                    if draft.editing.is_some() { "Edit task" } else { "New task" },
-                    font(18.0, Weight::SemiBold),
-                    theme::foreground(),
-                    24.0,
-                );
-                let galley = widgets::galley(
-                    ui,
-                    description,
-                    font(14.0, Weight::Regular),
-                    muted,
-                    20.0,
-                    width,
-                );
-                ui.painter().galley(Pos2::new(left, d.top() + 57.0), galley, muted);
-                let content = Rect::from_min_max(
-                    Pos2::new(d.left() + 1.0, d.top() + header),
-                    Pos2::new(d.right() - 1.0, d.bottom() - 72.0),
-                );
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content));
-                child.set_clip_rect(content);
-                egui::ScrollArea::vertical()
-                    .id_salt("scheduled-task-editor-body")
-                    .auto_shrink([false, false])
-                    .show(&mut child, |ui| {
-                        let mut y = ui.max_rect().top();
-                        // Name.
-                        label(ui, Pos2::new(left, y), "Name");
-                        y += 22.0;
-                        action_editor::input(
-                            ui,
-                            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0)),
-                            "scheduled-task-title",
-                            &mut draft.title,
-                            "e.g. Check for Sentry issues",
-                            false,
-                        );
-                        y += 32.0 + 20.0;
-                        // Project and workspace, side by side.
-                        let half = (width - 12.0) / 2.0;
-                        label(ui, Pos2::new(left, y), "Project");
-                        label(ui, Pos2::new(left + half + 12.0, y), "Workspace");
-                        y += 22.0;
-                        let project_rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(half, 32.0));
-                        let project_title = projects
-                            .iter()
-                            .find(|(id, _)| *id == draft.project_id)
-                            .map_or("Select a project", |(_, t)| t.as_str());
-                        if select_trigger(ui, project_rect, "scheduled-project", project_title) {
-                            open_menu = Some("scheduled-project".into());
-                        }
-                        let entries: Vec<widgets::MenuEntry> = projects
-                            .iter()
-                            .map(|(id, title)| {
-                                widgets::MenuEntry::Item(widgets::MenuItem {
-                                    selected: *id == draft.project_id,
-                                    ..widgets::MenuItem::new(title)
-                                })
-                            })
-                            .collect();
-                        if let Some(index) = widgets::menu(ui, &mut open_menu, "scheduled-project", project_rect, false, &entries) {
-                            draft.project_id = projects[index].0.clone();
-                        }
-                        let workspace_rect =
-                            Rect::from_min_size(Pos2::new(left + half + 12.0, y), Vec2::new(half, 32.0));
-                        let modes = [
-                            ("worktree", "Create a new worktree"),
-                            ("root", "Use the project checkout"),
-                            ("existing_worktree", "Use a specific checkout"),
-                        ];
-                        let current = modes
-                            .iter()
-                            .find(|(m, _)| *m == draft.workspace)
-                            .map_or("", |(_, l)| *l);
-                        if select_trigger(ui, workspace_rect, "scheduled-workspace", current) {
-                            open_menu = Some("scheduled-workspace".into());
-                        }
-                        let entries: Vec<widgets::MenuEntry> = modes
-                            .iter()
-                            .map(|(m, l)| {
-                                widgets::MenuEntry::Item(widgets::MenuItem {
-                                    selected: *m == draft.workspace,
-                                    ..widgets::MenuItem::new(l)
-                                })
-                            })
-                            .collect();
-                        if let Some(index) = widgets::menu(ui, &mut open_menu, "scheduled-workspace", workspace_rect, false, &entries) {
-                            draft.workspace = modes[index].0;
-                        }
-                        y += 32.0 + 20.0;
-                        match draft.workspace {
-                            "worktree" => {
-                                label(ui, Pos2::new(left, y), "Base branch");
-                                y += 22.0;
-                                action_editor::input(
-                                    ui,
-                                    Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0)),
-                                    "scheduled-task-base-ref",
-                                    &mut draft.base_ref,
-                                    "main",
-                                    false,
-                                );
-                                y += 32.0 + 12.0;
-                                widgets::text_in(
-                                    ui,
-                                    Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0)),
-                                    "Start from origin",
-                                    font(14.0, Weight::Regular),
-                                    theme::foreground(),
-                                );
-                                if crate::ui::settings::switch(ui, right, y + 16.0, draft.start_from_origin, "scheduled-origin", "Start from origin") {
-                                    draft.start_from_origin = !draft.start_from_origin;
-                                }
-                                y += 32.0 + 20.0;
-                            }
-                            "existing_worktree" => {
-                                label(ui, Pos2::new(left, y), "Checkout path");
-                                y += 22.0;
-                                action_editor::input(
-                                    ui,
-                                    Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0)),
-                                    "scheduled-task-checkout",
-                                    &mut draft.existing_path,
-                                    "/path/to/checkout",
-                                    false,
-                                );
-                                y += 32.0 + 20.0;
-                            }
-                            _ => {}
-                        }
-                        // Prompt.
-                        label(ui, Pos2::new(left, y), "Prompt");
-                        y += 22.0;
-                        action_editor::input(
-                            ui,
-                            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 96.0)),
-                            "scheduled-task-prompt",
-                            &mut draft.prompt,
-                            "What should the agent do each time this runs?",
-                            true,
-                        );
-                        y += 96.0 + 20.0;
-                        // Model.
-                        label(ui, Pos2::new(left, y), "Model");
-                        y += 22.0;
-                        let model_rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0));
-                        let (text, icon) = model_label
-                            .clone()
-                            .unwrap_or_else(|| ("Select a model".to_owned(), None));
-                        if select_trigger(ui, model_rect, "scheduled-model-trigger", &text) {
-                            open_menu = Some("scheduled-model".into());
-                        }
-                        if let Some(icon) = icon {
-                            theme::paint_icon(
-                                ui,
-                                icon,
-                                Rect::from_center_size(Pos2::new(model_rect.right() - 40.0, model_rect.center().y), Vec2::splat(14.0)),
-                                14.0,
-                                muted,
-                            );
-                        }
-                        pick_model = Some(model_rect);
-                        y += 32.0 + 20.0;
-                        // Schedule.
-                        label(ui, Pos2::new(left, y + 8.0), "Schedule");
-                        let mut tabs = vec![(Mode::Fixed, "At a time")];
-                        // Older servers refuse one-time schedules.
-                        if offers_once || draft.mode == Mode::Once {
-                            tabs.push((Mode::Once, "Once"));
-                        }
-                        tabs.extend([(Mode::Interval, "Every interval"), (Mode::Webhook, "On webhook")]);
-                        let mut x = right;
-                        for (mode, text) in tabs.iter().rev() {
-                            let w = widgets::text_width(ui, text, font(13.0, Weight::Medium)) + 20.0;
-                            let tab = Rect::from_min_size(Pos2::new(x - w, y), Vec2::new(w, 32.0));
-                            x -= w + 4.0;
-                            if toggle(ui, tab, ("scheduled-mode", *text), text, draft.mode == *mode) {
-                                draft.mode = *mode;
-                                if *mode == Mode::Webhook && draft.prompt.trim().is_empty() {
-                                    draft.prompt = DEFAULT_WEBHOOK_PROMPT.into();
-                                }
-                                if *mode == Mode::Once && draft.run_at.is_empty() {
-                                    let next = chrono::Local::now() + chrono::Duration::hours(1);
-                                    draft.run_at = next.format("%Y-%m-%d %H:00").to_string();
-                                }
-                            }
-                        }
-                        y += 32.0 + 12.0;
-                        match draft.mode {
-                            Mode::Fixed => {
-                                let w = widgets::text_in(ui, Rect::from_min_size(Pos2::new(left, y), Vec2::new(80.0, 32.0)), "Run at", font(14.0, Weight::Medium), theme::foreground());
-                                let time = Rect::from_min_size(Pos2::new(left + w + 8.0, y), Vec2::new(96.0, 32.0));
-                                action_editor::input(ui, time, "scheduled-task-time", &mut draft.time_of_day, "09:00", false);
-                                let on = widgets::text_in(ui, Rect::from_min_size(Pos2::new(time.right() + 8.0, y), Vec2::new(30.0, 32.0)), "on", font(12.0, Weight::Regular), muted);
-                                let mut x = time.right() + 8.0 + on + 12.0;
-                                for day in WEEKDAY_ORDER {
-                                    let chip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(32.0, 32.0));
-                                    x += 34.0;
-                                    let label = WEEKDAY_SHORT[day as usize];
-                                    if toggle(ui, chip, ("scheduled-day", day), label, draft.weekdays.contains(&day))
-                                        && !(draft.weekdays.len() == 1 && draft.weekdays.contains(&day))
-                                        && !draft.weekdays.remove(&day)
-                                    {
-                                        draft.weekdays.insert(day);
-                                    }
-                                }
-                                y += 32.0;
-                            }
-                            Mode::Once => {
-                                let w = widgets::text_in(ui, Rect::from_min_size(Pos2::new(left, y), Vec2::new(80.0, 32.0)), "Run at", font(14.0, Weight::Medium), theme::foreground());
-                                let field = Rect::from_min_size(Pos2::new(left + w + 8.0, y), Vec2::new(176.0, 32.0));
-                                action_editor::input(ui, field, "scheduled-task-run-at", &mut draft.run_at, "2027-01-31 09:00", false);
-                                y += 32.0;
-                            }
-                            Mode::Unknown => {
-                                widgets::text_in(ui, Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0)), "Pluto does not know this schedule. Saving keeps it as it is.", font(12.0, Weight::Regular), muted);
-                                y += 32.0;
-                            }
-                            Mode::Interval => {
-                                let w = widgets::text_in(ui, Rect::from_min_size(Pos2::new(left, y), Vec2::new(90.0, 32.0)), "Run every", font(14.0, Weight::Medium), theme::foreground());
-                                let field = Rect::from_min_size(Pos2::new(left + w + 8.0, y), Vec2::new(96.0, 32.0));
-                                action_editor::input(ui, field, "scheduled-task-interval", &mut draft.interval_minutes, "15", false);
-                                widgets::text_in(ui, Rect::from_min_size(Pos2::new(field.right() + 8.0, y), Vec2::new(80.0, 32.0)), "minutes", font(12.0, Weight::Regular), muted);
-                                y += 32.0;
-                            }
-                            Mode::Webhook => {
-                                let note = widgets::galley(
-                                    ui,
-                                    "Each request runs the prompt. Use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}} or {{request}} in the prompt; only what it names reaches the agent.",
-                                    font(12.0, Weight::Regular),
-                                    muted,
-                                    16.0,
-                                    width,
-                                );
-                                ui.painter().galley(Pos2::new(left, y), note, muted);
-                                y += 16.0 * 3.0 + 12.0;
-                                label(ui, Pos2::new(left, y), "Skip requests older than");
-                                widgets::text(ui, Pos2::new(right - 120.0, y + 2.0), "minutes, optional", font(11.0, Weight::Regular), theme::alpha(muted, 0.8), 14.0);
-                                y += 22.0;
-                                action_editor::input(ui, Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0)), "scheduled-task-max-age", &mut draft.max_age, "Run every request", false);
-                                y += 32.0;
-                            }
-                        }
-                        y += 20.0;
-                        // Enabled.
-                        label(ui, Pos2::new(left, y), "Enabled");
-                        widgets::text(ui, Pos2::new(left, y + 20.0), "Disabled tasks stay saved but do not run.", font(14.0, Weight::Regular), muted, 20.0);
-                        if crate::ui::settings::switch(ui, right, y + 18.0, draft.enabled, "scheduled-enabled", "Enabled") {
-                            draft.enabled = !draft.enabled;
-                        }
-                        y += 40.0;
-                        if let Some(error) = &draft.error {
-                            y += 12.0;
-                            widgets::text(ui, Pos2::new(left, y), error, font(14.0, Weight::Regular), Color32::from_rgb(251, 65, 74), 20.0);
-                            y += 20.0;
-                        }
-                        ui.allocate_rect(Rect::from_min_max(ui.max_rect().min, Pos2::new(content.right(), y + 4.0)), Sense::hover());
-                    });
-                // Footer.
-                let top = d.bottom() - 20.0 - 32.0;
-                let primary = if draft.saving {
-                    "Saving…"
-                } else if draft.editing.is_some() {
-                    "Save task"
-                } else {
-                    "Create task"
-                };
-                let save_rect = action_editor::footer_rect(ui, right, top, primary);
-                if action_editor::footer_button(ui, save_rect, primary, Kind::Primary) && self.connected() {
-                    save = true;
-                }
-                let cancel_rect = action_editor::footer_rect(ui, save_rect.left() - 8.0, top, "Cancel");
-                if action_editor::footer_button(ui, cancel_rect, "Cancel", Kind::Outline) && !draft.saving {
-                    close = true;
-                }
-            });
-        self.open_menu = open_menu;
-        // The model picker, below its trigger.
-        if let Some(anchor) = pick_model {
-            let selection = draft.model.clone().unwrap_or_default();
-            if let Some(chosen) =
-                self.model_picker_popup(ui, anchor, "scheduled-model", selection, true, false, None)
-            {
-                draft.model = Some(chosen);
-            }
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape))
-            && self.open_menu.is_none()
-            && !draft.saving
-        {
-            close = true;
-        }
-        if save {
-            self.save_scheduled_task(&mut draft);
-        }
-        if !close {
+        if let Some(draft) = self.scheduled.task(id).map(Draft::from_task) {
             self.scheduled.editor = Some(draft);
         }
     }
 
-    /// The live list and mutation failures; true when `key` was one.
+    /// Every frame, once the page is drawn: the dialogs over it, and the end of what it left behind.
+    pub(crate) fn scheduled_task_editor(&mut self, ui: &mut Ui, screen: Rect) {
+        self.settle_scheduled_tasks();
+        self.scheduled_editor_dialog(ui, screen);
+        self.scheduled_deliveries_dialog(ui, screen);
+        self.scheduled_deletion(ui, screen);
+        // The page closes on an Escape unless a menu is open. While something of ours is over it,
+        // the Escape is ours: it holds the place of a menu.
+        let over = self.scheduled.editor.is_some()
+            || self.scheduled.deliveries.is_some()
+            || self.scheduled.deleting.is_some()
+            || self.scheduled.menu.is_some();
+        if over && self.open_menu.is_none() {
+            self.open_menu = Some(HOLD.into());
+        } else if !over && self.open_menu.as_deref() == Some(HOLD) {
+            self.open_menu = None;
+        }
+    }
+
+    /// Asks before `scheduledTasks.delete`.
+    fn scheduled_deletion(&mut self, ui: &mut Ui, screen: Rect) {
+        let Some(id) = self.scheduled.deleting.take() else {
+            return;
+        };
+        // Another device may have deleted it meanwhile.
+        let Some(task) = self.scheduled.task(&id) else {
+            return;
+        };
+        let title = format!("Delete \"{}\"?", task["title"].as_str().unwrap_or_default());
+        let about = if is_webhook(task) {
+            "This cannot be undone. Its webhook URL stops working at once."
+        } else {
+            "This cannot be undone."
+        };
+        match confirm(ui, screen, &title, about, "Delete") {
+            Some(Said::Go) => self.send_request(
+                format!("scheduled-mutation:{id}"),
+                "scheduledTasks.delete",
+                json!({"id": id}),
+            ),
+            Some(Said::Close) => {}
+            None => self.scheduled.deleting = Some(id),
+        }
+    }
+
+    /// Ends what no longer has a reason: the dialogs once their page closed, the stream once
+    /// nothing shows the tasks, and what waits for an answer once the connection is lost.
+    fn settle_scheduled_tasks(&mut self) {
+        if self.settings_page != Some(SCHEDULED_TASKS_PAGE) {
+            self.scheduled.editor = None;
+            self.scheduled.deliveries = None;
+            self.scheduled.deleting = None;
+            self.scheduled.menu = None;
+        }
+        if !std::mem::take(&mut self.scheduled.watched) {
+            if self.scheduled.following {
+                self.scheduled.following = false;
+                self.send(Action::StopStream(STREAM.into()));
+            }
+            // The list stays, for what acts on a task by its id.
+            self.scheduled.tasks = self.scheduled.tasks.take().filter(Result::is_ok);
+        }
+        if self.connected() {
+            return;
+        }
+        // Nor can what is asked be done: the page may be another once it is back.
+        self.scheduled.deleting = None;
+        if let Some(deliveries) = &mut self.scheduled.deliveries {
+            deliveries.lose_connection();
+        }
+        if let Some(draft) = &mut self.scheduled.editor {
+            draft.secret_lost |= draft.forget_secret();
+            let rotating = matches!(draft.rotation.take(), Some(Rotation::Sent(_)));
+            if draft.saving.take().is_some() || rotating {
+                draft.error = Some(UNSAID.into());
+            }
+        }
+    }
+
+    /// The live list and the answers to what the page sent; true when `key` was one.
     pub(crate) fn scheduled_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
-        if key == "scheduled-tasks" {
-            self.scheduled.tasks = Some(match result {
-                Ok(value) => Ok(value["tasks"].as_array().cloned().unwrap_or_default()),
-                Err(error) => {
-                    self.scheduled.streaming = false;
-                    Err(error.clone())
+        if key == STREAM {
+            // One that was on its way as the page closed says nothing any more.
+            if self.scheduled.following {
+                self.scheduled.following = result.is_ok();
+                self.scheduled.tasks = Some(match result {
+                    Ok(value) => Ok(value["tasks"].as_array().cloned().unwrap_or_default()),
+                    Err(error) => Err(error.clone()),
+                });
+            }
+            return true;
+        }
+        let Some((asked, about)) = key.split_once(':') else {
+            return false;
+        };
+        let request = about.parse().unwrap_or_default();
+        match asked {
+            "scheduled-upsert" => self.task_saved(request, result),
+            "scheduled-rotate" => self.webhook_rotated(request, result),
+            "scheduled-deliveries" => self.deliveries_result(request, result),
+            "scheduled-delivery" => self.delivery_result(request, result),
+            "scheduled-mutation" => {
+                if let Err(error) = result {
+                    self.scheduled_failed("Could not update scheduled task", error);
                 }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn scheduled_failed(&mut self, title: &str, error: &str) {
+        let toast = Toast::new(Kind::Error, title).description(said(error));
+        self.toasts.add(toast);
+    }
+
+    /// Closes the editor that asked for the save, or says there why it was not made.
+    fn task_saved(&mut self, request: u64, result: &Result<Value, String>) {
+        let title = "Could not save scheduled task";
+        let editor = self.scheduled.editor.as_mut();
+        match (editor.filter(|draft| draft.saving == Some(request)), result) {
+            (Some(_), Ok(_)) => self.scheduled.editor = None,
+            (Some(draft), Err(error)) => {
+                draft.saving = None;
+                draft.error = Some(format!("{title}: {}", said(error)));
+            }
+            (None, Ok(_)) => {}
+            (None, Err(error)) => self.scheduled_failed(title, error),
+        }
+    }
+
+    fn webhook_rotated(&mut self, request: u64, result: &Result<Value, String>) {
+        let title = "Could not rotate webhook URL";
+        if let Ok(answer) = result {
+            // The list follows on its own, but until then it would have the dead address copied.
+            let task = &answer["task"];
+            let tasks = self.scheduled.tasks.as_mut();
+            let tasks = tasks.and_then(|tasks| tasks.as_mut().ok());
+            let listed = tasks.and_then(|tasks| {
+                let mut tasks = tasks.iter_mut();
+                tasks.find(|listed| task["id"].is_string() && listed["id"] == task["id"])
             });
-            return true;
+            if let Some(listed) = listed {
+                listed.clone_from(task);
+            }
         }
-        if key == "scheduled-upsert" {
-            if let Some(draft) = &mut self.scheduled.editor {
-                draft.saving = false;
-                match result {
-                    Ok(_) => self.scheduled.editor = None,
-                    Err(error) => {
-                        draft.error = Some(format!("Could not save scheduled task: {error}"))
-                    }
+        let editor = self.scheduled.editor.as_mut();
+        let editor = editor.filter(|draft| draft.rotation == Some(Rotation::Sent(request)));
+        match (editor, result) {
+            (Some(draft), _) => {
+                draft.rotation = None;
+                draft.copied = None;
+                if let Err(error) = result {
+                    draft.error = Some(format!("{title}: {}", said(error)));
                 }
             }
-            return true;
+            (None, Ok(_)) => {}
+            (None, Err(error)) => self.scheduled_failed(title, error),
         }
-        if key.starts_with("scheduled-mutation:") {
-            if let Err(error) = result {
-                self.toasts.add(
-                    crate::ui::toasts::Toast::new(
-                        crate::ui::toasts::Kind::Error,
-                        "Could not update scheduled task",
-                    )
-                    .description(error.clone()),
-                );
-            }
-            return true;
-        }
-        false
     }
 }
 
-/// A `SelectTrigger size="sm"`: the value, then the chevron.
-fn select_trigger(ui: &Ui, rect: Rect, id: &str, text: &str) -> bool {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(10),
-        if response.hovered() {
-            theme::overlay(0.06)
-        } else {
-            theme::control_surface()
-        },
-        Stroke::new(1.0, theme::input()),
-        StrokeKind::Inside,
-    );
-    widgets::text_in(
-        ui,
-        Rect::from_min_max(
-            Pos2::new(rect.left() + 12.0, rect.top()),
-            Pos2::new(rect.right() - 30.0, rect.bottom()),
-        ),
-        text,
-        font(14.0, Weight::Regular),
-        theme::foreground(),
-    );
-    theme::paint_icon(
-        ui,
-        "chevron-down",
-        Rect::from_center_size(
-            Pos2::new(rect.right() - 16.0, rect.center().y),
-            Vec2::splat(16.0),
-        ),
-        16.0,
-        theme::muted_foreground(),
-    );
-    response.clicked()
+fn is_webhook(task: &Value) -> bool {
+    task["schedule"]["type"] == "webhook"
 }
 
-/// A `Toggle` (`variant="outline" size="sm"`), pressed when `on`.
-fn toggle(ui: &Ui, rect: Rect, id: impl egui::AsIdSalt, text: &str, on: bool) -> bool {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
-    let fill = if on {
-        theme::accent()
-    } else if response.hovered() {
-        theme::overlay(0.06)
-    } else {
-        theme::control_surface()
-    };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(8),
-        fill,
-        Stroke::new(1.0, theme::input()),
-        StrokeKind::Inside,
-    );
-    let label_font = font(13.0, Weight::Medium);
-    let width = widgets::text_width(ui, text, label_font.clone());
-    widgets::text_in(
-        ui,
-        Rect::from_min_max(
-            Pos2::new(rect.center().x - width / 2.0, rect.top()),
-            rect.max,
-        ),
-        text,
-        label_font,
-        if on {
-            theme::foreground()
-        } else {
-            theme::muted_foreground()
-        },
-    );
-    response.clicked()
+/// What a request that may have been carried out says when its answer never came.
+const UNSAID: &str = "The connection dropped before the server answered. What you asked may have \
+    been done: look at the task before trying again.";
+
+/// A failure's words. The connection's own speak of a conversation, which there is none of here.
+fn said(error: &str) -> String {
+    if error == NO_RECEIPT { UNSAID } else { error }.to_owned()
 }
 
 #[cfg(test)]
@@ -1186,23 +611,20 @@ mod tests {
             draft.schedule().unwrap(),
             json!({"type": "fixed_time", "timeOfDay": "09:00", "weekdays": [1, 2, 3, 4, 5]})
         );
-        draft.weekdays = (0..7).collect();
+        draft.timing.weekdays = (0..7).collect();
         assert_eq!(
             draft.schedule().unwrap(),
             json!({"type": "fixed_time", "timeOfDay": "09:00"})
         );
-        draft.mode = Mode::Interval;
-        draft.interval_minutes = "0.5".into();
+        draft.timing.mode = Mode::Interval;
+        draft.timing.interval_minutes = "0.5".into();
         assert!(draft.schedule().is_err());
-        draft.interval_minutes = "30".into();
+        draft.timing.interval_minutes = "30".into();
         assert_eq!(
             draft.schedule().unwrap(),
             json!({"type": "interval", "everyMs": 1_800_000})
         );
-        draft.mode = Mode::Webhook;
-        draft.max_age = "abc".into();
-        assert!(draft.schedule().is_err());
-        draft.max_age = String::new();
+        draft.timing.mode = Mode::Webhook;
         assert_eq!(
             draft.schedule().unwrap(),
             json!({"type": "webhook", "signature": null, "maxDeliveryAgeMinutes": null})
@@ -1215,8 +637,8 @@ mod tests {
             "modelSelection": {"instanceId": "codex", "model": "gpt"},
             "runtimeMode": "approval-required", "interactionMode": "plan"});
         let draft = Draft::from_task(&task);
-        assert_eq!(draft.interval_minutes, "60");
-        assert_eq!(draft.workspace, "root");
+        assert_eq!(draft.timing.interval_minutes, "60");
+        assert_eq!(draft.place.kind, "root");
         assert_eq!(draft.runtime_mode, "approval-required");
     }
     fn task(schedule: Value) -> Value {
@@ -1267,11 +689,11 @@ mod tests {
     #[test]
     fn a_one_time_task_takes_a_local_date() {
         let mut draft = Draft::new("p".into(), None);
-        draft.mode = Mode::Once;
+        draft.timing.mode = Mode::Once;
         assert!(draft.schedule().is_err());
-        draft.run_at = "2027-02-30 09:00".into();
+        draft.timing.run_at = "2027-02-30 09:00".into();
         assert!(draft.schedule().is_err());
-        draft.run_at = "2027-01-31 09:00".into();
+        draft.timing.run_at = "2027-01-31 09:00".into();
         let schedule = draft.schedule().unwrap();
         assert_eq!(schedule["type"], "once");
         assert_eq!(local_run_at(&schedule), "2027-01-31 09:00");

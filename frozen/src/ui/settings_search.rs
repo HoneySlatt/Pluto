@@ -14,6 +14,7 @@ use crate::theme::{self, Weight, font};
 use crate::ui::diagnostics_settings::DIAGNOSTICS_PAGE;
 use crate::ui::links_settings::LINKS_TARGET;
 use crate::ui::providers::TEXT_GENERATORS;
+use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::settings::{
     PAGES, PROVIDERS_PAGE, SOURCE_CONTROL_PAGE, STORAGE_PAGE, command_label,
 };
@@ -578,6 +579,15 @@ const SERVER: &[Item] = &[
 
 /// Ported catalog entries before the keybinding commands.
 const BEFORE: &[Item] = &[
+    Item {
+        id: "scheduled-tasks",
+        title: "Scheduled tasks",
+        page: SCHEDULED_TASKS_PAGE,
+        target: "scheduled-tasks",
+        terms: "webhook url rotate deliveries filters signature secret interval once automation",
+        secondary: false,
+        auto_settlement: false,
+    },
     Item {
         id: "mcp-servers",
         title: "MCP servers",

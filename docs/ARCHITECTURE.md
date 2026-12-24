@@ -183,6 +183,10 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   again is another one. After a lost connection nothing is answered, saved or deleted before the page
   has been read again.
 
+- **A webhook task's secrets.** Its URL holds its token, and its signature a secret: the client keeps
+  neither on disk nor in a log, and forgets a typed secret when the connection drops. An older server
+  does not tell the agent to distrust what a request says: the form says so. Pluto opens no way in
+  from the Internet; a tunnel or a proxy is the owner's own.
 - **Dictation.** The client records, the server turns the sound into text (`POST /api/voice/…`, on
   threads of its own), and the text goes into the draft it was spoken for, whichever thread is open
   by then. The recorder is a program: it dies with its recording, and with the client. Where the

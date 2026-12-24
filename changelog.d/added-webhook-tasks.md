@@ -1,0 +1,2 @@
+- Settings → Scheduled Tasks: a task can start when a web address is called. Copy or rotate its URL, see who can call it, require a signature, filter requests and skip repeats.
+- A webhook task lists the requests it received, with what became of each, its headers, its body and the prompt sent.

@@ -234,8 +234,14 @@ impl Client {
 
     /// Clicks what a screen reader calls `name`.
     pub fn click_named(&mut self, name: &str) -> Option<String> {
-        let rect = self.harness.get_by_label(name).rect();
+        let rect = self.named(name).rect();
         self.click_at(rect.center())
+    }
+
+    /// What a screen reader calls `name`, the last drawn: a dialog's come after the page's.
+    pub fn named<'a>(&'a self, name: &'a str) -> egui_kittest::Node<'a> {
+        let found = self.harness.query_all_by_label(name).last();
+        found.unwrap_or_else(|| panic!("nothing is called {name}"))
     }
 
     pub fn has_named(&self, name: &str) -> bool {

@@ -1,0 +1,2 @@
+- The task editor works by keyboard alone and keeps what you typed when a save fails. It follows changes made on another device, and names what saving would replace.
+- Deleting a scheduled task asks first, and a long error stays on its card.
