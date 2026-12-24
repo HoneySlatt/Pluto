@@ -865,6 +865,16 @@ pub fn popup_surface(ui: &Ui, rect: Rect) {
     );
 }
 
+/// Whether a press landed neither on the popup that `area` shows nor on the `anchor` that opened it.
+///
+/// It reads where the area is drawn: near the window's edge, egui moves an area back inside, but its
+/// response's `contains_pointer` still answers for the place asked for.
+pub fn pressed_outside(ui: &Ui, area: &Response, anchor: Rect) -> bool {
+    ui.input(|i| i.pointer.any_pressed())
+        && !ui.ctx().rect_contains_pointer(area.layer_id, area.rect)
+        && !ui.rect_contains_pointer(anchor)
+}
+
 /// Shows a popup at `rect` in the foreground layer; closes `open` on an
 /// outside click or Escape. Returns the area response.
 pub fn popup(
@@ -883,11 +893,9 @@ pub fn popup(
             popup_surface(ui, inner);
             content(ui, inner);
         });
-    let pressed_outside = ui.input(|i| i.pointer.any_pressed())
-        && !area.response.contains_pointer()
-        && !ui.rect_contains_pointer(anchor);
     // Escape closes this popup only: the dialog under it stays.
-    if pressed_outside || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    if pressed_outside(ui, &area.response, anchor)
+        || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         *open = None;
     }
@@ -1312,5 +1320,37 @@ mod tests {
             "12:04 PM, 23rd June 2026"
         );
         set_time_format("locale");
+    }
+
+    #[test]
+    fn a_popup_moved_back_inside_the_window_keeps_a_press_on_it() {
+        let open = |press: Pos2| {
+            let anchor = Rect::from_min_size(Pos2::new(250.0, 10.0), Vec2::new(40.0, 20.0));
+            let rect = Rect::from_min_size(Pos2::new(250.0, 34.0), Vec2::new(200.0, 100.0));
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(Vec2::new(300.0, 200.0))
+                .build_ui_state(
+                    move |ui, open: &mut Option<String>| {
+                        if open.is_some() {
+                            popup(ui, open, "test", rect, anchor, |_, _| {});
+                        }
+                    },
+                    Some("test".to_owned()),
+                );
+            harness.run_steps(2);
+            harness.event(egui::Event::PointerMoved(press));
+            harness.event(egui::Event::PointerButton {
+                pos: press,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(2);
+            harness.state().is_some()
+        };
+        // Asked for from 250 to 450, it is drawn from 100 to 300.
+        assert!(open(Pos2::new(120.0, 80.0)), "a press on its left part");
+        assert!(open(Pos2::new(280.0, 80.0)), "a press on its right part");
+        assert!(!open(Pos2::new(50.0, 80.0)), "a press beside it");
     }
 }

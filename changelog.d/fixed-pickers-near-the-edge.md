@@ -1,0 +1,1 @@
+- A menu or a model picker opened near the window's edge no longer closes when you click its left side.

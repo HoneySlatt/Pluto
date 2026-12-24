@@ -713,10 +713,7 @@ impl App {
                         );
                     });
             });
-        let pressed_outside = ui.input(|i| i.pointer.any_pressed())
-            && !area.response.contains_pointer()
-            && !ui.rect_contains_pointer(anchor);
-        if pressed_outside
+        if widgets::pressed_outside(ui, &area.response, anchor)
             || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             open = None;

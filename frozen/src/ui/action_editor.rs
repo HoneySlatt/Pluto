@@ -708,10 +708,7 @@ impl App {
                                 }
                             }
                         });
-                    if ui.input(|i| i.pointer.any_pressed())
-                        && !area.response.contains_pointer()
-                        && !ui.rect_contains_pointer(icon_button)
-                    {
+                    if widgets::pressed_outside(ui, &area.response, icon_button) {
                         editor.icon_picker = false;
                     }
                 }
