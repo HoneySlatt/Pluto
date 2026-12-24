@@ -34,9 +34,10 @@ pub(crate) enum Rewind {
 }
 
 impl App {
-    /// The checkpoint a user message rewinds to: the ready checkpoint of the
-    /// run it started (`deriveRevertTurnCountByUserMessageId`), when the
-    /// thread's provider can roll its conversation back.
+    /// The checkpoint a user message rewinds to, when the thread's provider can
+    /// roll its conversation back: the ready one of the run before the one it
+    /// started, or the thread's start (`deriveRevertTurnCountByUserMessageId`).
+    /// The server keeps a checkpoint's own run, so the message's would leave it.
     pub(crate) fn rewind_checkpoint(&self, message: &Message) -> Option<(String, String)> {
         if !matches!(
             message.input_intent.as_deref(),
@@ -55,14 +56,40 @@ impl App {
         }
         let run = message.run_id.as_deref()?;
         let detail = self.current_detail()?;
+        let ordinal = detail.runs.iter().find(|r| r.id == run)?.ordinal;
+        let previous = detail
+            .runs
+            .iter()
+            .filter(|r| {
+                r.ordinal < ordinal
+                    && r.status != "rolled_back"
+                    // Cancelled in the queue: it never ran, so nothing was captured.
+                    && !(r.status == "cancelled" && r.started_at.is_none())
+            })
+            .max_by_key(|r| r.ordinal);
+        if previous.is_none() && detail.history.partial() {
+            return None;
+        }
+        // An added repository's checkpoints follow the thread's own.
+        let of_repository = |scope: &str| {
+            detail
+                .checkpoint_scopes
+                .iter()
+                .any(|s| s["id"] == scope && s["repositoryPath"].is_string())
+        };
         detail
             .checkpoints
             .iter()
             .rev()
             .find(|c| {
                 c.status == "ready"
-                    && c.run_id.as_deref() == Some(run)
-                    && c.app_run_ordinal.is_some()
+                    && !of_repository(&c.scope_id)
+                    && match previous {
+                        Some(run) => {
+                            c.run_id.as_deref() == Some(&run.id) && c.app_run_ordinal.is_some()
+                        }
+                        None => c.app_run_ordinal == Some(0),
+                    }
             })
             .map(|c| (c.id.clone(), c.scope_id.clone()))
     }
@@ -291,7 +318,7 @@ mod tests {
     use crate::app::Options;
 
     #[test]
-    fn a_turn_with_a_ready_checkpoint_rewinds_and_its_prompt_returns() {
+    fn a_message_rewinds_to_the_turn_before_it_and_its_prompt_returns() {
         let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
             App::new(
                 cc,
@@ -312,18 +339,27 @@ mod tests {
                 "updatedAt": at, "modelSelection": {"instanceId": "codex", "model": "gpt"}}]}});
         app.load_offline(&config, &shell).unwrap();
         app.select_thread(Some("a".into()));
+        let run = |id: &str, ordinal: u64, status: &str| json!({"id": id, "threadId": "a", "ordinal": ordinal, "status": status, "startedAt": at});
+        let checkpoint = |id: &str, scope: &str, run: Option<&str>, ordinal: u64| {
+            json!({"id": id, "scopeId": scope, "runId": run, "nodeId": "n",
+                "ordinalWithinScope": ordinal, "appRunOrdinal": ordinal, "ref": "x",
+                "status": "ready", "files": [], "capturedAt": at})
+        };
         let detail = json!({"kind": "snapshot", "snapshotSequence": 2, "projection": {
             "thread": {"id": "a", "projectId": "p", "title": "T"},
-            "checkpoints": [{"id": "c1", "scopeId": "s", "runId": "r", "nodeId": "n",
-                "ordinalWithinScope": 1, "appRunOrdinal": 1, "ref": "x", "status": "ready",
-                "files": [], "capturedAt": at}],
+            "runs": [run("r1", 1, "completed"), run("undone", 2, "rolled_back"),
+                run("r3", 3, "completed"), run("r4", 4, "completed")],
+            "checkpointScopes": [{"id": "s"}, {"id": "lib", "repositoryPath": "/fixture/lib"}],
+            "checkpoints": [checkpoint("start", "s", None, 0), checkpoint("c1", "s", Some("r1"), 1),
+                checkpoint("lib1", "lib", Some("r1"), 1),
+                checkpoint("c2", "s", Some("undone"), 2)],
             "visibleTurnItems": [], "updatedAt": at}});
         app.load_offline_thread(&detail).unwrap();
         let message = Message {
             id: "u".into(),
             role: "user".into(),
             text: "Fix the bug".into(),
-            run_id: Some("r".into()),
+            run_id: Some("r3".into()),
             input_intent: Some("turn_start".into()),
             ..Default::default()
         };
@@ -331,6 +367,17 @@ mod tests {
             app.rewind_checkpoint(&message),
             Some(("c1".into(), "s".into()))
         );
+        // The first message goes back to the thread's start, and a turn whose
+        // predecessor has no checkpoint goes nowhere.
+        let of = |run: &str| Message {
+            run_id: Some(run.into()),
+            ..message.clone()
+        };
+        assert_eq!(
+            app.rewind_checkpoint(&of("r1")),
+            Some(("start".into(), "s".into()))
+        );
+        assert_eq!(app.rewind_checkpoint(&of("r4")), None);
         let steer = Message {
             input_intent: Some("steer".into()),
             ..message.clone()
