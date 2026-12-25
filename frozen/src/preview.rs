@@ -830,9 +830,12 @@ fn switches(scale: f32, server: &str) -> Vec<String> {
         "--disable-background-networking",
         "--disable-sync",
         // Nothing is asked of Google that no page asked for: without these, Chromium asks for the
-        // updates of its parts, and for the accounts signed in, each time it starts.
+        // updates of its parts, and for the accounts signed in, each time it starts; and now and
+        // then, for models that guess what a page needs.
         "--disable-component-update",
         "--gaia-url=http://127.0.0.1:9",
+        "--optimization-guide-service-get-models-url=http://127.0.0.1:9",
+        "--optimization-guide-service-get-hints-url=http://127.0.0.1:9",
     ]
     .map(String::from)
     .to_vec();

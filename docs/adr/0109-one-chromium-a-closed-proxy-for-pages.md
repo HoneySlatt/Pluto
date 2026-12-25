@@ -49,7 +49,9 @@ An MCP app that declares frames (`frameDomains`) has no closed proxy: those fram
 own site wants, but nothing of this machine or its network.
 
 Chromium itself asks Google, each time it starts, for the updates of its parts and the accounts
-signed in: two switches stop it (`--disable-component-update`, `--gaia-url`).
+signed in, and one time in thirty, in the tests, for models of its own (`optimizationguide-pa`): one
+switch stops the first (`--disable-component-update`), the others send the rest to an address of this
+machine where nothing listens (`--gaia-url`, `--optimization-guide-service-…-url`).
 
 ## Alternatives considered
 
