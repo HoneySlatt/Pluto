@@ -124,3 +124,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0099](0099-the-servers-keys-live-in-the-keyring.md) | The servers' keys live in the system's keyring | Accepted |
 | [0100](0100-of-the-agents-t3-lacks-mistral-vibe-stays.md) | Kimi Code and Z Code leave the server; Mistral Vibe stays | Accepted |
 | [0101](0101-ctrl-tab-goes-to-the-thread-used-last.md) | Ctrl+Tab goes to the thread used last | Accepted |
+| [0102](0102-stage-b-ends-when-the-inventory-is-empty.md) | Stage B ends when the inventory is empty | Accepted |

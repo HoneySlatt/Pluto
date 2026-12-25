@@ -19,7 +19,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   fork until A3. Both branches have a private copy on GitHub, pushed after each change (the
   server's `PLUTO.md`).
 - The egui client is worked on again: repairs first (A2). T3's missing features, Stage B of the
-  [roadmap](ROADMAP.md), are already being added alongside, by several agents at once.
+  [roadmap](ROADMAP.md), are already being added alongside, by several agents at once. That stage
+  ends when no row of the inventory waits, then its audit
+  ([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-empty.md)).
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and moves to uwui after the desktop client
   ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the

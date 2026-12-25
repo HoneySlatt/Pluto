@@ -144,7 +144,8 @@ out, and Pluto keeps what T3 lacks.
   [ADR-0093](adr/0093-no-guest-links.md)).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
-**Exit.** The owner has not opened T3's client for two weeks.
+**Exit.** No row of the inventory waits: each is done, or cut by the owner; then the stage audit
+([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-empty.md)).
 
 ### Stage C — The client on uwui
 
