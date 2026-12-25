@@ -155,21 +155,26 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   it leaves (DevTools' `Fetch` domain), and each document it loads is handed over with a
   Content-Security-Policy header. A page reaches its own folder on the server, and scripts, styles
   and fonts of a short list of hosts (`html_render::page_policy`, `page_may_load`); an app, the
-  origins it declares (`mcp_app::content_security_policy`, `app_may_load`). A link that the owner
-  clicks in one shows its address before it opens in their browser (`ui/page_links.rs`). A page in
+  origins it declares (`mcp_app::content_security_policy`, `app_may_load`). Neither opens a window or
+  a tab: a link that the owner clicks in one shows its address before it opens in their browser
+  (`ui/page_links.rs`). A change of server closes them (`leave_pages`). A page in
   the chat is laid out at its whole height, up to 20,000 pixels, and past 2,000 the browser draws
-  only a window of it around what is seen (`frozen/src/preview/window.rs`). A page's size and its
+  only a window of it around what is seen (`frozen/src/preview/window.rs`); a taller page scrolls
+  inside its frame once the frame's end is in view (`scroll_page`). A page's size and its
   window change once the browser has shown the last change, and never while it takes a still, after
   which Chromium gives the page back its former size (`follow` in `preview.rs`). In the studio, a page
   wider than its panel is laid out at the width it needs and drawn smaller (`ui/design/fit.rs`).
 - **The server's browser.** `frozen/src/server_browser.rs` shows the server's own browser tabs,
   streamed as JPEG frames over a second WebSocket (`/api/preview-stream/ws`), one thread a tab,
-  asleep until a frame comes or the owner does something (`pluto_core::wake`). The page's drop-down
-  lists, file choosers and downloads come as messages (`server_browser/asks.rs`) that the client
-  draws and answers itself (`ui/server_browser/asks.rs`). The client keeps each tab's address with
+  asleep until a frame comes or the owner does something (`pluto_core::wake`). A tab that is not on
+  screen asks the server to pause its stream; one that is cut starts anew, without what was left to
+  send. The page's drop-down lists, file choosers and downloads come as messages
+  (`server_browser/asks.rs`) that the client draws and answers itself
+  (`ui/server_browser/asks.rs`), and so do its questions (`ui/server_browser/dialog.rs`). The client keeps each tab's address with
   the panel, and opens it again when a server that restarted has lost it.
 - **Keys on a page.** Each key goes to a page pressed and let go (`ui/preview/keys.rs`). While a
-  page has the keyboard, only the browser's own shortcuts run; Shift+Escape gives it back.
+  page has the keyboard, only the browser's own shortcuts run, and Ctrl+Q; Shift+Escape gives it
+  back, which a notice says when another shortcut is tried.
 - **Theme.** `frozen/src/theme.rs` holds Pluto's palette, one constant: the client has no light
   theme. Fonts and icons are in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
   `frozen/src/ui/motion.rs` asks the desktop once, at start, whether its animations are off (GTK's
@@ -178,7 +183,8 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   chats that were starting) and the interface's state are JSON files in
   `$XDG_CONFIG_HOME/pluto/`, written durably by one thread (`frozen/src/persist.rs`); a write that
   fails shows as a toast, and one that does not parse is set aside beside itself, as
-  `<name>.unreadable-<seconds>`, before a write replaces it. Nothing secret is stored there. Besides
+  `<name>.unreadable-<seconds>`, before a write replaces it. Pluto writes no secret of its own there, but a browser tab's address is
+  kept whole, with whatever it carries. Besides
   them: the notifications' icon in `$XDG_CACHE_HOME/pluto/`, the socket that receives `pluto://`
   links in `$XDG_RUNTIME_DIR`, and in the temporary directory the preview browser's throwaway
   profile. A pasted image stays in memory.
@@ -418,8 +424,7 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   real failure shows "Image unavailable".
   The egui client has no sandbox, so the rule's "under the thread's sandbox network rule" waits for
   the client on uwui. Agents' pages and MCP apps are outside the rule: they load in the client's
-  Chromium under a Content-Security-Policy, a page reaching nothing outside itself and an app only
-  the origins it declares.
+  Chromium, held as *Preview* above says.
 - The desktop and `pluto-ffi` each draw their own presentation from the core: the desktop in
   `frozen/src/ui/`, the phone in `frozen/crates/pluto-ffi/src/views.rs` and Compose. Reconnecting is
   also written twice, with different policies.

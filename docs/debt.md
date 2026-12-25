@@ -105,7 +105,17 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   their site's affair, so only its requests and its policy hold it.
 - The browser: a title that a script changes after the page has loaded is not shown, since Chromium
   does not tell of it; a PDF does not show; the search engine is T3's, DuckDuckGo, with no setting; a
-  window opened by a page of the client's own browser is not followed.
+  window opened by a page of the client's own browser is not followed; a link to write a mail shows
+  an error there, since the profile it shares with agents' pages forbids `mailto:`.
+- The server's browser, by the server: a key let go comes without its `keyCode` and a repeated key
+  without `repeat` (`ServerBrowser.ts`, `keyUp`), so a game that counts on them believes the key
+  still down; a tab may be opened twice when the answer to its opening is lost; a tab that opened
+  another was seen once at a wrong size, until a reload.
+- The server's browser, by the client: a download is held whole in memory, up to 1 GiB, before it is
+  saved; an animated page goes on costing while Pluto's window is hidden behind others; what an
+  input method is composing is not shown in the page, only what it writes; AltGr is told to a page as
+  Alt, and a dead circumflex as `[`.
+- In an agent's page, a link marked `download` shows the file in place of the page.
 - A tall page in the chat scrolled faster than the browser draws shows its background for a moment.
   An earlier version of a file in the studio keeps the fit measured on the present one.
 - The desktop client's settings file carries no version.
