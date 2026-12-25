@@ -201,8 +201,8 @@ pub struct TabState {
     /// The latest frame and a counter that moves with each new one.
     pub frame: Option<Arc<egui::ColorImage>>,
     pub frame_seq: u64,
-    /// The page's size in CSS pixels when its frames are scaled to fit
-    /// (a server tab); a local page draws one texel per pixel.
+    /// The page's size in CSS pixels in the latest frame, which may hold more
+    /// or fewer pixels than the screen gives the page.
     pub display_size: Option<(f32, f32)>,
     pub error: Option<String>,
     /// A render tab's content height in CSS pixels, as its page reports it.
@@ -492,8 +492,18 @@ struct Page {
     viewport: Option<(u32, u32, f32)>,
     visible: bool,
     casting: bool,
+    /// How many cast frames were shown, to tell one that came before a still.
+    casts: u64,
     /// A published page: lossless frames, a height binding, no popups.
     render: bool,
+}
+
+impl Page {
+    /// The page's size in CSS pixels, once its area gave it one.
+    fn size(&self) -> Option<(f32, f32)> {
+        self.viewport
+            .map(|(width, height, _)| (width as f32, height as f32))
+    }
 }
 
 /// Describes the element at a viewport point: its box, a selector, its
@@ -586,14 +596,33 @@ fn pipe() -> Result<(OwnedFd, OwnedFd), String> {
 
 /// Starts the browser; returns it, the pipe it reads commands from and
 /// the pipe it answers on.
-fn launch() -> Result<(Process, File, File), String> {
+fn launch(scale: f32) -> Result<(Process, File, File), String> {
     let binary = browser_binary().ok_or("No Chromium-based browser was found")?;
-    start(&binary)
+    start(&binary, scale)
 }
 
-/// Starts `binary` headless on a fresh profile. Whatever fails, the profile and the pipes'
-/// descriptors are released.
-fn start(binary: &std::path::Path) -> Result<(Process, File, File), String> {
+/// The browser's switches, for a window drawn at `scale`.
+///
+/// Chromium casts at the scale it started with, whatever scale a page is given after: without the
+/// switch, a page at 1.5 is cast at 1 and its text blurs. A window moved to a denser screen keeps
+/// the first screen's detail while its page moves.
+fn switches(scale: f32) -> Vec<String> {
+    let mut switches = [
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--mute-audio",
+        "--disable-background-networking",
+        "--disable-sync",
+    ]
+    .map(String::from)
+    .to_vec();
+    switches.push(format!("--force-device-scale-factor={scale}"));
+    switches
+}
+
+/// Starts `binary` headless on a fresh profile, for a window drawn at `scale`. Whatever fails, the
+/// profile and the pipes' descriptors are released.
+fn start(binary: &std::path::Path, scale: f32) -> Result<(Process, File, File), String> {
     let profile = Profile::create()?;
     let (commands_read, commands_write) = pipe()?;
     let (answers_read, answers_write) = pipe()?;
@@ -602,14 +631,8 @@ fn start(binary: &std::path::Path) -> Result<(Process, File, File), String> {
         .arg("--headless=new")
         .arg("--remote-debugging-pipe")
         .arg(format!("--user-data-dir={}", profile.0.display()))
-        .args([
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--mute-audio",
-            "--disable-background-networking",
-            "--disable-sync",
-            "about:blank",
-        ])
+        .args(switches(scale))
+        .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -682,7 +705,10 @@ enum Pending {
     /// frames it paints from then on, so a page already painted sends none.
     Still {
         tab: u64,
-        seq: u64,
+        /// The page's `casts` when it was asked for.
+        casts: u64,
+        /// The page's size in CSS pixels.
+        size: (f32, f32),
     },
     Inspect {
         tab: u64,
@@ -701,6 +727,12 @@ enum Pending {
 }
 
 impl Devtools {
+    /// Whether a still of the tab's page is yet to come.
+    fn awaits_still(&self, tab: u64) -> bool {
+        let mut pending = self.pending.values();
+        pending.any(|pending| matches!(pending, Pending::Still { tab: of, .. } if *of == tab))
+    }
+
     fn send(
         &mut self,
         session: Option<&str>,
@@ -728,7 +760,7 @@ fn run(
     tabs: &Mutex<HashMap<u64, TabState>>,
     ctx: &egui::Context,
 ) -> Result<(), String> {
-    let (_process, pipe, answers) = launch()?;
+    let (_process, pipe, answers) = launch(ctx.pixels_per_point())?;
     drive(pipe, answers, inbox, browser, tabs, ctx)
 }
 
@@ -892,7 +924,7 @@ fn drive(
                             Pending::Ignore,
                         )?;
                             cast(&mut devtools, page, true)?;
-                            still(&mut devtools, page, tab, tabs)?;
+                            still(&mut devtools, page, tab)?;
                         }
                     }
                     Request::Visible { tab, visible } => {
@@ -902,7 +934,7 @@ fn drive(
                             page.visible = visible;
                             cast(&mut devtools, page, visible)?;
                             if visible {
-                                still(&mut devtools, page, tab, tabs)?;
+                                still(&mut devtools, page, tab)?;
                             }
                         }
                     }
@@ -1049,17 +1081,19 @@ fn drive(
         if let Some(id) = message["id"].as_u64() {
             let result = &message["result"];
             match devtools.pending.remove(&id) {
-                Some(Pending::Still { tab, seq }) => {
+                Some(Pending::Still { tab, casts, size }) => {
+                    // A cast frame that came first is newer.
+                    if pages.get(&tab).is_none_or(|page| page.casts != casts) {
+                        continue;
+                    }
                     let Some(image) = result["data"].as_str().and_then(decode_frame) else {
                         continue;
                     };
                     let mut image = Some(Arc::new(image));
                     update(tab, &mut |state| {
-                        // A cast frame that came first is newer.
-                        if state.frame_seq == seq {
-                            state.frame = image.take();
-                            state.frame_seq += 1;
-                        }
+                        state.frame = image.take();
+                        state.display_size = Some(size);
+                        state.frame_seq += 1;
                     });
                 }
                 Some(Pending::Inspect { tab, pick }) => {
@@ -1191,6 +1225,7 @@ fn drive(
                             viewport: None,
                             visible: true,
                             casting: false,
+                            casts: 0,
                             render,
                         },
                     );
@@ -1257,10 +1292,20 @@ fn drive(
                     json!({"sessionId": ack}),
                     Pending::Ignore,
                 )?;
+                let size = pages.get(&tab).and_then(Page::size);
+                // Its size or scale just changed: the page's still, asked for since, is newer.
+                let former = size.is_some_and(|size| !same_size(&params["metadata"], size));
+                if former && devtools.awaits_still(tab) {
+                    continue;
+                }
                 if let Some(image) = params["data"].as_str().and_then(decode_frame) {
+                    if let Some(page) = pages.get_mut(&tab) {
+                        page.casts += 1;
+                    }
                     let mut image = Some(Arc::new(image));
                     update(tab, &mut |state| {
                         state.frame = image.take();
+                        state.display_size = size;
                         state.frame_seq += 1;
                     });
                 }
@@ -1295,7 +1340,7 @@ fn drive(
                     update(*tab, &mut |state| state.loading = loading);
                     // A page that painted before its cast began shows too.
                     if !loading {
-                        still(&mut devtools, page, *tab, tabs)?;
+                        still(&mut devtools, page, *tab)?;
                     }
                 }
             }
@@ -1457,21 +1502,21 @@ fn decode_frame(data: &str) -> Option<egui::ColorImage> {
     ))
 }
 
+/// Whether a cast frame, by its metadata, shows a page of `size` CSS pixels.
+fn same_size(metadata: &Value, size: (f32, f32)) -> bool {
+    let near = |name: &str, side: f32| {
+        metadata[name]
+            .as_f64()
+            .is_some_and(|given| (given as f32 - side).abs() < 1.0)
+    };
+    near("deviceWidth", size.0) && near("deviceHeight", size.1)
+}
+
 /// Asks for a still of a page that started casting (`Pending::Still`).
-fn still(
-    devtools: &mut Devtools,
-    page: &Page,
-    tab: u64,
-    tabs: &Mutex<HashMap<u64, TabState>>,
-) -> Result<(), String> {
-    if !page.casting {
+fn still(devtools: &mut Devtools, page: &Page, tab: u64) -> Result<(), String> {
+    let Some(size) = page.size().filter(|_| page.casting) else {
         return Ok(());
-    }
-    let seq = tabs
-        .lock()
-        .ok()
-        .and_then(|tabs| tabs.get(&tab).map(|state| state.frame_seq))
-        .unwrap_or(0);
+    };
     let format = if page.render {
         json!({"format": "png"})
     } else {
@@ -1481,7 +1526,11 @@ fn still(
         Some(&page.session),
         "Page.captureScreenshot",
         format,
-        Pending::Still { tab, seq },
+        Pending::Still {
+            tab,
+            casts: page.casts,
+            size,
+        },
     )
 }
 
@@ -1547,7 +1596,7 @@ mod tests {
     #[test]
     fn a_browser_that_cannot_start_leaves_no_profile() {
         let missing = std::path::Path::new("/nonexistent/pluto-test-chromium");
-        assert!(start(missing).is_err());
+        assert!(start(missing, 1.0).is_err());
         assert!(!profile_path().exists());
     }
 
@@ -1627,6 +1676,27 @@ mod tests {
             self.write(json!({"id": request["id"], "error": {"code": -32000, "message": message}}));
         }
 
+        /// Casts a frame of `pixels` for a page that the browser says is `page` CSS pixels large.
+        fn cast(&mut self, pixels: (u32, u32), page: (f64, f64)) {
+            self.write(
+                json!({"method": "Page.screencastFrame", "sessionId": "session", "params": {
+                    "data": picture(pixels.0, pixels.1), "sessionId": 1,
+                    "metadata": {"deviceWidth": page.0, "deviceHeight": page.1}}}),
+            );
+        }
+
+        /// The tab once it shows its frame number `seq`.
+        fn frame(&self, seq: u64) -> TabState {
+            for _ in 0..500 {
+                let tab = self.preview.tab(1).expect("the tab");
+                if tab.frame_seq == seq {
+                    return tab;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no frame {seq}")
+        }
+
         /// What the search `asked` found, once the client knows.
         fn found(&self, asked: u64) -> Found {
             for _ in 0..500 {
@@ -1638,6 +1708,67 @@ mod tests {
             }
             panic!("no answer to {asked}")
         }
+    }
+
+    /// A picture of a page, as the browser sends it.
+    fn picture(width: u32, height: u32) -> String {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(width, height)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("a picture");
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    }
+
+    /// Chromium casts at the scale it was started with, whatever the page's: a frame may hold fewer
+    /// pixels than the page has on the screen.
+    #[test]
+    fn a_frame_keeps_its_pages_size_whatever_its_pixels() {
+        let mut browser = Browser::new();
+        browser.preview.resize(1, 300, 200, 1.5);
+        let still = browser.until("Page.captureScreenshot");
+        browser.answer(&still, json!({"data": picture(450, 300)}));
+        let shown = browser.frame(1);
+        assert_eq!(shown.display_size, Some((300.0, 200.0)));
+
+        browser.cast((300, 200), (300.0, 200.0));
+        let shown = browser.frame(2);
+        assert_eq!(shown.frame.expect("a frame").size, [300, 200]);
+        assert_eq!(shown.display_size, Some((300.0, 200.0)));
+    }
+
+    /// A page given another size or scale first sends a frame of the former one: it must not pass
+    /// for newer than the still asked for since.
+    #[test]
+    fn a_frame_of_the_former_size_does_not_replace_the_still() {
+        let mut browser = Browser::new();
+        browser.preview.resize(1, 300, 200, 1.0);
+        let still = browser.until("Page.captureScreenshot");
+        browser.cast((300, 200), (200.0, 133.0));
+        browser.answer(&still, json!({"data": picture(301, 200)}));
+        assert_eq!(browser.frame(1).frame.expect("a frame").size, [301, 200]);
+
+        // With no still to come, a frame is shown whatever it says.
+        browser.cast((300, 200), (200.0, 133.0));
+        let shown = browser.frame(2);
+        assert_eq!(shown.display_size, Some((300.0, 200.0)));
+    }
+
+    /// A window's edge dragged asks for stills faster than they come: the last one stays.
+    #[test]
+    fn the_last_still_asked_for_stays() {
+        let mut browser = Browser::new();
+        browser.preview.resize(1, 300, 200, 1.0);
+        browser.preview.resize(1, 310, 200, 1.0);
+        let first = browser.until("Page.captureScreenshot");
+        let second = browser.until("Page.captureScreenshot");
+        browser.answer(&first, json!({"data": picture(300, 200)}));
+        browser.answer(&second, json!({"data": picture(310, 200)}));
+        assert_eq!(browser.frame(2).display_size, Some((310.0, 200.0)));
+    }
+
+    #[test]
+    fn the_browser_starts_at_the_windows_scale() {
+        assert!(switches(1.5).contains(&"--force-device-scale-factor=1.5".to_owned()));
     }
 
     /// A page's own world never has the words, and cannot change what counts them.

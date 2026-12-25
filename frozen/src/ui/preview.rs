@@ -648,12 +648,7 @@ impl App {
                 }
             }
             if let Some((_, texture)) = self.preview.textures.get(&tab) {
-                // One texel per physical pixel keeps the page's text crisp;
-                // a server page's frames scale to its viewport.
-                let size = match state.display_size {
-                    Some((w, h)) => Vec2::new(w, h),
-                    None => Vec2::new(frame.size[0] as f32, frame.size[1] as f32) / ppp,
-                };
+                let size = drawn_size(frame.size, state.display_size, ppp);
                 let min = (area.min * ppp).round() / ppp;
                 ui.painter().image(
                     texture.id(),
@@ -941,9 +936,34 @@ fn centered_note(ui: &Ui, area: Rect, text: &str) {
     );
 }
 
+/// How large a frame of `pixels` is drawn, in points, for a page of `page` CSS pixels: over the
+/// whole page, or one texel per physical pixel, which keeps text crisp, when the two differ by a
+/// rounding.
+fn drawn_size(pixels: [usize; 2], page: Option<(f32, f32)>, ppp: f32) -> Vec2 {
+    let native = Vec2::new(pixels[0] as f32, pixels[1] as f32) / ppp;
+    let Some((width, height)) = page else {
+        return native;
+    };
+    let page = Vec2::new(width, height);
+    let gap = (page - native).abs() * ppp;
+    if gap.max_elem() < 1.0 { native } else { page }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_fills_its_page_and_stays_crisp_at_the_screens_own_scale() {
+        // Cast at 1x on a screen at 1.5: stretched over the page.
+        let page = Some((1000.0, 600.0));
+        assert_eq!(drawn_size([1000, 600], page, 1.5), Vec2::new(1000.0, 600.0));
+        // At the screen's scale, one texel per pixel: 1001 points are 1501.5 pixels, and a frame
+        // stretched by half a pixel would blur.
+        let odd = drawn_size([1501, 900], Some((1001.0, 600.0)), 1.5);
+        assert!((odd * 1.5 - Vec2::new(1501.0, 900.0)).length() < 0.01);
+        assert_eq!(drawn_size([300, 200], None, 2.0), Vec2::new(150.0, 100.0));
+    }
 
     #[test]
     fn addresses_normalize_like_upstream() {
