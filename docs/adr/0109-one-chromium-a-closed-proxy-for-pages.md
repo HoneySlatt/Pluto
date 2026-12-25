@@ -15,7 +15,10 @@ on Chromium 159 and Brave on the same version, found what each means misses:
 - DevTools' `Fetch` sees neither WebRTC, nor a preconnection, nor a page prepared in advance
   (speculation rules), nor what another process of the page asks: a frame of another site, a worker,
   a window it opens.
-- The header sees neither a navigation, nor a new window, nor WebRTC (`webrtc 'block'` does nothing).
+- The header sees neither a navigation nor WebRTC (`webrtc 'block'` does nothing).
+- A click with the middle button, Ctrl or Shift makes Chromium itself open a tab, whatever the
+  page's sandbox. Its first request leaves before DevTools can hold it or close it.
+- A page's `mailto:` starts the computer's mail program without a question, unless it is in a frame.
 
 ## Decision
 
@@ -30,19 +33,20 @@ way out. Above it:
 - a tab's page goes to its address only once Chromium has answered every setting: sent along with
   them, the first document can load before they hold it;
 - the page's other processes are held before they run (`Target.setAutoAttach`), under the same rule;
-  a window it opens is refused everything, then closed;
-- the throwaway profile forbids WebRTC beside the proxy and preparing pages, and a script removes
-  WebRTC from the page;
+- the page's header puts it in a sandbox that opens no window, as an app's frame is;
+- a script that runs before the page's own removes WebRTC, stops the clicks that would open a tab,
+  and tells the client the address of the link, or of the window asked for;
+- the throwaway profile forbids WebRTC beside the proxy, preparing pages, and `mailto:`;
 - a link or a window is offered to the owner only within two seconds of their click or key, in a card
-  that names the host and shows the whole address.
+  that names the host and shows the address, up to six rows of it. A mail link does nothing.
 
 A document handed over this way counts as public for Chromium, which then refuses it the local
-server's files (Local Network Access): the page's context alone is allowed them. A server reached
+server's files (Local Network Access): the contexts with a closed proxy are allowed them. A server reached
 over plain HTTP on another machine is besides declared safe when the browser starts, so the browser
 starts again when the owner changes server.
 
 An MCP app that declares frames (`frameDomains`) has no closed proxy: those frames load what their
-own site wants.
+own site wants, but nothing of this machine or its network.
 
 Chromium itself asks Google, each time it starts, for the updates of its parts and the accounts
 signed in: two switches stop it (`--disable-component-update`, `--gaia-url`).
@@ -61,7 +65,9 @@ signed in: two switches stop it (`--disable-component-update`, `--gaia-url`).
 
 ## Consequences
 
-- The owner's browser tabs keep the whole internet, in the browser's default context.
+- The owner's browser tabs keep the whole internet, in the browser's default context. They share the
+  profile: a mail link shows an error there too, in place of the mail program.
+- A page whose script goes to `mailto:` by itself is replaced by Chromium's error.
 - A document goes through the client, whole: a page of tens of megabytes is held in memory once.
 - The rules rest on behaviours of Chromium that its documentation does not promise. The test below is
   what tells when one changes.

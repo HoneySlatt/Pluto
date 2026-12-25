@@ -945,6 +945,17 @@ enum Pending {
 }
 
 impl Devtools {
+    /// Whether a page asked for is yet to come.
+    fn creates(&self) -> bool {
+        let mut pending = self.pending.values();
+        pending.any(|pending| matches!(pending, Pending::Created(_)))
+    }
+
+    fn close(&mut self, target: &str) -> Result<(), String> {
+        let params = json!({"targetId": target});
+        self.send(None, "Target.closeTarget", params, Pending::Ignore)
+    }
+
     /// Whether a still of the tab's page is yet to come.
     fn awaits_still(&self, tab: u64) -> bool {
         let mut pending = self.pending.values();
@@ -1027,8 +1038,9 @@ fn holds() -> Vec<(&'static str, Value)> {
         ("Fetch.enable", json!({"patterns": patterns})),
         (
             "Page.addScriptToEvaluateOnNewDocument",
-            json!({"source": guard::WITHOUT_CALLS, "runImmediately": true}),
+            json!({"source": guard::SCRIPT, "runImmediately": true}),
         ),
+        ("Runtime.addBinding", json!({"name": guard::LINK_BINDING})),
         // Its frames and workers, each held in its turn.
         (
             "Target.setAutoAttach",
@@ -1143,7 +1155,7 @@ fn drive(
         json!({"discover": true}),
         Pending::Ignore,
     )?;
-    // Every page waits before it loads, so that a window a render tab opens never does.
+    // Every page waits before it loads: a tab's is set up first, and any other is closed.
     devtools.send(
         None,
         "Target.setAutoAttach",
@@ -1518,7 +1530,9 @@ fn drive(
                         }
                         continue;
                     };
-                    for name in guard::LOCAL_NETWORK {
+                    let closed = serde_json::from_str(&settings)
+                        .is_ok_and(|settings: Value| Reach::closed(&settings));
+                    for name in guard::LOCAL_NETWORK.into_iter().filter(|_| closed) {
                         devtools.send(
                             None,
                             "Browser.setPermission",
@@ -1554,6 +1568,12 @@ fn drive(
                         continue;
                     };
                     let session = arrived.remove(&target);
+                    if !devtools.creates() {
+                        // Those left were opened by a click, and no one shows them.
+                        for (stray, _) in arrived.drain() {
+                            devtools.close(&stray)?;
+                        }
+                    }
                     // Closed before it had a page.
                     if !tabs
                         .lock()
@@ -1833,7 +1853,8 @@ fn drive(
                 if params["waitingForDebugger"] != true {
                     continue;
                 }
-                if info["openerId"].as_str().is_none_or(str::is_empty) {
+                let opened = info["openerId"].as_str().is_some_and(|id| !id.is_empty());
+                if !opened && devtools.creates() {
                     // A tab's own: it is set up once `Target.createTarget` answers.
                     arrived.insert(id.to_owned(), attached.to_owned());
                     continue;
@@ -1841,32 +1862,30 @@ fn drive(
                 let context = info["browserContextId"].as_str().unwrap_or_default();
                 let mut held = contexts.values();
                 let held = held.any(|of| matches!(of, Context::Ready(id) if id == context));
-                if held {
-                    // Left waiting, it would hold up the page that opened it: it goes on, unable to
-                    // load, then closes.
-                    let all = json!({"patterns": [{"urlPattern": "*"}]});
-                    devtools.send(Some(attached), "Fetch.enable", all, Pending::Ignore)?;
+                if held || !opened {
+                    // No one would see it, and nothing holds it. The pages' sandbox and
+                    // `guard::SCRIPT` prevent it: its first request leaves all the same.
+                    devtools.close(id)?;
+                    continue;
                 }
+                // A window of a browser's tab, which its opener may need: no one follows it.
                 devtools.send(Some(attached), RESUME, json!({}), Pending::Ignore)?;
-                let (method, params) = if held {
-                    ("Target.closeTarget", json!({"targetId": id}))
-                } else {
-                    // A window of a browser's tab: no one follows it.
-                    ("Target.detachFromTarget", json!({"sessionId": attached}))
-                };
-                devtools.send(None, method, params, Pending::Ignore)?;
+                let params = json!({"sessionId": attached});
+                devtools.send(None, "Target.detachFromTarget", params, Pending::Ignore)?;
             }
             "Target.detachedFromTarget" => {
                 if let Some(session) = params["sessionId"].as_str() {
                     frames.detached(session);
                 }
             }
-            "Page.windowOpen" => {
+            "Runtime.bindingCalled" if params["name"] == guard::LINK_BINDING => {
                 let tab = tab_of(session).or_else(|| frames.tab(session.unwrap_or_default()));
                 let page = tab.and_then(|tab| pages.get(&tab));
-                if let (Some(tab), Some(page)) = (tab, page)
-                    && page.reach.is_some()
-                    && let Some(link) = params["url"].as_str().and_then(|url| page.offered(url))
+                let url = params["payload"]
+                    .as_str()
+                    .and_then(|url| serde_json::from_str::<String>(url).ok());
+                if let (Some(tab), Some(page), Some(url)) = (tab, page, url)
+                    && let Some(link) = page.offered(&url)
                 {
                     update(tab, &mut |state| state.links = vec![link.clone()]);
                 }

@@ -12,7 +12,9 @@
 //!   reach. It holds what neither sees: WebRTC, a window before it is closed, and what a later
 //!   Chromium adds.
 //!
-//! A window never loads: it is closed, and its address offered to the owner.
+//! It opens no window: its sandbox refuses those it asks for, and [`SCRIPT`] stops the clicks that
+//! would make Chromium open one by itself. A tab that the client did not ask for is closed. The
+//! address is offered to the owner instead.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,14 +25,63 @@ use crate::{html_render, mcp_app};
 /// Where the pages' contexts send what they may not reach: the port `discard`, on this machine.
 const NOWHERE: &str = "socks5://127.0.0.1:9";
 
-/// Takes WebRTC away from the pages, which have no use for it: a call reaches the hosts that a
-/// context connects to directly without a request that `Fetch` would see. No policy covers it.
-pub(super) const WITHOUT_CALLS: &str =
-    "delete globalThis.RTCPeerConnection; delete globalThis.webkitRTCPeerConnection;";
+/// The binding by which [`SCRIPT`] tells the address of a link that would open a tab.
+pub(super) const LINK_BINDING: &str = "__plutoLink";
 
-/// The profile's settings: calls go through a context's proxy or not at all, and nothing is loaded
-/// before it is asked for, which `Fetch` would not see.
-pub(super) const PREFERENCES: &str = r#"{"webrtc": {"ip_handling_policy": "disable_non_proxied_udp"}, "net": {"network_prediction_options": 2}}"#;
+/// Runs in the pages and their frames before any script of theirs.
+///
+/// It takes WebRTC away, for which they have no use: a call reaches the hosts that a context
+/// connects to directly without a request that `Fetch` would see. No policy covers it.
+///
+/// It stops a click made with the middle button or with Ctrl, Shift, Alt or Meta: on a link, Chromium
+/// opens a tab by itself then, whose first request leaves before anything can hold it, and no
+/// sandbox prevents it. The page hears the click all the same. The link's address is told instead,
+/// as is that of a link or a script that asks for a window, which the pages' sandbox refuses. A
+/// link to write a mail does nothing: refused by the profile, it would cost the page its place.
+/// What it uses is taken first, for a page to change nothing of it.
+pub(super) const SCRIPT: &str = r#"(() => {
+    delete globalThis.RTCPeerConnection;
+    delete globalThis.webkitRTCPeerConnection;
+    const { apply } = Reflect, { stringify } = JSON, tell = globalThis.__plutoLink;
+    const later = globalThis.setTimeout, windows = globalThis;
+    const read = (of, name) => {
+        const get = Object.getOwnPropertyDescriptor(of.prototype, name).get;
+        return (from) => apply(get, from, []);
+    };
+    const held = ['ctrlKey', 'shiftKey', 'altKey', 'metaKey'].map((name) => read(MouseEvent, name));
+    const prevented = read(Event, 'defaultPrevented');
+    const { preventDefault, composedPath } = Event.prototype;
+    const offer = (url) => { if (tell) tell(stringify(String(url))); };
+    const click = (event) => {
+        const other = event.type === 'auxclick' || held.some((key) => key(event));
+        const link = apply(composedPath, event, []).find((at) => at.href && /^(a|area)$/i.test(at.localName));
+        const target = link?.target || '_self';
+        const window = !/^_(self|parent|top)$/i.test(target) && !(target in windows);
+        const url = link && String(link.href.baseVal === undefined ? link.href
+            : new URL(link.href.baseVal, link.baseURI));
+        if (other || /^mailto:/i.test(url)) apply(preventDefault, event, []);
+        if (!link || !(other || window)) return;
+        if (other) offer(url);
+        else later(() => { if (!prevented(event)) offer(url); });
+    };
+    addEventListener('click', click, true);
+    addEventListener('auxclick', click, true);
+    const { open } = globalThis;
+    globalThis.open = function (url, name, ...rest) {
+        if (name && name in windows) return apply(open, this, [url, name, ...rest]);
+        if (url) offer(new URL(url, document.baseURI));
+        return null;
+    };
+})();"#;
+
+/// The profile's settings: calls go through a context's proxy or not at all, nothing is loaded
+/// before it is asked for, which `Fetch` would not see, and no page starts the mail program, which
+/// Chromium does without asking and no sandbox prevents outside a frame.
+pub(super) const PREFERENCES: &str = r#"{
+    "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
+    "net": {"network_prediction_options": 2},
+    "policy": {"url_blocklist": ["mailto:*"]}
+}"#;
 
 /// What a render tab may reach.
 pub(super) enum Reach {
@@ -84,6 +135,11 @@ impl Reach {
         }
         direct.extend(hosts);
         json!({"proxyServer": NOWHERE, "proxyBypassList": direct.join(";")})
+    }
+
+    /// Whether a context of these `settings` connects to its hosts alone.
+    pub(super) fn closed(settings: &Value) -> bool {
+        settings["proxyServer"] == NOWHERE
     }
 
     /// The Content-Security-Policy of its documents.
@@ -293,7 +349,8 @@ pub(super) fn plain_origin(server: &str) -> Option<String> {
 }
 
 /// The permissions a page's context needs to load its own files, by the names Chromium gave them
-/// from one version to the next. What it asks of any other address is refused all the same.
+/// from one version to the next. A context without the closed proxy is not given them: the sites
+/// that an app frames would reach this machine's network too.
 pub(super) const LOCAL_NETWORK: [&str; 3] =
     ["local-network-access", "local-network", "loopback-network"];
 

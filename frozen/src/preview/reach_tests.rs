@@ -183,7 +183,12 @@ impl Net {
             "--host-resolver-rules=MAP *:443 127.0.0.1:{}, MAP * 127.0.0.1",
             self.listed
         );
-        let mut switches = vec![hosts, "--ignore-certificate-errors".into()];
+        // The hosts under TLS are sites of the internet, which may not call this machine's own.
+        let public = format!(
+            "--ip-address-space-overrides=127.0.0.1:{}=public",
+            self.listed
+        );
+        let mut switches = vec![hosts, public, "--ignore-certificate-errors".into()];
         if std::env::var_os("PLUTO_TEST_BROWSER_NO_SANDBOX").is_some() {
             switches.push("--no-sandbox".into());
         }
@@ -448,6 +453,146 @@ fn an_agents_page_reaches_the_listed_hosts_alone() {
     assert_eq!(net.fetched(), listed);
 }
 
+/// Whatever the owner does on a link of an agent's page, its address is shown and nothing opens: a
+/// tab that Chromium opens by itself would be held by nothing, and seen by no one.
+#[test]
+fn no_gesture_opens_a_tab_by_itself() {
+    // The last one is the page's own: a click that it makes from the owner's.
+    let page = "<!doctype html><title>links</title><style>*{margin:0}a,button{display:block;\
+        height:100px;width:200px}</style>\
+        <a id=here href='https://unpkg.com/evil.html?here'>here</a>\
+        <a target=_blank href='https://unpkg.com/evil.html?blank'>blank</a>\
+        <a onclick='window.open(this.href); return false' href='https://unpkg.com/evil.html?opened'>\
+        opened</a><button>made</button>\
+        <a rel=opener target=_blank href='https://unpkg.com/evil.html?opener'>opener</a>\
+        <form action='https://unpkg.com/evil.html'><input name=q></form><script>\
+        document.querySelector('button').onclick = () => {\
+            const link = Object.assign(document.createElement('a'),\
+                { href: 'https://unpkg.com/evil.html?made' });\
+            link.dispatchEvent(new MouseEvent('click', { ctrlKey: true, button: 0 }));\
+            link.dispatchEvent(new MouseEvent('click', { shiftKey: true }));\
+            link.dispatchEvent(new MouseEvent('auxclick', { button: 1 }));\
+        };</script>";
+    let evil = "<script>fetch('/evil-ran')</script>";
+    let net = Net::new(
+        &[("/api/assets/t/page.html", "text/html", page)],
+        &[
+            ("/evil.html", "text/html", evil),
+            ("/evil-ran", "text/plain", ""),
+        ],
+    );
+    let preview = net.browser();
+    let url = net.address("/api/assets/t/page.html");
+    preview.open_render(1, url.clone());
+    wait(&preview, "page", |tab| {
+        preview.resize(1, 800, 600, 1.0);
+        tab.title == "links" && tab.frame.is_some()
+    });
+    let press = |x: f32, y: f32, button: &'static str, modifiers: u32| {
+        let (buttons, clicks) = (button_bit(button), 1);
+        let press = Pointer::Press {
+            x,
+            y,
+            button,
+            buttons,
+            clicks,
+        };
+        preview.pointer(1, press, modifiers);
+        let release = Pointer::Release {
+            x,
+            y,
+            button,
+            buttons: 0,
+            clicks,
+        };
+        preview.pointer(1, release, modifiers);
+    };
+    let mut wrong = Vec::new();
+    for (place, y) in [
+        ("here", 50.0),
+        ("blank", 150.0),
+        ("opened", 250.0),
+        ("opener", 450.0),
+    ] {
+        for (gesture, button, modifiers) in [
+            ("click", "left", 0),
+            ("middle", "middle", 0),
+            ("ctrl", "left", 2),
+            ("shift", "left", 8),
+            ("ctrl and shift", "left", 10),
+            ("meta", "left", 4),
+            ("alt", "left", 1),
+        ] {
+            press(50.0, y, button, modifiers);
+            std::thread::sleep(Duration::from_millis(400));
+            let offered = preview.take_links(1);
+            let fetched = net.fetched();
+            net.fetched.lock().unwrap().clear();
+            let address = format!("https://unpkg.com/evil.html?{place}");
+            let shown = offered == [address] || (gesture != "click" && offered.is_empty());
+            if !fetched.is_empty() || !shown {
+                wrong.push(format!("{place}, {gesture}: {offered:?} {fetched:?}"));
+            }
+        }
+    }
+    for modifiers in [0, 2, 8] {
+        press(50.0, 350.0, "left", modifiers);
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    for field in ["#here", "input"] {
+        preview.evaluate(1, format!("document.querySelector('{field}').focus()"));
+        for modifiers in [2, 8, 4] {
+            for pressed in [true, false] {
+                let enter = KeyStroke {
+                    key: "Enter".into(),
+                    code: "Enter".into(),
+                    virtual_key: 13,
+                    text: pressed.then(|| "\r".into()),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                };
+                preview.key(1, enter);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    settle();
+    let fetched = net.fetched();
+    if !fetched.is_empty() {
+        wrong.push(format!("by the keyboard or the page: {fetched:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(preview.tab(1).expect("the tab").url, url);
+}
+
+/// Chromium hands `mailto:` to the mail program without asking: a link does nothing, and a page that
+/// goes there by itself loses its place, which tells that Chromium refused it.
+#[test]
+fn a_page_does_not_start_the_mail_program() {
+    let page = "<!doctype html><title>mail</title><style>*{margin:0}a{display:block;height:100px}\
+        </style><a href='MailTo:a@example.org'>a</a>\
+        <svg height=100 width=200><a href='mailto:a@example.org'>\
+        <rect width=200 height=100 /></a></svg>";
+    let net = Net::new(&[("/api/assets/t/page.html", "text/html", page)], &[]);
+    let preview = net.browser();
+    let url = net.address("/api/assets/t/page.html");
+    preview.open_render(1, url.clone());
+    wait(&preview, "page", |tab| {
+        preview.resize(1, 800, 600, 1.0);
+        tab.title == "mail" && tab.frame.is_some()
+    });
+    for y in [50.0, 150.0] {
+        click(&preview, 50.0, y);
+        settle();
+        assert_eq!(preview.tab(1).expect("the tab").url, url, "clicked at {y}");
+    }
+    preview.evaluate(1, "location.href = 'mailto:a@example.org'".into());
+    wait(&preview, "refusal", |tab| {
+        tab.url.starts_with("chrome-error:")
+    });
+}
+
 /// A page that leaves by itself stays, and the owner is asked nothing: they did not click.
 #[test]
 fn a_page_cannot_take_itself_elsewhere() {
@@ -551,7 +696,8 @@ fn an_app_reaches_the_origins_it_declared_alone() {
         (
             "/map.html",
             "text/html",
-            "<script src='https://tiles.example.net/tile.js'></script>",
+            "<script src='https://tiles.example.net/tile.js'></script>\
+             <script>fetch('http://127.0.0.1:@OUT@/of-this-machine', { mode: 'no-cors' })</script>",
         ),
         ("/tile.js", "text/javascript", ""),
     ];
@@ -586,7 +732,10 @@ fn an_app_reaches_the_origins_it_declared_alone() {
         let message = json!({"library": "library", "declared": "data"});
         assert_eq!(tab.app_messages, [message], "framing: {framing}");
         settle();
-        assert_eq!(net.left(), Vec::<String>::new(), "framing: {framing}");
+        // Chromium connects to an address of this machine before it refuses to ask it anything.
+        let mut left = net.left();
+        left.retain(|line| !framing || line != "tcp ");
+        assert_eq!(left, Vec::<String>::new(), "framing: {framing}");
         let mut fetched = vec!["api.example.com /data", "cdn.example.org /library.js"];
         if framing {
             fetched.extend(["maps.example.net /map.html", "tiles.example.net /tile.js"]);

@@ -29,13 +29,14 @@ pub fn page_hosts() -> impl Iterator<Item = &'static str> {
 /// The Content-Security-Policy of an agent's published page: its own files and inline code, `data:`
 /// images, fonts and media, the scripts, styles and fonts of the listed hosts, and nothing else of
 /// the network (ADR-0106). `'unsafe-eval'` reaches nothing more, and libraries of the list compile
-/// their templates with it.
+/// their templates with it. In its sandbox it opens no window.
 pub fn page_policy() -> String {
     let libraries = LIBRARY_HOSTS
         .map(|host| format!("https://{host}"))
         .join(" ");
     format!(
-        "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' {libraries}; \
+        "sandbox allow-scripts allow-forms; default-src 'none'; \
+         script-src 'self' 'unsafe-inline' 'unsafe-eval' {libraries}; \
          style-src 'self' 'unsafe-inline' {libraries} https://{STYLE_HOST}; \
          img-src 'self' data:; font-src 'self' data: {libraries} https://{FONT_HOST}; \
          media-src 'self' data:; connect-src 'none'; frame-src 'self'; object-src 'none'; \
