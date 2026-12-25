@@ -11,6 +11,12 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
 - Office editors: agents write documents as files, and Pluto previews them.
 - Joining calls; actions on a smart home.
 - OpenDesign's catalog of design systems.
+- Old threads deleted by themselves, asked by the owner on 2026-12-25 to keep the database small: a
+  setting, off at first, for threads without activity for some months, with their subagents'
+  threads, which weigh twice the owner's own. Decided: after the switch (A3) and the reclaim, the
+  database is measured again, and the rule is proposed with its figures if it still grows too fast
+  ([what fills it](measurements.md#what-fills-the-database)). T3 has no such rule: it would be an
+  addition of Pluto's.
 - A Nix build without the web client.
 - The fork exists on one disk only: its branch `pluto` is pushed nowhere. A private copy would
   protect it; the owner's call.

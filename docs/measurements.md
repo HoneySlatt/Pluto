@@ -310,6 +310,34 @@ How: the server and a program that opens threads with `pluto-core` run in one `b
 sandbox whose home is the copy; the time is from the start of the process to the first answer of
 `/.well-known/t3/environment`; the memory is `VmRSS`.
 
+### What fills the database
+
+The same migrated copy, read on 2026-12-25: 17.98 GiB, no free page. Its oldest thread is of
+2026-10-04: it grew that much in under three months.
+
+| What | Size | Rows |
+|---|---|---|
+| The event log, `orchestration_events` | 9.9 GiB, and 2.2 GiB of indexes | 2,779,753 events of 2,602 streams |
+| The items of the conversations, `orchestration_v2_projection_turn_items` | 2.9 GiB, and about 1.3 GiB of indexes | 570,961 |
+| The nodes of the runs, `orchestration_v2_projection_nodes` | 0.9 GiB, and 0.25 GiB of indexes | not counted |
+| The items' positions and the messages | 0.5 GiB with their indexes | not counted |
+
+The items' text by kind of thread: 1,285 MiB for the 1,811 threads of subagents, 570 MiB for the
+483 others, 222 MiB for the 286 deleted threads, whose content the old server never removes.
+Commands' output is 1,019 MiB of it, reasoning 392 MiB.
+
+- **What the new server's pruning would keep of the event log**: about 14,000 events and 17 MiB of
+  the 6,645 MiB of their text, counted with the rule of `ProjectionMaintenance.ts` (the last event
+  of each stream, a thread's creation, a run still running), without the prompts it also keeps. So
+  about 12 GiB of the 18 would go, and the database would be near 6 GiB once the space is given
+  back. This is an estimate: the pruning and the reclaim were not run.
+- `pluto-server doctor --dry-run` on the copy says "17.98 GiB, 0 KiB reclaimable": it counts the
+  pages already free, not what the pruning will free.
+- Not checked: whether deleting a thread removes its subagents' threads in the new server.
+
+How: `sqlite3` on the copy opened read-only and immutable; sizes from `dbstat`, text from
+`length(payload_json)`.
+
 ## The cuts of M1.4
 
 The client before and after [M1.4](history.md#m14--the-cuts) removed what the triage cut, on the

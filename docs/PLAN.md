@@ -81,6 +81,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Goal.** The owner's daily server is the new one.
 - **Delivers.** A backup of `~/.pluto`; the branch the NixOS configuration follows moved; the way
   back written: the old package with the backup, since the old server refuses a migrated database.
+  Then the database's space given back (T3's "Reclaim", or `pluto-server doctor`) and its size
+  read again: about 12 of its 18 GiB are an event log the new server prunes
+  ([the figures](measurements.md#what-fills-the-database)).
 - **Before it.** The Android app, built from the same commit, was run against the new server on the
   fixture: connection, threads, a request answered, a diff.
 - **Done when.** The owner has worked a day on it, on the desktop and on the phone.
