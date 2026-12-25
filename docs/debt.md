@@ -125,6 +125,12 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - Four windows of the settings have a fixed width and are cut in a very narrow window: "Add
   provider" and the usage prices (768 px), "Publish" and the task editor (576 px).
 - `pluto-core` sends a `POST` with a token in two places, `http.rs` and `access/calls.rs`.
+- A pull request's merge dialog reads the forge again as it opens, and blocks when the target branch
+  changed. One that changes while the dialog stays open is not seen: the merge then goes where the
+  forge says, since the server never checks the target. The picks of reviewers and labels that wait
+  for another write are lost when the page is left. GitLab's tool gives no reason for most
+  failures: a refused approval reads "not known". Seen on screen against a Forgejo made for the
+  trial only, never against a real forge.
 
 ## The server
 

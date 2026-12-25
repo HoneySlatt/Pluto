@@ -5,7 +5,7 @@
 //! Beside a chat, whose keys some of these are too, they are the page's once the pointer was last
 //! pressed in it or the keyboard is on a control of it.
 
-use eframe::egui::{Event, EventFilter, Key, Modifiers, Rect, Ui};
+use eframe::egui::{Event, EventFilter, Id, Key, Modifiers, Rect, TextEdit, Ui};
 
 use super::view::Scroll;
 use crate::app::App;
@@ -47,6 +47,11 @@ fn scroll_of(key: Key, modifiers: Modifiers, pressing: bool) -> Option<Scroll> {
     })
 }
 
+/// Whether what has the keyboard is a field, whose keys are its own.
+fn is_field(ui: &Ui, control: Id) -> bool {
+    TextEdit::load_state(ui.ctx(), control).is_some()
+}
+
 impl App {
     /// Whether the chat leaves the page in `body` alone on screen, or next to it.
     pub(super) fn is_read_alone(&self, body: Rect, window: Rect) -> bool {
@@ -63,6 +68,9 @@ impl App {
             return;
         };
         let focused = ui.memory(|memory| memory.focused());
+        if focused.is_some_and(|control| is_field(ui, control)) {
+            return;
+        }
         let own = match focused {
             Some(_) => reading.holds,
             None => reading.alone || self.prs.pressed,

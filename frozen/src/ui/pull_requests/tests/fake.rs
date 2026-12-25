@@ -1,9 +1,11 @@
 //! The client before a server whose forge holds what a test says, at the protocol's level: it
-//! answers the reads of pull requests as T3's does for GitHub, GitLab and Forgejo.
+//! answers the reads of pull requests as T3's does for GitHub, GitLab and Forgejo, and does the
+//! writes of one that its account may act on (`Kind::own`).
 
 use std::collections::HashMap;
 
 use eframe::egui::{self, Key, Vec2};
+use pluto_core::pull_requests::Reference;
 use serde_json::{Value, json};
 
 use crate::app::{App, PanelTab};
@@ -11,6 +13,9 @@ use crate::ui::settings_parts::testing::{Client, Sent};
 
 /// The favicons are the process's: a project of another test's name would ask for them over and over.
 pub const PROJECT: &str = "engine";
+
+/// The commit that the ones an account may act on are at.
+pub const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A forge, as an address and a project of its repository name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +74,51 @@ impl Kind {
                 "url": "https://ci.example/build"}],
             "observedAt": 100.0, "capabilities": {"labels": true},
         })
+    }
+
+    /// The same for an account that may do everything the forge can: the `CAPABILITIES` of
+    /// `GitHubPullRequestProvider.ts`, `GitLabPullRequestProvider.ts` and
+    /// `ForgejoPullRequestProvider.ts`, and the `changeRequestActions` of their definitions.
+    pub fn own(self, number: u64) -> Value {
+        let (github, forgejo) = (self == Self::GitHub, self == Self::Forgejo);
+        let mut actions = vec!["merge", "close", "reopen", "update-branch"];
+        actions.extend(["enable-auto-merge", "disable-auto-merge"]);
+        if !forgejo {
+            actions.extend(["ready", "draft", "revert", "delete-branch"]);
+        }
+        if github {
+            actions.push("approve-workflows");
+        }
+        let methods = match forgejo {
+            true => json!(["merge", "squash", "rebase", "fast-forward"]),
+            false => json!(["merge", "squash", "rebase"]),
+        };
+        // GitLab has nothing that merges the base into the branch.
+        let updates = match self {
+            Self::GitLab => json!(["rebase"]),
+            _ => json!(["merge", "rebase"]),
+        };
+        let verdicts = json!(["comment", "approve", "request-changes"]);
+        with(
+            self.detail(number),
+            json!({
+                "headSha": SHA, "viewer": "ada", "autoMergeEnabled": false,
+                "mergeCapabilities": {"merge": true, "squash": true, "rebase": true,
+                    "fast-forward": forgejo},
+                "maintainerCanModify": false,
+                "capabilities": {"actions": actions, "comment": true, "labels": true,
+                    "mergeMethods": methods, "updateMethods": updates, "deleteBranch": !forgejo,
+                    "reactions": true, "stacks": github, "stackActions": github,
+                    "review": {"reply": !forgejo, "resolve": !forgejo, "verdicts": verdicts},
+                    "reviewers": {"request": true, "listCandidates": true,
+                        "searchCandidates": !forgejo},
+                    "edit": {"changeRequest": true, "maintainerEdits": !forgejo}},
+                "viewerPermissions": {"actions": actions, "comment": true, "resolve": !forgejo,
+                    "verdicts": verdicts, "requestReviewers": true, "labels": true,
+                    "updateMethods": updates, "maintainerEdits": !forgejo,
+                    "editChangeRequest": true},
+            }),
+        )
     }
 
     pub fn activity(self, number: u64) -> Value {
@@ -161,9 +211,168 @@ impl Forge {
         self.client.app()
     }
 
-    fn answer_to(&self, method: &str, asked: &Value) -> Result<Value, String> {
+    /// A server that ties a merge and a review to the commit that was read, and number 12, which
+    /// its account may act on.
+    pub fn acting(kind: Kind, size: Vec2) -> Self {
+        let mut forge = Self::new(kind, size);
+        forge.serves("0.1.17");
+        forge.held.insert(12, (kind.own(12), kind.activity(12)));
+        forge
+    }
+
+    /// The server says that it is of this version.
+    pub fn serves(&mut self, version: &str) {
+        self.app().state.config["environment"]["serverVersion"] = json!(version);
+        self.client.steps(2);
+    }
+
+    /// What the forge holds of number 12 changes, as if somebody did it there.
+    pub fn change(&mut self, changes: Value) {
+        let (detail, _) = self.held.get_mut(&12).expect("number 12");
+        *detail = with(detail.take(), changes);
+    }
+
+    /// The page reads number 12 again, as it does by itself after a while.
+    pub fn read_again(&mut self) {
+        let host = Some(self.kind.host());
+        let reference = Reference::new(PROJECT, host, "ada/engine", 12);
+        self.app().prs.cache.written(&reference);
+        self.client.steps(2);
+        self.serve();
+        self.client.steps(2);
+    }
+
+    /// The second press of what takes two, which a double click does not make.
+    pub fn confirm(&mut self, words: &str) {
+        self.client.pass(0.4);
+        self.client.click(words);
+    }
+
+    /// Does a write as T3's server and the forge do; `None` when `method` reads.
+    fn perform(&mut self, method: &str, asked: &Value) -> Option<Result<Value, String>> {
+        let number = asked["number"].as_u64()?;
+        let action = asked["action"].as_str().unwrap_or_default();
+        let head = self.held.get(&number)?.0["headSha"].clone();
+        let expected = &asked["expectedHeadSha"];
+        if !expected.is_null() && *expected != head {
+            // `pinnedHead` of `PullRequestService.ts`.
+            let (now, then) = (head.as_str()?, expected.as_str()?);
+            return Some(Err(format!(
+                "The head is now {now}, not {then}. Review the new commits first."
+            )));
+        }
+        let (detail, activity) = self.held.get_mut(&number)?;
+        let said =
+            |body: &Value, id: &str| comment(id, "ada", "12:00", body.as_str().expect("words"));
+        match (method, action) {
+            ("pullRequests.runAction", _) => {
+                *detail = with(
+                    detail.take(),
+                    match action {
+                        "merge" => json!({"state": "merged", "mergedAt": "2026-12-03T10:00:00Z"}),
+                        "close" => json!({"state": "closed"}),
+                        "reopen" => json!({"state": "open"}),
+                        "ready" => json!({"isDraft": false}),
+                        "draft" => json!({"isDraft": true}),
+                        "enable-auto-merge" => json!({"autoMergeEnabled": true,
+                            "autoMergeMethod": asked["mergeMethod"]}),
+                        "disable-auto-merge" => json!({"autoMergeEnabled": false}),
+                        "update-branch" => json!({"baseComparison": "ahead", "behindBy": 0,
+                            "headSha": "fedcba9876543210"}),
+                        "approve-workflows" => json!({"workflowApprovalsRequired": 0}),
+                        "delete-branch" | "revert" => json!({}),
+                        other => panic!("{other} is no action"),
+                    },
+                );
+            }
+            ("pullRequests.comment", _) => {
+                let comments = activity["comments"].as_array_mut().expect("the comments");
+                let id = format!("own-{}", comments.len());
+                comments.push(said(&asked["body"], &id));
+                activity["commentCount"] = json!(comments.len());
+            }
+            ("pullRequests.replyToThread", _) => {
+                let threads = activity["reviewThreads"]
+                    .as_array_mut()
+                    .expect("the threads");
+                let own = threads
+                    .iter_mut()
+                    .find(|one| one["id"] == asked["threadId"]);
+                let comments = own.expect("the thread")["comments"].as_array_mut();
+                comments
+                    .expect("its comments")
+                    .push(said(&asked["body"], "answer"));
+            }
+            ("pullRequests.setThreadResolution", _) => {
+                let threads = activity["reviewThreads"]
+                    .as_array_mut()
+                    .expect("the threads");
+                let own = threads
+                    .iter_mut()
+                    .find(|one| one["id"] == asked["threadId"]);
+                own.expect("the thread")["isResolved"] = asked["resolved"].clone();
+            }
+            ("pullRequests.update", _) => {
+                for (sent, held) in [
+                    ("title", "title"),
+                    ("body", "body"),
+                    ("maintainerCanModify", "maintainerCanModify"),
+                ] {
+                    if !asked[sent].is_null() {
+                        detail[held] = asked[sent].clone();
+                    }
+                }
+            }
+            (
+                "pullRequests.submitReview"
+                | "pullRequests.setReaction"
+                | "pullRequests.requestReviewers"
+                | "pullRequests.setLabels",
+                _,
+            ) => {}
+            _ => return None,
+        }
+        // The server answers a write with nothing.
+        Some(Ok(Value::Null))
+    }
+
+    /// What was written since the last look: the method, and what it says besides which pull
+    /// request it is for.
+    pub fn writes(&mut self) -> Vec<(&'static str, Value)> {
+        const READS: [&str; 10] = [
+            "list",
+            "detail",
+            "activity",
+            "checks",
+            "invalidate",
+            "linkedThreads",
+            "changeBreakdown",
+            "stack",
+            "reviewerCandidates",
+            "labelCandidates",
+        ];
+        let asked = self.asked().into_iter().filter_map(|one| match one {
+            Sent::Request(method, _, mut payload) => {
+                let method = method
+                    .strip_prefix("pullRequests.")
+                    .expect("a pull request's");
+                let own = payload.as_object_mut().expect("a payload");
+                for place in ["projectId", "host", "repository", "number"] {
+                    own.remove(place);
+                }
+                (!READS.contains(&method)).then_some((method, payload))
+            }
+            _ => None,
+        });
+        asked.collect()
+    }
+
+    fn answer_to(&mut self, method: &str, asked: &Value) -> Result<Value, String> {
         if let Some(why) = self.refuses.get(method) {
             return Err(why.clone());
+        }
+        if let Some(done) = self.perform(method, asked) {
+            return done;
         }
         if method == "pullRequests.list" {
             let mut entries: Vec<&Value> = self.held.values().map(|(detail, _)| detail).collect();
@@ -208,7 +417,30 @@ impl Forge {
                 json!({"code": {"additions": 20, "deletions": 1},
                     "tests": {"additions": 10, "deletions": 3}})
             }
-            _ => panic!("{method} writes, or is unknown to the forge"),
+            "pullRequests.stack" => detail["stack"].clone(),
+            "pullRequests.reviewerCandidates" => {
+                let query = asked["query"].as_str().unwrap_or_default();
+                let all = [
+                    ("u-zoe", "user", "zoe", true),
+                    ("u-bob", "user", "bob", false),
+                    ("t-mill", "team", "millers", false),
+                    ("u-far", "user", "faraday", false),
+                ];
+                // The last one is only found by whoever looks for it.
+                let sent = all.iter().filter(|(.., login, _)| match query {
+                    "" => *login != "faraday",
+                    query => login.contains(query),
+                });
+                let sent = sent.map(|(id, kind, login, requested)| {
+                    json!({"id": id, "kind": kind, "login": login, "isRequested": requested})
+                });
+                json!({"candidates": sent.collect::<Vec<Value>>(), "truncated": query.is_empty()})
+            }
+            "pullRequests.labelCandidates" => json!({"candidates": [
+                {"name": "mill", "color": "0e8a16", "isApplied": true},
+                {"name": "wind", "color": "d93f0b", "isApplied": false},
+                {"name": "sails", "isApplied": false}], "truncated": false}),
+            _ => panic!("{method} is unknown to the forge"),
         })
     }
 

@@ -132,10 +132,15 @@ impl Reader<'_> {
                 }
             }
         }
-        if !comment.reactions.is_empty() {
+        if !comment.reactions.is_empty() || self.reacts.is_some() {
             ui.add_space(8.0);
             let left = ui.cursor().left();
-            self.reactions(ui, left, width, &comment.reactions);
+            // GitCafe takes none on a review.
+            let refused = self.origin.provider == "gitcafe" && comment.review.is_some();
+            let reacts = self.reacts;
+            self.reacts = reacts.filter(|_| !refused);
+            self.reactions(ui, left, width, Some(&comment.id), &comment.reactions);
+            self.reacts = reacts;
         }
     }
 
@@ -152,7 +157,7 @@ impl Reader<'_> {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, 36.0), Sense::hover());
             self.heading(ui, rect, id, card);
             let comment = card.comment;
-            if comment.body.is_some() || !comment.reactions.is_empty() {
+            if comment.body.is_some() || !comment.reactions.is_empty() || self.reacts.is_some() {
                 self.said(ui, id, comment, inner, folds);
                 ui.add_space(PAD);
             }

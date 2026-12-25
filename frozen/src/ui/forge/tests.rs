@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use super::testing::{picture, site};
 use super::*;
 
+mod words;
+
 struct Sheet {
     origin: Origin,
     folds: Folds,
@@ -49,6 +51,7 @@ where
                     highlighter,
                     origin: &page.origin,
                     now: "2026-12-02T12:00:00Z".parse().unwrap(),
+                    reacts: None,
                     wishes: Vec::new(),
                 };
                 egui::ScrollArea::vertical()

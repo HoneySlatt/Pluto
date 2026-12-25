@@ -1,12 +1,20 @@
 //! What the pages of a forge have in common, whatever they are about: its people, its labels, its
 //! times, the text and the comments left there, the tabs of a page, what stands for what is not
-//! read yet, and why it could not be.
+//! read yet, and why it could not be. What a reader writes there too: the field for their words and
+//! the words not sent yet, the list that people and labels are picked from, their reactions, and
+//! what takes a second press.
 //!
 //! A page is drawn with a `Reader`, and does afterwards what the `Reader` heard (`Wish`): nothing
 //! here opens a page, and only the forge's own images are fetched without a click (ADR-0096).
 
 mod comments;
+mod confirm;
+mod drafts;
+mod field;
+mod menu;
 mod parts;
+mod picker;
+mod reactions;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
@@ -19,20 +27,27 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     Vec2,
 };
-use pluto_core::forge::{Body, Images, Label, Person, Reaction, breaks_lines};
+use pluto_core::forge::{Body, Feeling, Images, Label, Person, breaks_lines};
 use url::Url;
 
 use crate::highlight::Highlighter;
 use crate::theme::{self, Weight, font};
 use crate::ui::attachments::{self, Fetch, MediaState, Turn};
-use crate::ui::emoji;
 use crate::ui::markdown::{Markdown, Strangers};
 use crate::ui::media;
 use crate::ui::settings_parts::{show_focus, told};
 use crate::ui::widgets;
 
 pub(crate) use comments::{Card, Folds, Listing, framed, guess};
-pub(crate) use parts::{Blank, Notice, bars, ghost_button, ghost_width, nothing, section};
+pub(crate) use confirm::{Confirm, clicked_again, held};
+pub(crate) use drafts::{Drafts, Words};
+pub(crate) use field::Field;
+pub(crate) use menu::{Chosen, Menu};
+pub(crate) use parts::{
+    Act, Blank, Notice, Pressed, acts, bars, ghost_button, ghost_width, give_back, nothing, section,
+};
+pub(crate) use picker::{Picked, Picker, Stock};
+pub(crate) use reactions::{Feelings, Felt};
 
 pub(crate) const AMBER: Color32 = Color32::from_rgb(0xff, 0xb9, 0x00);
 /// The height of a line of 12 pixel text.
@@ -63,6 +78,14 @@ pub(crate) enum Wish {
     Show(media::Source, Arc<image::RgbaImage>),
     /// The menu of an image.
     ImageMenu(media::Source, Pos2),
+    /// A reaction given, or taken back, to a comment or to the text of the page.
+    React {
+        subject: Option<String>,
+        feeling: Feeling,
+        given: bool,
+    },
+    /// The reactions to choose from.
+    Feelings(Feelings),
 }
 
 /// Draws what a page holds, and hears what is asked of it.
@@ -70,6 +93,8 @@ pub(crate) struct Reader<'a> {
     pub highlighter: &'a mut Highlighter,
     pub origin: &'a Origin,
     pub now: DateTime<Utc>,
+    /// Whether the reader may react, and can now; `None` where nothing of it shows.
+    pub reacts: Option<bool>,
     pub wishes: Vec<Wish>,
 }
 
@@ -151,7 +176,8 @@ impl Line {
 /// An icon of the application's, or of the whole Lucide catalog for those only a forge needs.
 pub(crate) fn paint_icon(ui: &Ui, icon: &str, rect: Rect, color: Color32) {
     match icon {
-        "git-pull-request" | "octagon-x" | "circle-slash" | "tag" | "list-filter" => {
+        "git-pull-request" | "octagon-x" | "circle-slash" | "tag" | "list-filter"
+        | "smile-plus" => {
             crate::ui::lucide::paint(ui, rect, icon, color);
         }
         _ => theme::paint_icon(ui, icon, rect, rect.width(), color),
@@ -313,65 +339,6 @@ impl Reader<'_> {
             .with(("time", rect.left().to_bits(), rect.top().to_bits()));
         let exact = widgets::timestamp_tooltip(iso);
         told(ui, rect, id, &text, font, muted, Some(&exact));
-    }
-
-    /// The reactions to something, each with who gave it.
-    pub(crate) fn reactions(&self, ui: &mut Ui, left: f32, width: f32, reactions: &[Reaction]) {
-        if reactions.is_empty() {
-            return;
-        }
-        let small = font(12.0, Weight::Medium);
-        let mut at = Pos2::new(left, ui.cursor().top());
-        for (index, reaction) in reactions.iter().enumerate() {
-            let count = reaction.count.to_string();
-            let shown = widgets::text_width(ui, &reaction.shown, small.clone());
-            let own = 8.0 + shown + 6.0 + widgets::text_width(ui, &count, small.clone()) + 8.0;
-            if at.x + own > left + width && at.x > left {
-                at = Pos2::new(left, at.y + 28.0);
-            }
-            let chip = Rect::from_min_size(at, Vec2::new(own.min(width), 24.0));
-            let border = Stroke::new(1.0, theme::alpha(theme::border(), 0.8));
-            ui.painter().rect(
-                chip,
-                CornerRadius::same(12),
-                theme::alpha(theme::muted(), 0.5),
-                border,
-                StrokeKind::Inside,
-            );
-            let mut line = Line::new(chip.shrink2(Vec2::new(8.0, 0.0)));
-            let muted = theme::muted_foreground();
-            match emoji::first_emoji(&reaction.shown) {
-                Some(emoji) if emoji == reaction.shown => {
-                    let center = Pos2::new(line.x + shown / 2.0, chip.center().y);
-                    emoji::paint(ui, center, 12.0, &emoji);
-                    line.x += shown + 6.0;
-                }
-                _ => {
-                    line.text(ui, &reaction.shown, small.clone(), theme::foreground(), 6.0);
-                }
-            }
-            line.text(ui, &count, small.clone(), muted, 0.0);
-            let people = &reaction.people;
-            if !people.is_empty() {
-                let mut who = people
-                    .iter()
-                    .take(20)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let more = reaction.count.saturating_sub(people.len().min(20) as u64);
-                if more > 0 {
-                    who.push_str(&format!(" and {more} more"));
-                }
-                let id = ui.id().with(("reaction", at.y.to_bits(), index));
-                ui.interact(chip, id, Sense::hover()).on_hover_text(who);
-            }
-            at.x += own + 4.0;
-        }
-        ui.advance_cursor_after_rect(Rect::from_min_size(
-            Pos2::new(left, ui.cursor().top()),
-            Vec2::new(width, at.y + 24.0 - ui.cursor().top()),
-        ));
     }
 }
 

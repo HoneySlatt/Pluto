@@ -1,5 +1,6 @@
-//! One pull request, to read (`PullRequestDetailPanel.tsx`): what it is, then its summary or its
-//! timeline. Nothing here writes to the forge: what the reader asks is handed back as `Ask`s.
+//! One pull request (`PullRequestDetailPanel.tsx`): what it is, then its summary or its timeline.
+//! What the reader does to it is drawn in `actions` and `words`. Nothing here asks the server: what
+//! is wanted is handed back as `Ask`s.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,15 +12,18 @@ use eframe::egui::{
 use pluto_core::forge::Terms;
 use pluto_core::pull_requests::activity::{Activity, Filter};
 use pluto_core::pull_requests::cache::Known;
+use pluto_core::pull_requests::rights::Ruling;
+use pluto_core::pull_requests::writes::Write;
 use pluto_core::pull_requests::{Detail, Failure, Handoff};
 
+use super::actions::Acts;
 use super::glyphs::{checks_glyph, decision_glyph, state_glyph};
 use crate::highlight::Highlighter;
 use crate::theme::{self, Weight, font};
-use crate::ui::context_menu::{self, Item};
+use crate::ui::context_menu::Item;
 use crate::ui::forge::{
-    AMBER, Blank, Folds, Line, Listing, Notice, Origin, Reader, SMALL, Wish, badge, badge_width,
-    bars, link, paint_icon,
+    AMBER, Blank, Chosen, Confirm, Feelings, Felt, Folds, Line, Listing, Menu, Notice, Origin,
+    Picker, Reader, SMALL, Wish, Words, badge, badge_width, bars, held, link, paint_icon,
 };
 use crate::ui::in_view;
 use crate::ui::settings_parts::{show_focus, told};
@@ -43,10 +47,26 @@ pub(super) enum Tab {
 
 /// What a menu is open for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
+enum Open {
     Actions,
     Threads,
     Filter,
+}
+
+/// What a picker is open for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pick {
+    Reviewers,
+    Labels,
+}
+
+impl Pick {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Self::Reviewers => "reviewers",
+            Self::Labels => "labels",
+        }
+    }
 }
 
 /// How one pull request is being read: kept while the application runs.
@@ -61,7 +81,22 @@ pub(crate) struct View {
     /// The checks were asked for: the page goes to them.
     pub(super) to_checks: bool,
     origin: Arc<Origin>,
-    menu: Option<(Menu, context_menu::State)>,
+    menu: Option<(Open, Menu)>,
+    /// What was pressed once, of what takes two presses.
+    pub(super) confirm: Confirm,
+    pub(super) picker: Option<(Pick, Picker)>,
+    /// What was picked while something else was on its way: sent after it, one of each at most.
+    pub(super) picks: Vec<(Pick, Write)>,
+    feelings: Option<Feelings>,
+    /// What the review being written says.
+    pub(super) ruling: Ruling,
+    /// The field or the button that gets the keyboard once it is drawn.
+    pub(super) focus: Option<String>,
+    /// The commit that was read, which a merge and a review are for: a later one waits until the
+    /// reader asks for it.
+    pub(super) seen: Option<String>,
+    /// Since when the reader waits for the later commits.
+    pub(super) loading: Option<Instant>,
     /// How far the page is scrolled, how far it can be, and how much of it shows.
     offset: f32,
     end: f32,
@@ -96,6 +131,14 @@ impl Default for View {
             to_checks: false,
             origin: Arc::new(Origin::new("", "")),
             menu: None,
+            confirm: Confirm::default(),
+            picker: None,
+            picks: Vec::new(),
+            feelings: None,
+            ruling: Ruling::Comment,
+            focus: None,
+            seen: None,
+            loading: None,
             offset: 0.0,
             end: 0.0,
             height: 0.0,
@@ -139,6 +182,21 @@ impl View {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Ask {
     Refresh,
+    /// The commits pushed since the page was opened.
+    LoadCommits,
+    Write(Write),
+    /// What is asked in a dialog first: a merge of that commit, now or by itself, the update that
+    /// rewrites the branch, and the end of the branch.
+    Merge {
+        sha: String,
+        auto: bool,
+    },
+    Rebase,
+    DeleteBranch,
+    /// Whoever read what came of the last write is done with it.
+    Dismiss,
+    /// The people the forge finds for these words, or its labels.
+    Look(Pick, String),
     /// The lines changed, by kind.
     Breakdown,
     /// The settings of the forges' tools.
@@ -166,6 +224,7 @@ pub(super) struct Around<'a> {
     pub beside_list: bool,
     /// Where its first line starts: over the list, the button of the sidebar comes before it.
     pub left: f32,
+    pub acts: Acts<'a>,
 }
 
 /// The kind of forge an address is of, as far as it tells.
@@ -187,6 +246,8 @@ pub(super) struct Sheet<'a> {
     pub known: Option<&'a Known>,
     pub around: Around<'a>,
     pub view: &'a mut View,
+    /// What was typed here and not sent.
+    pub words: &'a mut Words,
     pub reader: Reader<'a>,
     pub asks: Vec<Ask>,
 }
@@ -198,6 +259,7 @@ pub(super) fn show(
     known: Option<&Known>,
     around: Around<'_>,
     view: &mut View,
+    words: &mut Words,
     highlighter: &mut Highlighter,
 ) -> (Vec<Ask>, Vec<Wish>) {
     let detail = known.and_then(|known| known.detail.value());
@@ -213,12 +275,16 @@ pub(super) fn show(
         highlighter,
         origin: &origin,
         now: around.now,
+        reacts: detail
+            .filter(|detail| around.acts.allowed && detail.rights.reactions)
+            .map(|_| around.connected && !around.acts.waits),
         wishes: Vec::new(),
     };
     let mut sheet = Sheet {
         known,
         around,
         view,
+        words,
         reader,
         asks: Vec::new(),
     };
@@ -238,6 +304,10 @@ impl Sheet<'_> {
 
     fn draw(&mut self, ui: &mut Ui, body: Rect) {
         let detail = self.known.and_then(|known| known.detail.value()).cloned();
+        if let Some((_, menu)) = &mut self.view.menu {
+            menu.keys(ui);
+        }
+        self.keep_commit(detail.as_deref());
         let crumbs = Rect::from_min_size(body.min, Vec2::new(body.width(), CRUMBS));
         self.crumbs(ui, crumbs, detail.as_deref());
         let border = Stroke::new(1.0, theme::alpha(theme::border(), 0.6));
@@ -245,10 +315,53 @@ impl Sheet<'_> {
             .hline(body.x_range(), crumbs.bottom() - 0.5, border);
         let page = Rect::from_min_max(crumbs.left_bottom(), body.max);
         match detail {
-            Some(detail) => self.page(ui, page, &detail),
-            None => self.nothing_read(ui, page),
+            Some(detail) => {
+                self.page(ui, page, &detail);
+                self.feelings(ui);
+                self.picker(ui, &detail);
+                self.menus(ui, Some(&detail));
+                self.send_picks();
+            }
+            None => {
+                self.nothing_read(ui, page);
+                self.menus(ui, None);
+            }
         }
-        self.menus(ui);
+    }
+
+    /// The reactions to choose from, over the page.
+    fn feelings(&mut self, ui: &mut Ui) {
+        let mut wishes = std::mem::take(&mut self.reader.wishes);
+        for wish in wishes.extract_if(.., |wish| {
+            matches!(wish, Wish::Feelings(_) | Wish::React { .. })
+        }) {
+            match wish {
+                Wish::React {
+                    subject,
+                    feeling,
+                    given,
+                } => self.asks.push(Ask::Write(Write::React {
+                    subject,
+                    feeling,
+                    given,
+                })),
+                Wish::Feelings(feelings) => self.view.feelings = Some(feelings),
+                _ => {}
+            }
+        }
+        self.reader.wishes = wishes;
+        let Some(mut feelings) = self.view.feelings.take() else {
+            return;
+        };
+        match feelings.show(ui) {
+            Felt::Nothing => self.view.feelings = Some(feelings),
+            Felt::Closed => {}
+            Felt::Chosen(feeling) => self.asks.push(Ask::Write(Write::React {
+                subject: feelings.subject,
+                feeling,
+                given: true,
+            })),
+        }
     }
 
     /// Whose it is and its number, and its title once that is scrolled away.
@@ -280,9 +393,12 @@ impl Sheet<'_> {
             let more = id.with("more");
             let button = widgets::icon_button(ui, place, more, "ellipsis", 14.0, muted, &name);
             show_focus(ui, &button, place, 6);
-            if button.clicked() {
-                self.open_menu(Menu::Actions, place);
+            if button.clicked() && !held(ui) {
+                self.open_menu(Open::Actions, place);
             }
+        }
+        if let Some(detail) = detail {
+            self.primary(ui, &mut line, detail);
         }
         let threads = self.known.and_then(|known| known.threads.value());
         let count = threads.map_or(0, |threads| threads.len());
@@ -302,7 +418,7 @@ impl Sheet<'_> {
                 inner.icon(ui, "messages-square", 14.0, muted, 6.0);
                 inner.text(ui, &count.to_string(), small, muted, 0.0);
                 if response.on_hover_text(name).clicked() {
-                    self.open_menu(Menu::Threads, place);
+                    self.open_menu(Open::Threads, place);
                 }
             }
         }
@@ -358,32 +474,31 @@ impl Sheet<'_> {
         }
     }
 
-    fn open_menu(&mut self, menu: Menu, anchor: Rect) {
+    fn open_menu(&mut self, open: Open, anchor: Rect) {
         let at = Pos2::new(anchor.right(), anchor.bottom() + 4.0);
-        let state = context_menu::State::dropdown(at).aligned_end();
+        self.view.confirm.release();
         self.view.menu = match self.view.menu.take() {
-            Some((open, _)) if open == menu => None,
-            _ => Some((menu, state)),
+            Some((of, _)) if of == open => None,
+            _ => Some((open, Menu::under(at))),
         };
     }
 
     pub(super) fn open_filter(&mut self, anchor: Rect) {
-        self.open_menu(Menu::Filter, anchor);
+        self.open_menu(Open::Filter, anchor);
     }
 
-    fn menus(&mut self, ui: &mut Ui) {
-        let Some((menu, state)) = self.view.menu.take() else {
+    fn menus(&mut self, ui: &mut Ui, detail: Option<&Detail>) {
+        let Some((of, mut menu)) = self.view.menu.take() else {
             return;
         };
-        let read = self.known.and_then(|known| known.detail.value()).is_some();
         let forge = self.terms().forge_name();
-        let items: Vec<Item> = match menu {
-            Menu::Actions => {
+        let mut items: Vec<Item> = match of {
+            Open::Actions => {
                 let refreshing = self.known.is_some_and(Known::refreshing);
                 let mut refresh = Item::new("refresh", "Refresh").icon("refresh-cw");
                 refresh.disabled = refreshing || !self.around.connected;
                 let mut items = vec![refresh];
-                if read {
+                if detail.is_some() {
                     let ask = Item::new("ask", "Ask a question").icon("message-circle");
                     items.push(ask.separated());
                     items.push(Item::new("explain", "Explain").icon("sparkles"));
@@ -392,9 +507,12 @@ impl Sheet<'_> {
                 items.push(open.separated());
                 items.push(Item::new("link", "Copy link").icon("link"));
                 items.push(Item::new("number", "Copy number").icon("hash"));
+                if let Some(detail) = detail {
+                    self.life(ui, detail, &mut items);
+                }
                 items
             }
-            Menu::Threads => {
+            Open::Threads => {
                 let threads = self.known.and_then(|known| known.threads.value());
                 let threads = threads.into_iter().flat_map(|threads| threads.iter());
                 let items = threads.map(|thread| {
@@ -406,7 +524,7 @@ impl Sheet<'_> {
                 });
                 items.collect()
             }
-            Menu::Filter => {
+            Open::Filter => {
                 let item = |id: &str, label: &str, on: bool| Item {
                     checked: Some(on),
                     ..Item::new(id, label)
@@ -418,14 +536,18 @@ impl Sheet<'_> {
                 ]
             }
         };
-        let mut open = Some(state);
-        let picked = context_menu::show(ui, &mut open, &items);
-        self.view.menu = open.map(|state| (menu, state));
-        let Some(picked) = picked else {
-            return;
+        let picked = match menu.show(ui, &mut items) {
+            Chosen::Nothing => {
+                self.view.menu = Some((of, menu));
+                return;
+            }
+            Chosen::Closed => {
+                self.view.confirm.release();
+                return;
+            }
+            Chosen::Item(picked) => picked,
         };
-        self.view.menu = None;
-        if menu == Menu::Threads {
+        if of == Open::Threads {
             self.asks.push(Ask::OpenThread(picked));
             return;
         }
@@ -441,7 +563,14 @@ impl Sheet<'_> {
             "number" => ui.ctx().copy_text(format!("#{}", self.around.number)),
             "bots" => self.view.filter.bots = !self.view.filter.bots,
             "resolved" => self.view.filter.resolved = !self.view.filter.resolved,
-            _ => {}
+            _ => {
+                // The first press of what takes two leaves the menu open.
+                if let Some(detail) = detail
+                    && self.live(ui, detail, &picked)
+                {
+                    self.view.menu = Some((of, menu));
+                }
+            }
         }
     }
 
@@ -599,20 +728,7 @@ impl Sheet<'_> {
         let id = self.around.id.with("head");
         let muted = theme::muted_foreground();
         ui.add_space(12.0);
-        let title = widgets::galley(
-            ui,
-            &detail.title,
-            font(16.0, Weight::SemiBold),
-            theme::foreground(),
-            24.0,
-            width,
-        );
-        let at = ui.cursor().min;
-        let height = title.size().y;
-        let said = widgets::selectable_galley(ui, id.with("title"), at, title, theme::foreground());
-        let heading = egui::WidgetType::Label;
-        said.widget_info(|| egui::WidgetInfo::labeled(heading, true, &detail.title));
-        ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        self.title(ui, id.with("title"), detail, width);
         ui.add_space(8.0);
 
         let row = |ui: &mut Ui| {
@@ -671,7 +787,9 @@ impl Sheet<'_> {
             let id = id.with("checkout");
             self.copyable(ui, &mut line, id, &command, CHECKOUT, false);
         }
+        self.branch_and_checks(ui, detail, width);
         self.notices(ui, width);
+        self.outcomes(ui, detail, width);
         ui.add_space(8.0);
     }
 

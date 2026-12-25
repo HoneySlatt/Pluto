@@ -1,0 +1,121 @@
+//! The words typed on the pages of a forge and not sent, each kept for its own page and across a
+//! restart.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// The pause in typing before they are saved.
+const PAUSE: Duration = Duration::from_millis(800);
+/// More pages than anybody leaves words on: past it, those left the longest ago go.
+const PAGES: usize = 256;
+
+/// What was typed on one page, by the names of its fields. One that is there and empty is a text
+/// that is being emptied.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Words {
+    fields: BTreeMap<String, String>,
+    changed: bool,
+}
+
+impl Words {
+    pub(crate) fn get(&self, field: &str) -> Option<&str> {
+        self.fields.get(field).map(String::as_str)
+    }
+
+    pub(crate) fn has(&self, field: &str) -> bool {
+        self.fields.contains_key(field)
+    }
+
+    pub(crate) fn set(&mut self, field: &str, text: String) {
+        if self.get(field) != Some(&text) {
+            self.fields.insert(field.to_owned(), text);
+            self.changed = true;
+        }
+    }
+
+    pub(crate) fn remove(&mut self, field: &str) {
+        self.changed |= self.fields.remove(field).is_some();
+    }
+
+    /// `text` has reached the forge: it goes, unless it was changed while it was on its way.
+    pub(crate) fn sent(&mut self, field: &str, text: &str) {
+        if self.get(field) == Some(text) {
+            self.remove(field);
+        }
+    }
+}
+
+/// The words of every page, the last ones typed last.
+#[derive(Debug, Default)]
+pub(crate) struct Drafts {
+    pages: Vec<(String, Words)>,
+    /// Since when some of them are not saved.
+    changed: Option<Instant>,
+}
+
+impl Drafts {
+    /// From what the last run saved.
+    pub(crate) fn read(saved: &Value) -> Self {
+        let pages = saved.as_array().into_iter().flatten().filter_map(|page| {
+            let fields = page["fields"].as_object()?.iter();
+            let fields = fields.filter_map(|(name, text)| Some((name, text.as_str()?)));
+            let words = Words {
+                fields: fields
+                    .map(|(name, text)| (name.clone(), text.to_owned()))
+                    .collect(),
+                changed: false,
+            };
+            Some((page["page"].as_str()?.to_owned(), words))
+        });
+        Self {
+            pages: pages.collect(),
+            changed: None,
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let pages = self
+            .pages
+            .iter()
+            .map(|(page, words)| json!({"page": page, "fields": words.fields}));
+        Value::Array(pages.collect())
+    }
+
+    /// The words of a page, to be put back once it was drawn.
+    pub(crate) fn take(&mut self, page: &str) -> Words {
+        let place = self.pages.iter_mut().find(|(of, _)| of == page);
+        place
+            .map(|(_, words)| std::mem::take(words))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn put(&mut self, page: &str, mut words: Words, now: Instant) {
+        let place = self.pages.iter().position(|(of, _)| of == page);
+        if !std::mem::take(&mut words.changed) {
+            if let Some(place) = place {
+                self.pages[place].1 = words;
+            }
+            return;
+        }
+        self.changed = Some(now);
+        self.pages.retain(|(of, _)| of != page);
+        if !words.fields.is_empty() {
+            if self.pages.len() >= PAGES {
+                self.pages.remove(0);
+            }
+            self.pages.push((page.to_owned(), words));
+        }
+    }
+
+    /// How long until they are to be saved, `None` when they are.
+    pub(crate) fn unsaved(&self, now: Instant) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.changed?);
+        Some(PAUSE.saturating_sub(since))
+    }
+
+    pub(crate) fn saved(&mut self) {
+        self.changed = None;
+    }
+}

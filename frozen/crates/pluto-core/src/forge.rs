@@ -359,17 +359,107 @@ pub struct Label {
 }
 
 impl Label {
+    fn read(value: &Value) -> Option<Self> {
+        Some(Self {
+            name: Some(line_of(&value["name"])).filter(|name| !name.is_empty())?,
+            color: value["color"].as_str().and_then(hex_color),
+            description: Some(line_of(&value["description"])).filter(|d| !d.is_empty()),
+        })
+    }
+
     pub fn read_all(value: &Value) -> Vec<Self> {
         let labels = value.as_array().into_iter().flatten();
-        labels
-            .filter_map(|label| {
-                Some(Self {
-                    name: Some(line_of(&label["name"])).filter(|name| !name.is_empty())?,
-                    color: label["color"].as_str().and_then(hex_color),
-                    description: Some(line_of(&label["description"])).filter(|d| !d.is_empty()),
-                })
+        labels.filter_map(Self::read).collect()
+    }
+}
+
+/// What a picker offers: someone, a team, or a label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    Person(Person),
+    Team(Person),
+    Label(Label),
+}
+
+/// One of the things that a page of a forge can be given, such as a reviewer or a label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// What the server knows it by, as it came: what is shown may have been cut or named.
+    pub id: String,
+    pub offer: Offer,
+    /// The page has it already.
+    pub held: bool,
+}
+
+/// What a page can be given, and whether the forge has more than it sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Candidates {
+    pub all: Vec<Candidate>,
+    pub truncated: bool,
+}
+
+impl Candidates {
+    /// The people and teams that can be asked to look. A kind that this version does not know could
+    /// not be sent back as it is meant: it is left out.
+    pub fn people(value: &Value) -> Option<Self> {
+        Self::read(value, |one| {
+            let person = Person::read(one)?;
+            Some(Candidate {
+                id: filled(&one["id"])?,
+                offer: match one["kind"].as_str()? {
+                    "user" => Offer::Person(person),
+                    "team" => Offer::Team(person),
+                    _ => return None,
+                },
+                held: one["isRequested"] == true,
             })
-            .collect()
+        })
+    }
+
+    /// The labels of the repository.
+    pub fn labels(value: &Value) -> Option<Self> {
+        Self::read(value, |one| {
+            Some(Candidate {
+                id: filled(&one["name"])?,
+                offer: Offer::Label(Label::read(one)?),
+                held: one["isApplied"] == true,
+            })
+        })
+    }
+
+    fn read(value: &Value, one: impl Fn(&Value) -> Option<Candidate>) -> Option<Self> {
+        Some(Self {
+            all: value["candidates"]
+                .as_array()?
+                .iter()
+                .filter_map(one)
+                .collect(),
+            truncated: value["truncated"] == true,
+        })
+    }
+}
+
+impl Candidate {
+    /// What it is called where it is picked.
+    pub fn name(&self) -> &str {
+        match &self.offer {
+            Offer::Person(person) | Offer::Team(person) => &person.login,
+            Offer::Label(label) => &label.name,
+        }
+    }
+
+    /// What is told of it besides: a person's name, what a label is for.
+    pub fn about(&self) -> Option<&str> {
+        match &self.offer {
+            Offer::Person(person) | Offer::Team(person) => person.name.as_deref(),
+            Offer::Label(label) => label.description.as_deref(),
+        }
+    }
+
+    /// Whether it answers to `query`, in small letters.
+    pub fn matches(&self, query: &str) -> bool {
+        let holds = |text: &str| text.to_lowercase().contains(query);
+        query.is_empty() || holds(self.name()) || self.about().is_some_and(holds)
     }
 }
 
@@ -383,13 +473,64 @@ fn hex_color(text: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
+words! {
+    /// What a reader answers a text with, in one press (`PullRequestReactionContent`).
+    Feeling {
+        ThumbsUp = "thumbs-up",
+        ThumbsDown = "thumbs-down",
+        Laugh = "laugh",
+        Hooray = "hooray",
+        Confused = "confused",
+        Heart = "heart",
+        Rocket = "rocket",
+        Eyes = "eyes",
+    }
+}
+
+impl Feeling {
+    /// Those a reader is offered, in T3's order.
+    pub const ALL: [Self; 8] = [
+        Self::ThumbsUp,
+        Self::ThumbsDown,
+        Self::Laugh,
+        Self::Hooray,
+        Self::Confused,
+        Self::Heart,
+        Self::Rocket,
+        Self::Eyes,
+    ];
+
+    /// Its emoji, or the server's word for one this version does not know.
+    pub fn shown(&self) -> String {
+        match self {
+            Self::ThumbsUp => "👍".to_owned(),
+            Self::ThumbsDown => "👎".to_owned(),
+            Self::Laugh => "😄".to_owned(),
+            Self::Hooray => "🎉".to_owned(),
+            Self::Confused => "😕".to_owned(),
+            Self::Heart => "❤️".to_owned(),
+            Self::Rocket => "🚀".to_owned(),
+            Self::Eyes => "👀".to_owned(),
+            Self::Unknown(word) => humanized(word),
+        }
+    }
+
+    /// "thumbs up".
+    pub fn name(&self) -> String {
+        self.word().replace('-', " ")
+    }
+}
+
 /// How many people gave a reaction, and who (`PullRequestReaction`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reaction {
+    pub feeling: Feeling,
     /// Its emoji, or the server's word for one this version does not know.
     pub shown: String,
     pub count: u64,
     pub people: Vec<String>,
+    /// The account that the forge is read with gave it.
+    pub mine: bool,
 }
 
 impl Reaction {
@@ -397,20 +538,12 @@ impl Reaction {
         let reactions = value.as_array().into_iter().flatten();
         reactions
             .filter_map(|reaction| {
-                let word = reaction["content"].as_str()?;
+                let feeling = Feeling::of(reaction["content"].as_str()?);
                 let people = reaction["actors"].as_array().into_iter().flatten();
                 Some(Self {
-                    shown: match word {
-                        "thumbs-up" => "👍".to_owned(),
-                        "thumbs-down" => "👎".to_owned(),
-                        "laugh" => "😄".to_owned(),
-                        "hooray" => "🎉".to_owned(),
-                        "confused" => "😕".to_owned(),
-                        "heart" => "❤️".to_owned(),
-                        "rocket" => "🚀".to_owned(),
-                        "eyes" => "👀".to_owned(),
-                        other => humanized(&one_line(other)),
-                    },
+                    shown: feeling.shown(),
+                    feeling,
+                    mine: reaction["viewerHasReacted"] == true,
                     count: reaction["count"].as_u64().unwrap_or(0),
                     people: people
                         .map(|person| match person.as_str() {
@@ -535,11 +668,68 @@ fn visible_body(body: &str) -> Option<String> {
         true => body.replace("\r\n", "\n").replace('\r', "\n").into(),
         false => body.into(),
     };
-    let body = body.trim_end();
-    // Four spaces open a block of code: only whole blank lines go.
-    let start = body.find(|c: char| !c.is_whitespace()).unwrap_or(0);
-    let line = body[..start].rfind('\n').map_or(0, |at| at + 1);
-    Some(body[line..].to_owned())
+    Some(without_blank_lines(&body).to_owned())
+}
+
+/// The words to look for, as they are sent: the server takes a hundred characters
+/// (`PullRequestReviewerCandidatesInput`).
+pub fn looked_for(query: &str) -> String {
+    let cut: String = query.trim().chars().take(100).collect();
+    cut.trim_end().to_owned()
+}
+
+/// How long a text left on a forge may be, as the server counts it (`isMaxLength`): in the units
+/// of UTF-16.
+pub const TEXT: usize = 65_536;
+
+/// Whether the server would refuse `text` for its length, whatever the forge thinks of it.
+pub fn too_long(text: &str, most: usize) -> bool {
+    text.len() > most && text.encode_utf16().count() > most
+}
+
+/// `text` without the blank lines around it, which is what is sent of one that was typed
+/// (`trimCommentBody`). Four spaces open a block of code: only whole lines go.
+pub fn without_blank_lines(text: &str) -> &str {
+    let text = text.trim_end();
+    let start = text.find(|c: char| !c.is_whitespace()).unwrap_or(0);
+    let line = text[..start].rfind('\n').map_or(0, |at| at + 1);
+    &text[line..]
+}
+
+/// Whether a `readable_failure` is that of a command that failed, and nothing of why (`TOOL_NOISE`).
+pub fn says_nothing(said: &str) -> bool {
+    let words = said.trim_end_matches('.').to_lowercase();
+    let code = |words: &str| {
+        let rest = words
+            .strip_prefix("exited with ")
+            .or(words.strip_prefix("exit with "));
+        let rest = rest.and_then(|rest| {
+            rest.strip_prefix("code ")
+                .or_else(|| rest.strip_prefix("status "))
+        });
+        rest.is_some_and(|code| !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let failed = || {
+        let rest = words.strip_suffix("failed")?.trim_end();
+        let rest = rest.strip_suffix("command").unwrap_or(rest).trim_end();
+        let tool = rest
+            .strip_suffix("cli")
+            .or_else(|| rest.strip_suffix("api"));
+        let forge = tool.unwrap_or(rest).trim_end();
+        let known = [
+            "",
+            "github",
+            "gitlab",
+            "forgejo",
+            "gitcafe",
+            "bitbucket",
+            "azure devops",
+            "cursor origin",
+            "tanstack source",
+        ];
+        known.contains(&forge).then_some(())
+    };
+    words.is_empty() || words == "unknown error" || code(&words) || failed().is_some()
 }
 
 /// `readableFailure`: what a forge's tool said, without what T3 puts before it, and cut.
@@ -865,6 +1055,15 @@ mod tests {
         assert_eq!(reactions.len(), 2);
         assert_eq!(reactions[0].people, ["ada", "bob"]);
         assert_eq!(reactions[1].shown, "Party parrot");
+        // Sent back as it came, were it ever.
+        assert_eq!(reactions[1].feeling.word(), "party_parrot");
+        assert_eq!(reactions[0].feeling, Feeling::Heart);
+        assert!(!reactions[0].mine);
+        assert!(
+            !Feeling::ALL
+                .iter()
+                .any(|one| matches!(one, Feeling::Unknown(_)))
+        );
     }
 
     #[test]
@@ -885,6 +1084,73 @@ mod tests {
         let long = readable_failure(&"é".repeat(400));
         assert_eq!(long.chars().count(), FAILURE);
         assert_eq!(readable_failure(&"é".repeat(320)).chars().count(), 320);
+    }
+
+    #[test]
+    fn a_tool_that_failed_without_a_reason_is_known_by_its_words() {
+        for nothing in [
+            "",
+            "Pull request operation runAction failed: ",
+            "Pull request operation runAction failed: GitHub CLI command failed.",
+            "gitlab api failed",
+            "Cursor Origin failed.",
+            "Command failed.",
+            "exited with code 1",
+            "exit with status 128.",
+            "Unknown error.",
+        ] {
+            assert!(says_nothing(&readable_failure(nothing)), "{nothing}");
+        }
+        for said in [
+            "Required status check \"build\" failed.",
+            "exited with code one",
+            "The merge failed",
+        ] {
+            assert!(!says_nothing(&readable_failure(said)), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_typed_text_loses_its_blank_lines_alone() {
+        assert_eq!(
+            without_blank_lines("\n  \n    code\nend \n\n"),
+            "    code\nend"
+        );
+        assert_eq!(without_blank_lines(" \n\t\n"), "");
+        assert_eq!(without_blank_lines("  a"), "  a");
+        assert!(!too_long(&"a".repeat(TEXT), TEXT));
+        assert!(too_long(&"a".repeat(TEXT + 1), TEXT));
+        // Three bytes, and one unit of UTF-16; an emoji is two.
+        assert!(!too_long(&"\u{20ac}".repeat(TEXT), TEXT));
+        assert!(too_long(&"👍".repeat(TEXT / 2 + 1), TEXT));
+    }
+
+    #[test]
+    fn a_picker_keeps_the_names_the_server_knows() {
+        let people = Candidates::people(&json!({"truncated": true, "candidates": [
+            {"id": "MDQ6", "kind": "user", "login": "ada", "name": "Ada", "isRequested": true},
+            {"id": "7", "kind": "team", "login": "ada/millers", "isRequested": false},
+            {"id": "8", "kind": "robot", "login": "r2"}, {"kind": "user", "login": "no id"},
+            {"id": "9", "kind": "user"}, null,
+        ]}))
+        .unwrap();
+        assert!(people.truncated);
+        let ids: Vec<&str> = people.all.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(ids, ["MDQ6", "7"]);
+        assert!(people.all[0].held && matches!(people.all[1].offer, Offer::Team(_)));
+        assert!(people.all[0].matches("ada") && !people.all[0].matches("eve"));
+        // A name with two spaces is shown with one, and sent with both.
+        let labels = json!({"candidates": [{"name": "needs  work", "color": "d73a4a",
+            "description": "Not Yet", "isApplied": true}]});
+        let labels = Candidates::labels(&labels).unwrap();
+        assert_eq!(
+            (labels.all[0].id.as_str(), labels.all[0].name()),
+            ("needs  work", "needs work")
+        );
+        assert!(labels.all[0].held && labels.all[0].matches("not yet") && !labels.truncated);
+        for malformed in [json!(null), json!({}), json!({"candidates": {}})] {
+            assert_eq!(Candidates::people(&malformed), None);
+        }
     }
 
     #[test]

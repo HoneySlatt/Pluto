@@ -82,6 +82,9 @@ impl Sheet<'_> {
             }
             if open {
                 self.comments(ui, id, item, inner);
+                if let Some(thread) = item.thread() {
+                    self.answers(ui, id, thread, inner);
+                }
                 ui.add_space(12.0);
             }
         });

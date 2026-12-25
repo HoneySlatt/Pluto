@@ -4,25 +4,54 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Align, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType};
-use pluto_core::forge::Person;
+use pluto_core::forge::{Candidate, Offer, Person};
 use pluto_core::pull_requests::activity::{Activity, Item, Reviewer};
 use pluto_core::pull_requests::cache::Known;
+use pluto_core::pull_requests::writes::{Asked, Write};
 use pluto_core::pull_requests::{Check, Detail, Failure};
 
 use super::glyphs::{check_glyph, decision_glyph, outcome_glyph};
 use super::threads::{counted, estimate};
-use super::view::{Ask, Sheet};
+use super::view::{Ask, Pick, Sheet};
+use super::words::EDIT_DESCRIPTION;
 use crate::theme::{self, Weight, font};
 use crate::ui::forge::{
-    AMBER, Line, Listing, Notice, bars, ghost_button, ghost_width, label, label_width, link,
-    nothing, paint_icon, section,
+    AMBER, Line, Listing, Notice, Picked, Picker, Stock, bars, ghost_button, ghost_width, held,
+    label, label_width, link, nothing, paint_icon, section,
 };
 use crate::ui::in_view::{self, Guess};
+use crate::ui::settings_parts::icon_button;
 use crate::ui::widgets;
 
 /// The room of a name before what it names.
 const NAMES: f32 = 96.0;
 const CHECK: f32 = 30.0;
+
+/// What `changed` asks for; nothing when all is as it was.
+fn picked(pick: Pick, changed: &[Candidate]) -> Option<Write> {
+    let of = |held: bool| changed.iter().filter(move |one| one.held == held);
+    if changed.is_empty() {
+        return None;
+    }
+    let asked = |held| {
+        let some = of(held).map(|one| Asked {
+            id: one.id.clone(),
+            team: matches!(one.offer, Offer::Team(_)),
+        });
+        some.collect()
+    };
+    let names = |held| of(held).map(|one| one.id.clone()).collect();
+    Some(match pick {
+        Pick::Reviewers => Write::Reviewers {
+            ask: asked(false),
+            withdraw: asked(true),
+        },
+        Pick::Labels => Write::Labels {
+            add: names(false),
+            remove: names(true),
+        },
+    })
+}
 
 /// The page of a check, when it has one that a browser opens.
 fn page_of(check: &Check) -> Option<&str> {
@@ -43,7 +72,77 @@ impl Sheet<'_> {
         ui.add_space(8.0);
         self.description(ui, detail, width);
         self.checks(ui, detail, width);
-        self.conversations(ui, activity.as_ref(), width);
+        self.review_form(ui, detail, width);
+        self.conversations(ui, detail, activity.as_ref(), width);
+    }
+
+    /// What opens the list that a row is picked from, at its end.
+    fn pick(&mut self, ui: &mut Ui, line: &mut Line, pick: Pick, name: &str) {
+        let Some(place) = line.take_right(24.0, 24.0, 6.0) else {
+            return;
+        };
+        let id = self.around.id.with(("pick", name));
+        // Those picked before are sent first: the list would show it without them.
+        let waits = self.view.picks.iter().any(|(of, _)| *of == pick);
+        let button = icon_button(ui, place, id, "pencil", name, !waits);
+        if button.clicked() && !held(ui) {
+            self.view.picker = Some((pick, Picker::new(place, button.id)));
+            self.asks.push(Ask::Look(pick, String::new()));
+        }
+    }
+
+    /// The list that reviewers or labels are picked from, over the page.
+    pub(super) fn picker(&mut self, ui: &mut Ui, detail: &Detail) {
+        let Some((pick, mut picker)) = self.view.picker.take() else {
+            return;
+        };
+        let Some(known) = self.known else {
+            return;
+        };
+        let (read, looked_for) = match pick {
+            Pick::Reviewers => (&known.people, known.looked_for()),
+            Pick::Labels => (&known.labels, ""),
+        };
+        let failure = match self.around.connected {
+            true => read.failure().map(super::reason),
+            false => Some("Not connected.".to_owned()),
+        };
+        let (title, hint) = match pick {
+            Pick::Reviewers => ("Request a review", "Search people with access"),
+            Pick::Labels => ("Change labels", "Search labels"),
+        };
+        let stock = Stock {
+            title,
+            hint,
+            all: read.value().map(|all| &**all),
+            looked_for,
+            waiting: read.waiting(),
+            failure: failure.as_deref(),
+            searches: pick == Pick::Reviewers && detail.rights.search_people,
+        };
+        match picker.show(ui, &mut self.reader, &stock) {
+            Picked::Done(changed) => {
+                match picked(pick, &changed) {
+                    Some(write) if self.free() => self.asks.push(Ask::Write(write)),
+                    Some(write) => self.view.picks.push((pick, write)),
+                    None => {}
+                }
+                return;
+            }
+            Picked::Look(query) => self.asks.push(Ask::Look(pick, query)),
+            Picked::Nothing => {}
+        }
+        self.view.picker = Some((pick, picker));
+    }
+
+    /// Sends what was picked while something else was on its way. What came of that one is read
+    /// first when it was not done: the next one takes its place.
+    pub(super) fn send_picks(&mut self) {
+        let taken = self.asks.iter().any(|ask| matches!(ask, Ask::Write(_)));
+        if self.free() && !taken && self.around.acts.told.is_none() && !self.view.picks.is_empty() {
+            let (_, write) = self.view.picks.remove(0);
+            self.asks.push(Ask::Write(write));
+        }
     }
 
     /// The name of a row, and the room at its right.
@@ -59,6 +158,13 @@ impl Sheet<'_> {
 
     fn reviewers(&mut self, ui: &mut Ui, detail: &Detail, width: f32) {
         let (rect, mut line) = self.row(ui, "users", "Reviewers", width);
+        let nobody = Write::Reviewers {
+            ask: Vec::new(),
+            withdraw: Vec::new(),
+        };
+        if self.offers(detail, &nobody) {
+            self.pick(ui, &mut line, Pick::Reviewers, "Request a review");
+        }
         let small = font(12.0, Weight::Regular);
         let all = self.known.map(|known| known.reviewers.clone());
         let all = all.unwrap_or_default();
@@ -126,6 +232,14 @@ impl Sheet<'_> {
 
     fn labels(&mut self, ui: &mut Ui, detail: &Detail, width: f32) {
         let (rect, mut line) = self.row(ui, "tag", "Labels", width);
+        let none = Write::Labels {
+            add: Vec::new(),
+            remove: Vec::new(),
+        };
+        if self.offers(detail, &none) {
+            self.pick(ui, &mut line, Pick::Labels, "Change labels");
+        }
+        let right = line.right;
         if detail.labels.is_empty() {
             let small = font(12.0, Weight::Regular);
             line.text(ui, "None", small, theme::muted_foreground(), 0.0);
@@ -135,8 +249,8 @@ impl Sheet<'_> {
         let mut at = Pos2::new(left, rect.center().y - 8.0);
         let id = self.around.id.with("labels");
         for (index, one) in detail.labels.iter().enumerate() {
-            let own = label_width(ui, &one.name).min(rect.right() - left);
-            if at.x + own > rect.right() && at.x > left {
+            let own = label_width(ui, &one.name).min(right - left);
+            if at.x + own > right && at.x > left {
                 at = Pos2::new(left, at.y + 20.0);
             }
             let chip = Rect::from_min_size(at, Vec2::new(own, 16.0));
@@ -149,21 +263,44 @@ impl Sheet<'_> {
     fn description(&mut self, ui: &mut Ui, detail: &Detail, width: f32) {
         let id = self.around.id.with("description");
         let open = self.view.folds.open("description", true);
-        if section(ui, id, width, "Description", open, |_, _| {}) {
+        let edits = open && self.edits_description(detail) && !self.describes(detail);
+        let (mut edit, mut pencil) = (false, None);
+        let name = EDIT_DESCRIPTION;
+        let folded = section(ui, id, width, "Description", open, |ui, line| {
+            if edits && let Some(place) = line.take_right(24.0, 24.0, 4.0) {
+                let button = icon_button(ui, place, id.with("edit"), "pencil", name, true);
+                edit = button.clicked() && !held(ui);
+                pencil = Some(button.id);
+            }
+        });
+        if let Some(pencil) = pencil {
+            self.come_back(ui, name, pencil);
+        }
+        if edit {
+            self.edit_description(ui, detail);
+        }
+        if folded {
             self.view.folds.set("description", !open);
         }
         if !open {
+            return;
+        }
+        if self.describes(detail) {
+            self.description_field(ui, detail, width);
             return;
         }
         match &detail.body {
             Some(body) => self.reader.body(ui, id.with("body"), body, width),
             None => nothing(ui, width, "No description provided."),
         }
-        let reactions = self.known.and_then(|known| known.activity.value());
-        if let Some(activity) = reactions.filter(|activity| !activity.reactions.is_empty()) {
+        let activity = self.known.and_then(|known| known.activity.value());
+        let given = activity.map(|activity| &activity.reactions[..]);
+        // The reactions come with the activity: none are offered before it says who gave what.
+        if let Some(given) = given.filter(|given| !given.is_empty() || self.reader.reacts.is_some())
+        {
             ui.add_space(8.0);
             let left = ui.cursor().left();
-            self.reader.reactions(ui, left, width, &activity.reactions);
+            self.reader.reactions(ui, left, width, None, given);
         }
         ui.add_space(12.0);
     }
@@ -307,7 +444,13 @@ impl Sheet<'_> {
         read
     }
 
-    fn conversations(&mut self, ui: &mut Ui, activity: Option<&Arc<Activity>>, width: f32) {
+    fn conversations(
+        &mut self,
+        ui: &mut Ui,
+        detail: &Detail,
+        activity: Option<&Arc<Activity>>,
+        width: f32,
+    ) {
         let id = self.around.id.with("comments");
         let open = self.view.folds.open("comments", true);
         let title = match activity {
@@ -342,7 +485,11 @@ impl Sheet<'_> {
         if let Some(place) = filter_at {
             self.open_filter(place);
         }
-        if !open || !self.activity_state(ui, width) {
+        if !open {
+            return;
+        }
+        self.comment_form(ui, detail, width);
+        if !self.activity_state(ui, width) {
             return;
         }
         let Some(activity) = activity else {

@@ -15,6 +15,8 @@ pub struct Thread {
     pub path: Option<String>,
     pub line: Option<u64>,
     pub resolved: bool,
+    /// The forge does not say that this account may not resolve it, or open it again.
+    pub resolvable: bool,
     pub outdated: bool,
     /// The remark, then its answers: never empty.
     pub comments: Vec<Comment>,
@@ -393,6 +395,7 @@ fn read_thread(value: &Value, known: &HashMap<&str, &Comment>) -> Option<Thread>
         path,
         line: value["line"].as_u64(),
         resolved: value["isResolved"] == true,
+        resolvable: value["canResolve"] != false,
         outdated: value["isOutdated"] == true,
         more: (left > 0 || value["nextCommentsCursor"].is_string()).then_some(left),
         comments,

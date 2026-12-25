@@ -3,6 +3,8 @@
 use super::*;
 use serde_json::json;
 
+mod acting;
+mod doubts;
 mod fake;
 mod keyboard;
 mod limits;
@@ -11,6 +13,7 @@ mod pictures;
 mod reading;
 mod reads;
 mod states;
+mod writing;
 
 #[test]
 fn other_forges_get_the_neutral_mark() {

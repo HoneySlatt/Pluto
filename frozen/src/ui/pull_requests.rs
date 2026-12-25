@@ -8,14 +8,18 @@
 //! upstream, the rows (state and conflict glyphs, number, title, checks and
 //! review verdict, line counts, author, repository, labels, update time), the
 //! loading ghost and the empty and error states, and the panel beside the list
-//! where a pull request is read (`tab`, `view`).
+//! where a pull request is read (`tab`, `view`) and acted on (`actions`,
+//! `words`, `asking`, `writing`).
 //!
 //! What is read of pull requests, here and everywhere they show, is in one
-//! `Cache`.
+//! `Cache`; what is done to them goes through one `Writes`.
 //!
 //! Not ported: line-count backfill (`pullRequests.listStats`),
-//! paging past the first 99 rows per repository, stacks, avatars (initials
-//! are shown) and the condensed topbar.
+//! paging past the first 99 rows per repository, stacks (whose pull requests
+//! are merged on their forge), avatars (initials are shown) and the condensed
+//! topbar.
+mod actions;
+mod asking;
 mod glyphs;
 mod keys;
 mod summary;
@@ -25,20 +29,25 @@ mod tests;
 mod threads;
 mod timeline;
 mod view;
+mod words;
+mod writing;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::access::Grants;
 use pluto_core::forge::{Label, Person, one_line};
 use pluto_core::pull_requests::cache::{Cache, LISTED};
+use pluto_core::pull_requests::rights::Method;
+use pluto_core::pull_requests::writes::Writes;
 use pluto_core::pull_requests::{Failure, Reference, Standing};
 use serde_json::Value;
 
 use crate::app::{App, Page};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
-use crate::ui::forge::{AMBER, Notice, label, label_width};
+use crate::ui::forge::{AMBER, Drafts, Notice, label, label_width};
 use crate::ui::in_view::{self, Guess};
 use crate::ui::settings_parts::show_focus;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
@@ -116,6 +125,19 @@ pub struct PullRequestsState {
     pub(crate) panel: bool,
     /// How each was being read, the last one first.
     views: Vec<(Reference, view::View)>,
+    /// What was sent to the forges and what came of it.
+    writes: Writes,
+    /// What was typed and not sent.
+    drafts: Drafts,
+    /// Where the words of each write on its way are kept, on the server that it was sent by: the
+    /// application may have another one once it is over.
+    sending: Vec<(Reference, String)>,
+    /// What is asked before it is sent.
+    asking: Option<asking::Asking>,
+    /// How the last merge was made.
+    method: Option<Method>,
+    /// What this connection may do, once the server said.
+    grants: Option<Grants>,
     /// The page the last frame drew, whose the next keys are, and whether the pointer was last
     /// pressed in it.
     reading: Option<keys::Reading>,
@@ -140,6 +162,12 @@ impl Default for PullRequestsState {
             opened: None,
             panel: false,
             views: Vec::new(),
+            writes: Writes::default(),
+            drafts: Drafts::default(),
+            sending: Vec::new(),
+            asking: None,
+            method: None,
+            grants: None,
             reading: None,
             pressed: false,
             following: false,

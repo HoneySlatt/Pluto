@@ -7,9 +7,13 @@ use std::time::Instant;
 use eframe::egui::{self, Id, Rect, Sense, Ui};
 use pluto_core::context::format_reference;
 use pluto_core::pull_requests::cache::{Offers, Request, Screen as InView};
+use pluto_core::pull_requests::rights::pins_commits;
+use pluto_core::pull_requests::writes::Settled;
 use pluto_core::pull_requests::{Handoff, Reference, Standing};
 use serde_json::{Value, json};
 
+use super::actions::Acts;
+use super::asking::Question;
 use super::keys::Reading;
 use super::view::{self, Around, Ask, View};
 use crate::app::{App, Page, PanelTab, Screen};
@@ -171,7 +175,7 @@ impl App {
     }
 
     /// The pull request that shows, and whether it is beside the list of them all.
-    fn pull_request_in_view(&self) -> Option<(Opened, bool)> {
+    pub(super) fn pull_request_in_view(&self) -> Option<(Opened, bool)> {
         if self.screen != Screen::Main || self.settings_page.is_some() {
             return None;
         }
@@ -227,10 +231,14 @@ impl App {
             // The streams opened again with the connection.
             self.prs.cache.followed(now);
         }
+        self.save_words(ctx, now);
         // The keys go to a page that shows once it is pressed.
         self.prs.pressed &= opened.is_some();
         if !shown || !connected || !offered {
             return;
+        }
+        if let Some((opened, _)) = &opened {
+            self.read_after_writes(&opened.reference, now);
         }
         let screen = InView {
             list,
@@ -271,19 +279,30 @@ impl App {
             (LINKS, Ok(signal)) => self.prs.cache.linked(signal),
             // Without them, what shows is still read again at its own pace.
             (CHANGES | LINKS, Err(_)) => {}
+            _ if self.write_result(key, result) => {}
             _ => return self.prs.cache.answer(key, result, Instant::now()),
         }
         true
     }
 
-    /// The connection is gone: what was read stays, and is said to be old.
+    /// The connection is gone: what was read stays, and is said to be old. Nobody knows any more
+    /// what became of the writes on their way.
     pub(crate) fn pull_requests_lost(&mut self) {
         self.prs.lost = true;
+        for settled in self.prs.writes.lost(Instant::now()) {
+            self.write_settled(&settled, true);
+        }
         self.prs.cache.lost();
     }
 
-    /// Another server: nothing the last one said stays.
+    /// Another server: nothing the last one said stays. The words that were not sent are kept for
+    /// it.
     pub(crate) fn forget_pull_requests(&mut self) {
+        for settled in self.prs.writes.forget(Instant::now()) {
+            self.write_settled(&settled, false);
+        }
+        self.prs.asking = None;
+        self.prs.grants = None;
         self.prs.cache.forget();
         self.prs.views.clear();
         self.prs.opened = None;
@@ -312,6 +331,21 @@ impl App {
         if beside_list {
             left = left.max(self.titlebar_left(ui.ctx().content_rect()));
         }
+        let page = self.words_of(reference);
+        let mut words = self.prs.drafts.take(&page);
+        let own_method = self.wished_method(&reference.project);
+        let writes = &self.prs.writes;
+        let told = writes.told(reference);
+        let unread = writes.unread(reference).is_some();
+        let acts = Acts {
+            allowed: self.prs.may_write(),
+            pins: pins_commits(&self.state.config),
+            waits: writes.busy(reference).is_some() || unread,
+            busy: writes.busy(reference),
+            told,
+            doubt: unread && told.is_some_and(Settled::in_doubt),
+            methods: [own_method.as_ref(), self.prs.method.as_ref()],
+        };
         let around = Around {
             id: Id::new((
                 "pull-request",
@@ -330,6 +364,7 @@ impl App {
             clock: Instant::now(),
             beside_list,
             left,
+            acts,
         };
         let views = &mut self.prs.views;
         let place = views.iter().position(|(of, _)| of == reference);
@@ -341,8 +376,10 @@ impl App {
         views.truncate(VIEWS - 1);
         let known = self.prs.cache.known(reference);
         let highlighter = &mut self.highlighter;
-        let (asks, wishes) = view::show(ui, body, known, around, &mut own.1, highlighter);
+        let state = &mut own.1;
+        let (asks, wishes) = view::show(ui, body, known, around, state, &mut words, highlighter);
         self.prs.views.insert(0, own);
+        self.prs.drafts.put(&page, words, Instant::now());
         let focused = ui.memory(|memory| memory.focused());
         let holds = |control| in_view::controls(ui.ctx(), layer, from).contains(&control);
         self.prs.reading = Some(Reading {
@@ -359,6 +396,8 @@ impl App {
                 Wish::ImageMenu(source, at) => {
                     self.markdown_media(Vec::new(), None, Some((source, at)));
                 }
+                // The page has made writes of them.
+                Wish::React { .. } | Wish::Feelings(_) => {}
             }
         }
         for ask in asks {
@@ -377,7 +416,20 @@ impl App {
                 let request = self.prs.cache.ask_breakdown(reference, now);
                 self.ask_of_pull_requests(request);
             }
-            Ask::Refresh | Ask::Breakdown => {}
+            Ask::Look(pick, query) if self.connected() => {
+                self.look_for(reference, pick, &query);
+            }
+            Ask::Refresh | Ask::Breakdown | Ask::Look(..) => {}
+            Ask::LoadCommits => {
+                // `read_after_writes` asks for them.
+                self.prs.views[0].1.loading = Some(now);
+                ui.ctx().request_repaint();
+            }
+            Ask::Write(write) => self.write_to_forge(reference, write),
+            Ask::Merge { sha, auto } => self.ask_to_merge(ui, reference, sha, auto),
+            Ask::Rebase => self.ask_to_rebase(ui, reference),
+            Ask::DeleteBranch => self.ask_first(ui, reference, Question::DeleteBranch),
+            Ask::Dismiss => self.prs.writes.dismiss(reference),
             Ask::Settings => {
                 self.open_settings();
                 self.open_settings_page(SOURCE_CONTROL_PAGE);

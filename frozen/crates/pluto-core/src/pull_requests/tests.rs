@@ -9,6 +9,8 @@ use super::*;
 use crate::forge::Outcome;
 use crate::protocol::{UNKNOWN_REQUEST, remote_error};
 
+mod writes;
+
 fn reference(number: u64) -> Reference {
     Reference::new("p1", Some("github.com"), "Ada/Engine", number)
 }

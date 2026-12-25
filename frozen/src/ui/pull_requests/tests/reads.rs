@@ -9,9 +9,12 @@ use crate::ui::settings_parts::testing::Sent;
 const SIZE: Vec2 = Vec2::new(1440.0, 900.0);
 
 /// Nothing wakes the window but its own look at the clock, each half minute.
+#[track_caller]
 fn rests(forge: &mut Forge) {
     let rest = forge.client.rest();
-    assert!(rest > std::time::Duration::from_secs(25), "{rest:?}");
+    let why = forge.client.harness.ctx.repaint_causes();
+    let awake = std::time::Duration::from_secs(25);
+    assert!(rest > awake, "{rest:?} {why:?}");
 }
 
 #[test]
@@ -300,4 +303,57 @@ fn the_lines_by_kind_are_asked_when_pointed_at() {
     assert_eq!(forge.reads(), [("changeBreakdown", 12)]);
     forge.client.steps(3);
     assert!(forge.shows("Tests"), "{:?}", forge.client.texts());
+}
+
+/// Neither what may be done, nor words that wait, nor a press that nobody confirmed keeps the
+/// window awake.
+#[test]
+fn a_page_to_act_on_rests() {
+    let mut forge = Forge::acting(Kind::GitHub, SIZE);
+    // Beside the list, where the composer's cursor does not blink.
+    forge.app().open_pull_requests();
+    forge.client.steps(3);
+    forge.serve();
+    forge.client.click_named("#12 Turn the mill 12, Open");
+    forge.serve();
+    rests(&mut forge);
+    forge.client.click_named("Edit title");
+    forge.client.type_text(" too");
+    // A field that is left has no cursor; its words are saved, once.
+    forge.client.click("Description");
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    rests(&mut forge);
+    forge.client.click_named("Pull request actions");
+    forge.client.click("Close pull request");
+    assert!(forge.shows("Confirm close?"));
+    forge.client.press(eframe::egui::Key::Escape);
+    forge.client.pass(3.1);
+    rests(&mut forge);
+}
+
+/// What waits says so without a movement: for an answer, for the reader, or for a page that could
+/// not be read.
+#[test]
+fn a_page_that_waits_rests() {
+    let mut forge = Forge::acting(Kind::GitHub, SIZE);
+    forge.open(12);
+    forge.client.click("Merge");
+    forge.serve();
+    rests(&mut forge);
+    forge.slow = vec!["pullRequests.runAction"];
+    forge.client.click("Merge");
+    forge.serve();
+    forge.client.click_named("Change labels");
+    forge.serve();
+    forge.client.click("wind");
+    forge.client.press(eframe::egui::Key::Escape);
+    assert!(forge.mentions("The labels you picked"));
+    rests(&mut forge);
+    let refusal = || "GitHub returned HTTP 502.".to_owned();
+    forge.refuses.insert("pullRequests.runAction", refusal());
+    forge.refuses.insert("pullRequests.detail", refusal());
+    forge.arrive(false);
+    forge.serve();
+    assert!(forge.mentions("The page could not be read again."));
+    rests(&mut forge);
 }

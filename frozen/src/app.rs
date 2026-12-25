@@ -1075,7 +1075,10 @@ impl App {
             providers_selected: None,
             providers_refreshing: false,
             usage: Default::default(),
-            prs: Default::default(),
+            prs: {
+                let saved = read_ui_state(options.client_settings_path.as_deref());
+                crate::ui::pull_requests::PullRequestsState::read(&saved)
+            },
             files: {
                 let saved = read_ui_state(options.client_settings_path.as_deref());
                 let mut files = crate::ui::files::FilesState::default();
@@ -1478,6 +1481,7 @@ impl App {
         }
         self.access.set_session(result);
         self.workflows.set_session(result);
+        self.prs.set_session(result);
         let Ok(session) = result else {
             return true;
         };
@@ -2302,6 +2306,9 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.voice.stop();
         self.save_drafts();
+        if self.prs.unsaved() {
+            save_ui_state(self);
+        }
         if let (Some(path), Some(([width, height], maximized))) = (
             window_path(self.client_settings_path.as_deref()),
             self.window,
@@ -2523,6 +2530,7 @@ impl eframe::App for App {
                 self.rewind_dialog(ui, rect);
                 self.snooze_dialog(ui, rect);
                 self.link_pull_request_dialog(ui, rect);
+                self.pull_request_dialog(ui, rect);
                 self.prices_dialog(ui, rect);
                 self.action_editor_dialog(ui, rect);
                 self.scheduled_task_editor(ui, rect);
@@ -3057,6 +3065,8 @@ pub(crate) fn save_ui_state(app: &App) {
         "terminalDrawers": crate::ui::terminal_drawer::drawers_to_json(&app.drawers),
         "panels": panels_to_json(&app.panels, &app.server_browser),
         "stickyModels": app.sticky_models,
+        "pullRequestWords": app.prs.unsent(),
+        "pullRequestMergeMethod": app.prs.merge_method(),
         // Only these are kept across runs: the server version, the permissions, and the model of
         // few languages that the person keeps for dictation.
         "dismissedNotices": app

@@ -127,6 +127,27 @@ fn slow_threshold(method: &str) -> Option<Duration> {
     ))
 }
 
+/// How long the answer to a write on a forge may take. The server cuts each command of the forge's
+/// tool after 30 or 60 s by itself, and runs a few for one write: a rebase, then the merge.
+const WRITE_ANSWER: Duration = Duration::from_secs(300);
+
+/// Whether a request changes something on a forge. Told that it is interrupted, the server kills the
+/// forge's tool in the middle of its work (`ProcessRunner`'s scope): these are never interrupted.
+pub(crate) fn writes_on_a_forge(method: &str) -> bool {
+    matches!(
+        method,
+        "pullRequests.runAction"
+            | "pullRequests.submitReview"
+            | "pullRequests.comment"
+            | "pullRequests.replyToThread"
+            | "pullRequests.setThreadResolution"
+            | "pullRequests.setReaction"
+            | "pullRequests.update"
+            | "pullRequests.requestReviewers"
+            | "pullRequests.setLabels"
+    )
+}
+
 pub struct Connection {
     actions: mpsc::Sender<Action>,
     pub events: mpsc::Receiver<Event>,
@@ -605,6 +626,28 @@ fn interrupt(
     Ok(())
 }
 
+/// The requests whose answer is no longer waited for, and whether the server is told to stop them. No
+/// receipt after 30 s: a command may have been accepted; the long-running requests get a minute past
+/// their threshold, and the writes on a forge a time of their own.
+fn late(
+    pending: &Pending,
+    watched: &BTreeMap<u64, SlowRequest>,
+    writes: &BTreeSet<u64>,
+    now: Instant,
+) -> Vec<(u64, bool)> {
+    let usual = Duration::from_secs(30);
+    let limit = |id: &u64| match watched.get(id) {
+        _ if writes.contains(id) => WRITE_ANSWER,
+        Some(r) => (r.threshold + Duration::from_secs(60)).max(usual),
+        None => usual,
+    };
+    let requests = pending.iter();
+    requests
+        .filter(|(id, (_, at))| at.is_some_and(|at| now.saturating_duration_since(at) > limit(id)))
+        .map(|(id, _)| (*id, !writes.contains(id)))
+        .collect()
+}
+
 fn run(
     url: url::Url,
     token: Zeroizing<String>,
@@ -623,6 +666,7 @@ fn run(
     let mut held: BTreeMap<String, Instant> = BTreeMap::new();
     // Requests timed for the slow-request notice, and the last list sent.
     let mut watched: BTreeMap<u64, SlowRequest> = BTreeMap::new();
+    let mut writes: BTreeSet<u64> = BTreeSet::new();
     let mut reported_slow: Vec<SlowRequest> = Vec::new();
     let mut subscribe =
         |socket: &mut Socket, pending: &mut Pending, route, method, payload, stream| {
@@ -727,6 +771,9 @@ fn run(
                             payload,
                             false,
                         )?;
+                        if writes_on_a_forge(method) {
+                            writes.insert(id);
+                        }
                         if let Some(threshold) = slow_threshold(method) {
                             watched.insert(
                                 id,
@@ -809,6 +856,7 @@ fn run(
         }
         // A request no longer pending is no longer watched.
         watched.retain(|id, _| pending.contains_key(id));
+        writes.retain(|id| pending.contains_key(id));
         let slow: Vec<SlowRequest> = watched
             .values()
             .filter(|r| r.started.elapsed().is_ok_and(|e| e > r.threshold))
@@ -820,25 +868,15 @@ fn run(
                 return Ok(());
             }
         }
-        // No receipt after 30 s: a command may have been accepted; the
-        // long-running requests get a minute past their threshold.
-        let expired: Vec<_> = pending
-            .iter()
-            .filter(|(id, (_, at))| {
-                let limit = watched.get(id).map_or(Duration::from_secs(30), |r| {
-                    (r.threshold + Duration::from_secs(60)).max(Duration::from_secs(30))
-                });
-                at.is_some_and(|at| at.elapsed() > limit)
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        for id in expired {
+        for (id, stopped) in late(&pending, &watched, &writes, Instant::now()) {
             if let Some((route, _)) = pending.remove(&id) {
                 emit(Event::Failed(route, NO_RECEIPT.into()));
-                send(
-                    &mut socket,
-                    json!({"_tag":"Interrupt","requestId":id.to_string()}),
-                )?;
+                if stopped {
+                    send(
+                        &mut socket,
+                        json!({"_tag":"Interrupt","requestId":id.to_string()}),
+                    )?;
+                }
             }
         }
         if !negotiated && opened.elapsed() > Duration::from_secs(15) {
@@ -1223,6 +1261,24 @@ mod tests {
         ] {
             assert_eq!(ended(cause.clone()), UNNAMED_ERROR, "{cause}");
         }
+    }
+
+    #[test]
+    fn a_write_on_a_forge_is_waited_for_longer_than_a_read() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut pending = Pending::new();
+        pending.insert(1, (Route::Rpc("detail".into()), Some(start)));
+        pending.insert(2, (Route::Rpc("merge".into()), Some(start)));
+        pending.insert(3, (Route::Rpc("stream".into()), None));
+        assert!(!writes_on_a_forge("pullRequests.detail"));
+        assert!(writes_on_a_forge("pullRequests.runAction"));
+        let late = |now| late(&pending, &BTreeMap::new(), &BTreeSet::from([2]), now);
+        assert!(late(after(30)).is_empty());
+        // A rebase of 30 s, then a merge of 30 s, then the reading of what came of it.
+        assert_eq!(late(after(180)), [(1, true)]);
+        // Given up, it is not cut: the forge may be in the middle of it.
+        assert_eq!(late(after(301)), [(1, true), (2, false)]);
     }
 
     #[test]

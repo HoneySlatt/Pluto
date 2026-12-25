@@ -1,0 +1,4 @@
+- Merge a pull request from the right panel, now or when its checks pass, after a dialog that names what it merges.
+- Mark it ready or draft, close, reopen, revert or update it, delete its branch, approve its workflows, allow the maintainers' edits. Closing, reverting and approving take a second press; a double click is one.
+- Comment, review, reply, resolve a conversation, react, choose reviewers and labels, change the title and the description. What you write is kept as a draft until it is posted; reviewers and labels picked while another change is on its way are sent after it.
+- An action is sent once. When its answer is lost, the page says that nobody knows whether it was done, and reads the pull request again.

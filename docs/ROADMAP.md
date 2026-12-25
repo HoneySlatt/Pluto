@@ -130,7 +130,7 @@ out, and Pluto keeps what T3 lacks.
      servers, `/clear` and the other commands, the suggested prompt, files in answers (done), the
      fallback model, the switch between recent threads (2.18-2.20);
   3. the pull request in the right panel
-     ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md)): reading it (done), acting on it,
+     ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md)): reading it and acting on it (done),
      its code;
   4. threads: groups and tags, snooze times (done);
   5. repositories: several in one project (3.3);

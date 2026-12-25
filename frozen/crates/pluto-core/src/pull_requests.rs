@@ -1,15 +1,15 @@
 //! One pull request as the server reads it from its forge (T3's `contracts/pullRequest.ts` and
 //! `pullRequestDetail.logic.ts`): its detail, its checks, and why it could not be read. What was
-//! said on it is in `activity`, what is asked and when in `cache`, and what tells that it changed
-//! in `refreshes`.
-//!
-//! Nothing here writes to a forge.
+//! said on it is in `activity`, what is asked and when in `cache`, what tells that it changed in
+//! `refreshes`, what may be done to it in `rights`, and what is done in `writes`.
 
 pub mod activity;
 pub mod cache;
 pub mod refreshes;
+pub mod rights;
 #[cfg(test)]
 mod tests;
+pub mod writes;
 
 use serde_json::{Value, json};
 
@@ -17,6 +17,7 @@ use crate::change_request::{ChangeRequest, ProjectRepository, parse_change_reque
 use crate::context::{kind_scoped_id, pull_request_record};
 use crate::forge::{Body, Label, Person, Terms, filled, line_of, readable_failure, words};
 use crate::model::Project;
+use rights::Rights;
 
 /// The checkout command holds an address: only what an address is made of goes into a shell.
 fn plain_url(url: &str) -> bool {
@@ -340,6 +341,8 @@ fn checks_summary(checks: &[Check]) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checks {
     state: Option<State>,
+    /// `Detail::approvals`, when the server says it.
+    approvals: Option<u64>,
     pub checks: Vec<Check>,
 }
 
@@ -354,6 +357,7 @@ impl Checks {
         }
         Ok(Some(Self {
             state: value["state"].as_str().map(State::of),
+            approvals: value["workflowApprovalsRequired"].as_u64(),
             checks: Check::read_all(&value["checks"]),
         }))
     }
@@ -414,7 +418,7 @@ impl Queued {
 /// What the server says when its answer has another shape than any this version knows.
 pub const UNREADABLE: &str = "The server's answer could not be read.";
 
-/// A pull request (`PullRequestDetail`), what is only needed to act on it left out.
+/// A pull request (`PullRequestDetail`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub provider: String,
@@ -425,6 +429,9 @@ pub struct Detail {
     /// For one line.
     pub title: String,
     pub body: Option<Body>,
+    /// The title and the description as they were written, for who edits them.
+    pub written_title: String,
+    pub written_body: String,
     pub url: String,
     pub author: Option<Person>,
     pub state: State,
@@ -434,6 +441,8 @@ pub struct Detail {
     pub deletions: u64,
     pub files: u64,
     pub head: String,
+    /// The commit that the head was at when it was read.
+    pub sha: Option<String>,
     /// The repository the head is in, when it is another one's.
     pub head_repository: Option<String>,
     pub base: String,
@@ -453,8 +462,17 @@ pub struct Detail {
     pub behind: Option<Option<u64>>,
     /// It merges by itself once it can, with this method when the forge names it.
     pub auto_merge: Option<Option<String>>,
+    /// The forge says that it does not, which is not the same as saying nothing.
+    pub auto_merge_off: bool,
     pub queue: Option<Queued>,
     pub private: bool,
+    /// How many runs of its checks wait for someone to let them go.
+    pub approvals: u64,
+    /// Whether the maintainers of the base may push to its branch, when the forge says.
+    pub maintainers_push: Option<bool>,
+    /// Its branch can be deleted from here.
+    pub deletes_branch: bool,
+    pub rights: Rights,
     /// What a message to an agent names it with, as it came.
     named: Value,
 }
@@ -481,6 +499,9 @@ impl Detail {
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| format!("#{number}")),
             body: Body::read(word("body").unwrap_or_default()),
+            written_title: word("title").unwrap_or_default().to_owned(),
+            // GitHub's pages end their lines in two characters: a field has one, as a browser's.
+            written_body: word("body").unwrap_or_default().replace("\r\n", "\n"),
             url: filled(&value["url"]).unwrap_or_default(),
             author: Person::read(&value["author"]),
             state,
@@ -490,6 +511,7 @@ impl Detail {
             deletions: count("deletions"),
             files: count("changedFiles"),
             head: text("headBranch"),
+            sha: filled(&value["headSha"]),
             head_repository: Some(text("headRepositoryNameWithOwner"))
                 .filter(|head| !head.is_empty() && head.to_lowercase() != base_repository),
             base: text("baseBranch"),
@@ -507,11 +529,16 @@ impl Detail {
             behind: (word("baseComparison") == Some("behind")).then(|| value["behindBy"].as_u64()),
             auto_merge: (value["autoMergeEnabled"] == true)
                 .then(|| Some(text("autoMergeMethod")).filter(|method| !method.is_empty())),
+            auto_merge_off: value["autoMergeEnabled"] == false,
             queue: value["mergeQueue"].is_object().then(|| Queued {
                 state: QueueState::of(value["mergeQueue"]["state"].as_str().unwrap_or_default()),
                 position: value["mergeQueue"]["position"].as_u64().unwrap_or(0),
             }),
             private: word("visibility") == Some("private"),
+            approvals: count("workflowApprovalsRequired"),
+            maintainers_push: value["maintainerCanModify"].as_bool(),
+            deletes_branch: capability("deleteBranch"),
+            rights: Rights::read(value),
             named: json!({
                 "number": number, "title": of("title"), "url": of("url"),
                 "headBranch": of("headBranch"), "baseBranch": of("baseBranch"),
@@ -536,8 +563,11 @@ impl Detail {
             (State::Merged, _) | (_, None) => self.state.clone(),
             (_, Some(state)) => state.clone(),
         };
-        (state != self.state || checks.checks != self.checks).then(|| Self {
+        let approvals = checks.approvals.unwrap_or(self.approvals);
+        let same = state == self.state && approvals == self.approvals;
+        (!same || checks.checks != self.checks).then(|| Self {
             state,
+            approvals,
             checks: checks.checks.clone(),
             checks_sum: ChecksSum::of(&checks.checks),
             ..self.clone()
@@ -615,6 +645,8 @@ pub enum Handoff {
     Ask,
     /// `buildExplainPullRequestHandoff`.
     Explain,
+    /// `buildResolveConflictsPrompt`, for the thread that has the branch.
+    Resolve,
 }
 
 impl Handoff {
@@ -665,6 +697,18 @@ impl Handoff {
                         .to_owned(),
                 );
                 format!("Explain this {term}.")
+            }
+            // The names of the branches are a stranger's words: they stay in what is said to be
+            // untrusted, where T3 writes them in the message itself.
+            Self::Resolve => {
+                text.push(
+                    "It conflicts with its base branch. Switch to its branch or check it out first \
+                     if this workspace is not on it. Bring it up to date with the base branch \
+                     using this repository's convention, resolve every conflict while preserving \
+                     the intent of both sides, and verify the project still builds before pushing."
+                        .to_owned(),
+                );
+                format!("Resolve the conflicts of this {term} with its base branch.")
             }
         };
         let id = format!("pull-request-context:{url}");

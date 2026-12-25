@@ -12,10 +12,11 @@ use serde_json::{Value, json};
 
 use super::activity::{Activity, Reviewer, Row, reviewers};
 use super::refreshes::{Change, Refreshes};
+use super::writes::Unread;
 use super::{
     Breakdown, CheckStatus, Checks, Detail, Failure, Reference, Standing, State, UNREADABLE,
 };
-use crate::forge::{instant, line_of};
+use crate::forge::{Candidates, instant, line_of, looked_for};
 
 /// Past it, what is opened is read again (`staleTimeMs`).
 const STALE: Duration = Duration::from_secs(60);
@@ -84,6 +85,11 @@ impl<T> Read<T> {
     /// A request is on its way.
     pub fn waiting(&self) -> bool {
         self.waiting
+    }
+
+    /// An answer came since then.
+    pub fn answered_since(&self, since: Instant) -> bool {
+        self.answered.is_some_and(|at| at >= since)
     }
 
     /// How long ago the last answer came.
@@ -159,6 +165,12 @@ pub struct LinkedThread {
     pub title: String,
 }
 
+/// The pull requests that this one is merged with, on a forge that has stacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stack {
+    pub count: usize,
+}
+
 /// What is known of one pull request.
 #[derive(Debug)]
 pub struct Known {
@@ -169,6 +181,13 @@ pub struct Known {
     /// Shown when they are pointed at, and asked then.
     pub breakdown: Read<Option<Breakdown>>,
     pub threads: Read<Arc<Vec<LinkedThread>>>,
+    /// Who can be asked for a review, by the words last looked for, and the repository's labels:
+    /// asked when they are picked from.
+    pub people: Read<Arc<Candidates>>,
+    pub labels: Read<Arc<Candidates>>,
+    /// `Some(None)` when it is in no stack.
+    pub stack: Read<Option<Stack>>,
+    looked_for: String,
     /// The rows of the timeline and who reviews, for the detail and the activity held.
     pub timeline: Arc<Vec<Row>>,
     pub reviewers: Arc<Vec<Reviewer>>,
@@ -179,6 +198,11 @@ pub struct Known {
     observed: Option<f64>,
     /// A refresh was asked for, and its answer is not here yet.
     refreshing: bool,
+    /// When the forge was last asked for everything again, once it answered.
+    renewed_at: Option<Instant>,
+    renewing: Option<Instant>,
+    /// The reader has just done something to it: it is read again even without the focus.
+    written: bool,
     seen: Instant,
 }
 
@@ -190,19 +214,63 @@ impl Known {
             activity: Read::default(),
             breakdown: Read::default(),
             threads: Read::default(),
+            people: Read::default(),
+            labels: Read::default(),
+            stack: Read::default(),
+            looked_for: String::new(),
             timeline: Arc::default(),
             reviewers: Arc::default(),
             checks: Read::default(),
             checks_over: false,
             observed: None,
             refreshing: false,
+            renewed_at: None,
+            renewing: None,
+            written: false,
             seen: now,
         }
+    }
+
+    /// Whether what a write left to be read was read since. What was done is over once the forge
+    /// answered, even that it cannot be read: the page says so where it shows, and offers to try
+    /// again. A doubt stays until it was read.
+    pub fn has_read(&self, unread: &Unread) -> bool {
+        fn read<T>(of: &Read<T>, asked_after: Instant, doubt: bool) -> bool {
+            let asked = of.asked.is_some_and(|asked| asked >= asked_after);
+            asked && !of.waiting && !of.stale && !(doubt && of.failure.is_some())
+        }
+        let since = match unread.doubt {
+            true => self.renewed_at.filter(|at| *at >= unread.since),
+            false => Some(unread.since),
+        };
+        since.is_some_and(|since| {
+            (!unread.detail || read(&self.detail, since, unread.doubt))
+                && (!unread.activity || read(&self.activity, since, unread.doubt))
+        })
+    }
+
+    /// Whether the last read of the page failed, and no other is on its way.
+    pub fn is_unreadable(&self) -> bool {
+        fn failed<T>(of: &Read<T>) -> bool {
+            of.failure.is_some() && !of.waiting && !of.stale
+        }
+        !self.refreshing && (failed(&self.detail) || failed(&self.activity))
+    }
+
+    /// Whether the forge is still to be asked for all of it again since then. One that failed waits
+    /// for the reader, who is offered to try again.
+    pub fn to_renew(&self, since: Instant) -> bool {
+        !self.refreshing && self.renewed_at.is_none_or(|at| at < since)
     }
 
     /// The refresh that the owner asked for is not over.
     pub fn refreshing(&self) -> bool {
         self.refreshing
+    }
+
+    /// The words that `people` were last looked for by.
+    pub fn looked_for(&self) -> &str {
+        &self.looked_for
     }
 
     /// The last read of the checks failed: those shown are from before.
@@ -216,7 +284,7 @@ impl Known {
     }
 
     /// What to hold for `detail`, just read, and what of the rest is old by it.
-    fn renewed(&mut self, detail: Detail) -> Arc<Detail> {
+    fn fresher(&mut self, detail: Detail) -> Arc<Detail> {
         let Some(old) = &self.detail.value else {
             return Arc::new(detail);
         };
@@ -282,6 +350,9 @@ enum Part {
     Checks,
     Breakdown,
     Threads,
+    People,
+    Labels,
+    Stack,
 }
 
 impl Part {
@@ -294,6 +365,9 @@ impl Part {
             Self::Checks => "pullRequests.checks",
             Self::Breakdown => "pullRequests.changeBreakdown",
             Self::Threads => "pullRequests.linkedThreads",
+            Self::People => "pullRequests.reviewerCandidates",
+            Self::Labels => "pullRequests.labelCandidates",
+            Self::Stack => "pullRequests.stack",
         }
     }
 }
@@ -377,7 +451,9 @@ impl Cache {
     ) {
         let place = self.place(reference, now);
         self.known[place].seen = now;
-        if !screen.focused && self.known[place].detail.asked.is_some() {
+        let known = &mut self.known[place];
+        known.written &= known.detail.stale || known.activity.stale;
+        if !screen.focused && !known.written && known.detail.asked.is_some() {
             return;
         }
         let arriving = self.opened.as_ref() != Some(reference);
@@ -499,6 +575,14 @@ impl Cache {
                 payload["allowStale"] = json!(false);
                 payload
             }
+            (Some(reference), Part::People) => {
+                let mut payload = reference.payload();
+                let query = &self.known(reference)?.looked_for;
+                if !query.is_empty() {
+                    payload["query"] = json!(query);
+                }
+                payload
+            }
             (Some(reference), _) => reference.payload(),
         };
         match (&of, part) {
@@ -511,7 +595,11 @@ impl Cache {
                     Part::Checks => known.checks.sent(now),
                     Part::Breakdown => known.breakdown.sent(now),
                     Part::Threads => known.threads.sent(now),
-                    Part::Invalidate | Part::List => {}
+                    Part::People => known.people.sent(now),
+                    Part::Labels => known.labels.sent(now),
+                    Part::Stack => known.stack.sent(now),
+                    Part::Invalidate => known.renewing = Some(now),
+                    Part::List => {}
                 }
             }
             _ => {}
@@ -555,6 +643,54 @@ impl Cache {
         let known = self.known_mut(reference)?;
         let due = known.breakdown.left(now, None) == Some(Duration::ZERO);
         due.then(|| self.ask(Some(reference.clone()), Part::Breakdown, now))?
+    }
+
+    /// Who can be asked for a review: those the forge finds for `query`, or its first ones. The
+    /// answer to an earlier search is no longer waited for.
+    pub fn ask_people(
+        &mut self,
+        reference: &Reference,
+        query: &str,
+        now: Instant,
+    ) -> Option<Request> {
+        let query = looked_for(query);
+        let known = self.known_mut(reference)?;
+        if known.people.waiting && known.looked_for == query {
+            return None;
+        }
+        if query.is_empty() && !known.looked_for.is_empty() {
+            // Those found for some words are not all there are.
+            known.people = Read::default();
+        }
+        known.looked_for = query;
+        self.asked
+            .retain(|_, (of, part)| *part != Part::People || of.as_ref() != Some(reference));
+        self.ask(Some(reference.clone()), Part::People, now)
+    }
+
+    /// The labels that the repository has.
+    pub fn ask_labels(&mut self, reference: &Reference, now: Instant) -> Option<Request> {
+        let waiting = self.known(reference)?.labels.waiting;
+        (!waiting).then(|| self.ask(Some(reference.clone()), Part::Labels, now))?
+    }
+
+    /// Whether it is merged with others, for who is about to merge it.
+    pub fn ask_stack(&mut self, reference: &Reference, now: Instant) -> Option<Request> {
+        let waiting = self.known(reference)?.stack.waiting;
+        (!waiting).then(|| self.ask(Some(reference.clone()), Part::Stack, now))?
+    }
+
+    /// It was written to: what is held of it, and its row of the list, is from before. The server
+    /// has dropped what it kept of it (`PullRequestService.invalidatedByMutation`).
+    pub fn written(&mut self, reference: &Reference) {
+        for known in &mut self.known {
+            if known.reference.same_place(reference) {
+                known.detail.outdate(None);
+                known.activity.outdate(None);
+                known.written = true;
+            }
+        }
+        self.list.outdate(None);
     }
 
     /// The answer to a request of this cache's; whether it was one.
@@ -635,13 +771,15 @@ impl Cache {
                 known.activity.outdate(None);
                 known.breakdown.outdate(None);
                 known.threads.outdate(None);
+                known.renewed_at = known.renewing.take();
+                known.written = true;
             }
             Part::Detail => {
                 known.refreshing = false;
                 let detail = read(result, Detail::read).map(|detail| {
                     known.observed = observed;
                     known.checks.failure = None;
-                    known.renewed(detail)
+                    known.fresher(detail)
                 });
                 known.detail.settle(detail, now);
                 known.lay_out();
@@ -668,7 +806,7 @@ impl Cache {
                     (&checks, &known.detail.value, older)
                     && let Some(detail) = detail.with_checks(checks)
                 {
-                    known.detail.value = Some(known.renewed(detail));
+                    known.detail.value = Some(known.fresher(detail));
                     known.lay_out();
                 }
                 known.checks.settle(checks.map(|_| ()), now);
@@ -690,6 +828,27 @@ impl Cache {
                 }),
                 now,
             ),
+            Part::People | Part::Labels => {
+                let candidates = |of: fn(&Value) -> Option<Candidates>| {
+                    read(result, |value| {
+                        of(value).map(Arc::new).ok_or(UNREADABLE.to_owned())
+                    })
+                };
+                match part {
+                    Part::People => known.people.settle(candidates(Candidates::people), now),
+                    _ => known.labels.settle(candidates(Candidates::labels), now),
+                }
+            }
+            Part::Stack => {
+                let stack = read(result, |value| match value["layers"].as_array() {
+                    Some(layers) => Ok(Some(Stack {
+                        count: layers.len(),
+                    })),
+                    None if value.is_null() => Ok(None),
+                    None => Err(UNREADABLE.to_owned()),
+                });
+                known.stack.settle(stack, now);
+            }
         }
     }
 
@@ -744,6 +903,10 @@ impl Cache {
         self.list.lost();
         for known in &mut self.known {
             known.refreshing = false;
+            known.renewing = None;
+            known.people.lost();
+            known.labels.lost();
+            known.stack.lost();
             known.detail.lost();
             known.activity.lost();
             known.breakdown.lost();

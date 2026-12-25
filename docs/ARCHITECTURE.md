@@ -195,7 +195,11 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   with its own sign-in: the client holds no forge's token. `pluto-core`'s `pull_requests/cache.rs`
   keeps what was read, bounded, and the server's signal that it changed is what reads it again, while
   the tab shows and the window has the focus. "Ask a question" and "Explain" fill the composer and
-  never send. Its text is a stranger's: which images load by themselves is decided in
+  never send. What the reader does to it (`pluto-core`'s `pull_requests/writes.rs`) is sent once,
+  one write at a time for a pull request; the next waits until the page was read again. When an
+  answer is lost nobody knows whether it was done: the page says so and reads the forge again. A
+  merge, an update that rewrites the branch and the end of a branch ask first, in a dialog that
+  answers for what it showed. Its text is a stranger's: which images load by themselves is decided in
   `pluto-core`'s `forge.rs`, at each redirect too
   ([ADR-0096](adr/0096-the-images-of-a-pull-request.md)).
 - **Workflows run on the server**, from files in its folder. The client follows the runs only while
