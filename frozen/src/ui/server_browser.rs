@@ -24,6 +24,7 @@ pub(crate) use asks::OpenList;
 const EVENTS: &str = "preview-events";
 const LIST: &str = "preview-list:";
 const OPEN: &str = "preview-open:";
+const REOPEN: &str = "preview-reopen:";
 
 impl App {
     /// Browser tabs run on the server.
@@ -95,23 +96,43 @@ impl App {
         true
     }
 
-    /// Server tabs saved with the panels: placeholders until the thread's
-    /// list says what they show (or that they are gone).
+    /// Server tabs saved with the panels, each in its place: what they
+    /// showed last, until the thread's list says what they show.
     pub(crate) fn restore_server_tabs(&mut self, saved: &Value) {
-        for (thread, panel) in saved.as_object().into_iter().flatten() {
-            for tab in panel["tabs"].as_array().into_iter().flatten() {
+        for (thread, saved) in saved.as_object().into_iter().flatten() {
+            let active = saved["active"].as_u64().unwrap_or(0) as usize;
+            let tabs = saved["tabs"].as_array().into_iter().flatten();
+            for (index, tab) in tabs.enumerate() {
                 if tab["kind"] != "server-browser" {
                     continue;
                 }
-                let snapshot = json!({"threadId": thread, "tabId": tab["tabId"], "navStatus": {"_tag": "Idle"}});
-                if let Some(id) = self
-                    .server_browser
-                    .upsert(&snapshot, &mut self.preview.next_tab)
-                {
-                    let panel = self.panels.entry(thread.clone()).or_default();
-                    panel.tabs.push(PanelTab::Browser { id });
+                let next = &mut self.preview.next_tab;
+                let Some(id) = self.server_browser.restore(thread, tab, next) else {
+                    continue;
+                };
+                let panel = self.panels.entry(thread.clone()).or_default();
+                // Those that this version does not know have no place in the panel.
+                let unknown = panel.unknown.iter().filter(|(at, _)| *at < index).count();
+                let place = (index - unknown).min(panel.tabs.len());
+                panel.tabs.insert(place, PanelTab::Browser { id });
+                if index == active {
+                    panel.active = place;
+                } else if index < active {
+                    panel.active = (panel.active + 1).min(panel.tabs.len() - 1);
                 }
+                panel.open = saved["open"] == true;
             }
+        }
+    }
+
+    /// Opens again, by its address, a tab shown now that a restarted server lost.
+    pub(crate) fn reopen_server_tab(&mut self, id: u64) {
+        let Some((thread, url)) = self.server_browser.lost(id) else {
+            return;
+        };
+        if self.preview.reopening.insert(id) {
+            let input = json!({"threadId": thread, "runtime": "server", "url": url});
+            self.send_request(format!("{REOPEN}{id}"), "preview.open", input);
         }
     }
 
@@ -149,16 +170,19 @@ impl App {
 
     /// Drops a tab the server no longer has, and its panel tab.
     fn forget_server_tab(&mut self, id: u64) {
-        if let Some(tab) = self.server_browser.remove(id)
-            && let Some(panel) = self.panels.get_mut(&tab.thread)
-            && let Some(index) = panel
-                .tabs
-                .iter()
-                .position(|t| *t == PanelTab::Browser { id })
+        if let Some(tab) = self.server_browser.remove(id) {
+            self.leave_panel(&tab.thread, id);
+        }
+        self.preview.forget(id);
+    }
+
+    fn leave_panel(&mut self, thread: &str, id: u64) {
+        let tab = PanelTab::Browser { id };
+        if let Some(panel) = self.panels.get_mut(thread)
+            && let Some(index) = panel.tabs.iter().position(|t| *t == tab)
         {
             panel.close(index);
         }
-        self.preview.forget(id);
     }
 
     /// `preview.list`, `preview.open` and the events; false for other keys.
@@ -172,7 +196,12 @@ impl App {
                 self.server_previews_listed.remove(thread);
                 return true;
             };
-            self.server_browser.epoch = value["serverEpoch"].as_str().map(str::to_owned);
+            let epoch = value["serverEpoch"].as_str().map(str::to_owned);
+            if self.server_browser.epoch != epoch {
+                // A restarted server counts its events anew.
+                self.server_browser.revision = 0;
+                self.server_browser.epoch = epoch;
+            }
             self.server_browser.revision = self
                 .server_browser
                 .revision
@@ -202,6 +231,8 @@ impl App {
                 .tabs
                 .iter()
                 .filter(|(id, t)| t.thread == thread && !kept.contains(id))
+                // One that this run of the server never had comes back by its address.
+                .filter(|(id, _)| self.server_browser.lost(**id).is_none())
                 .map(|(id, _)| *id)
                 .collect();
             for id in gone {
@@ -224,6 +255,32 @@ impl App {
             }
             return true;
         }
+        if let Some(id) = key.strip_prefix(REOPEN) {
+            let Ok(id) = id.parse() else {
+                return true;
+            };
+            self.preview.reopening.remove(&id);
+            match result {
+                Ok(snapshot) if self.server_browser.owns(id) => {
+                    if let Some(twin) = self.server_browser.reopened(id, snapshot) {
+                        self.leave_panel(snapshot["threadId"].as_str().unwrap_or_default(), twin);
+                        self.preview.forget(twin);
+                    }
+                    self.preview.forget(id);
+                }
+                // Closed here meanwhile.
+                Ok(snapshot) => self.send_request(
+                    "preview-close:".into(),
+                    "preview.close",
+                    json!({"threadId": snapshot["threadId"], "tabId": snapshot["tabId"]}),
+                ),
+                Err(error) => {
+                    self.forget_server_tab(id);
+                    self.notify(crate::ui::toasts::Kind::Error, error.clone());
+                }
+            }
+            return true;
+        }
         if key.starts_with("preview-close:") {
             return true;
         }
@@ -236,13 +293,10 @@ impl App {
         // `applyPreviewServerEvent`.
         let epoch = event["serverEpoch"].as_str();
         if epoch.is_some() && epoch != self.server_browser.epoch.as_deref() {
-            // A restarted server: its tabs are new, list again.
+            // A restarted server: its tabs are new, list again. Those it lost come back when shown.
             self.server_browser.epoch = epoch.map(str::to_owned);
+            self.server_browser.revision = 0;
             self.server_previews_listed.clear();
-            let all: Vec<u64> = self.server_browser.tabs.keys().copied().collect();
-            for id in all {
-                self.forget_server_tab(id);
-            }
             return true;
         }
         let revision = event["revision"].as_u64().unwrap_or(0);
@@ -459,6 +513,7 @@ mod tests {
     use serde_json::json;
 
     use crate::app::{App, Options, PanelTab};
+    use crate::ui::settings_parts::testing::{Client, Sent};
 
     fn snapshot(tab: &str, reveal: Option<(&str, bool)>) -> serde_json::Value {
         let mut snapshot = json!({"threadId": "a", "tabId": tab, "runtime": "server",
@@ -469,6 +524,112 @@ mod tests {
             snapshot["revealRequest"] = json!({"id": id, "force": force});
         }
         snapshot
+    }
+
+    /// A thread open on a client that saved a page and a blank tab in it.
+    fn restored() -> Client {
+        let mut client = Client::new("preview-", egui::vec2(1440.0, 900.0), None);
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2, "projects": [
+            {"id": "p", "title": "App", "workspaceRoot": "/srv/app",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z"}],
+            "threads": [{"id": "a", "projectId": "p", "title": "Fix the build",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z",
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6"}}]}});
+        let app = client.app();
+        app.state.shell(&shell).expect("the shell loads");
+        app.state.config["environment"]["capabilities"]["serverBrowser"] = json!(true);
+        let saved = json!({"a": {"open": true, "maximized": false, "active": 1, "tabs": [
+            {"kind": "server-browser", "tabId": "blank", "epoch": "e1", "url": "", "title": ""},
+            {"kind": "server-browser", "tabId": "site", "epoch": "e1",
+                "url": "http://localhost:5173/", "title": "Vite"},
+            {"kind": "diff"}]}});
+        app.panels = crate::app::panels_from_json(&saved);
+        app.restore_server_tabs(&saved);
+        app.select_thread(Some("a".into()));
+        client.steps(3);
+        client
+    }
+
+    fn opened(client: &mut Client) -> Vec<(String, serde_json::Value)> {
+        let asked = client.sent().into_iter().filter_map(|sent| match sent {
+            Sent::Request("preview.open", key, payload) => Some((key, payload)),
+            _ => None,
+        });
+        asked.collect()
+    }
+
+    #[test]
+    fn a_tab_that_a_restarted_server_lost_comes_back_by_its_address() {
+        let mut client = restored();
+        let panel = &client.app().panels["a"];
+        let Some(PanelTab::Browser { id }) = panel.active_tab().cloned() else {
+            panic!("{} tabs", panel.tabs.len())
+        };
+        assert!((panel.tabs.len(), panel.tabs.last()) == (3, Some(&PanelTab::Diff)));
+        assert_eq!(client.app().browser_tab_title(id), "Vite");
+        assert_eq!(
+            opened(&mut client),
+            [],
+            "not before the server says what it has"
+        );
+
+        let list = json!({"serverEpoch": "e2", "revision": 0, "sessions": []});
+        client.answer("preview-list:a", Ok(list));
+        let asked = opened(&mut client);
+        let [(key, input)] = &asked[..] else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(
+            *input,
+            json!({"threadId": "a", "runtime": "server", "url": "http://localhost:5173/"})
+        );
+        // The event of the new tab comes before the answer: there is one tab all the same.
+        let event = json!({"type": "opened", "threadId": "a", "tabId": "new", "serverEpoch": "e2",
+            "revision": 1, "createdAt": "2026-01-01T00:00:01Z", "snapshot": snapshot("new", None)});
+        client
+            .app()
+            .server_preview_result("preview-events", &Ok(event));
+        client.answer(&key.clone(), Ok(snapshot("new", None)));
+        let app = client.app();
+        assert_eq!(app.server_browser.id_of("a", "new"), Some(id));
+        // The blank tab had nothing to come back to.
+        assert!(app.panels["a"].tabs == [PanelTab::Browser { id }, PanelTab::Diff]);
+        assert_eq!(app.server_browser.tabs.len(), 1);
+        assert_eq!(opened(&mut client), []);
+        let app = client.app();
+        let saved = crate::app::panels_to_json(&app.panels, &app.server_browser);
+        assert_eq!(saved["a"]["tabs"][0]["epoch"], "e2");
+        assert_eq!(saved["a"]["tabs"][0]["url"], "http://localhost:5173/");
+    }
+
+    #[test]
+    fn a_tab_closed_while_the_client_was_away_stays_closed() {
+        let mut client = restored();
+        let list = json!({"serverEpoch": "e1", "revision": 7, "sessions": []});
+        client.answer("preview-list:a", Ok(list));
+        assert_eq!(opened(&mut client), []);
+        assert!(client.app().panels["a"].tabs == [PanelTab::Diff]);
+    }
+
+    /// The server restarts under the client, and counts its events from the start again.
+    #[test]
+    fn a_restart_seen_from_here_keeps_the_tabs() {
+        let mut client = restored();
+        let list = json!({"serverEpoch": "e1", "revision": 7,
+            "sessions": [snapshot("site", None), snapshot("blank", None)]});
+        client.answer("preview-list:a", Ok(list));
+        assert_eq!(opened(&mut client), []);
+        let event = json!({"type": "closed", "threadId": "b", "tabId": "x", "serverEpoch": "e2",
+            "revision": 1, "createdAt": "2026-01-01T00:00:01Z"});
+        client
+            .app()
+            .server_preview_result("preview-events", &Ok(event));
+        client.steps(2);
+        assert_eq!(client.app().panels["a"].tabs.len(), 3);
+        let list = json!({"serverEpoch": "e2", "revision": 1, "sessions": []});
+        client.answer("preview-list:a", Ok(list));
+        assert_eq!(opened(&mut client).len(), 1, "the one shown");
+        assert_eq!(client.app().server_browser.revision, 1);
     }
 
     #[test]

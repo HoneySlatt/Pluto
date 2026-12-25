@@ -53,11 +53,17 @@ pub struct ServerTab {
     pub thread: String,
     pub tab_id: String,
     pub snapshot: Value,
+    /// The run of the server that had the tab last (`serverEpoch`). A tab of another one is gone
+    /// there: it is opened again, by its address, once it is shown.
+    epoch: Option<String>,
     state: Arc<Mutex<StreamState>>,
     outgoing: Option<Outgoing>,
     /// The size last asked for.
     size: Option<(u32, u32)>,
 }
+
+/// The tabs' ids and addresses.
+pub type Addresses = Vec<(u64, String)>;
 
 /// What goes to a tab's stream, whose thread sleeps meanwhile; the stream ends once it is dropped.
 struct Outgoing {
@@ -116,6 +122,7 @@ impl ServerBrowser {
         if let Some(id) = self.id_of(&thread, &tab_id) {
             if let Some(tab) = self.tabs.get_mut(&id) {
                 tab.snapshot = snapshot.clone();
+                tab.epoch = self.epoch.clone();
             }
             return Some(id);
         }
@@ -127,6 +134,7 @@ impl ServerBrowser {
                 thread,
                 tab_id,
                 snapshot: snapshot.clone(),
+                epoch: self.epoch.clone(),
                 state: Default::default(),
                 outgoing: None,
                 size: None,
@@ -135,13 +143,89 @@ impl ServerBrowser {
         Some(id)
     }
 
+    /// A tab saved with the panels, by [`ServerBrowser::saved`].
+    pub fn restore(&mut self, thread: &str, saved: &Value, next_id: &mut u64) -> Option<u64> {
+        let status = json!({"_tag": "Idle", "url": saved["url"], "title": saved["title"]});
+        let snapshot = json!({"threadId": thread, "tabId": saved["tabId"], "navStatus": status});
+        let id = self.upsert(&snapshot, next_id)?;
+        self.tabs.get_mut(&id)?.epoch = saved["epoch"].as_str().map(str::to_owned);
+        Some(id)
+    }
+
+    /// The tab as it is saved: its address opens it again on a server that no longer has it.
+    pub fn saved(&self, id: u64) -> Option<Value> {
+        let tab = self.tabs.get(&id)?;
+        let status = &tab.snapshot["navStatus"];
+        Some(
+            json!({"kind": "server-browser", "tabId": tab.tab_id, "epoch": tab.epoch,
+            "url": status["url"], "title": status["title"]}),
+        )
+    }
+
+    /// Each tab's id and address, in order.
+    pub fn addresses(&self) -> Addresses {
+        let address = |tab: &ServerTab| {
+            let url = tab.snapshot["navStatus"]["url"].as_str();
+            url.unwrap_or_default().to_owned()
+        };
+        let mut all: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|(id, tab)| (*id, address(tab)))
+            .collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// Whether the server's present run has the tab, as far as is known.
+    pub fn present(&self, id: u64) -> bool {
+        self.tabs
+            .get(&id)
+            .is_some_and(|tab| tab.epoch.is_some() && tab.epoch == self.epoch)
+    }
+
+    /// The thread and the address to open a tab again by, when the server that runs now lacks it.
+    pub fn lost(&self, id: u64) -> Option<(String, String)> {
+        let tab = self.tabs.get(&id)?;
+        let url = tab.snapshot["navStatus"]["url"].as_str()?;
+        let lost = self.epoch.is_some() && tab.epoch != self.epoch;
+        let site = url.starts_with("http://") || url.starts_with("https://");
+        (lost && site).then(|| (tab.thread.clone(), url.to_owned()))
+    }
+
+    /// The tab `id`, opened again as `snapshot`. The other tab that an event may have made of it is
+    /// given back, for its place to go.
+    pub fn reopened(&mut self, id: u64, snapshot: &Value) -> Option<u64> {
+        let thread = snapshot["threadId"].as_str()?;
+        let tab_id = snapshot["tabId"].as_str()?;
+        let twin = self.id_of(thread, tab_id).filter(|twin| *twin != id);
+        if let Some(twin) = twin {
+            self.tabs.remove(&twin);
+        }
+        let epoch = self.epoch.clone();
+        let tab = self.tabs.get_mut(&id)?;
+        *tab = ServerTab {
+            thread: thread.to_owned(),
+            tab_id: tab_id.to_owned(),
+            snapshot: snapshot.clone(),
+            epoch,
+            state: Default::default(),
+            outgoing: None,
+            size: None,
+        };
+        twin
+    }
+
     /// Forgets a tab and stops its stream.
     pub fn remove(&mut self, id: u64) -> Option<ServerTab> {
         self.tabs.remove(&id)
     }
 
-    /// Opens the tab's stream if it has none.
+    /// Opens the tab's stream if it has none, and the server has the tab.
     pub fn attach(&mut self, id: u64, server: &str, token: &str, ctx: &egui::Context) {
+        if !self.present(id) {
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(&id) else {
             return;
         };

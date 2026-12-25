@@ -58,6 +58,8 @@ pub(crate) struct PreviewUi {
     /// each with its toast.
     pub(super) list: super::server_browser::OpenList,
     pub(crate) downloads: HashMap<(u64, String), (u64, Place, Download)>,
+    /// The tabs being opened again on a restarted server.
+    pub(crate) reopening: std::collections::HashSet<u64>,
     /// The page that last had the keyboard, its tab, and the keys down on it.
     focused_page: Option<egui::Id>,
     held_on: Option<u64>,
@@ -195,6 +197,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let server = self.server_browser.owns(tab);
         let failure = if server {
+            self.reopen_server_tab(tab);
             self.attach_server_tab(tab, &ctx);
             None
         } else {

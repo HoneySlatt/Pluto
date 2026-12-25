@@ -1,0 +1,1 @@
+- The browser's tabs come back by their address after the server restarts.

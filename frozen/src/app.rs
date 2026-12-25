@@ -456,7 +456,10 @@ pub struct App {
     /// The panel tab whose right-click menu is open.
     pub(crate) panel_tab_menu: Option<(usize, crate::ui::context_menu::State)>,
     /// The panels last written to `ui-state.json`, and the server's Browser tabs they named.
-    saved_panels: Option<(std::collections::HashMap<String, Panel>, Vec<u64>)>,
+    saved_panels: Option<(
+        std::collections::HashMap<String, Panel>,
+        crate::server_browser::Addresses,
+    )>,
     /// What proactive panels last saw of each thread.
     pub(crate) proactive: crate::ui::proactive_panels::Proactive,
     /// The server's browser tabs, and the threads whose tabs were listed.
@@ -553,7 +556,7 @@ pub(crate) struct Panel {
     pub active: usize,
     /// Saved tabs of a kind this version does not know, with their place: not shown, and saved
     /// again as they were.
-    unknown: Vec<(usize, Value)>,
+    pub(crate) unknown: Vec<(usize, Value)>,
 }
 
 /// One right-panel surface tab.
@@ -622,11 +625,7 @@ pub(crate) fn panels_to_json(
                             "kind": "terminal", "id": id, "number": number, "split": split,
                             "active": active, "vertical": vertical,
                         }),
-                        // A server tab comes back from the server's list.
-                        PanelTab::Browser { id } => {
-                            let tab = server.tabs.get(id)?;
-                            json!({"kind": "server-browser", "tabId": tab.tab_id})
-                        }
+                        PanelTab::Browser { id } => server.saved(*id)?,
                     })
                 })
                 .collect();
@@ -1486,6 +1485,9 @@ impl App {
         }
         self.delete_unwanted_uploads();
         self.watched_vcs = None;
+        // The server may have restarted, without its browser's tabs.
+        self.server_previews_listed.clear();
+        self.preview.reopening.clear();
         let followed = self.state.followed().map(str::to_owned);
         self.thread_retry = followed
             .chain(self.selected.clone())
@@ -2102,8 +2104,7 @@ impl App {
     /// Compares the panels themselves: every thread that ever had one is there, and this runs at
     /// each frame.
     fn save_changed_panels(&mut self) {
-        let mut tabs: Vec<u64> = self.server_browser.tabs.keys().copied().collect();
-        tabs.sort_unstable();
+        let tabs = self.server_browser.addresses();
         let same = |(panels, saved_tabs): &(_, _)| *panels == self.panels && *saved_tabs == tabs;
         if self.saved_panels.as_ref().is_some_and(same) {
             return;

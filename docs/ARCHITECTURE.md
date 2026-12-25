@@ -156,9 +156,18 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   Content-Security-Policy header. A page reaches its own folder on the server, and scripts, styles
   and fonts of a short list of hosts (`html_render::page_policy`, `page_may_load`); an app, the
   origins it declares (`mcp_app::content_security_policy`, `app_may_load`). A link that the owner
-  clicks in one shows its address before it opens in their browser (`ui/page_links.rs`). `frozen/src/server_browser.rs` shows
-  the server's own browser tabs, streamed as JPEG frames over a second WebSocket
-  (`/api/preview-stream/ws`). The files of the same names in `frozen/src/ui/` are their views.
+  clicks in one shows its address before it opens in their browser (`ui/page_links.rs`). A page in
+  the chat is laid out at its whole height, up to 20,000 pixels, and past 2,000 the browser draws
+  only a window of it around what is seen (`frozen/src/preview/window.rs`). A page's size and its
+  window change once the browser has shown the last change, and never while it takes a still, after
+  which Chromium gives the page back its former size (`follow` in `preview.rs`). In the studio, a page
+  wider than its panel is laid out at the width it needs and drawn smaller (`ui/design/fit.rs`).
+- **The server's browser.** `frozen/src/server_browser.rs` shows the server's own browser tabs,
+  streamed as JPEG frames over a second WebSocket (`/api/preview-stream/ws`), one thread a tab,
+  asleep until a frame comes or the owner does something (`pluto_core::wake`). The page's drop-down
+  lists, file choosers and downloads come as messages (`server_browser/asks.rs`) that the client
+  draws and answers itself (`ui/server_browser/asks.rs`). The client keeps each tab's address with
+  the panel, and opens it again when a server that restarted has lost it.
 - **Keys on a page.** Each key goes to a page pressed and let go (`ui/preview/keys.rs`). While a
   page has the keyboard, only the browser's own shortcuts run; Shift+Escape gives it back.
 - **Theme.** `frozen/src/theme.rs` holds Pluto's palette, one constant: the client has no light
