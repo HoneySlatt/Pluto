@@ -1,7 +1,7 @@
 # 0108. One browser profile for the owner
 
 - Status: Accepted; supersedes in part [0022](0022-the-triage-row-by-row.md) (a browser profile per
-  project)
+  project); amended by [0111](0111-agents-may-look-at-the-owners-tabs.md)
 - Date: 2026-12-25
 
 ## Context

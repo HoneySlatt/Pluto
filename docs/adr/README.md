@@ -130,6 +130,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0105](0105-the-phone-scans-the-pairing-code-itself.md) | The phone scans the pairing code itself | Accepted |
 | [0106](0106-agents-pages-reach-a-short-list-of-hosts.md) | Agents' pages reach a short list of hosts | Accepted; supersedes in part 0051 |
 | [0107](0107-the-essentials-of-design-and-web-before-uwui.md) | The essentials of Design and Web are built before uwui | Accepted; supersedes in part 0102 |
-| [0108](0108-one-browser-profile-for-the-owner.md) | One browser profile for the owner | Accepted; supersedes in part 0022 |
+| [0108](0108-one-browser-profile-for-the-owner.md) | One browser profile for the owner | Accepted; supersedes in part 0022; amended by 0111 |
 | [0109](0109-one-chromium-a-closed-proxy-for-pages.md) | One Chromium for pages and tabs, a closed proxy for the pages | Accepted |
 | [0110](0110-several-servers-wait-for-uwui.md) | Several servers on screen wait for uwui; the core is ready for them | Accepted |
+| [0111](0111-agents-may-look-at-the-owners-tabs.md) | Agents may look at the owner's browser tabs, and act only in one handed over | Accepted; amends 0108 |
