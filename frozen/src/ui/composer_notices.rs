@@ -16,8 +16,6 @@
 //! Remove project and Retry). Not ported yet: the usage-limits command and
 //! feedback notices.
 
-use std::sync::Arc;
-
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
@@ -263,16 +261,9 @@ impl App {
     /// (`childThreadInputsAtom`): their ids, titles and whether each asks
     /// for an approval.
     fn child_inputs(&self, parent: &str) -> Vec<(String, String, bool)> {
-        let by_id: std::collections::HashMap<&str, &Arc<Thread>> = self
-            .state
-            .threads
-            .iter()
-            .map(|t| (t.id.as_str(), t))
-            .collect();
-        self.state
-            .threads
-            .iter()
-            .filter(|t| t.is_subagent() && !t.is_provider_native_subagent() && t.child_run_live())
+        let threads = &self.state.threads;
+        threads
+            .asking_parent()
             .filter_map(|t| {
                 let kind = t.pending_runtime_request.as_ref()?.kind.as_str();
                 if kind == "auth_refresh" {
@@ -289,7 +280,7 @@ impl App {
                     if steps > 64 {
                         return None;
                     }
-                    current = by_id
+                    current = threads
                         .get(id)
                         .filter(|p| p.is_subagent())
                         .and_then(|p| p.lineage.parent_thread_id.as_deref());

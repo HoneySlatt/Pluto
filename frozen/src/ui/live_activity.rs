@@ -46,6 +46,18 @@ fn mask(offset: f32) -> f32 {
     0.0
 }
 
+/// How many steps of its way across the text the band has made at `time`, in seconds.
+fn steps(time: f64) -> f32 {
+    // Taken from the period first: an `f32` cannot hold the time of a window open for days.
+    (time % f64::from(PERIOD)) as f32 / PERIOD * STEPS
+}
+
+/// Draws again once the band moves, and not before.
+fn ask_for_the_next_step(ui: &Ui) {
+    let left = 1.0 - steps(ui.input(|i| i.time)).fract();
+    widgets::draw_again_in(ui.ctx(), left * PERIOD / STEPS + 0.001);
+}
+
 /// Paints `text` truncated within `rect`, in `base`, with the sweeping band
 /// of `highlight` when `sweep` is on.
 fn label(ui: &Ui, rect: Rect, text: &str, base: Color32, highlight: Color32, sweep: bool) {
@@ -72,8 +84,7 @@ pub(crate) fn sweep_label(
     if !sweep {
         return width;
     }
-    let time = ui.input(|i| i.time) as f32;
-    let step = ((time % PERIOD) / PERIOD * STEPS).floor() / STEPS;
+    let step = steps(ui.input(|i| i.time)).floor() / STEPS;
     let band_left = pos.x - BAND + step * (width + 2.0 * BAND);
     let text_rect = Rect::from_min_size(pos, Vec2::new(width, line));
     let lit = widgets::galley_truncated(ui, text, font, highlight, line, rect.width());
@@ -90,8 +101,7 @@ pub(crate) fn sweep_label(
         }
         x += STRIP;
     }
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_secs_f32(PERIOD / STEPS));
+    ask_for_the_next_step(ui);
     width
 }
 

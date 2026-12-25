@@ -744,12 +744,17 @@ impl App {
 
     fn thread_list(&mut self, ui: &mut Ui, rect: Rect) {
         let scope = self.scoped_project().map(|p| p.id.clone());
+        let projects = self.state.projects.iter();
+        let chats: Vec<&str> = projects
+            .filter(|p| self.is_chats(p))
+            .map(|p| p.id.as_str())
+            .collect();
         let threads: Vec<std::sync::Arc<Thread>> = self
             .state
             .threads
             .iter()
             .filter(|t| scope.as_ref().is_none_or(|id| &t.project_id == id))
-            .filter(|t| !self.is_chat_thread(t))
+            .filter(|t| !chats.contains(&t.project_id.as_str()))
             .cloned()
             .collect();
         let sections = sections(threads.iter().map(std::sync::Arc::as_ref), self.now);

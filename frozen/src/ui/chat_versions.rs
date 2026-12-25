@@ -111,7 +111,19 @@ impl App {
     }
 
     pub(crate) fn version_root(&self, thread_id: &str) -> String {
-        self.version_root_in(&self.thread_index(), thread_id)
+        let live = |id: &str| {
+            let thread = self.state.threads.get(id);
+            thread.filter(|t| t.deleted_at.is_none())
+        };
+        let mut id = thread_id.to_owned();
+        // Forks never loop; the bound only guards against bad data.
+        for _ in 0..256 {
+            match live(&id).and_then(|t| self.version_parent(t)) {
+                Some(parent) if live(&parent).is_some() => id = parent,
+                _ => break,
+            }
+        }
+        id
     }
 
     /// Every thread's first chat, computed together.

@@ -2884,7 +2884,6 @@ impl App {
                 theme::foreground(),
                 true,
             );
-            ui.ctx().request_repaint();
             return;
         }
         let elapsed = started_at

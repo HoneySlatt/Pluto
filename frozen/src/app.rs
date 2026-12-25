@@ -1789,16 +1789,11 @@ impl App {
     /// list (an archived one) the row its projection gives.
     pub(crate) fn current_thread(&self) -> Option<Arc<Thread>> {
         let selected = self.selected.as_deref()?;
-        self.state
-            .threads
-            .iter()
-            .find(|t| t.id == selected)
-            .cloned()
-            .or_else(|| {
-                self.current_detail()
-                    .and_then(|d| d.shell_thread())
-                    .map(Arc::new)
-            })
+        self.state.threads.get(selected).cloned().or_else(|| {
+            self.current_detail()
+                .and_then(|d| d.shell_thread())
+                .map(Arc::new)
+        })
     }
 
     /// The open thread's projection, once its subscription has delivered it.
@@ -1831,20 +1826,12 @@ impl App {
         let code_project = |p: &&Project| {
             !self.is_chats(p) && !self.is_temporary_chats(p) && !self.is_chat_project(p)
         };
-        let latest = self
-            .state
-            .threads
-            .iter()
-            .filter(|t| t.archived_at.is_none())
-            .filter(|t| {
-                self.state
-                    .project(&t.project_id)
-                    .is_some_and(|p| code_project(&p))
-            })
-            .max_by(|a, b| a.created_at.cmp(&b.created_at));
+        let projects = || self.state.projects.iter().filter(code_project);
+        let threads = &self.state.threads;
+        let latest = threads.newest_of(projects().map(|p| p.id.as_str()));
         latest
             .and_then(|t| self.state.project(&t.project_id))
-            .or_else(|| self.state.projects.iter().find(code_project))
+            .or_else(|| projects().next())
             .cloned()
     }
 
