@@ -12,7 +12,7 @@
 //! without arguments, which exits at once.
 //!
 //! `rest` opens the fixture's 15 "Flux" threads and its 5,000-message thread
-//! in turn, lets them settle for 5 seconds, then rests for `seconds` (60 by
+//! in turn, lets them settle for 12 seconds, then rests for `seconds` (60 by
 //! default). It counts the frames drawn meanwhile, prints its memory, and
 //! exits. One wake-up of the rest is its own: the timer that ends it.
 use std::sync::Arc;
@@ -131,7 +131,8 @@ impl Live {
         let clock = self.clock.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            for (wait, stage) in [(Duration::from_secs(5), RESTING), (rest, OVER)] {
+            // The composer's text cursor blinks for ten seconds after the last thread opens.
+            for (wait, stage) in [(Duration::from_secs(12), RESTING), (rest, OVER)] {
                 std::thread::sleep(wait);
                 clock.store(stage, Ordering::Relaxed);
                 ctx.request_repaint();

@@ -9,10 +9,11 @@
 # - the fork serving the fixture, at rest, before the client and after it: its memory and its
 #   wake-ups.
 #
-# Run it in `nix develop .#measure`, with scripts/fixture-server.sh running. The client runs in a
-# headless weston, with a throwaway home, configuration and runtime directory, a session bus of its
-# own (the system's dbus-daemon) and without DISPLAY, so that it reaches neither the owner's
-# session nor the owner's files; it blocks turns.
+# Run it in `nix develop .#measure`, with scripts/fixture-server.sh running. The client runs through
+# `agent-headless`, the owner's own launcher: a headless Yuna that draws on the card, 1920 x 1080 at
+# 60 Hz, throwaway folders and a session bus of its own, so that it reaches neither the owner's
+# session nor the owner's files; it blocks turns. The script starts itself again in there
+# (`--client`).
 #
 # usage: scripts/measure.sh [output-dir]           (default /tmp/pluto-measure)
 # env:   SERVER (http://127.0.0.1:3999), TOKEN (/tmp/t3-egui-fixture/bearer), REST (60 seconds),
@@ -21,6 +22,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+inside=false
+if [ "${1:-}" = --client ]; then
+  inside=true
+  shift
+fi
 out=${1:-/tmp/pluto-measure}
 server=${SERVER:-http://127.0.0.1:3999}
 token=${TOKEN:-/tmp/t3-egui-fixture/bearer}
@@ -80,47 +86,38 @@ fork_at_rest() {
   wakeups "$out/fork-$1-pidstat.txt"
 }
 
-step "The fork at rest, before the client"
-fork_at_rest before
-
-step "Build"
-cargo build --release --locked --manifest-path frozen/Cargo.toml --example bench --example live
 live=$PWD/target/release/examples/live
-if [ -z "${SKIP_HEAP:-}" ]; then
-  # Line tables let heaptrack name inlined frames; the binary is otherwise the same.
-  CARGO_TARGET_DIR=$PWD/target/measure-heap CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
-    cargo build --release --locked --manifest-path frozen/Cargo.toml --example live
+
+if ! $inside; then
+  step "The fork at rest, before the client"
+  fork_at_rest before
+
+  step "Build"
+  cargo build --release --locked --manifest-path frozen/Cargo.toml --example bench --example live
+  if [ -z "${SKIP_HEAP:-}" ]; then
+    # Line tables let heaptrack name inlined frames; the binary is otherwise the same.
+    CARGO_TARGET_DIR=$PWD/target/measure-heap CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+      cargo build --release --locked --manifest-path frozen/Cargo.toml --example live
+  fi
+
+  # `--net`: the client reaches the fixture's server on this machine. The development shell's
+  # libraries are the client's alone: the launcher and the compositor run with their own.
+  libraries=${LD_LIBRARY_PATH:-}
+  env -u LD_LIBRARY_PATH agent-headless --gpu --net --output 1920x1080@60,1 -- \
+    env LD_LIBRARY_PATH="$libraries" "$PWD/scripts/measure.sh" --client "$out"
+
+  step "The fork after serving the measurements"
+  fork_at_rest after
+  echo
+  echo "figures in $out"
+  exit
 fi
 
-# From here on the client sees only the sandbox (the build above needed the real HOME): its own
-# home, runtime directory, compositor and session bus.
+# From here on, inside the headless compositor. `agent-headless` leaves the real HOME, which the
+# build above needed: the client gets a throwaway one.
 sandbox=$(mktemp -d)
-weston_pid=
-bus_pid=
-cleanup() {
-  [ -n "$weston_pid" ] && kill "$weston_pid" 2>/dev/null || true
-  [ -n "$bus_pid" ] && kill "$bus_pid" 2>/dev/null || true
-  rm -rf "$sandbox"
-}
-trap cleanup EXIT
-mkdir -p "$sandbox/home/.cache" "$sandbox/run"
-chmod 700 "$sandbox/run"
-export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/home/.config XDG_CACHE_HOME=$sandbox/home/.cache
-export XDG_DATA_HOME=$sandbox/home/.local/share XDG_RUNTIME_DIR=$sandbox/run
-export WAYLAND_DISPLAY=pluto-measure
-unset DISPLAY AT_SPI_BUS_ADDRESS
-DBUS_SESSION_BUS_ADDRESS=$(dbus-daemon --session --fork --print-address=1 --print-pid=3 \
-  3> "$sandbox/bus.pid")
-export DBUS_SESSION_BUS_ADDRESS
-bus_pid=$(cat "$sandbox/bus.pid")
-
-weston --backend=headless --renderer=gl --width=1920 --height=1080 --socket=pluto-measure \
-  --idle-time=0 --no-config > "$out/weston.log" 2>&1 &
-weston_pid=$!
-for _ in $(seq 50); do
-  [ -S "$XDG_RUNTIME_DIR/pluto-measure" ] && break
-  sleep 0.1
-done
+trap 'rm -rf "$sandbox"' EXIT
+export HOME=$sandbox
 
 # A first run fills the font and shader caches of the throwaway home, as the owner's are.
 "$live" "$server" "$token" start > /dev/null
@@ -190,8 +187,3 @@ if [ -z "${SKIP_HEAP:-}" ]; then
     --flamegraph-cost-type leaked > "$out/heap-print.txt"
   heap_split "$out/heap-stacks.txt" | tee "$out/heap-split.txt"
 fi
-
-step "The fork after serving the measurements"
-fork_at_rest after
-echo
-echo "figures in $out"

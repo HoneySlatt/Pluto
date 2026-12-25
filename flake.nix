@@ -94,7 +94,6 @@
         pkgs.heaptrack
         pkgs.hyperfine
         pkgs.sysstat
-        pkgs.weston
         pkgs.bubblewrap
         pkgs.passt
         pkgs.sway

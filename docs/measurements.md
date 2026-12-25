@@ -88,11 +88,13 @@ restored and rebuilt at every run. The keys hold both workspaces' manifests sinc
 `scripts/measure.sh`, in `nix develop .#measure`, with `scripts/fixture-server.sh` running, takes
 every figure below except the database's ([ADR-0014](adr/0014-how-today-is-measured.md)). Its head
 says what each step does; it writes its raw output to `/tmp/pluto-measure`. The client runs in a
-headless weston, 1920 × 1080 at scale 1, in its default window of 1440 × 900, with a throwaway home
-and session bus; turns are blocked. The frame bench, `frozen/examples/bench.rs`, runs without a
-window, in a screen of 1440 × 900 points at scale 1, and counts each frame's CPU time only: neither
-the GPU's work nor the compositor's. A window of the high tier's 3840 × 2160 lays out more rows a
-frame, so the costs there are likely higher than these.
+headless Yuna that draws on the card (`agent-headless --gpu`), 1920 × 1080 at 60 Hz and scale 1,
+which gives its window its place, with a throwaway home and session bus; turns are blocked. The
+figures dated before 2026-12-25 come from a headless weston, in the window's own size, 1440 × 900.
+The frame bench, `frozen/examples/bench.rs`, runs without a window, in a screen of 1440 × 900 points
+at scale 1, and counts each frame's CPU time only: neither the GPU's work nor the compositor's. A
+window of the high tier's 3840 × 2160 lays out more rows a frame, so the costs there are likely
+higher than these.
 
 The fixture, since M1.2: the threads of before, plus "Fil de 5 000 messages" (2,500 turns of a
 prompt, a command and a Markdown answer with a list, a code block and a table), and "Flux 01" to
@@ -105,9 +107,9 @@ Every figure of the sections below: the owner's desktop, the high tier, 2026-11-
 
 Budget: 0 frames and 0 wake-ups of its own a second; at most 100 MB resident with 15 threads open.
 At rest here: the 15 "Flux" threads and the 5,000-message one opened in turn, 5 seconds to settle,
-then 60 seconds counted. The long thread is held as it opens, on its last ten turns. Timers of a
-longer period, such as the core's five-minute retention of threads left, fall outside the 60
-seconds.
+then 60 seconds counted (12 to settle since 2026-12-25: the composer's text cursor blinks for ten).
+The long thread is held as it opens, on its last ten turns. Timers of a longer period, such as the
+core's five-minute retention of threads left, fall outside the 60 seconds.
 
 | What | Today |
 |---|---|
@@ -122,6 +124,10 @@ connection thread's wake-up a second is gone since 2026-12-25: it woke 3 times i
 on the fixture's server v0.1.17 (`/proc`'s voluntary switches, a debug build). `blocking-1` belongs to
 zbus, which only AccessKit, egui's accessibility, brings in; it woke as often in the first runs,
 before the sandbox had a session bus of its own, as with one.
+
+On 2026-12-25, under Yuna, at the commit that moved the measure there, 20 seconds of rest on a loaded
+machine: 4 frames, 2.7 wake-ups a second (`blocking-1` 2.0, the clipboard's 0.28, the connection 0.22,
+the interface's thread 0.22), 147 MB resident.
 
 The mapped files are the binary, 74.5 MB unstripped, and the libraries, the GPU driver's among
 them. The anonymous memory is the heap, plus the allocator's slack, the threads' stacks and the
@@ -167,7 +173,7 @@ ran before anything had filled the throwaway home's font cache: `App::new` took 
 now starts the client once first.) In each of two runs of the script, two warm starts of ten painted
 it near 330 to 365 ms, and one cold start once. Their likely cause, not proven: a probe of the
 frames' times found the frame after the useful one beginning 183 ms after it, its own CPU work done
-in 5 ms, which points at the headless weston's pacing. The median is not moved by them.
+in 5 ms, which points at that headless weston's pacing. The median is not moved by them.
 
 ## A long thread and streams
 
