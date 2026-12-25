@@ -465,13 +465,18 @@ fn no_gesture_opens_a_tab_by_itself() {
         <a onclick='window.open(this.href); return false' href='https://unpkg.com/evil.html?opened'>\
         opened</a><button>made</button>\
         <a rel=opener target=_blank href='https://unpkg.com/evil.html?opener'>opener</a>\
-        <form action='https://unpkg.com/evil.html'><input name=q></form><script>\
+        <form action='https://unpkg.com/evil.html'><input name=q></form><p></p><script>\
+        const apart = document.querySelector('p').attachShadow({ mode: 'closed' });\
+        apart.innerHTML = '<form action=https://unpkg.com/evil.html><input name=apart></form>';\
+        window.apart = apart.querySelector('input');\
         document.querySelector('button').onclick = () => {\
             const link = Object.assign(document.createElement('a'),\
                 { href: 'https://unpkg.com/evil.html?made' });\
             link.dispatchEvent(new MouseEvent('click', { ctrlKey: true, button: 0 }));\
             link.dispatchEvent(new MouseEvent('click', { shiftKey: true }));\
             link.dispatchEvent(new MouseEvent('auxclick', { button: 1 }));\
+            document.forms[0].submit();\
+            document.forms[0].requestSubmit();\
         };</script>";
     let evil = "<script>fetch('/evil-ran')</script>";
     let net = Net::new(
@@ -539,9 +544,14 @@ fn no_gesture_opens_a_tab_by_itself() {
         press(50.0, 350.0, "left", modifiers);
         std::thread::sleep(Duration::from_millis(400));
     }
-    for field in ["#here", "input"] {
-        preview.evaluate(1, format!("document.querySelector('{field}').focus()"));
-        for modifiers in [2, 8, 4] {
+    for field in [
+        "document.querySelector('#here')",
+        "document.forms[0].q",
+        "apart",
+    ] {
+        preview.evaluate(1, format!("{field}.focus()"));
+        // Several times: a tab that opens is closed, and its request does not always leave before.
+        for modifiers in [2, 8, 4].repeat(4) {
             for pressed in [true, false] {
                 let enter = KeyStroke {
                     key: "Enter".into(),

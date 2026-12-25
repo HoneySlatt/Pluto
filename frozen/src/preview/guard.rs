@@ -38,6 +38,7 @@ pub(super) const LINK_BINDING: &str = "__plutoLink";
 /// sandbox prevents it. The page hears the click all the same. The link's address is told instead,
 /// as is that of a link or a script that asks for a window, which the pages' sandbox refuses. A
 /// link to write a mail does nothing: refused by the profile, it would cost the page its place.
+/// Nor does Enter send a form with those keys, which would open a tab for it.
 /// What it uses is taken first, for a page to change nothing of it.
 pub(super) const SCRIPT: &str = r#"(() => {
     delete globalThis.RTCPeerConnection;
@@ -66,6 +67,19 @@ pub(super) const SCRIPT: &str = r#"(() => {
     };
     addEventListener('click', click, true);
     addEventListener('auxclick', click, true);
+    const pressed = read(KeyboardEvent, 'key'), shift = read(KeyboardEvent, 'shiftKey');
+    const others = ['ctrlKey', 'altKey', 'metaKey'].map((name) => read(KeyboardEvent, name));
+    const { HTMLElement } = globalThis;
+    const tag = read(Element, 'localName'), edited = read(HTMLElement, 'isContentEditable');
+    addEventListener('keypress', (event) => {
+        if (pressed(event) !== 'Enter') return;
+        // Shift+Enter writes a line where lines are written.
+        const at = apply(composedPath, event, [])[0];
+        const lines = () => at instanceof HTMLElement
+            && (tag(at) === 'textarea' || (tag(at) !== 'input' && edited(at)));
+        if (others.some((key) => key(event)) || (shift(event) && !lines()))
+            apply(preventDefault, event, []);
+    }, true);
     const { open } = globalThis;
     globalThis.open = function (url, name, ...rest) {
         if (name && name in windows) return apply(open, this, [url, name, ...rest]);
