@@ -511,6 +511,7 @@ pub struct App {
     pub(crate) providers_refreshing: bool,
     pub(crate) usage: crate::ui::usage::UsageState,
     pub(crate) prs: crate::ui::pull_requests::PullRequestsState,
+    pub(crate) issues: crate::ui::issues::IssuesState,
     /// The Files surface's reads and view state.
     pub(crate) files: crate::ui::files::FilesState,
     pub(crate) content_search: crate::ui::content_search::ContentSearch,
@@ -563,6 +564,8 @@ pub(crate) enum PanelTab {
     PullRequests,
     /// One pull request, to read (`crate::ui::pull_requests`).
     PullRequest(crate::ui::pull_requests::Opened),
+    /// One issue, to read (`crate::ui::issues`).
+    Issue(crate::ui::issues::Opened),
     /// A Browser tab and its page in the preview browser.
     Browser {
         id: u64,
@@ -607,6 +610,7 @@ pub(crate) fn panels_to_json(
                         PanelTab::Files { file } => json!({"kind": "files", "file": file}),
                         PanelTab::PullRequests => json!({"kind": "pull-requests"}),
                         PanelTab::PullRequest(opened) => opened.to_json(),
+                        PanelTab::Issue(opened) => opened.to_json(),
                         PanelTab::Design => json!({"kind": "design"}),
                         PanelTab::Subagents => json!({"kind": "subagents"}),
                         PanelTab::Thread { id } => json!({"kind": "thread", "threadId": id}),
@@ -680,6 +684,13 @@ pub(crate) fn panels_from_json(
                                 unknown.push((at, tab.clone()));
                             }
                             PanelTab::PullRequest(opened?)
+                        }
+                        "issue" => {
+                            let opened = crate::ui::issues::Opened::from_json(tab);
+                            if opened.is_none() {
+                                unknown.push((at, tab.clone()));
+                            }
+                            PanelTab::Issue(opened?)
                         }
                         "design" => PanelTab::Design,
                         "terminal" => PanelTab::Terminal {
@@ -761,6 +772,7 @@ pub(crate) enum Screen {
 pub(crate) enum Page {
     Usage,
     PullRequests,
+    Issues,
     Design,
     Workflows,
 }
@@ -1084,6 +1096,10 @@ impl App {
                 let saved = read_ui_state(options.client_settings_path.as_deref());
                 crate::ui::pull_requests::PullRequestsState::read(&saved)
             },
+            issues: {
+                let saved = read_ui_state(options.client_settings_path.as_deref());
+                crate::ui::issues::IssuesState::read(&saved)
+            },
             files: {
                 let saved = read_ui_state(options.client_settings_path.as_deref());
                 let mut files = crate::ui::files::FilesState::default();
@@ -1236,6 +1252,7 @@ impl App {
                     Route::Lifecycle => self.lifecycle_event(&value),
                     Route::Command(id) => self.answer_for(&id, |app| {
                         app.link_pull_request_settled(&id, None);
+                        app.issue_link_settled(&id, None);
                         app.organize_settled(&id, None);
                         app.side_chat_settled(&id, None);
                         app.command_settled(&id, None);
@@ -1317,6 +1334,7 @@ impl App {
             self.server_settings_lost();
             self.workflows_lost();
             self.pull_requests_lost();
+            self.issues_lost();
             self.links_connection_lost();
             self.moves_connection_lost();
             self.command_outputs_lost();
@@ -1346,6 +1364,7 @@ impl App {
     fn command_refused(&mut self, id: &str, message: String) {
         self.setup_retry_refused(id);
         if self.link_pull_request_settled(id, Some(&message))
+            || self.issue_link_settled(id, Some(&message))
             || self.organize_settled(id, Some(&message))
             || self.side_chat_settled(id, Some(&message))
             || self.command_settled(id, Some(&message))
@@ -2242,6 +2261,7 @@ impl App {
         self.voice.forget_server();
         self.workflows.forget_server();
         self.forget_pull_requests();
+        self.forget_issues();
         self.unsaved_settings = Default::default();
         self.settings_edits.clear();
         self.provider_saves = Default::default();
@@ -2402,6 +2422,7 @@ impl eframe::App for App {
         self.watch_voice(ui.ctx());
         self.watch_workflows();
         self.watch_pull_requests(ui.ctx());
+        self.watch_issues(ui.ctx());
         self.watch_links();
         self.watch_move();
         self.watch_recent_threads(ui.ctx());
@@ -2464,6 +2485,7 @@ impl eframe::App for App {
                     match page {
                         Page::Usage => self.usage_page(ui, main),
                         Page::PullRequests => self.pull_requests_page(ui, main),
+                        Page::Issues => self.issues_page(ui, main),
                         Page::Design => self.design_home_page(ui, main),
                         Page::Workflows => self.workflows_page(ui, main),
                     }
@@ -2796,6 +2818,7 @@ impl App {
             || self.text_generators_result(&key, &result)
             || self.workflows_result(&key, &result)
             || self.pull_request_result(&key, &result)
+            || self.issue_result(&key, &result)
             || self.server_settings_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)
             || self.auth_session_result(&key, &result)
@@ -3076,6 +3099,7 @@ pub(crate) fn save_ui_state(app: &App) {
         "stickyModels": app.sticky_models,
         "pullRequestWords": app.prs.unsent(),
         "pullRequestMergeMethod": app.prs.merge_method(),
+        "issueFilters": app.issues.filters(),
         // Only these are kept across runs: the server version, the permissions, and the model of
         // few languages that the person keeps for dictation.
         "dismissedNotices": app

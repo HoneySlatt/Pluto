@@ -50,6 +50,7 @@ pub mod html_render;
 pub mod icon_picker;
 pub(crate) mod in_view;
 pub mod inspector;
+pub(crate) mod issues;
 pub mod key_order;
 pub mod keybindings;
 pub mod lifecycle;

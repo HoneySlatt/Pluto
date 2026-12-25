@@ -23,6 +23,7 @@ pub mod fuzzing;
 pub mod generated_images;
 pub mod html_render;
 pub mod http;
+pub mod issues;
 pub mod local_servers;
 pub mod mcp_app;
 pub mod mcp_servers;

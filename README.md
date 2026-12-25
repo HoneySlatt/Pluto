@@ -200,10 +200,11 @@ nix develop --command scripts/check.sh   # every check CI runs; its head lists t
 accepted.
 
 `scripts/fixture-server.sh` starts a disposable server on :3999 with synthetic threads, for the
-bench, the measurements below and the checks on screen. Its Claude is a stand-in that calls no model
-(`scripts/fixture-agent.mjs`): a word of the prompt, such as `approve`, `ask` or `edit`, chooses what
-it does. `cargo run -p pluto-ffi --example against_server`, in `frozen/`, drives the phone's core
-through a whole conversation with it, a cut of the network included.
+bench, the measurements below and the checks on screen. It has a home of its own and sees none of
+the machine's agents. Its Claude is a stand-in that calls no model (`scripts/fixture-agent.mjs`): a
+word of the prompt, such as `approve`, `ask` or `edit`, chooses what it does. `cargo run -p
+pluto-ffi --example against_server`, in `frozen/`, drives the phone's core through a whole
+conversation with it, a cut of the network included.
 
 `scripts/fuzz.sh`, in `nix develop .#fuzz`, fuzzes the targets of `fuzz/` (the new foundation's)
 and `frozen/fuzz/` for a bounded time and memory each; every input it found failing is kept in its

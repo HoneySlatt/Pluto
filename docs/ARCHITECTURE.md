@@ -204,6 +204,13 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   answers for what it showed. Its text is a stranger's: which images load by themselves is decided in
   `pluto-core`'s `forge.rs`, at each redirect too
   ([ADR-0096](adr/0096-the-images-of-a-pull-request.md)).
+- **The issues.** The page and an issue's tab (`ui/issues/`) read through the server too, only when it
+  says that it has the `issues` capability; without it nothing is asked and one line says why.
+  `pluto-core`'s `issues/list.rs` holds the list, its filters and each project's failures,
+  `issues/cache.rs` the issues that were read, bounded. The list is read when it shows, when the
+  server says that it changed, and never because time passes. The client writes nothing to a
+  tracker: a link lives in the thread, and one to a tracker that Pluto does not read (Linear, Jira)
+  is kept as it came.
 - **Workflows run on the server**, from files in its folder. The client follows the runs only while
   their page shows. An answer names the run, the question and when it was asked: a question asked
   again is another one. After a lost connection nothing is answered, saved or deleted before the page
@@ -227,7 +234,7 @@ The screens of `frozen/src/ui/`, by group:
 | The conversation | `chat`, `chat_export`, `composer*` (and `composer/`: its commands, the fresh session, the suggested prompt), `composer_fold` (the composer folded to a line while the conversation is scrolled), `fallback_model`, `drafts`, `attachments` (and `attachments/`: `incoming` reads the files off the interface's thread, within bounds; `reduce` makes large images smaller), `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind`, `question_answers` (with their files), `inspector`, `command_output` (and `command_output/`: a running command's output, live), `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
 | Navigation | `sidebar*`, `palette`, `command_menu` (the composer's `/`, `@`, `$` and `:`; `command_menu/workspace_catalog` asks the server for a folder's skills and commands, which it looks for only when asked), `content_search`, `recent_threads` (the switcher of the threads used last), `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `session_restart` (an agent's session taken out, to start again with the next message), `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
-| Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests` (their page, and in `pull_requests/` one of them in the right panel), `linked_pull_requests`, `worktree_setup`, `publish` |
+| Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests` (their page, and in `pull_requests/` one of them in the right panel), `linked_pull_requests`, `issues` (their page, and in `issues/` one of them in the right panel and those of a thread), `worktree_setup`, `publish` |
 | Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `thread_servers` (the local servers of a thread, and how to stop one), `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
 | Settings | `settings*`, `shown_items` (what the sidebar's rows and a thread's details show), `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `qr_code` (a pairing link drawn as a code), `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Workflows | `workflows` (and `workflows/`): the runs, the questions that wait, the files and their editor |
@@ -251,6 +258,7 @@ The screens of `frozen/src/ui/`, by group:
 | `workflows.rs` (and `workflows/`) | The workflow files, their runs, step by step, and the questions they ask |
 | `local_servers.rs` | Which of the machine's local servers belong to a thread |
 | `pull_requests.rs` (and `pull_requests/`), `forge.rs` | A pull request, its checks and its conversation as the server reads them, what is kept of them, and each forge's addresses |
+| `issues.rs` (and `issues/`) | The issues of the projects' trackers as the server reads them: the list and its filters, what is kept of each, the links between issues and threads |
 | `peer_links.rs`, `thread_handoff.rs` | The machines linked to the server, what agents here may do there, and the states of a thread that goes to one of them |
 | `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
 | `notifications.rs` | Which events of a thread deserve a notification |

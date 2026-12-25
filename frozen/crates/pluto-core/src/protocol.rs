@@ -1054,7 +1054,9 @@ pub fn remote_error(exit: &Value) -> String {
     // The failure of a request answered here carries a reason, its message being a client-side
     // getter.
     for error in errors() {
-        if let Some(words) = crate::pull_requests::refusal_words(error) {
+        if let Some(words) = crate::pull_requests::refusal_words(error)
+            .or_else(|| crate::issues::refusal_words(error))
+        {
             return words;
         }
         let worded = match error["_tag"].as_str() {

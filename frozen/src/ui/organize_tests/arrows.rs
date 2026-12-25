@@ -528,8 +528,9 @@ fn every_control_of_the_sidebar_shows_when_it_has_the_keyboard() {
     ];
     assert_eq!(reached, top);
     client.go_to("Settled (0)");
-    let footer = client.walk(Key::Tab, 4);
-    assert_eq!(footer, ["Settings", "Pull requests", "Usage", "New design"]);
+    let footer = client.walk(Key::Tab, 5);
+    let controls = ["Settings", "Pull requests", "Issues", "Usage", "New design"];
+    assert_eq!(footer, controls);
 }
 
 #[test]

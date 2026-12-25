@@ -153,6 +153,14 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   for another write are lost when the page is left. GitLab's tool gives no reason for most
   failures: a refused approval reads "not known". Seen on screen against a Forgejo made for the
   trial only, never against a real forge.
+- Issues: seen on made-up answers only, never against a real tracker. The pickers of the issues
+  (`ui/issues/choices.rs`) repeat about 56 lines of those of the pull requests
+  (`ui/forge/picker.rs`), to be joined when the issues get their writes. A field that a later
+  version adds to a saved issue or pull request tab is lost when this one saves the panel
+  (`ui/issues/opened.rs`).
+- A pull request's page still names the threads that a tag hides (`ui/pull_requests/view.rs`), and
+  the link of one whose source is not known reads "Linked by you" (`ui/linked_pull_requests.rs`).
+  The issues do neither.
 - The client's settings file holds every key, the ones never touched included
   (`save_client_settings`). A default that changes later reaches new installs only: an install
   that saved its settings once keeps the old value, as if chosen. Seen with the follow-up

@@ -20,7 +20,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -244,7 +244,8 @@ pub(crate) struct Drafts {
     revision: u64,
     /// The fingerprint last seen, when it changed, and the one written.
     seen: u64,
-    changed_at: Option<Instant>,
+    /// On the window's own clock, in seconds.
+    changed_at: Option<f64>,
     written: u64,
     /// Encoded images, by id, so a write does not encode them again.
     encoded: HashMap<String, String>,
@@ -1041,17 +1042,21 @@ impl App {
 
     /// Writes the drafts a moment after the last change (every frame).
     pub(crate) fn save_drafts_when_idle(&mut self, ctx: &eframe::egui::Context) {
+        let now = ctx.input(|i| i.time);
         let print = self.drafts_fingerprint();
         if print != self.drafts.seen {
             self.drafts.seen = print;
-            self.drafts.changed_at = Some(Instant::now());
+            self.drafts.changed_at = Some(now);
         }
         if print == self.drafts.written {
             return;
         }
         match self.drafts.changed_at {
-            Some(at) if at.elapsed() >= SAVE_DELAY => self.save_drafts(),
-            Some(at) => ctx.request_repaint_after(SAVE_DELAY.saturating_sub(at.elapsed())),
+            Some(at) if now - at >= SAVE_DELAY.as_secs_f64() => self.save_drafts(),
+            Some(at) => {
+                let left = SAVE_DELAY.as_secs_f64() - (now - at);
+                super::widgets::draw_again_in(ctx, left as f32);
+            }
             None => {}
         }
     }

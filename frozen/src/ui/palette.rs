@@ -442,7 +442,7 @@ impl App {
                         let mut show = Item::new(
                             "link-2",
                             "Show linked pull requests",
-                            Action::Call(App::show_linked_pull_requests),
+                            Action::Call(App::go_to_linked_pull_requests),
                         );
                         show.terms = ["pull requests", "linked", "stack", "prs"]
                             .iter()
@@ -469,6 +469,18 @@ impl App {
                     "Open pull requests",
                     Action::Call(App::open_pull_requests),
                 ));
+                let open = Action::Call(App::open_issues);
+                let mut issues = Item::new("circle-dot", "Open issues", open);
+                let terms = ["open issues", "bugs", "tracker", "github", "triage"];
+                issues.terms = terms.map(str::to_owned).to_vec();
+                actions.push(issues);
+                if self.linked_issue_count() > 0 {
+                    let show = Action::Call(App::go_to_linked_pull_requests);
+                    let mut linked = Item::new("link-2", "Show linked issues", show);
+                    let terms = ["show linked issues", "issues", "tracker"];
+                    linked.terms = terms.map(str::to_owned).to_vec();
+                    actions.push(linked);
+                }
                 if self.has_workflows() {
                     let open = Action::Call(App::open_workflows);
                     let mut workflows = Item::new("workflow", "Open workflows", open);
