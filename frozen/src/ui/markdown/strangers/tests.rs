@@ -652,10 +652,21 @@ fn a_video_waits_for_a_click_even_on_the_forge() {
     harness.get_by_label("Load video from github.com · demo");
 }
 
-/// The galleys laid out for what is in view, once it is still.
+/// The galleys laid out for what is in view, once it is still: the colours of code come from another
+/// thread, and the frame that gets them holds its lines twice, plain and coloured.
 fn laid_out(harness: &mut Harness<'_, Page>) -> usize {
-    harness.run_steps(3);
-    harness.ctx.fonts(|fonts| fonts.num_galleys_in_cache())
+    let (mut galleys, mut same) = (0, 0);
+    for _ in 0..500 {
+        harness.run_steps(1);
+        let now = harness.ctx.fonts(|fonts| fonts.num_galleys_in_cache());
+        same = if now == galleys { same + 1 } else { 0 };
+        galleys = now;
+        if same == 5 {
+            return galleys;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("never still: {galleys} galleys");
 }
 
 /// Waits for a long text, read beside the interface's thread.
