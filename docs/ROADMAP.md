@@ -142,14 +142,19 @@ out, and Pluto keeps what T3 lacks.
      their keys in the keyring ([ADR-0099](adr/0099-the-servers-keys-live-in-the-keyring.md)), a
      QR code to pair a phone
      ([ADR-0105](adr/0105-the-phone-scans-the-pairing-code-itself.md)) (done), and the minor rows
-     (the rest).
+     (the rest);
+  9. the essentials of Design and Web
+     ([ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)): the browser and the
+     safety of pages, then versions, comments, export and the list of designs, then three directions
+     ([milestones](design-and-web.md)).
 - The rows the owner cut since are in the inventory's group 5 with their ADRs: 1Password, guest
   links, the interface's language, the issues of Linear and Jira. None of the others waits for uwui
   ([ADR-0092](adr/0092-workflows-issues-and-webhooks-before-uwui.md)).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
-**Exit.** No row of the inventory waits: each is done, or cut by the owner; then the stage audit
-([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-empty.md)).
+**Exit.** No row of the inventory waits: each is done, or cut by the owner; and DW1 to DW4 are done.
+Then the stage audit ([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-empty.md),
+[ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)).
 
 ### Stage C — The client on uwui
 
