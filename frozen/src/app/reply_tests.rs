@@ -13,6 +13,7 @@ use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 
 mod activity_widths;
 mod command_outputs;
+mod frame_rate;
 mod local_servers;
 mod outside_the_draw;
 mod refusals;

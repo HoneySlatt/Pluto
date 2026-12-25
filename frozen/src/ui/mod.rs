@@ -118,6 +118,9 @@ pub mod shortcuts;
 pub(crate) mod shown_items;
 pub mod side_chat;
 pub mod sidebar;
+// It counts the reads of the thread list, which only a debug build does.
+#[cfg(all(test, debug_assertions))]
+mod frame_reads;
 // It reads the processor time a frame takes, which only Linux tells this way.
 #[cfg(all(test, target_os = "linux"))]
 mod sidebar_cost;

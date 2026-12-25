@@ -211,6 +211,12 @@ impl App {
             .is_some_and(|p| self.is_chats(p))
     }
 
+    /// Every chat, temporary ones and side chats included, project by project.
+    pub(crate) fn chat_threads(&self) -> impl Iterator<Item = &std::sync::Arc<Thread>> {
+        let projects = self.state.projects.iter().filter(|p| self.is_chats(p));
+        projects.flat_map(|project| self.state.threads.of_project(&project.id))
+    }
+
     /// Whether `thread` is a temporary chat.
     pub(crate) fn is_temporary_thread(&self, thread: &Thread) -> bool {
         self.state
@@ -463,13 +469,12 @@ impl App {
         if !self.connected() {
             return;
         }
-        let threads = self.thread_index();
         // The open chat keeps all that came from the same first chat. One
         // the server does not list yet may be a new version of a chat just
         // left, so nothing goes until it does.
         let open = match self.selected.as_deref() {
-            Some(id) if !threads.contains_key(id) => return,
-            selected => selected.map(|id| self.first_chat(&threads, id)),
+            Some(id) if self.live_thread(id).is_none() => return,
+            selected => selected.map(|id| self.first_chat(id)),
         };
         if let Some(first) = &open
             && self
@@ -487,13 +492,12 @@ impl App {
     /// The temporary chats to delete, `open` being the first chat of the
     /// open one.
     fn left_temporary_chats(&self, open: Option<&str>) -> Vec<String> {
-        let threads = self.thread_index();
-        let temporary: Vec<(&Thread, String)> = self
-            .state
-            .threads
-            .iter()
-            .filter(|t| !self.chat_mode.deleted.contains(&t.id) && self.is_temporary_thread(t))
-            .map(|t| (t.as_ref(), self.first_chat(&threads, &t.id)))
+        let projects = self.state.projects.iter();
+        let temporary: Vec<(&Thread, String)> = projects
+            .filter(|project| self.is_temporary_chats(project))
+            .flat_map(|project| self.state.threads.of_project(&project.id))
+            .filter(|t| !self.chat_mode.deleted.contains(&t.id))
+            .map(|t| (t.as_ref(), self.first_chat(&t.id)))
             .collect();
         let now = chrono::Utc::now();
         // Another client may use only a side chat, or a version.
@@ -768,9 +772,7 @@ impl App {
             .map(|(thread, excerpt)| (root(&thread), excerpt))
             .collect();
         let chats: Vec<std::sync::Arc<Thread>> = self
-            .state
-            .threads
-            .iter()
+            .chat_threads()
             // A project's chats live on its page.
             .filter(|t| {
                 t.archived_at.is_none()

@@ -76,31 +76,30 @@ fn run_before(detail: &Detail, index: usize) -> Option<(String, String)> {
         })
 }
 
-/// The threads that are not deleted, by id.
-pub(crate) type Threads<'a> = HashMap<&'a str, &'a Arc<Thread>>;
-
-/// Follows `parent` up from `thread_id`, as far as it leads to a known
-/// thread.
-fn climb(threads: &Threads, thread_id: &str, parent: impl Fn(&Thread) -> Option<String>) -> String {
-    let mut id = thread_id.to_owned();
-    // Threads never loop; the bound only guards against bad data.
-    for _ in 0..256 {
-        match threads.get(id.as_str()).and_then(|t| parent(t)) {
-            Some(parent) if threads.contains_key(parent.as_str()) => id = parent,
-            _ => break,
-        }
-    }
-    id
-}
-
 impl App {
-    pub(crate) fn thread_index(&self) -> Threads<'_> {
-        self.state
-            .threads
-            .iter()
-            .filter(|t| t.deleted_at.is_none())
-            .map(|t| (t.id.as_str(), t))
-            .collect()
+    /// The listed thread `id`, unless it is deleted.
+    pub(crate) fn live_thread(&self, id: &str) -> Option<&Arc<Thread>> {
+        let thread = self.listed_thread(id);
+        thread.filter(|t| t.deleted_at.is_none())
+    }
+
+    /// The threads of every chat project but the deleted ones.
+    fn live_chats(&self) -> impl Iterator<Item = &Arc<Thread>> {
+        self.chat_threads().filter(|t| t.deleted_at.is_none())
+    }
+
+    /// Follows `parent` up from `thread_id`, as far as it leads to a known
+    /// thread.
+    fn climb(&self, thread_id: &str, parent: impl Fn(&Thread) -> Option<String>) -> String {
+        let mut id = thread_id.to_owned();
+        // Threads never loop; the bound only guards against bad data.
+        for _ in 0..256 {
+            match self.live_thread(&id).and_then(|t| parent(t)) {
+                Some(parent) if self.live_thread(&parent).is_some() => id = parent,
+                _ => break,
+            }
+        }
+        id
     }
 
     /// The thread `thread` was made from, and the run it was forked at; no
@@ -121,20 +120,16 @@ impl App {
     /// leads back to (`versions_at`), since the lists show one of them. So
     /// neither a side chat nor a fork of one is a version, nor a fork from
     /// the last run of its source, which it goes on from.
-    fn version_parent(&self, threads: &Threads, thread: &Thread) -> Option<String> {
+    fn version_parent(&self, thread: &Thread) -> Option<String> {
         let (source, run) = self.source(thread)?;
-        let parent = threads.get(source)?;
+        let parent = self.live_thread(source)?;
         let branches = run.is_none_or(|run| parent.latest_run_id.as_deref() != Some(run));
         (branches && !thread.is_aside() && !parent.is_aside()).then(|| source.to_owned())
     }
 
     /// The first chat of the conversation `thread_id` is a version of.
-    fn version_root_in(&self, threads: &Threads, thread_id: &str) -> String {
-        climb(threads, thread_id, |t| self.version_parent(threads, t))
-    }
-
     fn version_root(&self, thread_id: &str) -> String {
-        self.version_root_in(&self.thread_index(), thread_id)
+        self.climb(thread_id, |t| self.version_parent(t))
     }
 
     /// The first chat that `thread_id` came from, for the temporary chats,
@@ -142,8 +137,8 @@ impl App {
     /// subagents with the chat above them, so unlike `version_root` this
     /// climbs through them, by their parent: a side chat opened during its
     /// parent's first turn has no run it was forked at.
-    pub(crate) fn first_chat(&self, threads: &Threads, thread_id: &str) -> String {
-        climb(threads, thread_id, |t| {
+    pub(crate) fn first_chat(&self, thread_id: &str) -> String {
+        self.climb(thread_id, |t| {
             if t.is_subagent() || t.is_side_chat() {
                 t.lineage.parent_thread_id.clone()
             } else {
@@ -152,12 +147,10 @@ impl App {
         })
     }
 
-    /// Every thread's first chat, computed together.
+    /// Every chat's first version.
     pub(crate) fn version_roots(&self) -> HashMap<String, String> {
-        let threads = self.thread_index();
-        threads
-            .keys()
-            .map(|id| ((*id).to_owned(), self.version_root_in(&threads, id)))
+        self.live_chats()
+            .map(|t| (t.id.clone(), self.version_root(&t.id)))
             .collect()
     }
 
@@ -170,17 +163,15 @@ impl App {
     /// Every version of `thread_id`'s conversation, itself included; a
     /// thread that is not a chat's version stands alone.
     pub(crate) fn chat_family(&self, thread_id: &str) -> Vec<String> {
-        let threads = self.thread_index();
-        let is_version = threads
-            .get(thread_id)
+        let is_version = self
+            .live_thread(thread_id)
             .is_some_and(|t| self.is_chat_version(t));
         if !is_version {
             return vec![thread_id.to_owned()];
         }
-        let root = self.version_root_in(&threads, thread_id);
-        threads
-            .values()
-            .filter(|t| self.is_chat_version(t) && self.version_root_in(&threads, &t.id) == root)
+        let root = self.version_root(thread_id);
+        self.live_chats()
+            .filter(|t| self.is_chat_version(t) && self.version_root(&t.id) == root)
             .map(|t| t.id.clone())
             .collect()
     }
@@ -197,11 +188,10 @@ impl App {
     /// One thread per conversation among `chats`: the open one, else the
     /// one used last; and whether any version of it is pinned.
     pub(crate) fn chat_conversations(&self, chats: Vec<Arc<Thread>>) -> Vec<(Arc<Thread>, bool)> {
-        let threads = self.thread_index();
-        let pinned: std::collections::HashSet<String> = threads
-            .values()
-            .filter(|t| t.pinned_at.is_some() && self.is_chat_thread(t))
-            .map(|t| self.version_root_in(&threads, &t.id))
+        let pinned: std::collections::HashSet<String> = self
+            .live_chats()
+            .filter(|t| t.pinned_at.is_some())
+            .map(|t| self.version_root(&t.id))
             .collect();
         let last = |t: &Thread| {
             t.latest_user_message_at
@@ -210,7 +200,7 @@ impl App {
         };
         let mut shown: HashMap<String, Arc<Thread>> = HashMap::new();
         for thread in chats {
-            let root = self.version_root_in(&threads, &thread.id);
+            let root = self.version_root(&thread.id);
             let keep = match shown.get(&root) {
                 None => true,
                 Some(kept) => {
@@ -328,16 +318,15 @@ impl App {
         if original == Some(version) {
             return version.to_owned();
         }
-        let threads = self.thread_index();
         let descends = |id: &str| {
             let mut current = id.to_owned();
             for _ in 0..256 {
                 if current == version {
                     return true;
                 }
-                match threads
-                    .get(current.as_str())
-                    .and_then(|t| self.version_parent(&threads, t))
+                match self
+                    .live_thread(&current)
+                    .and_then(|t| self.version_parent(t))
                 {
                     Some(parent) => current = parent,
                     None => return false,
@@ -350,8 +339,7 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| t.updated_at.clone())
         };
-        threads
-            .values()
+        self.live_chats()
             .filter(|t| self.is_chat_version(t) && descends(&t.id))
             .max_by(|a, b| last(a).cmp(&last(b)))
             .map_or_else(|| version.to_owned(), |t| t.id.clone())
@@ -490,13 +478,12 @@ impl App {
         let Some(chats) = self.chats_project() else {
             return;
         };
-        let live = self.thread_index();
         let roots: serde_json::Map<String, Value> = self
             .chat_versions
             .roots
             .iter()
             .flatten()
-            .filter(|(id, _)| live.contains_key(id.as_str()) || id.as_str() == fresh)
+            .filter(|(id, _)| self.live_thread(id).is_some() || id.as_str() == fresh)
             .map(|(id, root)| (id.clone(), json!(root)))
             .collect();
         let contents = format!(

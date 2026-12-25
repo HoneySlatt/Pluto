@@ -623,7 +623,7 @@ fn paint_centered(ui: &Ui, rect: Rect, message: &str) {
 /// `Spinner`: lucide's loader-circle (a 3/4 arc), turning once a second.
 pub(crate) fn paint_spinner(ui: &Ui, center: Pos2, size: f32) {
     let time = ui.input(|i| i.time);
-    ui.ctx().request_repaint();
+    widgets::draw_again_in(ui.ctx(), widgets::SMALL_MOTION);
     let radius = size * 9.0 / 24.0;
     let start = (time % 1.0) as f32 * std::f32::consts::TAU;
     let points: Vec<Pos2> = (0..=24)

@@ -17,8 +17,6 @@
 //! (`thread_handoff`). Not ported yet: the usage-limits command and feedback
 //! notices.
 
-use std::sync::Arc;
-
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use pluto_core::version::server_behind;
 use serde_json::json;
@@ -294,16 +292,9 @@ impl App {
     /// The threads below the open one waiting on the user
     /// (`childThreadInputsAtom`).
     fn child_inputs(&self, parent: &str) -> Vec<ChildInput> {
-        let by_id: std::collections::HashMap<&str, &Arc<Thread>> = self
-            .state
-            .threads
-            .iter()
-            .map(|t| (t.id.as_str(), t))
-            .collect();
-        self.state
-            .threads
-            .iter()
-            .filter(|t| t.asks_parent())
+        let threads = &self.state.threads;
+        threads
+            .asking_parent()
             .filter_map(|t| {
                 let kind = t.pending_runtime_request.as_ref()?.kind.as_str();
                 if kind == "auth_refresh" {
@@ -325,7 +316,7 @@ impl App {
                     if steps > 64 {
                         return None;
                     }
-                    current = by_id
+                    current = threads
                         .get(id)
                         .filter(|p| p.is_subagent() || p.is_side_chat())
                         .and_then(|p| p.lineage.parent_thread_id.as_deref());

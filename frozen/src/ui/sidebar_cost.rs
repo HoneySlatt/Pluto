@@ -1,4 +1,4 @@
-//! What a frame costs with 1,000 threads in the sidebar. Timed, so it is not part of a plain
+//! What a frame costs with 1,000 threads in the sidebar, and with a long-time user's 2,600. Timed, so it is not part of a plain
 //! `cargo test`; run it alone, on a quiet machine:
 //!
 //! ```sh
@@ -14,7 +14,7 @@ use crate::app::{App, offline_harness};
 
 const THREADS: usize = 1_000;
 const FRAMES: usize = 400;
-const ROUNDS: usize = 7;
+const ROUNDS: usize = 5;
 
 fn at(minutes_ago: usize) -> String {
     (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago as i64))
@@ -87,15 +87,21 @@ fn cpu_time() -> f64 {
 /// The best round's median frame, in microseconds: other programs only ever add to a frame. With
 /// `changing`, a thread changes before each one, as when an agent works.
 fn frame_cost(settings: &Value, threads: &Value, open_shelves: bool, changing: bool) -> f64 {
+    cost_once(settings, threads, changing, |app| {
+        app.settled_expanded = open_shelves;
+        app.snoozed_expanded = open_shelves;
+    })
+}
+
+fn cost_once(settings: &Value, threads: &Value, changing: bool, set: impl FnOnce(&mut App)) -> f64 {
     let mut harness = offline_harness();
     harness.set_size(eframe::egui::vec2(1440.0, 900.0));
+    let (connection, _actions, _events) =
+        crate::protocol::Connection::fake(crate::repaint(&harness.ctx));
     let app = harness.state_mut();
     loaded(app, settings.clone(), threads);
-    // Without one, the new-thread page looks for the last project used in every thread, many times
-    // a frame, which would hide what the sidebar costs.
-    app.draft_project_id = Some("p".into());
-    app.settled_expanded = open_shelves;
-    app.snoozed_expanded = open_shelves;
+    app.use_connection_for_tests(connection);
+    set(app);
     harness.run_steps(40);
     (0..ROUNDS)
         .map(|_| {
@@ -145,6 +151,31 @@ fn a_frame_with_1000_threads() {
                 "{THREADS} threads, {name}, shelves {}: {:.0} us a frame",
                 if open { "open" } else { "closed" },
                 frame_cost(settings, &threads, open, changing)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "a timed measure: run it alone, in release"]
+fn a_frame_of_a_long_time_user() {
+    let threads = threads(2_600);
+    for (page, thread) in [
+        ("a new thread", None),
+        ("an open thread", Some("thread-0001")),
+    ] {
+        for changing in [false, true] {
+            println!(
+                "2600 threads, {page}{}: {:.0} us a frame",
+                if changing { ", one changing" } else { "" },
+                cost_once(&json!({}), &threads, changing, |app| {
+                    app.select_thread(thread.map(str::to_owned));
+                    if let Some(id) = thread {
+                        let snapshot = json!({"kind": "snapshot", "snapshotSequence": 1,
+                            "projection": {"thread": {"id": id}}});
+                        app.load_offline_thread(&snapshot).unwrap();
+                    }
+                })
             );
         }
     }

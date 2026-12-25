@@ -346,12 +346,13 @@ impl Layout {
         }
     }
 
-    /// Whether it still says what the list is.
-    fn holds(&self, threads: &[Arc<Thread>], view: &View, now: DateTime<Utc>) -> bool {
-        self.view == *view
-            && self.made <= now
-            && self.until.is_none_or(|until| now < until)
-            && self.threads.len() == threads.len()
+    /// Whether it still says what `view` shows of its threads.
+    fn shows(&self, view: &View, now: DateTime<Utc>) -> bool {
+        self.view == *view && self.made <= now && self.until.is_none_or(|until| now < until)
+    }
+
+    fn is_made_from(&self, threads: &[Arc<Thread>]) -> bool {
+        self.threads.len() == threads.len()
             && self
                 .threads
                 .iter()
@@ -429,11 +430,18 @@ impl App {
     pub(crate) fn sidebar_layout(&mut self) -> Arc<Layout> {
         let view = self.sidebar_view(false);
         let threads = &self.state.threads;
+        let stamp = threads.stamp();
+        let same_list = self.organize.layout_stamp == stamp;
         let layout = match self.organize.layout.take() {
-            Some(kept) if kept.holds(threads, &view, self.now) => kept,
+            Some(kept)
+                if kept.shows(&view, self.now) && (same_list || kept.is_made_from(threads)) =>
+            {
+                kept
+            }
             last => Arc::new(Layout::after(last.as_deref(), threads, view, self.now)),
         };
         self.organize.layout = Some(layout.clone());
+        self.organize.layout_stamp = stamp;
         layout
     }
 
@@ -463,6 +471,10 @@ pub(crate) mod tests {
         let given = fields.as_object().unwrap().clone();
         raw.as_object_mut().unwrap().extend(given);
         Arc::new(serde_json::from_value(raw).unwrap())
+    }
+
+    fn holds(layout: &Layout, threads: &[Arc<Thread>], view: &View, now: DateTime<Utc>) -> bool {
+        layout.shows(view, now) && layout.is_made_from(threads)
     }
 
     pub(crate) fn group(id: &str) -> Value {
@@ -689,15 +701,30 @@ pub(crate) mod tests {
     fn a_layout_is_kept_until_something_it_shows_moves() {
         let mut threads = sample();
         let layout = Layout::new(&threads, view(), now());
-        assert!(layout.holds(&threads, &view(), now()));
-        assert!(layout.holds(&threads, &view(), now() + chrono::Duration::hours(7)));
+        assert!(holds(&layout, &threads, &view(), now()));
+        assert!(holds(
+            &layout,
+            &threads,
+            &view(),
+            now() + chrono::Duration::hours(7)
+        ));
         // A snooze ends, the clock goes back, a view changes, a thread changes or goes.
-        assert!(!layout.holds(&threads, &view(), now() + chrono::Duration::hours(8)));
-        assert!(!layout.holds(&threads, &view(), now() - chrono::Duration::hours(1)));
-        assert!(!layout.holds(&threads, &View::default(), now()));
+        assert!(!holds(
+            &layout,
+            &threads,
+            &view(),
+            now() + chrono::Duration::hours(8)
+        ));
+        assert!(!holds(
+            &layout,
+            &threads,
+            &view(),
+            now() - chrono::Duration::hours(1)
+        ));
+        assert!(!holds(&layout, &threads, &View::default(), now()));
         Arc::make_mut(&mut threads[0]).title = "Renamed".into();
-        assert!(!layout.holds(&threads, &view(), now()));
+        assert!(!holds(&layout, &threads, &view(), now()));
         let threads = &sample()[1..];
-        assert!(!layout.holds(threads, &view(), now()));
+        assert!(!holds(&layout, threads, &view(), now()));
     }
 }

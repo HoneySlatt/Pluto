@@ -1434,6 +1434,17 @@ pub fn open_external(url: &str) {
         .spawn();
 }
 
+/// The pace of a small thing that keeps moving, a spinner or a loading bar: its steps are under a
+/// pixel, and the whole window is drawn for each.
+pub(crate) const SMALL_MOTION: f32 = 1.0 / 60.0;
+
+/// Draws again in `wait` seconds, and not before. egui takes the length of a frame off a wait: a
+/// motion that asks for its next step directly gets frames where it has not moved yet.
+pub(crate) fn draw_again_in(ctx: &egui::Context, wait: f32) {
+    let wait = wait + ctx.input(|i| i.predicted_dt);
+    ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

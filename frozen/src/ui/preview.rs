@@ -441,7 +441,7 @@ impl App {
             );
             ui.painter()
                 .rect_filled(bar, CornerRadius::same(1), theme::primary());
-            ui.ctx().request_repaint();
+            widgets::draw_again_in(ui.ctx(), widgets::SMALL_MOTION);
         } else {
             self.preview.loading_since.remove(&tab);
         }

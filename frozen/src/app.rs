@@ -448,8 +448,8 @@ pub struct App {
     pub(crate) review: crate::ui::diff_review::Review,
     /// The panel tab whose right-click menu is open.
     pub(crate) panel_tab_menu: Option<(usize, crate::ui::context_menu::State)>,
-    /// The panels last written to `ui-state.json`.
-    saved_panels: Option<String>,
+    /// The panels last written to `ui-state.json`, and the server's Browser tabs they named.
+    saved_panels: Option<(std::collections::HashMap<String, Panel>, Vec<u64>)>,
     /// What proactive panels last saw of each thread.
     pub(crate) proactive: crate::ui::proactive_panels::Proactive,
     /// The server's browser tabs, and the threads whose tabs were listed.
@@ -535,7 +535,7 @@ pub struct App {
 }
 
 /// `ThreadRightPanelState`, reduced to the surfaces this client renders.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Panel {
     pub open: bool,
     /// The panel takes the chat column's width too (`maximized`).
@@ -2061,25 +2061,35 @@ impl App {
         }
     }
 
+    /// Compares the panels themselves: every thread that ever had one is there, and this runs at
+    /// each frame.
+    fn save_changed_panels(&mut self) {
+        let mut tabs: Vec<u64> = self.server_browser.tabs.keys().copied().collect();
+        tabs.sort_unstable();
+        let same = |(panels, saved_tabs): &(_, _)| *panels == self.panels && *saved_tabs == tabs;
+        if self.saved_panels.as_ref().is_some_and(same) {
+            return;
+        }
+        if self.saved_panels.is_some() {
+            save_ui_state(self);
+        }
+        self.saved_panels = Some((self.panels.clone(), tabs));
+    }
+
     /// The thread `id` as the list has it.
     pub(crate) fn listed_thread(&self, id: &str) -> Option<&Arc<Thread>> {
-        self.state.threads.iter().find(|thread| thread.id == id)
+        self.state.threads.get(id)
     }
 
     /// The open thread's shell row, or for a thread the shell does not
     /// list (an archived one) the row its projection gives.
     pub(crate) fn current_thread(&self) -> Option<Arc<Thread>> {
         let selected = self.selected.as_deref()?;
-        self.state
-            .threads
-            .iter()
-            .find(|t| t.id == selected)
-            .cloned()
-            .or_else(|| {
-                self.current_detail()
-                    .and_then(|d| d.shell_thread())
-                    .map(Arc::new)
-            })
+        self.listed_thread(selected).cloned().or_else(|| {
+            self.current_detail()
+                .and_then(|d| d.shell_thread())
+                .map(Arc::new)
+        })
     }
 
     /// The open thread's projection, once its subscription has delivered it.
@@ -2114,20 +2124,12 @@ impl App {
                 && !self.is_temporary_chats(p)
                 && !self.is_chat_project(p)
         };
-        let latest = self
-            .state
-            .threads
-            .iter()
-            .filter(|t| t.archived_at.is_none() && t.is_listed())
-            .filter(|t| {
-                self.state
-                    .project(&t.project_id)
-                    .is_some_and(|p| code_project(&p))
-            })
-            .max_by(|a, b| a.created_at.cmp(&b.created_at));
+        let projects = || self.state.projects.iter().filter(code_project);
+        let threads = &self.state.threads;
+        let latest = threads.newest_of(projects().map(|p| p.id.as_str()));
         latest
             .and_then(|t| self.state.project(&t.project_id))
-            .or_else(|| self.state.projects.iter().find(code_project))
+            .or_else(|| projects().next())
             .cloned()
     }
 
@@ -2376,13 +2378,7 @@ impl eframe::App for App {
         self.sync_panes(ui.ctx(), rect);
         self.watch_worktree_setups();
         // The panels are saved when they change.
-        let panels = panels_to_json(&self.panels, &self.server_browser).to_string();
-        if self.saved_panels.as_deref() != Some(panels.as_str()) {
-            if self.saved_panels.is_some() {
-                save_ui_state(self);
-            }
-            self.saved_panels = Some(panels);
-        }
+        self.save_changed_panels();
         // Whatever led away from it: a notification, a link, a toast.
         if self.settings_page != Some(crate::ui::tools_settings::TOOLS_PAGE) {
             self.tools.leave();

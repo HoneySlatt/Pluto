@@ -202,6 +202,31 @@ alternately three times on the desktop at rest, with the fix, the long thread sc
 streams' answer is on screen in 594 of 600 frames, and was in none before the fix; why the 6 others
 miss is not known. The streams' times stay within the table's.
 
+## A frame of a long-time user
+
+2,600 threads, about what the owner's server holds after three months, and a 1440 x 900 window. The
+processor time of a frame without its drawing on the card: the best of five rounds' medians, in
+release, on 2026-12-25, on a desktop loaded by other builds.
+
+```sh
+cargo test --release --manifest-path frozen/Cargo.toml -p pluto --lib long_time_user -- \
+    --ignored --nocapture
+```
+
+| Page | Before, at `046e83e` | After |
+|---|---|---|
+| A new thread | 25.6 ms | 0.13 ms |
+| A new thread, a thread changing before each frame | 25.7 ms | 0.86 ms |
+| An open thread | 0.97 ms | 0.13 ms |
+| An open thread, a thread changing before each frame | 1.4 ms | 0.87 ms |
+
+The new-thread page looked for the last project used in every thread, 57 times a frame. A changed
+thread has the index of the threads and the sidebar's rows made again: 0.7 ms.
+
+While an agent thinks and nothing comes from the server, the window draws 14 times a second, the
+pace of its label. It asked for about 27 before, as the owner's client was seen to draw (28 a second,
+35 to 40 % of a core); while a worktree is made, 60, against the screen's 240.
+
 ## The fork
 
 Budget: at most 80 MB resident at rest, agents' processes and Chromium excluded; 0 wake-ups of its

@@ -1281,8 +1281,8 @@ impl App {
         let chats: Vec<Arc<Thread>> = self
             .state
             .threads
-            .iter()
-            .filter(|t| t.project_id == project.id && t.archived_at.is_none() && t.is_listed())
+            .of_project(&project.id)
+            .filter(|t| t.archived_at.is_none() && t.is_listed())
             .cloned()
             .collect();
         let mut chats: Vec<Arc<Thread>> = self

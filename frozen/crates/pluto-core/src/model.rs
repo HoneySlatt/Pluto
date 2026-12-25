@@ -16,9 +16,11 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 mod open_thread;
+pub mod threads;
 use crate::thread_groups::ThreadGroup;
 pub use open_thread::OpenThread;
 use open_thread::Selected;
+pub use threads::Threads;
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -1360,9 +1362,8 @@ fn renumber(rows: &mut [VisibleItem]) {
 #[derive(Default)]
 pub struct State {
     pub projects: Vec<Project>,
-    /// Active shell threads. Shared so views can hold the list without
-    /// copying it.
-    pub threads: Vec<Arc<Thread>>,
+    /// Active shell threads. Shared so views can hold one without copying it.
+    pub threads: Threads,
     /// The selected thread's projection. Shared so a frame can hold it
     /// without copying it.
     pub detail: Option<Arc<Detail>>,
@@ -1464,7 +1465,7 @@ impl State {
                     .map(Thread::from_shell)
                     .collect::<Result<Vec<_>, _>>()?;
                 self.projects = projects;
-                self.threads = threads.into_iter().map(Arc::new).collect();
+                self.threads = threads.into_iter().map(Arc::new).collect::<Vec<_>>().into();
                 self.shell_sequence = snapshot["snapshotSequence"].as_u64();
                 self.refresh_subagent_requests();
                 self.revision += 1;
@@ -1546,13 +1547,13 @@ impl State {
                 if child.is_side_chat() {
                     break;
                 }
-                current = self.threads.iter().find(|t| t.id == parent).cloned();
+                current = self.threads.get(&parent).cloned();
             }
         }
         for thread in &mut self.threads {
-            let request = requests.get(&thread.id).map(|r| (*r).to_owned());
-            if thread.pending_subagent_request != request {
-                Arc::make_mut(thread).pending_subagent_request = request;
+            let request = requests.get(&thread.id).copied();
+            if thread.pending_subagent_request.as_deref() != request {
+                Arc::make_mut(thread).pending_subagent_request = request.map(str::to_owned);
             }
         }
     }

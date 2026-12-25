@@ -171,6 +171,14 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   changes; a frame draws only the rows in view, so a thousand threads cost what fifteen do. Dragging,
   sweeping, selecting and the keyboard read that same list: an action never reaches a thread that
   the list does not show.
+- **A frame never walks the list of threads.** A long-time user's holds thousands. `model::Threads`
+  finds a thread by its id or its project, and gives the newest one and those that wait on the user,
+  from an index made once after a change; its stamp says whether something worked out from the list
+  still holds. `ui/frame_reads.rs` opens each page and fails when a frame where nothing changed
+  reads the whole list.
+- **What moves sets the pace.** Every frame draws the whole window. An animation asks for its next
+  step with `widgets::draw_again_in`, never for a frame at once, which would draw at the screen's
+  own rate. `app/reply_tests/frame_rate.rs` counts the frames of a working agent.
 
 - **Links between machines belong to the servers.** Two servers talk to each other; the client asks
   its own to link one, to move a thread or to call the move off, and never connects to the other. A

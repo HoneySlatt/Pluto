@@ -218,13 +218,13 @@ fn trigger_label(
 /// `resolvePreviousWorktreeSeed`: the latest unarchived thread worktree of
 /// the project other than `current`.
 pub(crate) fn previous_worktree(
-    threads: &[std::sync::Arc<crate::model::Thread>],
+    threads: &crate::model::Threads,
     project: &str,
     current: Option<&str>,
 ) -> Option<(Option<String>, String)> {
     threads
-        .iter()
-        .filter(|t| t.project_id == project && t.archived_at.is_none())
+        .of_project(project)
+        .filter(|t| t.archived_at.is_none())
         .filter_map(|t| {
             let path = t.worktree_path.as_deref()?;
             let at = chrono::DateTime::parse_from_rfc3339(&t.updated_at).ok()?;

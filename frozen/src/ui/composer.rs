@@ -1882,6 +1882,9 @@ impl App {
 
     fn workspace_menu(&mut self, ui: &mut Ui, anchor: Rect, worktree: bool, in_worktree: bool) {
         use crate::ui::widgets::{MenuEntry, MenuItem};
+        if self.open_menu.as_deref() != Some("composer-workspace") {
+            return;
+        }
         let current = self.draft_workspace().and_then(|w| w.worktree.clone());
         let previous = self.draft_project().and_then(|project| {
             crate::ui::branch_picker::previous_worktree(

@@ -359,7 +359,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        app.state.threads = vec![thread("a", false), thread("b", true), thread("c", false)];
+        app.state.threads = vec![thread("a", false), thread("b", true), thread("c", false)].into();
         app.select_thread(Some("a".into()));
         while actions.try_recv().is_ok() {}
 

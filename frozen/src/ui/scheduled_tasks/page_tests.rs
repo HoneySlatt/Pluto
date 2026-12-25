@@ -560,7 +560,7 @@ fn the_access_said_is_the_one_a_run_has() {
             runtime_mode: mode.into(),
             ..Default::default()
         };
-        client.app().state.threads = vec![Arc::new(thread)];
+        client.app().state.threads = vec![Arc::new(thread)].into();
         let said = warned(&mut client, tied.clone());
         assert_eq!(said.contains(unasked), acts, "{mode}: {said}");
         assert!(!said.contains("own access"), "{said}");

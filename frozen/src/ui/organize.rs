@@ -33,6 +33,8 @@ const SAVE: &str = "organize-settings:";
 pub(crate) struct Organize {
     /// The sidebar's rows, as last drawn.
     pub layout: Option<Arc<Layout>>,
+    /// The [`crate::model::Threads::stamp`] that `layout` was last compared with.
+    pub layout_stamp: u64,
     /// Where each section's rows started on the screen, in the order of `SECTIONS`.
     pub tops: [f32; 4],
     /// The line of the list that has the keyboard.
