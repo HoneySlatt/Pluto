@@ -1161,6 +1161,8 @@ fn every_result_of_the_search_leads_to_its_row() {
     // The servers of the agents' own configs show to who may manage them.
     let app = client.harness.state_mut();
     app.tools.set_permissions(&["providers:manage"]);
+    // The owner's browser profile is a server's that runs the browser.
+    app.state.config["environment"]["capabilities"]["serverBrowser"] = json!(true);
     let mut nowhere = Vec::new();
     for project in [false, true] {
         for title in crate::ui::settings_search::titles() {

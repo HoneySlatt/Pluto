@@ -1521,6 +1521,7 @@ impl App {
         // The server may have restarted, without its browser's tabs.
         self.server_previews_listed.clear();
         self.preview.reopening.clear();
+        self.preview.clearing_profile = false;
         // A link may be dead without a word: those of the browser's tabs start again too.
         self.server_browser.detach_all();
         let followed = self.state.followed().map(str::to_owned);
@@ -2304,6 +2305,7 @@ impl App {
         self.leave_pages();
         self.server_previews_listed.clear();
         self.preview.reopening.clear();
+        self.preview.clearing_profile = false;
         self.resent.clear();
         // It deletes by itself what no thread takes.
         self.unwanted_uploads.clear();

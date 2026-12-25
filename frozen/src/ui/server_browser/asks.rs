@@ -786,7 +786,7 @@ mod tests {
         client.steps(2);
         client.click_at(notice);
         assert!(pointer(&sent).contains(&"down left 1".to_owned()));
-        client.click("Release control");
+        client.click("Hand to agents");
         let all: Vec<String> = sent.try_iter().collect();
         let release = json!({"type": "releaseControl"}).to_string();
         assert!(all.contains(&release), "{all:?}");
@@ -799,6 +799,27 @@ mod tests {
         assert_eq!(pointer(&sent), [] as [&str; 0], "the palette");
         client.click_at(Pos2::new(1300.0, 700.0));
         assert!(pointer(&sent).contains(&"down left 1".to_owned()));
+    }
+
+    /// The owner's own tab has their log-ins: the client says so where they hand it over.
+    #[test]
+    fn a_tab_handed_to_the_agents_says_so() {
+        let (mut client, id, sent) = on_a_page();
+        assert!(client.shows("You have control"));
+        sent.try_iter().count();
+        client.click("Hand to agents");
+        let all: Vec<String> = sent.try_iter().collect();
+        assert!(all.contains(&json!({"type": "releaseControl"}).to_string()));
+        let left = |handed: Value| {
+            json!({"type": "control", "canOperate": true, "controller": "unclaimed",
+                "handed": handed})
+        };
+        hear(&mut client, id, &left(json!(true)));
+        assert!(client.shows(super::super::profile::HANDED));
+        assert!(client.shows("Take control"));
+        // Another client had it, and went away.
+        hear(&mut client, id, &left(json!(false)));
+        assert!(client.shows("Watching"));
     }
 
     /// A page that one only watches hears no key: Pluto keeps its shortcuts.

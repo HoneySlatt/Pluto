@@ -245,13 +245,12 @@ pub(crate) fn control_middle(ui: &Ui, row: &Row, rect: Rect) -> f32 {
     RowLayout::of(ui, row, rect.width()).control_middle(rect.top(), rect.bottom())
 }
 
-/// Content under a row's header: a text area, what saves a rule that deletes, the browser
-/// profile list (`mt-2`, 42) or the snooze options.
+/// Content under a row's header: a text area, what saves a rule that deletes, or
+/// the snooze options.
 fn row_children_height(ui: &Ui, row: &Row, width: f32) -> f32 {
     match (&row.control, row.id.as_str()) {
         (Control::Lines { .. }, _) => lines_height(),
         (Control::Unconfirmed { confirm, .. }, _) => confirm_height(ui, width, confirm),
-        (_, "browser-profiles") => 8.0 + 42.0,
         (_, crate::ui::snooze_settings::ROW) => crate::ui::snooze_settings::height(ui),
         _ => 0.0,
     }

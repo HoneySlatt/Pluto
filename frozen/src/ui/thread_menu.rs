@@ -751,6 +751,10 @@ impl App {
                         self.clear_project_memory(project);
                         return;
                     }
+                    if confirm.command["type"] == crate::ui::server_browser::profile::CLEAR {
+                        self.clear_browser_profile();
+                        return;
+                    }
                     for command in std::iter::once(&confirm.command).chain(&confirm.more) {
                         self.deletion_confirmed(command);
                     }

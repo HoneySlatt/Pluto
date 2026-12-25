@@ -8,7 +8,7 @@
 //! again, older revisions are dropped).
 //!
 //! Not ported: the floating mini player (a revealed tab opens in the
-//! panel), profiles.
+//! panel), profiles beside the owner's one (ADR-0108, `profile`).
 use std::collections::hash_map::Entry;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -21,6 +21,7 @@ use crate::ui::widgets;
 
 mod asks;
 mod dialog;
+pub(crate) mod profile;
 
 pub(crate) use asks::{Offer, OpenList};
 pub(crate) use dialog::OpenDialog;
@@ -158,7 +159,7 @@ impl App {
 
     /// Opens again, by its address, a tab shown now that a restarted server lost.
     pub(crate) fn reopen_server_tab(&mut self, id: u64) {
-        let Some((thread, url)) = self.server_browser.lost(id) else {
+        let Some(lost) = self.server_browser.lost(id) else {
             return;
         };
         if let Entry::Vacant(asked) = self.preview.reopening.entry(id) {
@@ -319,6 +320,10 @@ impl App {
         if key.starts_with("preview-close:") {
             return true;
         }
+        if key == profile::CLEAR {
+            self.browser_profile_cleared(result);
+            return true;
+        }
         if key != EVENTS {
             return false;
         }
@@ -421,11 +426,19 @@ impl App {
                 Some("you") => ("You have control", false, true),
                 Some("agent") => ("Agent has control", true, false),
                 Some("another-viewer") => ("Another viewer has control", false, false),
+                // The owner's own, which they let go: a server that has no such word lets any
+                // tab go that nobody controls.
+                _ if self.server_browser.is_owners(tab) && c["handed"] != false => {
+                    (profile::HANDED, true, false)
+                }
                 _ => ("Watching", true, false),
             },
         };
         let small = font(12.0, Weight::Medium);
-        let button_label = if mine {
+        let own = mine && self.server_browser.is_owners(tab);
+        let button_label = if own {
+            "Hand to agents"
+        } else if mine {
             "Release control"
         } else {
             "Take control"

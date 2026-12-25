@@ -24,6 +24,7 @@ use crate::ui::memory_settings::MEMORY_PAGE;
 use crate::ui::projects_page::PROJECT_PAGE;
 use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::secret_field::{REDACTED, field_id};
+use crate::ui::server_browser::profile;
 use crate::ui::server_settings::Place;
 use crate::ui::settings_parts::{follow_keyboard, paint_text, told};
 use crate::ui::shown_items::{Choice, DETAILS, ROW_LAYOUT};
@@ -1520,64 +1521,6 @@ impl App {
             );
             self.snooze_options(ui, area);
         }
-        if row.id == "browser-profiles" {
-            // The default profile in its bordered list (disabled here).
-            let list = Rect::from_min_size(
-                Pos2::new(left, top + 8.0 - 12.0),
-                Vec2::new(rect.width() - 2.0 * ROW_PAD_X, 42.0),
-            );
-            ui.painter().rect(
-                list,
-                CornerRadius::same(10),
-                Color32::TRANSPARENT,
-                Stroke::new(1.0, theme::overlay(0.036)),
-                StrokeKind::Inside,
-            );
-            let name_font = font(14.0, Weight::Regular);
-            let fade = |c: Color32| {
-                if ui.is_enabled() {
-                    c
-                } else {
-                    theme::alpha(c, 0.64)
-                }
-            };
-            widgets::text(
-                ui,
-                Pos2::new(list.left() + 13.0, list.top() + 11.0),
-                "Default",
-                name_font.clone(),
-                fade(theme::foreground()),
-                20.0,
-            );
-            let badge_x = list.left() + 13.0 + widgets::text_width(ui, "Default", name_font) + 8.0;
-            let badge_font = font(12.0, Weight::Medium);
-            let badge = Rect::from_min_size(
-                Pos2::new(badge_x, list.top() + 12.0),
-                Vec2::new(
-                    widgets::text_width(ui, "Default", badge_font.clone()) + 8.0,
-                    18.0,
-                ),
-            );
-            ui.painter()
-                .rect_filled(badge, CornerRadius::same(6), fade(theme::primary()));
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(Pos2::new(badge.left() + 4.0, badge.top()), badge.max),
-                "Default",
-                badge_font,
-                fade(theme::primary_foreground()),
-            );
-            theme::paint_icon(
-                ui,
-                "ellipsis-vertical",
-                Rect::from_min_size(
-                    Pos2::new(list.right() - 37.0, list.top() + 9.0),
-                    Vec2::splat(24.0),
-                ),
-                14.0,
-                fade(theme::muted_foreground()),
-            );
-        }
     }
 
     /// `IntegrationsSettingsPanel` outside the desktop app: agent browser
@@ -1611,29 +1554,28 @@ impl App {
             Control::Switch(browser_access),
         );
         access_row.reset = !browser_access;
+        let mut rows = vec![access_row];
+        if self.server_browser_enabled() {
+            rows.push(row(
+                profile::ROW,
+                profile::ROW_TITLE,
+                profile::ROW_DESCRIPTION,
+                false,
+                self.browser_profile_control(),
+            ));
+        }
         vec![
             Section {
                 title: "Browser".into(),
                 project: None,
                 unavailable: None,
-                rows: vec![access_row],
+                rows,
             },
             Section {
                 title: "Browser".into(),
                 project: None,
                 unavailable: Some("Only available in the desktop app."),
                 rows: vec![
-                    row(
-                        "browser-profiles",
-                        "Browser profiles",
-                        "Profiles separate cookies and logins. Incognito data is cleared when the app closes.",
-                        false,
-                        Control::OutlineIcon {
-                            label: "Add profile",
-                            icon: "plus",
-                            icon_size: 16.0,
-                        },
-                    ),
                     row(
                         "browser-default-viewport",
                         "Default browser viewport",
@@ -1703,6 +1645,7 @@ impl App {
             ("agent-browser-access", RowAction::Reset) => {
                 self.update_setting(Store::Server, "enableAgentBrowserAccess", json!(true))
             }
+            (profile::ROW, action) => self.browser_profile_action(action),
             _ => {}
         }
     }

@@ -62,6 +62,8 @@ pub(crate) struct PreviewUi {
     pub(super) unsaved: Arc<Mutex<Vec<super::server_browser::Offer>>>,
     /// The tabs being opened again on a restarted server, with its refusal once it said no.
     pub(crate) reopening: HashMap<u64, Option<String>>,
+    /// The server is clearing the owner's profile.
+    pub(crate) clearing_profile: bool,
     /// The page that last had the keyboard, its tab, and the keys down on it.
     focused_page: Option<egui::Id>,
     held_on: Option<u64>,

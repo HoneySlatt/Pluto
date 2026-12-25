@@ -184,6 +184,7 @@ impl App {
             crate::ui::fallback_model::ROW => self.has_fallback_model() && !self.is_project_scope(),
             AGENTS_TARGET => self.shows_agent_servers(),
             LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
+            crate::ui::server_browser::profile::ROW => self.server_browser_enabled(),
             id if SERVER.iter().any(|item| item.id == id) => {
                 self.shows_server_row(id) || self.shows_workflow_row(id)
             }
@@ -1196,20 +1197,11 @@ const AFTER: &[Item] = &[
         auto_settlement: false,
     },
     Item {
-        id: "browser-profiles",
-        title: "Browser profiles",
+        id: "browser-profile",
+        title: "Your browser profile",
         page: 5,
-        target: "browser-profiles",
-        terms: "",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "browser-default-profile",
-        title: "Default browser profile",
-        page: 5,
-        target: "browser-profiles",
-        terms: "",
+        target: "browser-profile",
+        terms: "profiles cookies log-ins logins sign out clear private data",
         secondary: false,
         auto_settlement: false,
     },
