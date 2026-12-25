@@ -1,0 +1,1 @@
+- A new install sends a message written while the agent works straight into its current work ("Steer"), as T3 Code does, instead of queueing it. Ctrl+Enter does the opposite for one message. An install that already saved its settings keeps what it had: "Follow-up behavior" in the settings changes it.

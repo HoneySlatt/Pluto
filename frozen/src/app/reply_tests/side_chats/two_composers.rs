@@ -157,22 +157,23 @@ fn the_button_pressed_is_the_one_that_sends() {
     }
 }
 
-/// During a turn: Enter puts the message in its own thread's queue, Ctrl+Enter steers its own
-/// agent, the empty composer's button stops it, and the shortcuts act on its queue.
+/// During a turn, with the settings as installed: Enter steers its own thread's agent, as T3's
+/// default does, Ctrl+Enter puts the message in its own thread's queue, the empty composer's
+/// button stops the turn, and the shortcuts act on its queue.
 #[test]
 fn a_turn_is_steered_queued_and_stopped_in_its_own_thread() {
     for (thread, other) in TURNS {
         let mut desk = both_run();
         press_in(&mut desk, other);
         press_in(&mut desk, thread);
-        write(&mut desk, "later");
-        desk.key(egui::Key::Enter, NONE);
-        assert_eq!(message(&command(&mut desk)), (thread, "later", "queue"));
         write(&mut desk, "now");
+        desk.key(egui::Key::Enter, NONE);
+        assert_eq!(message(&command(&mut desk)), (thread, "now", "steer"));
+        write(&mut desk, "later");
         let held = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
         desk.harness.key_press_modifiers(held, egui::Key::Enter);
         desk.steps(3);
-        assert_eq!(message(&command(&mut desk)), (thread, "now", "steer"));
+        assert_eq!(message(&command(&mut desk)), (thread, "later", "queue"));
 
         press_button(&mut desk, thread);
         let stop = command(&mut desk);

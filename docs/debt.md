@@ -149,6 +149,11 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   for another write are lost when the page is left. GitLab's tool gives no reason for most
   failures: a refused approval reads "not known". Seen on screen against a Forgejo made for the
   trial only, never against a real forge.
+- The client's settings file holds every key, the ones never touched included
+  (`save_client_settings`). A default that changes later reaches new installs only: an install
+  that saved its settings once keeps the old value, as if chosen. Seen with the follow-up
+  behaviour, which became "Steer" on 2026-12-25. To fix by saving only what differs from the
+  defaults.
 
 ## The server
 

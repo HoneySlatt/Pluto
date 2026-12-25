@@ -219,8 +219,8 @@ fn a_fresh_message_never_steers() {
         for (each, joins) in [(thread, queued), (other, steers)] {
             press_in(&mut desk, each);
             write(&mut desk, "now");
-            let held = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
-            desk.harness.key_press_modifiers(held, egui::Key::Enter);
+            // Enter alone steers, with the settings as installed.
+            desk.key(egui::Key::Enter, NONE);
             desk.steps(3);
             let (sent, fresh) = left(&mut desk);
             let how = (

@@ -145,7 +145,9 @@ fn a_turn_keeps_its_reader() {
     bind(&mut desk);
     press_in(&mut desk, "a");
     write(&mut desk, "to queue");
-    desk.key(egui::Key::Enter, CTRL);
+    // Held, as a hand holds it: the send reads the keys that are down.
+    desk.harness.key_press_modifiers(CTRL, egui::Key::Enter);
+    desk.steps(3);
     let sent = messages(&mut desk);
     assert_eq!(sent, [["a", "to queue", ""].map(str::to_owned)]);
     assert_eq!(opened(&mut desk).as_deref(), Some("a"));

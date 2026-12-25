@@ -236,15 +236,15 @@ fn nothing_is_sent_out_of_sight() {
 
 #[test]
 fn a_message_steers_when_it_was_sent_to_steer() {
-    // While the agent works, a message queues, and Ctrl steers.
-    for steers in [false, true] {
+    // While the agent works, a message steers, and Ctrl queues it.
+    for steers in [true, false] {
         let mut desk = desk();
         desk.list(&json!({"status": "running", "latestRunId": "r1", "activeRunId": "r1"}));
         desk.write("Now", 3);
         desk.speak();
         let ctrl = Modifiers {
-            ctrl: steers,
-            command: steers,
+            ctrl: !steers,
+            command: !steers,
             ..Modifiers::NONE
         };
         desk.client.harness.event(Event::ModifiersChanged(ctrl));

@@ -74,7 +74,7 @@ pub fn default_client_settings() -> Value {
         "composerRichTextEnabled": true,
         "composerCollapseOnScroll": true,
         "sendShortcut": "enter",
-        "followUpBehavior": "queue",
+        "followUpBehavior": "steer",
         "toolCallVisibility": "showAll",
         "openThreadsAtLastUserMessage": false,
         "chatWidth": "comfortable",
