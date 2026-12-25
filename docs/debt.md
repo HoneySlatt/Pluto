@@ -109,13 +109,23 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   window opened by a page of the client's own browser is not followed; a link to write a mail shows
   an error there, since the profile it shares with agents' pages forbids `mailto:`.
 - The server's browser, by the server: a key let go comes without its `keyCode` and a repeated key
-  without `repeat` (`ServerBrowser.ts`, `keyUp`), so a game that counts on them believes the key
-  still down; a tab may be opened twice when the answer to its opening is lost; a tab that opened
-  another was seen once at a wrong size, until a reload.
+  without `repeat`, so a game that counts on them believes the key still down; a tab may be opened
+  twice when the answer to its opening is lost; a tab that opened another may keep a wrong size until
+  a reload. DW2's branch of the server repairs them, and waits for A3
+  ([Design and Web](design-and-web.md#dw2--the-browser-and-the-pages-on-the-server-1-to-2-sessions)).
+  Even then, a new tab that the owner asks for may open twice when that answer is lost: only a tab
+  opened again after a restart is told apart.
+- The server's browser of the owner's profile goes on running once its last tab is closed
+  ([its memory](measurements.md#the-servers-browser-on-the-graphics-card)): T3 stops only the agents'
+  one, after five minutes. Stopping it would sign the owner out of the sites whose log-in lasts as
+  long as the browser.
+- An agent's page whose own files are put in it (DW2, `pageFiles.ts` on the server) has no file that
+  a script of its imports by a relative path.
 - The server's browser, by the client: a download is held whole in memory, up to 1 GiB, before it is
   saved; an animated page goes on costing while Pluto's window is hidden behind others; what an
   input method is composing is not shown in the page, only what it writes; AltGr is told to a page as
-  Alt, and a dead circumflex as `[`.
+  Alt, and a dead circumflex as `[`; the notice of a finished download covers a corner of the box
+  that says a page asks for a file.
 - In an agent's page, a link marked `download` shows the file in place of the page.
 - A tall page in the chat scrolled faster than the browser draws shows its background for a moment.
   An earlier version of a file in the studio keeps the fit measured on the present one.

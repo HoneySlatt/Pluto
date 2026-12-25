@@ -24,14 +24,8 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
   - `preview_snapshot` shrinks its picture to 1,280 px wide (`MAX_SCREENSHOT_WIDTH`,
     `ServerBrowserPage.ts`), so small text and lines of 1 px cannot be judged at 1920 px, let alone
     in 4K. Wanted: the viewport's real size on request, or one region of the page at full size;
-  - `html_preview` and `html_render` take in local images, but neither local styles nor scripts;
-    their description says so. Wanted: these put into the page before it is published, from
-    folders to be bounded. The page would still reach nothing outside itself
-    ([ADR-0051](adr/0051-agents-pages-and-mcp-apps-under-a-default-deny-policy.md));
   - `preview_evaluate` stops at 15 s and takes no duration, as `preview_act` does. Wanted: one
-    given by the caller, with a ceiling;
-  - each `html_preview` reports a console error for `/favicon.ico`, which the page never asked
-    for and which hides its own errors (reported, not reproduced).
+    given by the caller, with a ceiling.
 - For the chat's memory at Stage 6 ([ADR-0020](adr/0020-the-chat.md)), read on 2026-11-17:
   [Hindsight](https://github.com/vectorize-io/hindsight) (MIT) keeps facts, experiences and
   beliefs apart, each with its time and its evidence, and recalls by fusing keyword, semantic,

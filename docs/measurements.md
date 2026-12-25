@@ -286,6 +286,36 @@ server's browser have none. On screen, that animated page draws 7.6 frames a sec
 server sends; closed, its stream is paused. The one frame is the age of the threads in the sidebar. Chromium's are
 its own timers.
 
+## The server's browser on the graphics card
+
+The browser that the server runs, before and after DW2's branch of the server
+([Design and Web](design-and-web.md#dw2--the-browser-and-the-pages-on-the-server-1-to-2-sessions)), on
+2026-12-25: `scripts/server-browser-bench.mjs` against two disposable servers, in turn, for a panel of
+1000 x 1300 points at a scale of 1.5, which is 1500 x 1950 pixels. Budget: 30 frames a second or more
+in a scroll and 60 ms or less from a click to its frame, at the panel's full definition.
+
+| What | Processor idle during the run | Scroll, frames a second | Its definition | Click to its frame, median and 95th percentile | Animated page, frames a second |
+|---|---|---|---|---|---|
+| Before | 69 % | 26.3 | 831 x 1080 | 48 and 88 ms | 30.3 |
+| Before | 51 % | 25.1 | 831 x 1080 | 64 and 114 ms | 30.0 |
+| Before, frames asked at the panel's definition | 41 % | 21.3 | 1500 x 1950 | 56 and 114 ms | 14.8 |
+| After: the same, on the graphics card | 66 % | 30.2 | 1500 x 1950 | 46 and 61 ms | 30.3 |
+| After | 47 % | 30.1 | 1500 x 1950 | 51 and 95 ms | 30.3 |
+
+The budget is met. No run had the machine at rest: other sessions built on it, and every row is
+disturbed as its second column says. On a processor more than 75 % busy, both miss the budget. T3
+sends no more than one frame every 33 ms (`SCREENCAST_ACK_INTERVAL_MS`), so 30 is also the ceiling;
+16 ms gave 47 frames a second in one run, and was not kept, since the budget does not need it.
+
+| Memory (PSS), in one run each | Before | After |
+|---|---|---|
+| A tab open: the server, and its browser | 86 and 386 MB | 155 and 267 MB |
+| Five minutes after the last tab closed: the server, and its other processes | 158 and 65 MB | 147 and 47 MB |
+
+The server's own share depends on what it did before, not on the browser. Most of what is left after
+five minutes is the browser of the owner's profile, which T3 does not stop
+([debt](debt.md)); swapped memory is not counted.
+
 ## The fork
 
 Budget: at most 80 MB resident at rest, agents' processes and Chromium excluded; 0 wake-ups of its

@@ -182,7 +182,10 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   send. The page's drop-down lists, file choosers and downloads come as messages
   (`server_browser/asks.rs`) that the client draws and answers itself
   (`ui/server_browser/asks.rs`), and so do its questions (`ui/server_browser/dialog.rs`). The client keeps each tab's address with
-  the panel, and opens it again when a server that restarted has lost it.
+  the panel, and opens it again when a server that restarted has lost it. It asks for frames of
+  the panel's own pixels (`fit_frames`). A tab of the owner's has their one profile
+  ([ADR-0108](adr/0108-one-browser-profile-for-the-owner.md)): `ui/server_browser/profile.rs` clears
+  it, and says so when the tab is handed to the agents.
 - **Keys on a page.** Each key goes to a page pressed and let go (`ui/preview/keys.rs`). While a
   page has the keyboard, only the browser's own shortcuts run, and Ctrl+Q; Shift+Escape gives it
   back, which a notice says when another shortcut is tried.
