@@ -125,3 +125,6 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0100](0100-of-the-agents-t3-lacks-mistral-vibe-stays.md) | Kimi Code and Z Code leave the server; Mistral Vibe stays | Accepted |
 | [0101](0101-ctrl-tab-goes-to-the-thread-used-last.md) | Ctrl+Tab goes to the thread used last | Accepted |
 | [0102](0102-stage-b-ends-when-the-inventory-is-empty.md) | Stage B ends when the inventory is empty | Accepted |
+| [0103](0103-issues-come-from-the-git-hosts-alone.md) | Issues come from the git hosts alone | Accepted |
+| [0104](0104-mathematics-are-drawn-through-ratex.md) | Mathematics are drawn through RaTeX | Accepted |
+| [0105](0105-the-phone-scans-the-pairing-code-itself.md) | The phone scans the pairing code itself | Accepted |
