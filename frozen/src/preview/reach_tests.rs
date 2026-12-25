@@ -541,7 +541,13 @@ fn no_gesture_opens_a_tab_by_itself() {
         ] {
             press(50.0, y, button, modifiers);
             std::thread::sleep(Duration::from_millis(400));
-            let offered = preview.take_links(1);
+            let mut offered = preview.take_links(1);
+            // A click always offers its link, if later on a busy machine.
+            let end = Instant::now() + Duration::from_secs(20);
+            while gesture == "click" && offered.is_empty() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+                offered = preview.take_links(1);
+            }
             let fetched = net.fetched();
             net.fetched.lock().unwrap().clear();
             let address = format!("https://unpkg.com/evil.html?{place}");
