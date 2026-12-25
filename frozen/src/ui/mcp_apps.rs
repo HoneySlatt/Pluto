@@ -59,6 +59,12 @@ pub(crate) struct McpApps {
     next: u64,
 }
 
+impl McpApps {
+    pub(crate) fn tabs(&self) -> impl Iterator<Item = u64> {
+        self.apps.values().filter_map(|app| app.tab)
+    }
+}
+
 #[derive(Clone)]
 enum Op {
     /// The tool definition the host hands the app at initialize.

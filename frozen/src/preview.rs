@@ -254,10 +254,14 @@ pub struct TabState {
     /// Where that part starts, in CSS pixels from the page's top.
     pub display_top: f32,
     pub error: Option<String>,
+    /// How many documents the tab showed.
+    pub documents: u64,
     /// A render tab's content height in CSS pixels, as its page reports it.
     pub content_height: Option<f32>,
     /// The width a render tab's page was laid out at, and the one its content takes, in CSS pixels.
     pub content_width: Option<(f32, f32)>,
+    /// How far a render tab's page is scrolled inside its frame, and how far it can be, in CSS pixels.
+    pub scroll: (f32, f32),
     /// The last address a render tab's page asked to go to or to open after a click, for the client
     /// to offer.
     pub links: Vec<String>,
@@ -270,6 +274,8 @@ pub struct TabState {
     /// Messages an MCP app posted to its host (`APP_BINDING`), for the
     /// client to take.
     pub app_messages: Vec<Value>,
+    /// How long they were.
+    pub(crate) app_bytes: usize,
 }
 
 impl TabState {
@@ -407,8 +413,9 @@ impl Preview {
             .lock()
             .ok()
             .and_then(|mut tabs| {
-                tabs.get_mut(&tab)
-                    .map(|state| std::mem::take(&mut state.app_messages))
+                let state = tabs.get_mut(&tab)?;
+                state.app_bytes = 0;
+                Some(std::mem::take(&mut state.app_messages))
             })
             .unwrap_or_default()
     }
@@ -571,6 +578,15 @@ impl FakeBrowser {
         keys.collect()
     }
 
+    /// The tabs closed since the last call.
+    pub(crate) fn closed(&self) -> Vec<u64> {
+        let closed = self.inbox.try_iter().filter_map(|input| match input {
+            Input::Panel(Request::Close { tab }) => Some(tab),
+            _ => None,
+        });
+        closed.collect()
+    }
+
     /// The addresses gone to since the last call.
     pub(crate) fn visited(&self) -> Vec<String> {
         let inputs = self.inbox.try_iter();
@@ -632,6 +648,8 @@ struct Page {
     cast: Option<Window>,
     /// The heights its page reported.
     heights: HeightFollower,
+    /// How far it is scrolled inside its viewport.
+    scrolled: f32,
     visible: bool,
     casting: bool,
     /// How many cast frames were shown, to tell one that came before a still.
@@ -700,6 +718,10 @@ const RESUME: &str = "Runtime.runIfWaitingForDebugger";
 /// (`crate::ui::mcp_apps`).
 pub const APP_BINDING: &str = "__plutoMcpApp";
 
+/// The most that an app's messages may take while they wait for the client, in bytes; the next ones
+/// are lost.
+const APP_BYTES: usize = 16 << 20;
+
 /// A tab on its way to its page.
 struct Opening {
     tab: u64,
@@ -723,7 +745,8 @@ fn encode(bytes: &[u8]) -> String {
 /// scroll height once the page overflows, else the document's own height.
 /// With it, the width the page is laid out at and the one its content takes,
 /// unless the page hides what passes its edge.
-const HEIGHT_SCRIPT: &str = r#"(function(){if(window!==window.top)return;var h;function z(){var r=document.documentElement,b=document.body;if(!r||!window.__plutoContentHeight)return;function cut(e){return e&&/hidden|clip/.test(getComputedStyle(e).overflowX);}var i=innerWidth,w=cut(r)||cut(b)?i:Math.max(i,r.scrollWidth+i-r.clientWidth);var v=[Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height),i,w].join(" ");if(v===h)return;h=v;window.__plutoContentHeight(v);}if(window.ResizeObserver){var o=new ResizeObserver(z);document.addEventListener("DOMContentLoaded",function(){o.observe(document.documentElement);if(document.body)o.observe(document.body);z();});}window.addEventListener("load",z);})();"#;
+/// Then how far the page is scrolled inside its frame, and how far it can be.
+const HEIGHT_SCRIPT: &str = r#"(function(){if(window!==window.top)return;var h;function z(){var r=document.documentElement,b=document.body,s=document.scrollingElement||r;if(!r||!window.__plutoContentHeight)return;function cut(e){return e&&/hidden|clip/.test(getComputedStyle(e).overflowX);}var i=innerWidth,w=cut(r)||cut(b)?i:Math.max(i,r.scrollWidth+i-r.clientWidth);var v=[Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height),i,w,Math.round(scrollY),Math.max(0,s.scrollHeight-s.clientHeight)].join(" ");if(v===h)return;h=v;window.__plutoContentHeight(v);}if(window.ResizeObserver){var o=new ResizeObserver(z);document.addEventListener("DOMContentLoaded",function(){o.observe(document.documentElement);if(document.body)o.observe(document.body);z();});}window.addEventListener("load",z);window.addEventListener("scroll",z,{passive:true});})();"#;
 
 /// The headless browser process and its temporary profile.
 struct Process {
@@ -923,6 +946,10 @@ enum Pending {
         /// What it shows of the page.
         drawn: (f32, Window),
     },
+    /// A still of a page that left since.
+    Left {
+        tab: u64,
+    },
     Inspect {
         tab: u64,
         pick: bool,
@@ -954,6 +981,21 @@ impl Devtools {
     fn close(&mut self, target: &str) -> Result<(), String> {
         let params = json!({"targetId": target});
         self.send(None, "Target.closeTarget", params, Pending::Ignore)
+    }
+
+    /// Waits no more for the still of the tab's page, which left: Chromium may never answer. Whether
+    /// one was awaited.
+    fn forget_still(&mut self, tab: u64) -> bool {
+        let left = |pending: &Pending| matches!(pending, Pending::Left { tab: of } if *of == tab);
+        let mut awaited = false;
+        self.pending.retain(|_, pending| !left(pending));
+        for pending in self.pending.values_mut() {
+            if matches!(pending, Pending::Still { tab: of, .. } if *of == tab) {
+                *pending = Pending::Left { tab };
+                awaited = true;
+            }
+        }
+        awaited
     }
 
     /// Whether a still of the tab's page is yet to come.
@@ -1068,13 +1110,15 @@ fn begin(
                 json!({"features": [{"name": "prefers-color-scheme", "value": "dark"}]}),
             ),
             ("Runtime.addBinding", json!({"name": HEIGHT_BINDING})),
-            ("Runtime.addBinding", json!({"name": APP_BINDING})),
             (
                 "Page.addScriptToEvaluateOnNewDocument",
                 json!({"source": HEIGHT_SCRIPT}),
             ),
             ("Runtime.enable", json!({})),
         ]);
+        if matches!(reach.as_deref(), Some(Reach::App { .. })) {
+            settings.push(("Runtime.addBinding", json!({"name": APP_BINDING})));
+        }
     } else {
         settings.push(("Page.enable", json!({})));
     }
@@ -1094,6 +1138,7 @@ fn begin(
         late: None,
         cast: None,
         heights: HeightFollower::default(),
+        scrolled: 0.0,
         visible: true,
         casting: false,
         casts: 0,
@@ -1466,6 +1511,12 @@ fn drive(
                     }
                     follow(&mut devtools, page, tab, started_at)?;
                 }
+                Some(Pending::Left { tab }) => {
+                    // Taken after all, it gave the page back its former size.
+                    if let Some(page) = pages.get(&tab) {
+                        lay_out(&mut devtools, page, started_at)?;
+                    }
+                }
                 Some(Pending::Inspect { tab, pick }) => {
                     let element = result["result"]["value"].clone();
                     let element = element.is_object().then_some(element);
@@ -1729,10 +1780,18 @@ fn drive(
                     .to_owned();
                 update(tab, &mut |state| {
                     state.url = url.clone();
+                    state.documents += 1;
                     state.content_width = None;
+                    state.scroll = (0.0, 0.0);
                 });
                 if let Some(page) = pages.get_mut(&tab) {
                     page.heights = HeightFollower::default();
+                    page.scrolled = 0.0;
+                    // Its still may never be taken.
+                    if devtools.forget_still(tab) && !follow(&mut devtools, page, tab, started_at)?
+                    {
+                        lay_out(&mut devtools, page, started_at)?;
+                    }
                 }
                 if let Some(session) = session {
                     devtools.send(
@@ -1781,19 +1840,27 @@ fn drive(
                     let sizes = sizes.split(' ').map(|size| size.parse::<f32>().ok());
                     sizes.collect()
                 });
-                let Some(&[height, laid, needs]) = sizes.as_deref() else {
+                let Some(&[height, laid, needs, top, most]) = sizes.as_deref() else {
                     continue;
                 };
                 if let Some(tab) = tab_of(session)
                     && height > 0.0
-                    && [height, laid, needs].iter().all(|size| size.is_finite())
+                    && [height, laid, needs, top, most]
+                        .iter()
+                        .all(|size| size.is_finite())
                     && let Some(page) = pages.get_mut(&tab)
                 {
                     let height = page.heights.follow(height, started.elapsed().as_secs_f64());
                     update(tab, &mut |state| {
                         state.content_height = Some(height);
                         state.content_width = Some((laid, needs));
+                        state.scroll = (top, most);
                     });
+                    // Chromium counts the window from the top of what the page scrolls.
+                    if std::mem::replace(&mut page.scrolled, top) != top && page.in_part() {
+                        lay_out(&mut devtools, page, started_at)?;
+                        page.late = page.casting.then(|| Instant::now() + LATE);
+                    }
                 }
             }
             "Fetch.requestPaused" => {
@@ -1895,7 +1962,14 @@ fn drive(
                     .as_str()
                     .and_then(|p| serde_json::from_str::<Value>(p).ok());
                 if let (Some(tab), Some(message)) = (tab_of(session), message) {
-                    update(tab, &mut |state| state.app_messages.push(message.clone()));
+                    let size = params["payload"].as_str().map_or(0, str::len);
+                    update(tab, &mut |state| {
+                        // An app that no one listens to for now does not fill the memory.
+                        if state.app_bytes + size <= APP_BYTES {
+                            state.app_bytes += size;
+                            state.app_messages.push(message.clone());
+                        }
+                    });
                     ctx.request_repaint();
                 }
             }
@@ -1950,9 +2024,10 @@ fn lay_out(devtools: &mut Devtools, page: &Page, started_at: f32) -> Result<(), 
     };
     let mut metrics = json!({"width": width, "height": height, "deviceScaleFactor": scale,
         "mobile": false});
-    if page.in_part() {
+    if page.in_part() || scale > started_at {
+        // Else Chromium casts a page of a denser screen at the scale it was started at.
         // Its place is counted at the scale the browser started at, whatever the page's.
-        metrics["viewport"] = json!({"x": 0, "y": window.top * started_at,
+        metrics["viewport"] = json!({"x": 0, "y": (window.top + page.scrolled) * started_at,
             "width": width, "height": window.height, "scale": 1});
     }
     devtools.send(
@@ -2051,7 +2126,7 @@ fn still(devtools: &mut Devtools, page: &Page, tab: u64) -> Result<(), String> {
     if page.in_part() {
         // Else the whole page is drawn: 850 ms and 36 million pixels for one of 20,000.
         let (width, window) = drawn;
-        format["clip"] = json!({"x": 0, "y": window.top, "width": width,
+        format["clip"] = json!({"x": 0, "y": window.top + page.scrolled, "width": width,
             "height": window.height, "scale": 1});
     }
     devtools.send(
@@ -2231,6 +2306,27 @@ mod tests {
             }
             panic!("no answer to {asked}")
         }
+    }
+
+    /// What an app says while no one listens does not fill the memory.
+    #[test]
+    fn an_apps_messages_wait_in_a_bounded_room() {
+        let mut browser = Browser::new();
+        let said = "m".repeat(APP_BYTES / 8);
+        let say = |browser: &mut Browser, times: usize| {
+            for _ in 0..times {
+                let payload = json!(said).to_string();
+                browser.write(
+                    json!({"method": "Runtime.bindingCalled", "sessionId": "session",
+                    "params": {"name": APP_BINDING, "payload": payload}}),
+                );
+            }
+            browser.preview.find(1, 0, "a".into(), 0, 0);
+            browser.until("Page.createIsolatedWorld");
+            browser.preview.take_app_messages(1).len()
+        };
+        assert_eq!(say(&mut browser, 20), 7);
+        assert_eq!(say(&mut browser, 3), 3);
     }
 
     /// A picture of a page, as the browser sends it.

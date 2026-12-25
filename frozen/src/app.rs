@@ -598,8 +598,9 @@ pub(crate) enum PanelTab {
 }
 
 /// The panels as `ui-state.json` keeps them (`rightPanelStore`): open,
-/// maximized, the tabs and the active one per thread; Browser tabs, whose
-/// pages live in this run's browser, are left out.
+/// maximized, the tabs and the active one per thread. A server's Browser tab
+/// is kept with its address; one whose page lives in this run's browser is
+/// left out.
 pub(crate) fn panels_to_json(
     panels: &std::collections::HashMap<String, Panel>,
     server: &crate::server_browser::ServerBrowser,
@@ -659,8 +660,7 @@ pub(crate) fn panels_from_json(
         .into_iter()
         .flatten()
         .map(|(thread, panel)| {
-            // An Agents tab, which Pluto no longer has, is dropped, and a server's Browser tab comes
-            // back from the server's list. One that a newer Pluto saved is kept for it.
+            // An Agents tab, which Pluto no longer has, is dropped. One that a newer Pluto saved is kept for it.
             let mut unknown = Vec::new();
             let saved = panel["tabs"].as_array().into_iter().flatten();
             let parsed: Vec<Option<PanelTab>> = saved
@@ -2258,6 +2258,7 @@ impl App {
         self.terminal_metadata_open = false;
         self.forget_local_servers();
         self.server_browser.leave();
+        self.leave_pages();
         self.server_previews_listed.clear();
         self.preview.reopening.clear();
         self.resent.clear();

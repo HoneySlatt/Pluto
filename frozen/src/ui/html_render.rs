@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::html_render::HtmlRender;
+use crate::preview::Pointer;
 use crate::theme;
 use crate::ui::preview::PageInput;
 use crate::ui::widgets;
@@ -47,6 +48,8 @@ struct Page {
     drawn: bool,
     shown: bool,
     last_drawn: f64,
+    /// Where it was drawn last.
+    area: Option<Rect>,
 }
 
 #[derive(Default, PartialEq)]
@@ -82,6 +85,19 @@ fn file_name(title: &str) -> String {
     format!("{}.html", if name.is_empty() { "Page" } else { name })
 }
 
+impl HtmlRenders {
+    pub(crate) fn tabs(&self) -> impl Iterator<Item = u64> {
+        self.pages.values().filter_map(|page| page.tab)
+    }
+}
+
+/// Whether the wheel, turned by `turned` points this frame (down when negative), scrolls the page
+/// inside its frame, which it does past the tallest frame there is: the conversation moves until the
+/// frame's end is in view, then the page, and once it is at its own end, the conversation again.
+fn scrolls_inside(turned: f32, end_in_view: bool, (top, most): (f32, f32)) -> bool {
+    end_in_view && (turned < 0.0 && top < most - 1.0 || turned > 0.0 && top > 1.0)
+}
+
 impl App {
     /// Asks for a page's signed URL the first time it is needed.
     pub(crate) fn request_html_render_url(&mut self, render: &HtmlRender) {
@@ -113,6 +129,31 @@ impl App {
         }
     }
 
+    /// Gives the page under the pointer the wheel, turned by `wheel` points in the conversation drawn
+    /// in `view`, when the page takes it. Whether it did.
+    pub(crate) fn scroll_page(&self, ui: &Ui, view: Rect, wheel: f32) -> bool {
+        let (Some(engine), Some(at)) = (&self.preview.engine, ui.input(|i| i.pointer.hover_pos()))
+        else {
+            return false;
+        };
+        let mut pages = self.html_renders.pages.values().filter(|page| page.shown);
+        let under = pages.find_map(|page| {
+            let area = page.area.filter(|area| area.contains(at))?;
+            Some((page.tab?, area))
+        });
+        let Some((tab, area)) = under else {
+            return false;
+        };
+        let end_in_view = area.bottom() <= view.bottom() + 1.0;
+        let scroll = engine.tab(tab).map_or((0.0, 0.0), |state| state.scroll);
+        let taken = scrolls_inside(wheel, end_in_view, scroll);
+        if taken {
+            let (Vec2 { x, y }, dx, dy) = (at - area.min, 0.0, -wheel);
+            engine.pointer(tab, Pointer::Wheel { x, y, dx, dy }, 0);
+        }
+        taken
+    }
+
     /// `HtmlRenderTimelineRow`: the page `px-1` inside the column.
     pub(crate) fn html_render_row(&mut self, ui: &mut Ui, render: &HtmlRender, width: f32) {
         let frame_width = (width - 8.0).max(1.0);
@@ -136,6 +177,7 @@ impl App {
         let drawn_in_main = in_panel && page.drawn;
         page.drawn = true;
         page.last_drawn = now;
+        page.area = Some(area);
         let failed = page.url == Url::Failed
             || state.as_ref().is_some_and(|s| s.error.is_some())
             || self
@@ -176,9 +218,6 @@ impl App {
                     (clip.top() - area.top(), clip.bottom() - area.top()),
                 );
             }
-            // A page taller than its frame scrolls inside it; else the
-            // wheel scrolls the chat.
-            let scrolls = content.is_some_and(|c| c > height + 1.0);
             // The page keeps the frame's area clipped to the chat.
             let mut page_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -192,8 +231,9 @@ impl App {
             self.preview
                 .over
                 .extend(buttons.iter().filter(|b| b.shown).map(|b| b.rect));
+            // The wheel comes by `scroll_page`.
             let input = PageInput {
-                wheel: scrolls,
+                wheel: false,
                 ..PageInput::default()
             };
             shown = self.page_view(&mut page_ui, area, tab, state, input)

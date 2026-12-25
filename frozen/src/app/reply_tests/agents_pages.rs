@@ -10,7 +10,10 @@ const BROWSER: &str = "Open in my browser";
 
 /// The thread `a` with a page that says it is `height` pixels tall.
 fn with_page(height: f32) -> (Desk, FakeBrowser) {
-    let mut desk = Desk::new();
+    with_page_in(Desk::new(), height)
+}
+
+fn with_page_in(mut desk: Desk, height: f32) -> (Desk, FakeBrowser) {
     let (preview, browser) = FakeBrowser::new();
     desk.app().preview.engine = Some(preview);
     desk.open("a", json!({}));
@@ -64,6 +67,94 @@ fn a_page_takes_its_height_and_opens_elsewhere_from_any_part_of_it() {
         let place = button(&desk).expect("the button");
         assert!(screen.contains_rect(place), "{place:?}");
     }
+}
+
+/// Past the tallest frame, the wheel moves the conversation to the frame's end, then the page, then
+/// the conversation again.
+#[test]
+fn a_page_without_end_scrolls_once_its_frames_end_is_in_view() {
+    let (mut desk, browser) = with_page(20_000.0);
+    let mut turn = |by: f32, scroll: (f32, f32)| {
+        browser.change(1, |tab| tab.scroll = scroll);
+        desk.steps(2);
+        browser.pointers();
+        desk.harness
+            .event(egui::Event::PointerMoved(egui::pos2(700.0, 200.0)));
+        desk.harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        desk.steps(12);
+        let turned = |(_, event)| match event {
+            Pointer::Wheel { dy, .. } => Some(dy),
+            _ => None,
+        };
+        let turned: f32 = browser.pointers().into_iter().filter_map(turned).sum();
+        turned.round()
+    };
+    // The conversation is at its end, and so is the frame.
+    assert_eq!(turn(-300.0, (0.0, 5_000.0)), 300.0);
+    assert_eq!(turn(-300.0, (5_000.0, 5_000.0)), 0.0);
+    assert_eq!(turn(300.0, (5_000.0, 5_000.0)), -300.0);
+    // Back at the page's top, the conversation goes up, and the page waits for its frame's end.
+    assert_eq!(turn(3_000.0, (0.0, 5_000.0)), 0.0);
+    assert_eq!(turn(300.0, (100.0, 5_000.0)), 0.0);
+    assert_eq!(turn(-300.0, (0.0, 5_000.0)), 0.0);
+    // An ordinary page never takes it.
+    assert_eq!(turn(-9_000.0, (0.0, 0.0)), 0.0);
+}
+
+/// The card may come under a pointer that clicks twice, where the page chose: its button waits.
+#[test]
+fn a_second_click_does_not_open_a_pages_link() {
+    let (mut desk, browser) = with_page_in(Desk::by_steps_of(0.05), 400.0);
+    let ask = |desk: &mut Desk| {
+        browser.change(1, |tab| tab.links = vec!["https://a.example/".into()]);
+        desk.steps(2);
+        // Others open the editor and such: the card's is its own size.
+        let open = {
+            let named = desk.harness.query_all_by_label("Open");
+            let mut places = named.map(|node| node.rect());
+            let card = places.find(|rect| rect.width().round() == 72.0);
+            card.expect("the card").center()
+        };
+        desk.click_at(open);
+        open
+    };
+    let wait = |desk: &mut Desk| {
+        let time = |desk: &Desk| desk.harness.ctx.input(|i| i.time);
+        let end = time(desk) + 0.6;
+        while time(desk) < end {
+            desk.steps(1);
+        }
+    };
+    let open = ask(&mut desk);
+    assert!(desk.app().preview.links.contains_key(&1), "opened at once");
+    wait(&mut desk);
+    // Another address starts the wait again.
+    ask(&mut desk);
+    assert!(desk.app().preview.links.contains_key(&1), "opened at once");
+    wait(&mut desk);
+    desk.click_at(open);
+    assert!(!desk.app().preview.links.contains_key(&1), "not opened");
+}
+
+/// A page of the former server is not shown in the browser context of the next one's.
+#[test]
+fn the_pages_close_when_the_server_changes() {
+    let (mut desk, browser) = with_page(400.0);
+    desk.app().open_design(None);
+    desk.steps(3);
+    let studio = desk.app().preview.next_tab;
+    assert_eq!(desk.app().design.tab(), Some(studio));
+    browser.closed();
+    desk.app().forget_server();
+    let mut closed = browser.closed();
+    closed.sort();
+    assert_eq!(closed, [1, studio]);
+    assert_eq!(desk.app().design.tab(), None);
 }
 
 /// In the studio, a page that needs twice the panel's width is laid out at that width, and a click

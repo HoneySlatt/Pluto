@@ -104,6 +104,19 @@ pub(crate) struct DesignState {
 }
 
 impl DesignState {
+    pub(crate) fn tab(&self) -> Option<u64> {
+        self.tab
+    }
+
+    /// The pages, files and projects are the former server's; how the surface is laid out stays.
+    pub(crate) fn forget_server(&mut self) {
+        *self = Self {
+            width: self.width,
+            studio_chat: self.studio_chat,
+            ..Self::default()
+        };
+    }
+
     /// The page's browser is gone.
     pub(crate) fn forget_page(&mut self) {
         self.tab = None;
@@ -718,13 +731,14 @@ impl App {
         let asked = self.design.width.css().unwrap_or(area.width()).floor();
         let measured = self.design.tab.and_then(|tab| {
             let state = self.preview.engine.as_ref()?.tab(tab)?;
-            state.content_width
+            Some((state.documents, state.content_width))
         });
+        let (page_shown, measured) = measured.unwrap_or_default();
         let held = ui.input(|i| i.pointer.any_down());
-        let (laid, zoom) = self
-            .design
-            .fit
-            .layout(asked.max(1.0), area.width(), measured, held);
+        let (laid, zoom) =
+            self.design
+                .fit
+                .layout(page_shown, asked.max(1.0), area.width(), measured, held);
         let width = (laid * zoom).round();
         let frame = Rect::from_min_size(
             Pos2::new((area.center().x - width / 2.0).round(), area.top()),

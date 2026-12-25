@@ -2,19 +2,23 @@
 
 use std::time::Duration;
 
-use super::reach_tests::{Net, click, wait};
+use super::reach_tests::{Net, click, said, wait};
 use super::*;
 
-/// Bands of 100 pixels, each of its own colour, and what a click finds.
+/// Bands of 100 pixels, each of its own colour; its address says what a click finds.
 const TALL: &str = r#"<!doctype html><title>tall</title><style>body{margin:0}div{height:100px}</style><script>
 for (let i = 0; i < 200; i++) document.write(`<div style="background:rgb(${i}, ${255 - i}, 100)"></div>`);
 const heights = [];
 addEventListener("resize", () => heights.push(innerHeight));
-addEventListener("mousedown", (e) => __plutoMcpApp(JSON.stringify([Math.floor(e.clientY), e.target.style.background, heights])));
+addEventListener("mousedown", (e) => { location.hash = btoa(JSON.stringify([Math.floor(e.clientY), e.target.style.background, heights])) });
 </script>"#;
 
 /// Whether the frame of `tab` shows, at `y` pixels from the page's top, the band of that place.
 fn shows(tab: &TabState, y: f32) -> bool {
+    shows_band(tab, y, (y / 100.0) as i32)
+}
+
+fn shows_band(tab: &TabState, y: f32, band: i32) -> bool {
     let (Some(frame), Some((_, height))) = (&tab.frame, tab.display_size) else {
         return false;
     };
@@ -23,7 +27,6 @@ fn shows(tab: &TabState, y: f32) -> bool {
         return false;
     }
     let pixel = frame.pixels[row as usize * frame.size[0] + 10];
-    let band = (y / 100.0) as i32;
     let near = |given: u8, wanted: i32| (i32::from(given) - wanted).abs() <= 1;
     near(pixel.r(), band) && near(pixel.g(), 255 - band)
 }
@@ -72,9 +75,10 @@ fn a_tall_page(started: f32) {
     }
     // The pointer is where the page takes it to be, and the page never learnt of the windows.
     click(&preview, 50.0, 4_350.0);
-    let tab = wait(&preview, "click", |tab| !tab.app_messages.is_empty());
-    let [y, band, heights] = &tab.app_messages[0].as_array().expect("a click")[..] else {
-        panic!("{:?}", tab.app_messages)
+    let tab = wait(&preview, "click", |tab| said(tab).is_some());
+    let found = said(&tab).expect("a click");
+    let [y, band, heights] = &found.as_array().expect("a click")[..] else {
+        panic!("{found}")
     };
     assert_eq!((y, band), (&json!(4_350), &json!("rgb(43, 212, 100)")));
     let heights = heights.as_array().expect("the heights");
@@ -99,6 +103,106 @@ fn a_tall_page(started: f32) {
     let rest = preview.tab(1).expect("the tab").frame_seq;
     std::thread::sleep(Duration::from_millis(1_000));
     assert_eq!(preview.tab(1).expect("the tab").frame_seq, rest);
+}
+
+/// Past the tallest frame, the page scrolls inside it, and tells how far.
+#[test]
+fn a_page_without_end_scrolls_inside_its_frame() {
+    let page = TALL.replace("i < 200", "i < 250");
+    let net = Net::new(&[("/api/assets/t/page.html", "text/html", &page)], &[]);
+    let preview = net.browser_at(1.0);
+    preview.open_render(1, net.address("/api/assets/t/page.html"));
+    let size = || preview.resize_in_view(1, (800, 20_000), 1.5, (19_100.0, 20_000.0));
+    size();
+    wait(&preview, "its room", |tab| {
+        size();
+        tab.content_height == Some(20_000.0) && tab.scroll == (0.0, 5_000.0)
+    });
+    wait(&preview, "its frame's end", |tab| shows(tab, 19_950.0));
+    let (x, dx) = (50.0, 0.0);
+    let wheel = |dy: f32| {
+        preview.pointer(
+            1,
+            Pointer::Wheel {
+                x,
+                y: 19_500.0,
+                dx,
+                dy,
+            },
+            0,
+        )
+    };
+    for (turn, top) in [(2_000.0, 2_000.0), (9_000.0, 5_000.0), (-9_000.0, 0.0)] {
+        wheel(turn);
+        wait(&preview, "a scroll", |tab| {
+            let band = |y: f32| ((y + top) / 100.0) as i32;
+            tab.scroll.0 == top
+                && [19_150.0, 19_950.0]
+                    .iter()
+                    .all(|&y| shows_band(tab, y, band(y)))
+        });
+    }
+}
+
+/// Chromium answers no still of a page that left meanwhile.
+#[test]
+fn a_page_that_leaves_at_once_still_follows_its_area() {
+    let first = "<!doctype html><title>first</title><script>\
+        onload = () => setTimeout(() => location.replace('page.html'), 5)</script>";
+    let net = Net::new(
+        &[
+            ("/api/assets/t/first.html", "text/html", first),
+            ("/api/assets/t/page.html", "text/html", TALL),
+        ],
+        &[],
+    );
+    let preview = net.browser();
+    preview.open_render(1, net.address("/api/assets/t/first.html"));
+    wait(&preview, "page", |tab| !tab.title.is_empty());
+    for width in [800, 700, 600, 500] {
+        for _ in 0..3 {
+            preview.reload(1);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        preview.resize_in_view(1, (width, 20_000), 1.0, (3_700.0, 4_600.0));
+        wait(&preview, "the size asked for", |tab| {
+            tab.title == "tall"
+                && tab
+                    .display_size
+                    .is_some_and(|(wide, _)| wide == width as f32)
+                && shows(tab, 4_000.0)
+        });
+    }
+}
+
+/// A page has a pixel for each of the screen's, on another screen than the browser's first too.
+#[test]
+fn a_page_is_as_sharp_as_its_screen() {
+    let page = "<!doctype html><title>sharp</title><p>text";
+    let net = Net::new(&[("/api/assets/t/page.html", "text/html", page)], &[]);
+    for (started, scale) in [(1.0, 1.5), (1.5, 2.0), (2.0, 1.0), (1.25, 1.25)] {
+        let preview = net.browser_at(started);
+        preview.open_render(1, net.address("/api/assets/t/page.html"));
+        wait(&preview, "page", |tab| tab.title == "sharp");
+        for (width, height) in [(727, 900), (801, 600)] {
+            let wanted = [width, height].map(|side: u32| side as f32 * scale);
+            let last = std::cell::Cell::new([0, 0]);
+            // A cast frame, and not the still that came before it.
+            preview.resize(1, width, height, scale);
+            wait(&preview, "page", |tab| {
+                tab.display_size == Some((width as f32, height as f32))
+            });
+            preview.evaluate(1, "document.body.append('more')".into());
+            std::thread::sleep(Duration::from_millis(500));
+            wait(&preview, "page", |tab| {
+                last.set(tab.frame.as_ref().map_or([0, 0], |frame| frame.size));
+                true
+            });
+            let got = last.get();
+            let near = (0..2).all(|side| (got[side] as f32 - wanted[side]).abs() <= 1.0);
+            assert!(near, "{got:?} for {wanted:?}, from {started}");
+        }
+    }
 }
 
 #[test]

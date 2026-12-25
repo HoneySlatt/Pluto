@@ -50,8 +50,8 @@ pub(crate) struct PreviewUi {
     find: Option<find::Find>,
     asks: u64,
     surface: find::Surface,
-    /// The addresses that pages asked to open, by tab, until the owner answers.
-    pub(super) links: HashMap<u64, String>,
+    /// The addresses that pages asked to open, by tab, and since when they are shown.
+    pub(crate) links: HashMap<u64, (String, f64)>,
     /// What is drawn over the page about to be drawn, whose presses are not the page's.
     pub(super) over: Vec<Rect>,
     /// The open list of a page of the server's browser, the downloads offered, each after its
@@ -111,6 +111,21 @@ impl App {
         self.html_renders = Default::default();
         self.mcp_apps = Default::default();
         self.design.forget_page();
+    }
+
+    /// Closes the pages of agents and apps: each is held to the server it came from.
+    pub(crate) fn leave_pages(&mut self) {
+        let pages = self.html_renders.tabs().chain(self.mcp_apps.tabs());
+        let tabs: Vec<u64> = pages.chain(self.design.tab()).collect();
+        for tab in tabs {
+            if let Some(engine) = &self.preview.engine {
+                engine.close(tab);
+            }
+            self.preview.forget(tab);
+        }
+        self.html_renders = Default::default();
+        self.mcp_apps = Default::default();
+        self.design.forget_server();
     }
 
     /// `addBrowserSurface` / `openDiscoveredPort`: a new Browser tab in the

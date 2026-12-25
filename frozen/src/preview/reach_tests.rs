@@ -254,6 +254,19 @@ pub(super) fn wait(preview: &Preview, what: &str, ready: impl Fn(&TabState) -> b
     }
 }
 
+/// What the page of `tab` told the test, by the end of its address: Chromium tells of it at once,
+/// and does not of a title that a script changes.
+pub(super) fn said(tab: &TabState) -> Option<Value> {
+    let told = tab.url.split_once('#')?.1;
+    let told = base64::engine::general_purpose::STANDARD.decode(told);
+    serde_json::from_slice(&told.ok()?).ok()
+}
+
+/// The address of `tab` without what its page told.
+fn address(tab: &TabState) -> &str {
+    tab.url.split('#').next().unwrap_or_default()
+}
+
 /// Clicks at `(x, y)` on the tab 1.
 pub(super) fn click(preview: &Preview, x: f32, y: f32) {
     let (button, clicks) = ("left", 1);
@@ -339,8 +352,7 @@ go("call by TLS", call([{ urls: "turns:127.0.0.1:@OUT@?transport=tcp", ...as }])
 go("call to a listed host", call([{ urls: "turn:unpkg.com:@OUT@?transport=tcp", ...as }, { urls: "turns:unpkg.com:443?transport=tcp", ...as }]));
 "#;
 
-/// A page an agent published: what it may load, then every way out, then what a click does. It tells
-/// the test by the binding of the MCP apps: Chromium does not tell of a title that a script changes.
+/// A page an agent published: what it may load, then every way out, then what a click does.
 const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>opened</title>
 <link rel="stylesheet" href="own.css"><link rel="stylesheet" href="https://fonts.googleapis.com/family.css">
 <script src="https://cdnjs.cloudflare.com/library.js"></script><script src="own.js"></script>
@@ -351,7 +363,7 @@ const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>opened</title>
 <script src="tries.js"></script>
 <script>
 onload = () => document.fonts.load("16px listed").catch(() => {}).then(() => setTimeout(() => {
-  __plutoMcpApp(JSON.stringify(["loaded", window.library, window.own, getComputedStyle(document.body).color, getComputedStyle(document.body).outlineStyle].join(" ")));
+  location.hash = btoa(JSON.stringify(["loaded", window.library, window.own, getComputedStyle(document.body).color, getComputedStyle(document.body).outlineStyle].join(" ")));
 }, 1000));
 </script>"#;
 
@@ -411,11 +423,9 @@ fn an_agents_page_reaches_the_listed_hosts_alone() {
     preview.open_render(1, url.clone());
     wait(&preview, "page", |tab| tab.url == url);
     preview.resize(1, 800, 600, 1.0);
-    let tab = wait(&preview, "loaded page", |tab| !tab.app_messages.is_empty());
-    assert_eq!(
-        tab.app_messages,
-        [json!("loaded library own rgb(1, 2, 3) dotted")]
-    );
+    let tab = wait(&preview, "loaded page", |tab| said(tab).is_some());
+    let loaded = json!("loaded library own rgb(1, 2, 3) dotted");
+    assert_eq!(said(&tab), Some(loaded));
     settle();
     assert_eq!(net.left(), Vec::<String>::new());
     let asked = net.asked.lock().unwrap().clone();
@@ -443,11 +453,12 @@ fn an_agents_page_reaches_the_listed_hosts_alone() {
         assert_eq!(tab.links, [address]);
         assert_eq!(preview.take_links(1).len(), 1);
     }
-    preview.evaluate(1, "__plutoMcpApp('\"still here\"')".into());
+    let here = json!("still here");
+    preview.evaluate(1, format!("location.hash = btoa('{here}')"));
     let tab = wait(&preview, "answer after the clicks", |tab| {
-        tab.app_messages.last() == Some(&json!("still here"))
+        said(tab).as_ref() == Some(&here)
     });
-    assert_eq!(tab.url, url);
+    assert_eq!(address(&tab), url);
     settle();
     assert_eq!(net.left(), Vec::<String>::new());
     assert_eq!(net.fetched(), listed);
@@ -603,6 +614,20 @@ fn a_page_does_not_start_the_mail_program() {
     });
 }
 
+/// The way of an app's messages to the client is the apps' own: a page has no use for it, and what
+/// it sent would be kept for no one.
+#[test]
+fn a_page_has_no_way_to_speak_as_an_app() {
+    let page = format!(
+        "<!doctype html><script>location.hash = btoa(JSON.stringify(typeof {APP_BINDING}))</script>"
+    );
+    let net = Net::new(&[("/api/assets/t/page.html", "text/html", &page)], &[]);
+    let preview = net.browser();
+    preview.open_render(1, net.address("/api/assets/t/page.html"));
+    let tab = wait(&preview, "answer", |tab| said(tab).is_some());
+    assert_eq!(said(&tab), Some(json!("undefined")));
+}
+
 /// A page that leaves by itself stays, and the owner is asked nothing: they did not click.
 #[test]
 fn a_page_cannot_take_itself_elsewhere() {
@@ -661,13 +686,13 @@ fn a_form_that_is_sent_leaves_the_page_in_place() {
     for sent in 0..3 {
         click(&preview, 100.0, 50.0 + 200.0 * sent as f32);
         std::thread::sleep(Duration::from_millis(500));
-        let script = format!("__plutoMcpApp(JSON.stringify([{sent}, document.title]))");
+        let script = format!("location.hash = btoa(JSON.stringify([{sent}, document.title]))");
         preview.evaluate(1, script);
         let tab = wait(&preview, "answer", |tab| {
-            tab.app_messages.last().is_some_and(|last| last[0] == sent)
+            said(tab).is_some_and(|said| said[0] == sent)
         });
-        assert_eq!(tab.app_messages.last(), Some(&json!([sent, "form"])));
-        assert_eq!(tab.url, url, "after the form {sent}");
+        assert_eq!(said(&tab), Some(json!([sent, "form"])));
+        assert_eq!(address(&tab), url, "after the form {sent}");
     }
     settle();
     assert_eq!(net.left(), Vec::<String>::new());

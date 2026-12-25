@@ -14,6 +14,9 @@ const PADDING: f32 = 16.0;
 const BUTTON: f32 = 28.0;
 /// The rows of the address that are shown; its host, which decides, is in the title.
 const ROWS: usize = 6;
+/// How long the card is shown before its button opens the address, in seconds: the page chose where
+/// it was clicked, and a second click there is not an answer.
+const ARMED: f64 = 0.5;
 
 /// The host that `url` leads to: what follows an `@`, not the name written before it.
 fn host(url: &str) -> Option<String> {
@@ -27,16 +30,17 @@ fn host(url: &str) -> Option<String> {
 
 impl App {
     /// Shows, over a page drawn in `area`, the last address it asked to go to, until the owner opens
-    /// it or not. Called before the page reads the keys: Escape and Enter are the card's.
+    /// it or not. Called before the page reads the keys: Escape is the card's.
     pub(crate) fn page_link_card(&mut self, ui: &mut Ui, area: Rect, tab: u64) {
         let asked = self.preview.engine.as_ref().and_then(|engine| {
             let links = engine.take_links(tab);
             links.into_iter().next_back()
         });
+        let now = ui.input(|i| i.time);
         if let Some(url) = asked {
-            self.preview.links.insert(tab, url);
+            self.preview.links.insert(tab, (url, now));
         }
-        let Some(url) = self.preview.links.get(&tab).cloned() else {
+        let Some((url, since)) = self.preview.links.get(&tab).cloned() else {
             return;
         };
         let Some(host) = host(&url) else {
@@ -95,9 +99,13 @@ impl App {
                 let open = button(rect.right() - PADDING, 72.0);
                 let cancel = widgets::outline_button_width(ui, false, "Cancel");
                 let cancel = button(open.left() - 8.0, cancel);
-                if widgets::primary_button(ui, open, ("page-link-open", tab), "Open", true)
-                    .clicked()
-                {
+                let wait = since + ARMED - now;
+                if wait > 0.0 {
+                    let wait = std::time::Duration::from_secs_f64(wait);
+                    ui.ctx().request_repaint_after(wait);
+                }
+                let id = ("page-link-open", tab);
+                if widgets::primary_button(ui, open, id, "Open", wait <= 0.0).clicked() {
                     answer = Some(true);
                 }
                 let corners = CornerRadius::same(8);

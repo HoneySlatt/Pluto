@@ -973,8 +973,11 @@ impl App {
             ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
             wheel = 0.0;
         }
-        // A command's output under the pointer scrolls first, up to its end.
-        if wheel != 0.0 && self.scroll_command_output(ui, wheel) {
+        // A command's output under the pointer scrolls first, up to its end; so does a page taller
+        // than any frame, once its frame's end is in view.
+        if wheel != 0.0
+            && (self.scroll_command_output(ui, wheel) || self.scroll_page(ui, rect, wheel))
+        {
             ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
             wheel = 0.0;
         }
