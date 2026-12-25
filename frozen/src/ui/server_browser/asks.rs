@@ -816,6 +816,56 @@ mod tests {
         assert!(!client.app().web_page_focused(&ctx));
     }
 
+    /// What is typed in the address bar and leads nowhere stays there, with the reason.
+    #[test]
+    fn an_address_that_opens_nothing_is_not_lost() {
+        let (mut client, id, sent) = on_a_page();
+        client.click("http://localhost:5173/");
+        client.type_text("foo://bar");
+        client.press(Key::Enter);
+        assert!(client.shows("foo://bar"));
+        assert!(client.shows("Only addresses of sites open here: http:// or https://."));
+        assert_eq!(told(&sent, "navigate"), [] as [Value; 0]);
+        // Nor is one that only who controls the page may open.
+        let watching = json!({"type": "control", "canOperate": true, "controller": "agent"});
+        hear(&mut client, id, &watching);
+        for _ in 0.."foo://bar".len() {
+            client.press(Key::Backspace);
+        }
+        client.type_text("docs.rs");
+        client.press(Key::Enter);
+        assert!(client.shows("docs.rs"));
+        assert!(client.shows("Take control of the page to go elsewhere."));
+        let mine = json!({"type": "control", "canOperate": true, "controller": "you"});
+        hear(&mut client, id, &mine);
+        client.press(Key::Enter);
+        let went = told(&sent, "navigate");
+        assert_eq!(
+            went,
+            [json!({"type": "navigate", "url": "https://docs.rs/"})]
+        );
+    }
+
+    /// A page that hears the keyboard has the input method too, and says once how to leave it.
+    #[test]
+    fn a_page_with_the_keyboard_is_a_place_to_write() {
+        let (mut client, _, sent) = on_a_page();
+        // The composer's is on the left.
+        let ime = |client: &Client| {
+            let ime = client.harness.output().platform_output.ime;
+            ime.is_some_and(|ime| ime.rect.left() > 700.0)
+        };
+        assert!(!ime(&client));
+        client.click_at(Pos2::new(1300.0, 700.0));
+        assert!(ime(&client));
+        sent.try_iter().count();
+        let commit = Event::Ime(egui::ImeEvent::Commit("日本".into()));
+        client.harness.event(commit);
+        client.steps(2);
+        let words = json!({"type": "text", "text": "日本"});
+        assert_eq!(told(&sent, "text"), [words]);
+    }
+
     /// Behind another tab or another thread, a page is not drawn for nobody.
     #[test]
     fn a_page_out_of_sight_is_paused() {

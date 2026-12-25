@@ -7,8 +7,8 @@
 //!
 //! Not ported: browser profiles, the more menu (hard reload, devtools,
 //! zoom, clearing data), annotations, screenshots and recording, the
-//! floating mini player, recent URLs, favicons captured from pages, and the
-//! system clipboard inside pages (the headless browser has its own).
+//! floating mini player, recent URLs and favicons captured from pages. A
+//! page's own buttons that copy write in the headless browser's clipboard.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -66,6 +66,8 @@ pub(crate) struct PreviewUi {
     focused_page: Option<egui::Id>,
     held_on: Option<u64>,
     held: Vec<KeyStroke>,
+    /// The owner was told once how the keyboard leaves a page.
+    pub(super) told_to_leave: bool,
 }
 
 impl PreviewUi {
@@ -417,10 +419,17 @@ impl App {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         if submit && !text.trim().is_empty() {
-            self.preview.drafts.remove(&tab);
-            ui.memory_mut(|m| m.surrender_focus(id));
-            if let Some(url) = address::resolve(&text) {
-                self.browser_navigate(tab, url);
+            // What leads nowhere stays, to be written better, and says why.
+            let refused = match address::resolve(&text) {
+                Some(url) if self.browser_navigate(tab, url.clone()) => None,
+                Some(_) => Some("Take control of the page to go elsewhere."),
+                None => Some("Only addresses of sites open here: http:// or https://."),
+            };
+            if let Some(refused) = refused {
+                self.notify(crate::ui::toasts::Kind::Warning, refused);
+            } else {
+                self.preview.drafts.remove(&tab);
+                ui.memory_mut(|m| m.surrender_focus(id));
             }
         }
         if external {
@@ -736,6 +745,17 @@ impl App {
         let focused = ui.memory(|m| m.has_focus(id));
         if focused {
             self.preview.focused_page = Some(id);
+            // An input method writes in a page too. Where the page's cursor is, nothing tells.
+            let at = self.preview.pointer.filter(|at| area.contains(*at));
+            let at = at.unwrap_or(area.left_bottom());
+            ui.output_mut(|output| {
+                output.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Normal,
+                    rect: area,
+                    cursor_rect: Rect::from_min_size(at, Vec2::new(1.0, 20.0)),
+                    should_interrupt_composition: false,
+                });
+            });
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,

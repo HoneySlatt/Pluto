@@ -171,7 +171,10 @@ impl Net {
 
     /// The same, started for a window at `scale`.
     pub(super) fn browser_at(&self, scale: f32) -> Preview {
-        let ctx = egui::Context::default();
+        self.browser_in(&egui::Context::default(), scale)
+    }
+
+    fn browser_in(&self, ctx: &egui::Context, scale: f32) -> Preview {
         ctx.set_pixels_per_point(scale);
         let mut first = ctx.run_ui(egui::RawInput::default(), |_| {});
         first.textures_delta.clear();
@@ -184,7 +187,7 @@ impl Net {
         if std::env::var_os("PLUTO_TEST_BROWSER_NO_SANDBOX").is_some() {
             switches.push("--no-sandbox".into());
         }
-        Preview::start_with(ctx, &self.address(""), switches)
+        Preview::start_with(ctx.clone(), &self.address(""), switches)
     }
 
     pub(super) fn address(&self, path: &str) -> String {
@@ -615,6 +618,50 @@ fn a_browser_tab_reaches_what_it_asks_for() {
         assert!(Instant::now() < end, "{:?}", net.left());
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// What a page copies or cuts goes to the computer's clipboard: the browser that draws it has one of
+/// its own.
+#[test]
+fn a_page_copies_to_the_computers_clipboard() {
+    let site = "<!doctype html><title>site</title><textarea>some words</textarea><script>\
+        const field = document.querySelector('textarea'); field.focus();\
+        field.setSelectionRange(0, 4); field.oninput = () => { document.title = field.value; };\
+        document.title = 'ready'; </script>";
+    let net = Net::new(&[("/site.html", "text/html", site)], &[]);
+    let ctx = egui::Context::default();
+    let preview = net.browser_in(&ctx, 1.0);
+    preview.open(1, Some(net.address("/site.html")));
+    wait(&preview, "site", |tab| tab.title == "ready");
+    let copied = || {
+        ctx.output(|output| {
+            let texts = output.commands.iter().filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        })
+    };
+    for (key, code, virtual_key, count) in [("c", "KeyC", 67, 1), ("x", "KeyX", 88, 2)] {
+        for pressed in [true, false] {
+            let stroke = KeyStroke {
+                key: key.into(),
+                code: code.into(),
+                virtual_key,
+                text: None,
+                pressed,
+                repeat: false,
+                modifiers: 2,
+            };
+            preview.key(1, stroke);
+        }
+        let end = Instant::now() + Duration::from_secs(20);
+        while copied().len() < count {
+            assert!(Instant::now() < end, "{key}: {:?}", copied());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(copied(), ["some", "some"]);
 }
 
 /// A server on another machine, over plain HTTP: its pages load their files as those of this one do.

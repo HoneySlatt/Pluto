@@ -463,8 +463,13 @@ impl ServerBrowser {
     pub fn reload(&self, id: u64) {
         self.send(id, json!({"type": "reload"}));
     }
-    pub fn navigate(&self, id: u64, url: String) {
-        self.send(id, json!({"type": "navigate", "url": url}));
+    /// False when the page is not this client's to lead elsewhere.
+    pub fn navigate(&self, id: u64, url: String) -> bool {
+        let mine = self.controlling(id);
+        if mine {
+            self.send(id, json!({"type": "navigate", "url": url}));
+        }
+        mine
     }
 
     /// The page follows the panel's size while this client controls it.
@@ -543,8 +548,28 @@ impl ServerBrowser {
         if !self.controlling(id) {
             return;
         }
-        self.send(id, json!({"type": "text", "text": text}));
+        for part in parts(&text) {
+            self.send(id, json!({"type": "text", "text": part}));
+        }
     }
+}
+
+/// The most that the server types at once, in UTF-16 units: it cuts what is longer.
+const MOST_TYPED: usize = 10_000;
+
+fn parts(mut text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    while !text.is_empty() {
+        let mut units = 0;
+        let end = text.char_indices().find(|(_, letter)| {
+            units += letter.len_utf16();
+            units > MOST_TYPED
+        });
+        let (part, rest) = text.split_at(end.map_or(text.len(), |(at, _)| at));
+        parts.push(part);
+        text = rest;
+    }
+    parts
 }
 
 /// The choice of files for `chooser` is over: the page was answered, or is still to be.
@@ -984,6 +1009,18 @@ mod tests {
         // 40 waits of 30 ms made 1.2 s.
         let took = start.elapsed();
         assert!(took < Duration::from_millis(600), "{took:?}");
+    }
+
+    #[test]
+    fn a_long_paste_goes_whole() {
+        assert!(parts("").is_empty());
+        assert_eq!(parts("été"), ["été"]);
+        // An emoji counts for two, and is not cut.
+        let long = format!("{}😀{}", "a".repeat(9_999), "é".repeat(10_001));
+        let cut = parts(&long);
+        assert_eq!(cut.concat(), long);
+        let units: Vec<usize> = cut.iter().map(|p| p.encode_utf16().count()).collect();
+        assert_eq!(units, [9_999, 10_000, 3]);
     }
 
     #[test]

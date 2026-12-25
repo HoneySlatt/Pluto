@@ -137,6 +137,13 @@ pub struct KeyStroke {
     pub modifiers: u32,
 }
 
+impl KeyStroke {
+    /// Ctrl+C or Ctrl+X, which egui tells as a press and a release at once.
+    fn copies(&self) -> bool {
+        self.modifiers == 2 && matches!(self.virtual_key, 67 | 88)
+    }
+}
+
 enum Request {
     Open {
         tab: u64,
@@ -920,6 +927,11 @@ enum Pending {
         tab: u64,
         pick: bool,
     },
+    /// The words selected, asked for before `stroke` copies them, or cuts them.
+    Selected {
+        tab: u64,
+        stroke: KeyStroke,
+    },
     /// The world that `search` runs in.
     FindWorld {
         tab: u64,
@@ -1329,30 +1341,20 @@ fn drive(
                             page.used = Some(Instant::now());
                         }
                         if let Some(session) = session_of(&pages, tab) {
-                            let kind = match (stroke.pressed, stroke.text.is_some()) {
-                                (true, true) => "keyDown",
-                                (true, false) => "rawKeyDown",
-                                (false, _) => "keyUp",
-                            };
-                            let mut params = json!({
-                                "type": kind,
-                                "key": stroke.key,
-                                "code": stroke.code,
-                                "windowsVirtualKeyCode": stroke.virtual_key,
-                                "nativeVirtualKeyCode": stroke.virtual_key,
-                                "modifiers": stroke.modifiers,
-                                "autoRepeat": stroke.repeat,
-                            });
-                            if let (true, Some(text)) = (stroke.pressed, &stroke.text) {
-                                params["text"] = json!(text);
-                                params["unmodifiedText"] = json!(text);
+                            // This browser has a clipboard of its own: the computer's gets the
+                            // words first, since the page loses those it cuts.
+                            if stroke.copies() {
+                                if stroke.pressed {
+                                    devtools.send(
+                                        Some(&session),
+                                        "Runtime.evaluate",
+                                        json!({"expression": SELECTED_SCRIPT, "returnByValue": true}),
+                                        Pending::Selected { tab, stroke },
+                                    )?;
+                                }
+                                continue;
                             }
-                            devtools.send(
-                                Some(&session),
-                                "Input.dispatchKeyEvent",
-                                params,
-                                Pending::Ignore,
-                            )?;
+                            press(&mut devtools, &session, &stroke)?;
                         }
                     }
                     Request::Text { tab, text } => {
@@ -1461,6 +1463,22 @@ fn drive(
                         }
                         state.inspected = element.clone();
                     });
+                }
+                Some(Pending::Selected { tab, stroke }) => {
+                    if let Some(words) = result["result"]["value"].as_str()
+                        && !words.is_empty()
+                    {
+                        ctx.copy_text(words.to_owned());
+                        ctx.request_repaint();
+                    }
+                    if let Some(page) = pages.get(&tab) {
+                        press(&mut devtools, &page.session, &stroke)?;
+                        let up = KeyStroke {
+                            pressed: false,
+                            ..stroke
+                        };
+                        press(&mut devtools, &page.session, &up)?;
+                    }
                 }
                 Some(Pending::FindWorld { tab, search }) => {
                     let Some(page) = pages.get(&tab) else {
@@ -1961,6 +1979,41 @@ fn follow(
     }
     page.late = page.casting.then(|| Instant::now() + LATE);
     Ok(true)
+}
+
+/// The words selected in the page, or in the field that has the keyboard; a password's stay there.
+const SELECTED_SCRIPT: &str = "(() => {
+    let page = document, field = page.activeElement;
+    while (field?.contentDocument) { page = field.contentDocument; field = page.activeElement; }
+    while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    if (field?.type === 'password') return '';
+    if (typeof field?.selectionStart === 'number')
+        return field.value.slice(field.selectionStart, field.selectionEnd);
+    return String(page.getSelection());
+})()";
+
+/// Plays `stroke` on the page of `session`.
+fn press(devtools: &mut Devtools, session: &str, stroke: &KeyStroke) -> Result<(), String> {
+    let kind = match (stroke.pressed, stroke.text.is_some()) {
+        (true, true) => "keyDown",
+        (true, false) => "rawKeyDown",
+        (false, _) => "keyUp",
+    };
+    let mut params = json!({
+        "type": kind,
+        "key": stroke.key,
+        "code": stroke.code,
+        "windowsVirtualKeyCode": stroke.virtual_key,
+        "nativeVirtualKeyCode": stroke.virtual_key,
+        "modifiers": stroke.modifiers,
+        "autoRepeat": stroke.repeat,
+    });
+    if let (true, Some(text)) = (stroke.pressed, &stroke.text) {
+        params["text"] = json!(text);
+        params["unmodifiedText"] = json!(text);
+    }
+    let method = "Input.dispatchKeyEvent";
+    devtools.send(Some(session), method, params, Pending::Ignore)
 }
 
 /// Asks for a still of a page that started casting (`Pending::Still`).

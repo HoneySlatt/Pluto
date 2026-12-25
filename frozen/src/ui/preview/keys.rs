@@ -30,6 +30,7 @@ pub(super) fn typed(events: &[Event], held: &mut Vec<KeyStroke>) -> Vec<Typed> {
                 repeat,
                 modifiers,
             } => {
+                let modifiers = &itself(*key, true, *modifiers);
                 // What the key types comes right after it.
                 let typed = events.next_if(|next| matches!(next, Event::Text(_)));
                 let typed = typed.and_then(|event| match event {
@@ -59,8 +60,11 @@ pub(super) fn typed(events: &[Event], held: &mut Vec<KeyStroke>) -> Vec<Typed> {
                 let code = place((*physical_key).unwrap_or(*key));
                 let up = |stroke: &KeyStroke| Some(stroke.code.as_str()) == code.as_deref();
                 if let Some(index) = held.iter().position(up) {
-                    let modifiers = modifier_bits(*modifiers);
-                    given.push(Typed::Key(released(held.remove(index), modifiers)));
+                    let stroke = held.remove(index);
+                    // The other Shift may still be down.
+                    let twin = held.iter().any(|other| other.key == stroke.key);
+                    let modifiers = modifier_bits(itself(*key, twin, *modifiers));
+                    given.push(Typed::Key(released(stroke, modifiers)));
                 }
             }
             // The shortcuts that egui keeps for itself: it tells of their press alone, and the
@@ -94,6 +98,18 @@ pub(super) fn typed(events: &[Event], held: &mut Vec<KeyStroke>) -> Vec<Typed> {
         }
     }
     given
+}
+
+/// `modifiers` with what `key` itself does, when it is one of them: egui may tell them as they were
+/// just before.
+fn itself(key: Key, down: bool, mut modifiers: Modifiers) -> Modifiers {
+    match key {
+        Key::ShiftLeft | Key::ShiftRight => modifiers.shift = down,
+        Key::ControlLeft | Key::ControlRight => modifiers.ctrl = down,
+        Key::AltLeft => modifiers.alt = down,
+        _ => {}
+    }
+    modifiers
 }
 
 /// The keys of `held`, let go: the page lost the keyboard.
@@ -304,7 +320,8 @@ mod tests {
             key(Key::A, Key::Q, true, none),
             Event::Text("a".into()),
             key(Key::A, Key::Q, false, none),
-            key(Key::ShiftLeft, Key::ShiftLeft, true, Modifiers::SHIFT),
+            // As Wayland's come: Shift's own event is told without it.
+            key(Key::ShiftLeft, Key::ShiftLeft, true, none),
             key(Key::A, Key::Q, true, Modifiers::SHIFT),
             Event::Text("A".into()),
         ];
@@ -326,6 +343,32 @@ mod tests {
         assert!(held.is_empty());
         // Its real release then is no news, nor is one of a key that went down elsewhere.
         assert!(typed(&[key(Key::A, Key::Q, false, none)], &mut held).is_empty());
+    }
+
+    /// A page may follow Shift by its own events: each says how things are after it.
+    #[test]
+    fn a_modifier_counts_itself() {
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        let mut held = Vec::new();
+        let events = [
+            key(Key::ShiftLeft, Key::ShiftLeft, true, none),
+            key(Key::ShiftRight, Key::ShiftRight, true, shift),
+            key(Key::ShiftLeft, Key::ShiftLeft, false, shift),
+            key(Key::ShiftRight, Key::ShiftRight, false, shift),
+            key(Key::ControlLeft, Key::ControlLeft, true, none),
+            key(Key::ControlLeft, Key::ControlLeft, false, Modifiers::CTRL),
+        ];
+        assert_eq!(
+            told(&typed(&events, &mut held)),
+            [
+                r#"+Shift ShiftLeft 16 "" 8"#,
+                r#"+Shift ShiftRight 16 "" 8"#,
+                r#"-Shift ShiftLeft 16 "" 8"#,
+                r#"-Shift ShiftRight 16 "" 0"#,
+                r#"+Control ControlLeft 17 "" 2"#,
+                r#"-Control ControlLeft 17 "" 0"#,
+            ]
+        );
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub(super) fn resolve(typed: &str) -> Option<String> {
         return None;
     }
     let lower = typed.to_ascii_lowercase();
-    if lower.contains("://") && !typed.contains(char::is_whitespace)
+    if names_its_scheme(&lower) && !typed.contains(char::is_whitespace)
         || lower.starts_with("http:/")
         || lower.starts_with("https:/")
     {
@@ -70,6 +70,14 @@ pub(super) fn resolve(typed: &str) -> Option<String> {
     })
 }
 
+/// Whether `address` starts with a scheme and `://`; one may stand further on, in its query.
+fn names_its_scheme(address: &str) -> bool {
+    address.split_once("://").is_some_and(|(scheme, _)| {
+        let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(known)
+    })
+}
+
 fn loopback_name(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     host == "localhost" || host.ends_with(".localhost")
@@ -87,7 +95,8 @@ fn is_address(host: &str) -> bool {
 /// the address says. Only sites open.
 fn site(address: &str) -> Option<String> {
     let lower = address.to_ascii_lowercase();
-    let said = lower.starts_with("http:/") || lower.starts_with("https:/") || lower.contains("://");
+    let said =
+        lower.starts_with("http:/") || lower.starts_with("https:/") || names_its_scheme(&lower);
     let candidate = if said {
         address.to_owned()
     } else {
@@ -122,6 +131,11 @@ mod tests {
             ("https://a.b", "https://a.b/"),
             ("http://a.b?q=x y", "http://a.b/?q=x%20y"),
             ("//example.com/x", "https://example.com/x"),
+            (
+                "localhost:4035/login?next=http://localhost:4035/a",
+                "http://localhost:4035/login?next=http://localhost:4035/a",
+            ),
+            ("a.b/?to=https://c.d", "https://a.b/?to=https://c.d"),
         ] {
             assert_eq!(resolve(typed).as_deref(), Some(site), "{typed}");
         }
@@ -154,6 +168,8 @@ mod tests {
             "file:///etc/passwd",
             "javascript:alert(1)",
             "mailto:a@b.c",
+            "about:blank",
+            "foo://bar",
         ] {
             assert_eq!(resolve(typed), None, "{typed}");
         }

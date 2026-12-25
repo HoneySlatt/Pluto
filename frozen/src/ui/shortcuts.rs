@@ -312,6 +312,10 @@ impl App {
             };
             // The page that has the keyboard may use the key: it keeps all but the browser's own.
             if page_focus && !command.starts_with("preview.") {
+                if !std::mem::replace(&mut self.preview.told_to_leave, true) {
+                    let told = "The page has the keyboard. Shift+Escape gives it back to Pluto.";
+                    self.notify(crate::ui::toasts::Kind::Info, told);
+                }
                 continue;
             }
             let handled = match command.as_str() {

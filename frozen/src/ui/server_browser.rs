@@ -44,14 +44,15 @@ impl App {
         self.preview.engine.as_ref().and_then(|e| e.tab(tab))
     }
 
-    pub(crate) fn browser_navigate(&mut self, tab: u64, url: String) {
+    /// False when the page cannot be led there now.
+    pub(crate) fn browser_navigate(&mut self, tab: u64, url: String) -> bool {
         if self.server_browser.owns(tab) {
             if self.server_browser.lost(tab).is_some() {
                 // It comes back at this address instead.
                 self.server_browser.aim(tab, url);
                 self.preview.reopening.remove(&tab);
             } else {
-                self.server_browser.navigate(tab, url);
+                return self.server_browser.navigate(tab, url);
             }
         } else if let Some(engine) = &self.preview.engine {
             // One that the browser before it had, for another server.
@@ -61,6 +62,7 @@ impl App {
                 engine.navigate(tab, url);
             }
         }
+        true
     }
 
     /// The Refresh of a tab: its page again or, for one of the server's that shows none, what keeps
