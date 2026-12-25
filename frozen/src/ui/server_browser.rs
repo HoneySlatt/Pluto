@@ -165,8 +165,11 @@ impl App {
         if let Entry::Vacant(asked) = self.preview.reopening.entry(id) {
             asked.insert(None);
             // Asked again after an answer that never came, the server gives the same tab.
-            let input = json!({"threadId": lost.thread, "runtime": "server", "url": lost.url,
-                "reopens": lost.tab_id});
+            let mut input = json!({"threadId": lost.thread, "runtime": "server",
+                "url": lost.url, "reopens": lost.tab_id});
+            if lost.private {
+                input["profileId"] = json!(crate::server_browser::PRIVATE);
+            }
             self.send_request(format!("{REOPEN}{id}"), "preview.open", input);
         }
     }
@@ -585,6 +588,45 @@ mod tests {
         let saved = crate::app::panels_to_json(&app.panels, &app.server_browser);
         assert_eq!(saved["a"]["tabs"][0]["epoch"], "e2");
         assert_eq!(saved["a"]["tabs"][0]["url"], "http://localhost:5173/");
+    }
+
+    /// The page of an agent's tab was chosen by the agent, which can read it: no log-in of the
+    /// owner's goes there when the client opens it again, even once it was saved and read back.
+    #[test]
+    fn an_agents_tab_comes_back_without_the_log_ins() {
+        for (whose, more) in [
+            ("an agent's", json!({"automationOwner": "agent"})),
+            ("a private one", json!({"profileId": "incognito"})),
+            ("the owner's", json!({})),
+        ] {
+            let mut client = restored();
+            let app = client.app();
+            let mut site = snapshot("site", None);
+            site["navStatus"] = json!({"_tag": "Success", "url": "https://a.test/", "title": ""});
+            for (key, value) in more.as_object().expect("fields") {
+                site[key] = value.clone();
+            }
+            let id = app
+                .server_browser
+                .upsert(&site, &mut app.preview.next_tab)
+                .expect("a tab");
+            let saved = app.server_browser.saved(id).expect("a tab");
+            app.server_browser.remove(id);
+            let id = app
+                .server_browser
+                .restore("a", &saved, &mut app.preview.next_tab)
+                .expect("a tab");
+            app.server_browser.epoch = Some("e2".into());
+            app.reopen_server_tab(id);
+            let (_, input) = opened(&mut client).pop().expect("it is opened");
+            let private = more != json!({});
+            assert_eq!(input["profileId"] == "incognito", private, "{whose}");
+            assert_eq!(
+                client.app().server_browser.is_owners(id),
+                !private,
+                "{whose}"
+            );
+        }
     }
 
     /// The server may refuse for now, or the link be cut: the address is not lost with the answer.

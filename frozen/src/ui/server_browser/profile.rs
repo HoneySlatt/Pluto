@@ -19,15 +19,6 @@ pub(crate) const CLEAR: &str = "preview-clear-profile";
 /// `DEFAULT_BROWSER_PROFILE_ID`.
 const PROFILE: &str = "default";
 
-impl crate::server_browser::ServerBrowser {
-    /// Whether the owner opened the tab, rather than an agent: it may have their log-ins.
-    pub(crate) fn is_owners(&self, id: u64) -> bool {
-        self.tabs
-            .get(&id)
-            .is_some_and(|tab| tab.snapshot["automationOwner"].is_null())
-    }
-}
-
 impl App {
     pub(crate) fn browser_profile_control(&self) -> Control {
         Control::Button(if self.preview.clearing_profile {
@@ -129,7 +120,7 @@ mod tests {
         };
         assert!(tab("mine", json!({})));
         assert!(tab("default", json!({"profileId": "default"})));
-        assert!(tab("private", json!({"profileId": "incognito"})));
+        assert!(!tab("private", json!({"profileId": "incognito"})));
         assert!(!tab("agent", json!({"automationOwner": "session"})));
     }
 }

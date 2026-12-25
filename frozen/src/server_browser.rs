@@ -91,7 +91,12 @@ pub struct Lost {
     /// Its id there, which tells the server that two asks are for the same tab.
     pub tab_id: String,
     pub url: String,
+    /// It had none of the owner's log-ins, and is not to get them.
+    pub private: bool,
 }
+
+/// `INCOGNITO_BROWSER_PROFILE_ID`.
+pub const PRIVATE: &str = "incognito";
 
 /// What is saved of the tabs that tells them apart: each one's id here, its id and its server's run,
 /// and its address.
@@ -178,7 +183,11 @@ impl ServerBrowser {
     /// A tab saved with the panels, by [`ServerBrowser::saved`].
     pub fn restore(&mut self, thread: &str, saved: &Value, next_id: &mut u64) -> Option<u64> {
         let status = json!({"_tag": "Idle", "url": saved["url"], "title": saved["title"]});
-        let snapshot = json!({"threadId": thread, "tabId": saved["tabId"], "navStatus": status});
+        let mut snapshot =
+            json!({"threadId": thread, "tabId": saved["tabId"], "navStatus": status});
+        if saved["private"] == true {
+            snapshot["profileId"] = json!(PRIVATE);
+        }
         let id = self.upsert(&snapshot, next_id)?;
         self.tabs.get_mut(&id)?.epoch = saved["epoch"].as_str().map(str::to_owned);
         Some(id)
@@ -190,8 +199,16 @@ impl ServerBrowser {
         let status = &tab.snapshot["navStatus"];
         Some(
             json!({"kind": "server-browser", "tabId": tab.tab_id, "epoch": tab.epoch,
-            "url": status["url"], "title": status["title"]}),
+            "url": status["url"], "title": status["title"], "private": !self.is_owners(id)}),
         )
+    }
+
+    /// Whether the owner opened the tab, with their profile: it may have their log-ins. An agent's
+    /// has none, nor has one that was opened again after an agent's.
+    pub fn is_owners(&self, id: u64) -> bool {
+        self.tabs.get(&id).is_some_and(|tab| {
+            tab.snapshot["automationOwner"].is_null() && tab.snapshot["profileId"] != PRIVATE
+        })
     }
 
     /// Where each tab is, in order.
@@ -223,6 +240,7 @@ impl ServerBrowser {
             thread: tab.thread.clone(),
             tab_id: tab.tab_id.clone(),
             url: url.to_owned(),
+            private: !self.is_owners(id),
         })
     }
 
