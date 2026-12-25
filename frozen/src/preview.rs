@@ -2319,7 +2319,7 @@ mod tests {
     fn an_apps_messages_wait_in_a_bounded_room() {
         let mut browser = Browser::new();
         let said = "m".repeat(APP_BYTES / 8);
-        let say = |browser: &mut Browser, times: usize| {
+        let say = |browser: &mut Browser, times: usize, seq: u64| {
             for _ in 0..times {
                 let payload = json!(said).to_string();
                 browser.write(
@@ -2327,12 +2327,13 @@ mod tests {
                     "params": {"name": APP_BINDING, "payload": payload}}),
                 );
             }
-            browser.preview.find(1, 0, "a".into(), 0, 0);
-            browser.until("Page.createIsolatedWorld");
+            // The client reads in order: once it shows this frame, it has read every message.
+            browser.cast((300, 200), (300.0, 200.0));
+            browser.frame(seq);
             browser.preview.take_app_messages(1).len()
         };
-        assert_eq!(say(&mut browser, 20), 7);
-        assert_eq!(say(&mut browser, 3), 3);
+        assert_eq!(say(&mut browser, 20, 1), 7);
+        assert_eq!(say(&mut browser, 3, 2), 3);
     }
 
     /// A picture of a page, as the browser sends it.
