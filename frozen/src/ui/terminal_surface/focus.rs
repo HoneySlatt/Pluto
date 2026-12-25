@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{Context, EventFilter, Id, Response, Ui};
 
-use super::Terminals;
+use super::{Owner, Terminals};
 use crate::app::{App, PanelTab};
 
 /// The frames a wish waits for its terminal to be drawn. Later it would take the keyboard from
@@ -81,7 +81,10 @@ impl App {
 
     /// Gives the keyboard to a terminal, once it is drawn (`focusTerminal`).
     pub(crate) fn focus_terminal(&mut self, thread: &str, id: &str) {
-        let key = format!("term:{thread}\0{id}");
+        self.focus_terminal_of(format!("term:{thread}\0{id}"));
+    }
+
+    pub(super) fn focus_terminal_of(&mut self, key: String) {
         self.terminals.keyboard.wanted = Some((key, self.frame() + WAIT));
         if let Some(ctx) = &self.egui_ctx {
             ctx.request_repaint();
@@ -205,15 +208,22 @@ impl App {
             .is_some_and(|holder| fields.contains(&Some(holder)) || self.terminals.has(holder));
     }
 
-    /// Whether the terminal `id`, drawn as `response`, has the keyboard in this frame: as a field,
-    /// it takes it when pressed.
-    pub(super) fn terminal_keyboard(&mut self, ui: &Ui, id: &str, response: &Response) -> bool {
+    /// Whether the terminal drawn as `response` has the keyboard in this frame: as a field, it
+    /// takes it when pressed.
+    pub(super) fn terminal_keyboard(
+        &mut self,
+        ui: &Ui,
+        owner: Owner<'_>,
+        response: &Response,
+    ) -> bool {
         let frame = ui.ctx().cumulative_pass_nr();
         let wanted = &mut self.terminals.keyboard.wanted;
         let wanted = wanted.take_if(|(key, _)| field(key) == response.id);
         let wanted = wanted.is_some_and(|(_, until)| frame <= until);
         let mut has = ui.memory(|m| m.has_focus(response.id));
-        if (wanted || response.is_pointer_button_down_on()) && !has {
+        // A tap of a touchpad is over before a frame shows it pressed.
+        let pressed = response.is_pointer_button_down_on() || response.clicked();
+        if (wanted || pressed) && !has {
             response.request_focus();
             // egui keeps its keys for it from the next frame on: before any is pressed.
             ui.ctx().request_repaint();
@@ -222,8 +232,13 @@ impl App {
         if !has {
             return false;
         }
-        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, PROGRAM_KEYS));
-        self.note_holder(Holder::Terminal(id.to_owned()));
+        let mut keys = PROGRAM_KEYS;
+        match owner {
+            Owner::Thread { id, .. } => self.note_holder(Holder::Terminal(id.to_owned())),
+            // Tab goes on to what follows on the page.
+            Owner::Page { .. } => keys.tab = false,
+        }
+        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, keys));
         true
     }
 }

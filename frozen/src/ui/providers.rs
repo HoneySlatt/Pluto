@@ -15,8 +15,9 @@
 //! An instance of a driver without a form here, one of a later server or the
 //! one T3 retired (`retired`), is listed and kept as it is.
 //!
-//! Not ported: installing or updating a provider's program, and the ChatGPT
-//! accounts Codex keeps itself.
+//! Not ported: what T3 shows of a provider's newer versions, an agent of the ACP registry set up by
+//! hand (its id, or a command of the user's own) and its sessions, and the change of a Codex from
+//! the server's own accounts to those of its command line.
 //! Credential fields (`control: "password"`) are write-only where
 //! `driver_secrets` lists them (Ollama's Brave Search key): the server sends only a
 //! redaction, and a typed value is saved, then dropped. The others (the
@@ -27,6 +28,7 @@ use std::sync::Arc;
 use eframe::egui::{
     self, Color32, CornerRadius, Galley, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::undrawn::named;
 use pluto_core::usage_access::{DEFAULT_DISABLED_DRIVERS, saved_instance};
 use serde_json::{Value, json};
 
@@ -43,8 +45,11 @@ use crate::ui::settings_parts::{follow_keyboard, told};
 use crate::ui::settings_scope::Sentence;
 use crate::ui::widgets;
 
+mod acp_agents;
+mod acp_registry;
 pub(crate) mod add_instance;
 mod environment;
+mod install;
 #[cfg(test)]
 mod page_tests;
 mod retired;
@@ -54,10 +59,12 @@ mod sign_in;
 #[cfg(test)]
 pub(crate) mod testing;
 mod text_generators;
+pub(crate) use acp_agents::AcpAgents;
 pub(crate) use add_instance::AddInstance;
 pub(crate) use environment::EnvDraft;
+pub(crate) use install::ProviderInstall;
 pub(crate) use saving::ProviderSaves;
-pub(crate) use sign_in::{ProviderSignIn, SIGN_OUT_COMMAND};
+pub(crate) use sign_in::ProviderSignIn;
 pub(crate) use text_generators::{GENERATOR_ROW, TEXT_GENERATORS, TextGenerators};
 
 /// `@min-[48rem]/providers:grid`: under it the list stands above the editor.
@@ -323,12 +330,13 @@ impl InstanceRow {
             .unwrap_or(!DEFAULT_DISABLED_DRIVERS.contains(&self.driver.as_str()))
     }
 
+    /// Its name as it is shown: an agent of the ACP registry may have given it.
     fn display_name(&self) -> String {
         self.instance["displayName"]
             .as_str()
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .map(str::to_owned)
+            .map(named)
             .unwrap_or_else(|| {
                 driver_meta(&self.driver)
                     .map_or_else(|| crate::ui::usage::driver_label(&self.driver), |d| d.1)
@@ -355,10 +363,11 @@ fn version_label(version: Option<&str>) -> Option<String> {
             candidate.map(|c| format!(" {c}")).unwrap_or_default()
         ));
     }
+    let shown = named(version);
     Some(if version.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("v{version}")
+        format!("v{shown}")
     } else {
-        version.to_owned()
+        shown
     })
 }
 
@@ -397,7 +406,9 @@ fn summary(provider: Option<&Value>, enabled: bool) -> (String, Option<String>) 
     if p["auth"]["status"] == "authenticated" {
         let label = p["auth"]["label"].as_str().or(p["auth"]["type"].as_str());
         return (
-            label.map_or("Authenticated".into(), |l| format!("Authenticated · {l}")),
+            label.map_or("Authenticated".into(), |l| {
+                format!("Authenticated · {}", named(l))
+            }),
             message(p),
         );
     }
@@ -450,7 +461,7 @@ impl StatusLine {
         let account = Some((place(shown), email.to_owned()));
         let plan = live.and_then(|p| p["auth"]["label"].as_str().or(p["auth"]["type"].as_str()));
         if let Some(plan) = plan {
-            let plan = words(&format!("· {plan}"));
+            let plan = words(&format!("· {}", named(plan)));
             placed.push((place(plan.size().x), plan));
         }
         Self {
@@ -483,8 +494,8 @@ struct ModelText {
 impl ModelText {
     /// The row is `width` wide, its switch and its buttons included.
     fn of(ui: &Ui, model: &Value, width: f32) -> Self {
-        let slug = model["slug"].as_str().unwrap_or_default();
-        let name = model["name"].as_str().unwrap_or(slug);
+        let slug = named(model["slug"].as_str().unwrap_or_default());
+        let name = model["name"].as_str().map_or_else(|| slug.clone(), named);
         let beside = width - MODEL_ACTIONS - MODEL_NAME;
         let under = beside < MODEL_WORDS;
         let room = if under { width - MODEL_NAME } else { beside };
@@ -492,9 +503,9 @@ impl ModelText {
         let words = |text: &str, font, line: f32, room: f32| {
             widgets::galley(ui, text, font, Color32::PLACEHOLDER, line, room)
         };
-        let named = |room| words(name, font(12.0, Weight::Regular), 16.0, room);
+        let name_in = |room| words(&name, font(12.0, Weight::Regular), 16.0, room);
         let after = |room| {
-            let slug = (name != slug).then(|| words(slug, theme::mono(11.0), 16.0, room));
+            let slug = (name != slug).then(|| words(&slug, theme::mono(11.0), 16.0, room));
             let custom = model["isCustom"] == true;
             let custom = custom.then(|| words("custom", small.clone(), 16.0, room));
             slug.into_iter().chain(custom).collect::<Vec<_>>()
@@ -505,7 +516,7 @@ impl ModelText {
         };
 
         let whole = f32::INFINITY;
-        let (name_line, rest, abilities_line) = (named(whole), after(whole), able(14.0, whole));
+        let (name_line, rest, abilities_line) = (name_in(whole), after(whole), able(14.0, whole));
         let taken = name_line.size().x
             + rest.iter().map(|part| 8.0 + part.size().x).sum::<f32>()
             + abilities_line.as_ref().map_or(0.0, |a| 4.0 + a.size().x);
@@ -529,7 +540,7 @@ impl ModelText {
             };
         }
         let mut top = 6.0;
-        let parts = std::iter::once(named(room)).chain(after(room));
+        let parts = std::iter::once(name_in(room)).chain(after(room));
         for part in parts.chain(able(16.0, room)) {
             let next = part.size().y;
             placed.push((Vec2::new(MODEL_NAME, top), part));
@@ -1251,7 +1262,7 @@ impl App {
             };
             theme::paint_icon(ui, "trash-2", button, 14.0, color);
             if response.clicked() {
-                self.delete_instance(&row.id);
+                self.confirm_delete_instance(row, &name);
             }
             x = button.left() - 2.0;
         }
@@ -1908,7 +1919,7 @@ impl App {
                 ui.id().with(("model-star", &row.id, slug)),
                 Sense::click(),
             );
-            let shown_name = model["name"].as_str().unwrap_or(slug);
+            let shown_name = named(model["name"].as_str().unwrap_or(slug));
             let star_tip = if favorite {
                 "Remove from favorites"
             } else {

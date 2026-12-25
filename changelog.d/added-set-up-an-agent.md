@@ -1,0 +1,5 @@
+- Sign in to an agent whose own program asks for a terminal, in Settings → Providers.
+- Install an agent's program from its page: where it comes from and the command are shown first, then how far it is. Remove what the server downloaded.
+- Add an agent of the ACP registry: find it, see how it is installed, and add it. A page it asks to open shows its site first.
+- Connect a ChatGPT account to Codex, change it, or add another with an instance of its own.
+- Deleting a provider instance asks first.

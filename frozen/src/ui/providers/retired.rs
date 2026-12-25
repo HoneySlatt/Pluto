@@ -218,6 +218,9 @@ mod tests {
         };
         let at = bin(&client).expect("a way to delete it");
         client.click_at(at);
+        client.assert_shows("Remove the Kimi Code provider instance?");
+        assert_eq!(client.sent().len(), 0);
+        client.click("Remove");
         let sent = client.sent().into_iter().find_map(|action| match action {
             Action::Request {
                 method: "server.updateSettings",

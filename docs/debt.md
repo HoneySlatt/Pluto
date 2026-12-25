@@ -154,8 +154,8 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - The settings' dialogs and buttons are drawn by two sets of parts, `tools_settings/parts.rs` and
   `settings_parts.rs`, and by `providers/text_generators/dialogs.rs`: lots built side by side. To
   merge when one of them next changes.
-- Four windows of the settings have a fixed width and are cut in a very narrow window: "Add
-  provider" and the usage prices (768 px), "Publish" and the task editor (576 px).
+- Three windows of the settings have a fixed width and are cut in a very narrow window: the usage
+  prices (768 px), "Publish" and the task editor (576 px).
 - `pluto-core` sends a `POST` with a token in two places, `http.rs` and `access/calls.rs`.
 - A pull request's merge dialog reads the forge again as it opens, and blocks when the target branch
   changed. One that changes while the dialog stays open is not seen: the merge then goes where the
@@ -207,6 +207,16 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   reader has been listened to.
 - The keys of the older server bind none of F6, Shift+F6, the previous and next turn, and "Cite the
   selection": until the new one, only the palette reaches them.
+- The commands shown before an agent's program is installed are copied from T3 v0.1.17's sources: a
+  later server that changes a script would run another than the one shown. An addition to
+  `pluto-server` that sends the command would settle it.
+- What is typed in a sign-in's terminal is wiped where Pluto holds it; the copies of egui, the
+  clipboard, the request's JSON and the socket are not. A browser sign-in, or one whose server was
+  left before it began, runs until the server's limit. No real sign-in or installation was tried,
+  only a made-up agent's.
+- When an agent's own sign-in program fails, T3's server says why with the last lines it printed. A
+  code that the program showed as it was typed is then in that message, on the page until the next
+  try, and in the server's trace (`logs/server.trace.ndjson`).
 - After "Change server", a terminal opened on the first server stays still once back on it, and a
   file attached to words not sent yet keeps the upload of the server left. What was typed in a file
   and not saved waits for its own server in memory only: quitting loses it, as it loses what was

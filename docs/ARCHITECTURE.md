@@ -129,6 +129,12 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   panel covers: `app/layout.rs` lays the window out before the keys are handed out.
   When both change at once, one lays out its answer in this frame and the other in the next. The
   panel's thread is followed only while its tab is shown.
+- **An agent set up from its page** (`ui/providers/`). A sign-in that needs a terminal runs in one lent
+  by `terminal_surface.rs`; what is typed there is wiped, as is its screen, when the step or the page
+  ends. An installation shows its source and its command first: no server tells them, so
+  `pluto-core`'s `provider_setup.rs` holds those of T3's scripts, by server version. An agent of the
+  ACP registry is found, installed and named in the "Add provider instance" dialog; a page it asks to
+  open shows its site, and opens on a press.
 - **A screen reader.** `ui/announcer.rs` says, through accesskit, what changed without the keyboard
   moving: an answer that ends or fails, a request that waits, a toast. An event said by the announcer
   is not said again by its toast. Nothing is followed while no screen reader listens.

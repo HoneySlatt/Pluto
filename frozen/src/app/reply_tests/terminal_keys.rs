@@ -320,6 +320,26 @@ fn the_panels_terminal_takes_the_keyboard_when_it_shows() {
     assert_eq!(keyboard(&mut desk), "");
 }
 
+/// A tap of a touchpad: pressed and released before a frame is drawn.
+#[test]
+fn a_tap_gives_the_keyboard_to_a_terminal() {
+    let mut desk = with_a_drawer();
+    desk.click_composer();
+    assert_eq!(keyboard(&mut desk), "");
+    desk.harness.event(egui::Event::PointerMoved(DRAWER));
+    desk.steps(1);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: DRAWER,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let taps = [button(true), button(false)];
+    desk.harness.input_mut().events.extend(taps);
+    desk.steps(2);
+    assert_eq!(keyboard(&mut desk), "default");
+}
+
 /// A thread opened again gives the keyboard to what had it last there, and one never typed in to
 /// its open drawer (`restoreFocusOnThreadEnter`).
 #[test]

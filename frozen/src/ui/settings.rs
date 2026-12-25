@@ -2383,6 +2383,8 @@ impl App {
             || self.diagnostics.dialog_open()
             || (page == PROVIDERS_PAGE && self.text_generators.dialog_open())
             || self.voice.page.takes_escape()
+            // A sign-in's program has every key but Tab.
+            || self.terminal_focused()
             || (self.custom_model_input.is_some() && ui.memory(|m| m.focused().is_some()));
         // As in T3, an Escape gives up a rule that is not saved yet before it closes the page.
         let escape = ui.input(|i| i.key_pressed(Key::Escape)) && !overlay;

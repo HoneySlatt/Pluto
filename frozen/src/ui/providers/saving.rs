@@ -90,6 +90,9 @@ impl App {
                 }
             }
         }
+        if !self.provider_saves.0.contains_key(id) {
+            self.acp_instance_saved(id, result.is_ok());
+        }
         match result.err() {
             // Its answer says why itself.
             error if self.usage.answering.contains_key(id) => self.usage_access_saved(id, error),
@@ -118,6 +121,8 @@ impl App {
     /// The connection dropped: nothing tells whether the changes on their way arrived, until the
     /// server gives its settings again.
     pub(crate) fn provider_saves_lost(&mut self) {
+        self.acp_agents_lost();
+        self.sign_ins_lost();
         let lost = std::mem::take(&mut self.provider_saves.0);
         if lost.is_empty() {
             return;
@@ -134,10 +139,23 @@ impl App {
     pub(crate) fn settle_provider_page(&mut self, ctx: &egui::Context) {
         let connected = self.connected();
         self.settle_provider_sign_in(ctx);
+        self.settle_provider_install();
+        self.settle_acp_agents();
         self.settle_text_generators();
         self.secret_fields.settle(ctx, connected);
         self.env_drafts
             .retain(|instance, draft| draft.settle(ctx, instance, connected));
+    }
+
+    /// The client goes to another server: what the page follows on this one ends while it can still
+    /// be told.
+    pub(crate) fn leave_provider_page(&mut self) {
+        if let Some(ctx) = self.egui_ctx.clone() {
+            self.leave_provider_sign_in(&ctx);
+        }
+        self.leave_provider_install();
+        self.acp_agents_lost();
+        self.sign_ins_lost();
     }
 
     /// The field of a secret of `row`, which `is_set` finds in an instance: it shows as saved once

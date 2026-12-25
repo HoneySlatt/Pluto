@@ -848,6 +848,8 @@ impl App {
             links: _,
             handoffs: _,
             provider_sign_in: _,
+            provider_install: _,
+            acp_agents: _,
             stash,
             typing_guard,
             composer_focus,

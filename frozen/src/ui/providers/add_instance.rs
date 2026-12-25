@@ -3,14 +3,18 @@
 //! rules (`AddProviderInstanceDialog.logic.ts`) and the step strip of
 //! `components/ui/wizard.tsx`.
 //!
-//! "Continue with ChatGPT" (the managed Codex account sign-in) is not ported.
+//! Two drivers have a view of their own in its place: an agent of the ACP registry is found and
+//! installed first (`acp_registry`), and a ChatGPT account of Codex takes only a name
+//! (`AddCodexAccountDialog.tsx`).
 
 use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::provider_setup::RegistryAgent;
 use serde_json::{Map, Value, json};
 
-use super::{DRIVERS, driver_fields, driver_meta};
+use super::acp_registry::Registry;
+use super::{DRIVERS, driver_fields};
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::accent_picker::{self, AccentPicker, PickerEvent};
@@ -19,13 +23,15 @@ use crate::ui::widgets;
 const WIDTH: f32 = 768.0;
 const STEPS: [&str; 3] = ["Driver", "Identity", "Config"];
 const IDENTITY_STEP: usize = 1;
+/// The longest name an agent of the registry gives its instance.
+const LABEL_MAX: usize = 80;
 /// `PROVIDER_ACCENT_SWATCHES`.
 const SWATCHES: [&str; 6] = [
     "#2563eb", "#16a34a", "#ea580c", "#dc2626", "#7c3aed", "#0891b2",
 ];
 /// `COMING_SOON_DRIVER_OPTIONS`: label, icon, whether the icon keeps its
 /// colors, and its height in a 16px-wide box (the marks keep their ratio).
-const COMING_SOON: [(&str, &str, bool, f32); 4] = [
+const COMING_SOON: [(&str, &str, bool, f32); 3] = [
     (
         "Github Copilot",
         "provider-copilot",
@@ -33,11 +39,31 @@ const COMING_SOON: [(&str, &str, bool, f32); 4] = [
         16.0 * 208.0 / 256.0,
     ),
     ("Gemini", "provider-gemini", true, 16.0),
-    ("ACP Registry", "provider-acp", false, 16.0 * 220.0 / 576.0),
     ("Pi Agent", "provider-pi", true, 16.0),
 ];
 
+/// The driver of the agents of the ACP registry, after those of `DRIVERS`.
+const ACP: &str = "acpRegistry";
+const ACP_ICON_HEIGHT: f32 = 16.0 * 220.0 / 576.0;
+
+/// What a view does with the dialog.
+pub(super) enum Next {
+    Stay,
+    /// To the choice of the driver.
+    Back,
+    Close,
+}
+
+/// What stands in the place of the three steps.
+enum View {
+    Steps,
+    Registry(Registry),
+    /// The name of a new ChatGPT account.
+    Account(String),
+}
+
 pub(crate) struct AddInstance {
+    view: View,
     step: usize,
     driver: &'static str,
     label: String,
@@ -53,6 +79,7 @@ pub(crate) struct AddInstance {
 impl Default for AddInstance {
     fn default() -> Self {
         Self {
+            view: View::Steps,
             step: 0,
             driver: "codex",
             label: String::new(),
@@ -63,6 +90,43 @@ impl Default for AddInstance {
             picker: None,
         }
     }
+}
+
+impl AddInstance {
+    pub(super) fn registry_mut(&mut self) -> Option<&mut Registry> {
+        match &mut self.view {
+            View::Registry(registry) => Some(registry),
+            _ => None,
+        }
+    }
+
+    /// The server installed `agent`: the instance that runs it is named (`handleAcpPrepared`).
+    pub(super) fn name_agent(&mut self, agent: &RegistryAgent) {
+        let mut config = Map::new();
+        config.insert("agentId".into(), json!(agent.id));
+        config.insert("distribution".into(), json!("auto"));
+        if let Some(icon) = &agent.icon {
+            config.insert("registryIconUrl".into(), json!(icon));
+        }
+        self.config.insert(ACP, config);
+        self.driver = ACP;
+        self.label = agent.name.chars().take(LABEL_MAX).collect();
+        self.id_override = None;
+        self.attempted = false;
+        self.step = IDENTITY_STEP;
+        self.view = View::Steps;
+    }
+
+    /// An agent of the registry has nothing to configure (`ACP_REGISTRY_WIZARD_STEPS`).
+    fn steps(&self) -> &'static [&'static str] {
+        &STEPS[..if self.driver == ACP { 2 } else { 3 }]
+    }
+}
+
+/// Where a dialog as high as `height` stands over `screen`, smaller where that has less room.
+pub(super) fn place(screen: Rect, height: f32) -> Rect {
+    let room = screen.size() - Vec2::splat(32.0);
+    Rect::from_center_size(screen.center(), Vec2::new(WIDTH, height).min(room))
 }
 
 /// `slugifyLabel`: lowercase, runs of other characters to `_`, trimmed, 48 max.
@@ -131,20 +195,50 @@ impl App {
         let Some(mut dialog) = self.add_instance.take() else {
             return;
         };
+        // The key that led to a view does not answer it.
+        let view = match dialog.view {
+            View::Steps => "steps",
+            View::Registry(_) => "registry",
+            View::Account(_) => "account",
+        };
+        widgets::fresh_answers(ui.ctx(), egui::Id::new("add-instance-view"), view);
+        let next = match &mut dialog.view {
+            View::Steps => {
+                self.steps_dialog(ui, screen, dialog);
+                return;
+            }
+            View::Registry(registry) => self.registry_dialog(ui, screen, registry),
+            View::Account(name) => self.new_account_dialog(ui, screen, name),
+        };
+        if !matches!(next, Next::Stay)
+            && let View::Registry(registry) = &dialog.view
+        {
+            self.leave_registry(registry);
+        }
+        match next {
+            Next::Close => return,
+            Next::Back => dialog.view = View::Steps,
+            Next::Stay => {}
+        }
+        self.add_instance = Some(dialog);
+    }
+
+    /// The three steps over `screen`.
+    fn steps_dialog(&mut self, ui: &mut Ui, screen: Rect, mut dialog: AddInstance) {
         let existing: Vec<String> = self.provider_instances_map().keys().cloned().collect();
         let instance_id = dialog
             .id_override
             .clone()
             .unwrap_or_else(|| derive_id(dialog.driver, &dialog.label));
         let id_error = validate_id(&instance_id, &existing);
-        let driver_label = driver_meta(dialog.driver).map_or(dialog.driver, |d| d.1);
+        let driver_label = crate::ui::usage::driver_label(dialog.driver);
         let fields = driver_fields(dialog.driver);
         let environment = self.environment_label();
 
         let panel_height = match dialog.step {
             // The driver grid: two columns of 44px cells, 12px apart.
             0 => {
-                let rows = (DRIVERS.len() + COMING_SOON.len()).div_ceil(2) as f32;
+                let rows = (DRIVERS.len() + 1 + COMING_SOON.len()).div_ceil(2) as f32;
                 20.0 + 8.0 + rows * 44.0 + (rows - 1.0) * 12.0
             }
             // Label and Instance ID (80 each), then the accent row (76).
@@ -152,153 +246,127 @@ impl App {
             _ if fields.is_empty() => 20.0,
             _ => fields.len() as f32 * 80.0 + (fields.len() as f32 - 1.0) * 16.0,
         };
-        let height = 137.0 + 20.0 + panel_height + 20.0 + 16.0 + 32.0 + 17.0;
-        let d = Rect::from_center_size(screen.center(), Vec2::new(WIDTH, height));
+        // The step scrolls in a window that has no room for it.
+        let around = 137.0 + 20.0 + 20.0 + 16.0 + 32.0 + 17.0;
+        let d = place(screen, around + panel_height);
+        let shown_height = d.height() - around;
         let mut close = false;
         let mut save = false;
         let mut chatgpt = false;
         let mut step_request: Option<usize> = None;
 
-        egui::Area::new(ui.id().with("add-instance-dialog"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ui.ctx(), |ui| {
-                let (backdrop, response) = widgets::dialog_backdrop(ui, screen.size());
+        let about = format!("Add an account or configure a provider on {environment}.");
+        // A press beside the dialog closes its color picker first.
+        let picking = dialog.picker.is_some();
+        let steps = dialog.steps();
+        let left_it = window(ui, screen, d, "Add provider instance", &about, |ui| {
+            let left = d.left() + 25.0;
+            let right = d.right() - 25.0;
+            if let Some(step) = step_strip_with(
+                ui,
+                Rect::from_min_size(
+                    Pos2::new(left, d.top() + 81.0),
+                    Vec2::new(right - left, 44.0),
+                ),
+                steps,
+                &[],
+                dialog.step,
+                |_| false,
+            ) {
+                step_request = Some(step);
+            }
+
+            // The panel: `bg-white/2` between hairlines.
+            let panel = Rect::from_min_size(
+                Pos2::new(d.left() + 1.0, d.top() + 137.0),
+                Vec2::new(d.width() - 2.0, 20.0 + shown_height + 20.0),
+            );
+            ui.painter().rect_filled(panel, 0.0, theme::overlay(0.02));
+            for y in [panel.top(), panel.bottom() - 1.0] {
                 ui.painter().rect_filled(
-                    backdrop,
+                    Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), 1.0)),
                     0.0,
-                    theme::alpha(theme::background(), 200.0 / 255.0),
+                    theme::overlay(0.05),
                 );
-                if response.clicked() && !ui.rect_contains_pointer(d) && dialog.picker.is_none() {
-                    close = true;
-                }
-                ui.painter().rect(
-                    d,
-                    CornerRadius::same(18),
-                    theme::shade(12),
-                    Stroke::new(1.0, theme::input()),
-                    StrokeKind::Inside,
+            }
+            let shown = panel.shrink2(Vec2::new(0.0, 20.0));
+            egui::ScrollArea::vertical()
+                .id_salt(("add-instance-step", dialog.step))
+                .auto_shrink(false)
+                .show(
+                    &mut ui.new_child(egui::UiBuilder::new().max_rect(shown)),
+                    |ui| {
+                        let top = ui.cursor().top();
+                        match dialog.step {
+                            0 => driver_step(self, ui, &mut dialog, left, right, top),
+                            1 => identity_step(
+                                ui,
+                                &mut dialog,
+                                left,
+                                right,
+                                top,
+                                &instance_id,
+                                id_error.as_deref(),
+                                driver_label,
+                            ),
+                            _ => config_step(ui, &mut dialog, left, right, top, fields),
+                        }
+                        let whole = Vec2::new(shown.width(), panel_height);
+                        ui.advance_cursor_after_rect(Rect::from_min_size(
+                            Pos2::new(shown.left(), top),
+                            whole,
+                        ));
+                    },
                 );
-                let close_rect = Rect::from_min_size(
-                    Pos2::new(d.right() - 41.0, d.top() + 9.0),
-                    Vec2::splat(32.0),
-                );
-                if widgets::icon_button(
-                    ui,
-                    close_rect,
-                    "add-instance-close",
-                    "x",
-                    16.0,
-                    theme::muted_foreground(),
-                    "Close",
-                )
-                .clicked()
-                {
-                    close = true;
-                }
-                let left = d.left() + 25.0;
-                let right = d.right() - 25.0;
-                widgets::text(
-                    ui,
-                    Pos2::new(left, d.top() + 25.0),
-                    "Add provider instance",
-                    font(20.0, Weight::SemiBold),
-                    theme::foreground(),
-                    20.0,
-                );
-                widgets::text(
-                    ui,
-                    Pos2::new(left, d.top() + 53.0),
-                    &format!("Add an account or configure a provider on {environment}."),
-                    font(14.0, Weight::Regular),
-                    theme::muted_foreground(),
-                    20.0,
-                );
-                if let Some(step) = step_strip(
-                    ui,
-                    Rect::from_min_size(
-                        Pos2::new(left, d.top() + 81.0),
-                        Vec2::new(right - left, 44.0),
-                    ),
-                    dialog.step,
-                ) {
-                    step_request = Some(step);
-                }
 
-                // The panel: `bg-white/2` between hairlines.
-                let panel = Rect::from_min_size(
-                    Pos2::new(d.left() + 1.0, d.top() + 137.0),
-                    Vec2::new(WIDTH - 2.0, 20.0 + panel_height + 20.0),
-                );
-                ui.painter().rect_filled(panel, 0.0, theme::overlay(0.02));
-                for y in [panel.top(), panel.bottom() - 1.0] {
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(panel.left(), y),
-                            Vec2::new(panel.width(), 1.0),
-                        ),
-                        0.0,
-                        theme::overlay(0.05),
-                    );
-                }
-                let top = panel.top() + 20.0;
-                match dialog.step {
-                    0 => driver_step(self, ui, &mut dialog, left, right, top),
-                    1 => identity_step(
-                        ui,
-                        &mut dialog,
-                        left,
-                        right,
-                        top,
-                        &instance_id,
-                        id_error.as_deref(),
-                        driver_label,
-                    ),
-                    _ => config_step(ui, &mut dialog, left, right, top, fields),
-                }
-
-                // Footer, right to left.
-                let footer = panel.bottom() + 16.0;
-                let mut x = right;
-                let mut button = |ui: &mut Ui, label: &str, icon: Option<&str>, kind: Kind| {
-                    let width = (widgets::text_width(ui, label, font(14.0, Weight::Medium))
-                        + 24.0
-                        + if icon.is_some() { 20.0 } else { 0.0 })
-                    .ceil();
-                    let rect =
-                        Rect::from_min_size(Pos2::new(x - width, footer), Vec2::new(width, 32.0));
-                    x = rect.left() - 8.0;
-                    dialog_button(ui, rect, label, icon, kind)
-                };
-                match dialog.step {
-                    0 => {
-                        if dialog.driver == "codex" {
-                            chatgpt =
-                                button(ui, "Continue with ChatGPT", Some("openai"), Kind::Primary);
-                            if button(ui, "Configure manually", None, Kind::Outline) {
-                                step_request = Some(1);
-                            }
-                        } else if button(ui, "Next", None, Kind::Primary) {
+            // Footer, right to left.
+            let footer = panel.bottom() + 16.0;
+            let mut x = right;
+            let mut button = |ui: &mut Ui, label: &str, icon: Option<&str>, kind: Kind| {
+                let width = (widgets::text_width(ui, label, font(14.0, Weight::Medium))
+                    + 24.0
+                    + if icon.is_some() { 20.0 } else { 0.0 })
+                .ceil();
+                let rect =
+                    Rect::from_min_size(Pos2::new(x - width, footer), Vec2::new(width, 32.0));
+                x = rect.left() - 8.0;
+                dialog_button(ui, rect, label, icon, kind)
+            };
+            match dialog.step {
+                0 => {
+                    if dialog.driver == "codex" {
+                        chatgpt =
+                            button(ui, "Continue with ChatGPT", Some("openai"), Kind::Primary);
+                        if button(ui, "Configure manually", None, Kind::Outline) {
                             step_request = Some(1);
                         }
-                        close |= button(ui, "Cancel", None, Kind::GhostMuted);
+                    } else if button(ui, "Next", None, Kind::Primary) {
+                        step_request = Some(1);
                     }
-                    step => {
-                        if step < STEPS.len() - 1 {
-                            if button(ui, "Next", None, Kind::Primary) {
-                                step_request = Some(step + 1);
-                            }
-                        } else {
-                            save = button(ui, "Add instance", None, Kind::Primary);
+                    close |= button(ui, "Cancel", None, Kind::GhostMuted);
+                }
+                step => {
+                    if step < steps.len() - 1 {
+                        if button(ui, "Next", None, Kind::Primary) {
+                            step_request = Some(step + 1);
                         }
-                        if button(ui, "Back", None, Kind::Outline) {
-                            dialog.step -= 1;
-                        }
+                    } else {
+                        save = button(ui, "Add instance", None, Kind::Primary);
+                    }
+                    if button(ui, "Back", None, Kind::Outline) {
+                        dialog.step -= 1;
                     }
                 }
-            });
+            }
+        });
+        close |= left_it && !picking;
 
-        if let Some(requested) = step_request {
+        if dialog.driver == ACP && dialog.step == 0 && step_request.is_some_and(|step| step > 0) {
+            // The agent comes before its name.
+            let mut registry = Registry::default();
+            self.ask_registry(&mut registry);
+            dialog.view = View::Registry(registry);
+        } else if let Some(requested) = step_request {
             let (step, blocked) = navigate(dialog.step, requested, id_error.is_some());
             dialog.attempted |= blocked;
             dialog.step = step;
@@ -307,10 +375,7 @@ impl App {
             close = true;
         }
         if chatgpt {
-            self.notify(
-                crate::ui::toasts::Kind::Info,
-                "Signing in a ChatGPT account is not implemented yet",
-            );
+            dialog.view = View::Account("Personal".into());
         }
         if save {
             dialog.attempted = true;
@@ -342,6 +407,10 @@ impl App {
                     "instance": Value::Object(instance),
                 }));
                 self.notify(crate::ui::toasts::Kind::Success, "Provider instance added");
+                // Its sign-in is on its page.
+                if dialog.driver == ACP {
+                    self.providers_selected = Some(instance_id);
+                }
                 return;
             }
         }
@@ -351,13 +420,67 @@ impl App {
     }
 }
 
-/// `WizardSteps`: numbered tabs; done steps get a check, the current one a card.
-pub(crate) fn step_strip(ui: &Ui, rect: Rect, current: usize) -> Option<usize> {
-    step_strip_with(ui, rect, &STEPS, &[], current, |_| false)
+/// A dialog in `place` over `screen`, with its title and a line about it, and what `content` draws in
+/// it. True when it is left, by its button or by a press beside it.
+pub(super) fn window(
+    ui: &mut Ui,
+    screen: Rect,
+    place: Rect,
+    title: &str,
+    about: &str,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut left_it = false;
+    egui::Area::new(ui.id().with("add-instance-dialog"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ui.ctx(), |ui| {
+            let (backdrop, response) = widgets::dialog_backdrop(ui, screen.size());
+            let veil = theme::alpha(theme::background(), 200.0 / 255.0);
+            ui.painter().rect_filled(backdrop, 0.0, veil);
+            left_it = response.clicked() && !ui.rect_contains_pointer(place);
+            ui.painter().rect(
+                place,
+                CornerRadius::same(18),
+                theme::shade(12),
+                Stroke::new(1.0, theme::input()),
+                StrokeKind::Inside,
+            );
+            let close = Rect::from_min_size(
+                Pos2::new(place.right() - 41.0, place.top() + 9.0),
+                Vec2::splat(32.0),
+            );
+            let muted = theme::muted_foreground();
+            let id = "add-instance-close";
+            left_it |= widgets::icon_button(ui, close, id, "x", 16.0, muted, "Close").clicked();
+            let left = place.left() + 25.0;
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(left, place.top() + 23.0),
+                    Pos2::new(close.left() - 8.0, place.top() + 47.0),
+                ),
+                title,
+                font(20.0, Weight::SemiBold),
+                theme::foreground(),
+            );
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(left, place.top() + 53.0),
+                    Pos2::new(place.right() - 25.0, place.top() + 73.0),
+                ),
+                about,
+                font(14.0, Weight::Regular),
+                muted,
+            );
+            content(ui);
+        });
+    left_it
 }
 
-/// `WizardSteps` for `steps`, a done step showing its summary
-/// (`showSummaries`) and disabled steps left inert (`isStepDisabled`).
+/// `WizardSteps` for `steps`: numbered tabs; done steps get a check and show their summary
+/// (`showSummaries`), the current one a card, and disabled steps are left inert (`isStepDisabled`).
 pub(crate) fn step_strip_with(
     ui: &Ui,
     rect: Rect,
@@ -487,9 +610,13 @@ fn driver_step(app: &App, ui: &mut Ui, dialog: &mut AddInstance, left: f32, righ
             Vec2::new(column, 44.0),
         )
     };
-    for (index, (driver, label, _, badge)) in DRIVERS.iter().enumerate() {
+    let own = DRIVERS
+        .iter()
+        .map(|(driver, label, _, badge)| (*driver, *label, *badge));
+    let drivers = own.chain([(ACP, crate::ui::usage::driver_label(ACP), None)]);
+    for (index, (driver, label, badge)) in drivers.enumerate() {
         let rect = cell(index);
-        let checked = dialog.driver == *driver;
+        let checked = dialog.driver == driver;
         let response = ui.interact(rect, ui.id().with(("add-driver", driver)), Sense::click());
         let fill = if checked {
             theme::alpha(theme::primary(), 0.15)
@@ -515,12 +642,14 @@ fn driver_step(app: &App, ui: &mut Ui, dialog: &mut AddInstance, left: f32, righ
                 StrokeKind::Inside,
             );
         }
-        app.paint_provider_mark(
-            ui,
-            driver,
-            Pos2::new(rect.left() + 10.0, rect.center().y - 10.0),
-            1.0,
-        );
+        if driver == ACP {
+            let place = Pos2::new(rect.left() + 20.0, rect.center().y);
+            let place = Rect::from_center_size(place, Vec2::new(16.0, ACP_ICON_HEIGHT));
+            theme::tinted_icon("provider-acp", 16.0, theme::foreground()).paint_at(ui, place);
+        } else {
+            let place = Pos2::new(rect.left() + 10.0, rect.center().y - 10.0);
+            app.paint_provider_mark(ui, driver, place, 1.0);
+        }
         widgets::text(
             ui,
             Pos2::new(rect.left() + 40.0, rect.center().y - 10.0),
@@ -548,7 +677,7 @@ fn driver_step(app: &App, ui: &mut Ui, dialog: &mut AddInstance, left: f32, righ
         }
     }
     for (offset, (label, icon, colored, icon_height)) in COMING_SOON.iter().enumerate() {
-        let rect = cell(DRIVERS.len() + offset);
+        let rect = cell(DRIVERS.len() + 1 + offset);
         let fade = 0.64;
         ui.painter().rect(
             rect,

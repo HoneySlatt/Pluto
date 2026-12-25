@@ -292,6 +292,8 @@ pub struct App {
     pub(crate) unsaved_settings: crate::ui::server_settings::Unsaved,
     /// The sign-in of the provider on its settings page (`ui/providers/sign_in.rs`).
     pub(crate) provider_sign_in: crate::ui::providers::ProviderSignIn,
+    pub(crate) provider_install: crate::ui::providers::ProviderInstall,
+    pub(crate) acp_agents: crate::ui::providers::AcpAgents,
     /// Prompts put aside (`ui/stash.rs`).
     pub(crate) stash: crate::ui::stash::Stash,
     /// Holds a request back while the user types (`ui/typing_guard.rs`).
@@ -969,6 +971,8 @@ impl App {
             voice: Default::default(),
             unsaved_settings: Default::default(),
             provider_sign_in: Default::default(),
+            provider_install: Default::default(),
+            acp_agents: Default::default(),
             background_launches: Default::default(),
             restoring_branch: None,
             notice_busy: Default::default(),
@@ -1701,6 +1705,7 @@ impl App {
 
     /// Gives up on a server that does not answer, for the connection screen.
     pub(crate) fn change_server(&mut self) {
+        self.leave_provider_page();
         self.reconnect = None;
         self.connection = None;
         self.synced = false;
@@ -2024,8 +2029,7 @@ impl App {
             self.send_request(key, "projects.mutate", command);
             return;
         }
-        if command["type"] == crate::ui::providers::SIGN_OUT_COMMAND {
-            self.provider_sign_out(command["instanceId"].as_str().unwrap_or_default());
+        if self.provider_act_confirmed(&command) {
             return;
         }
         self.send(Action::Dispatch(command));
@@ -2278,6 +2282,9 @@ impl App {
         self.tools.forget_server();
         self.organize = Default::default();
         self.forget_projects();
+        self.add_instance = None;
+        // Its question was about that server.
+        self.confirm = None;
         self.access.forget_server();
         self.links.forget_server();
         self.handoffs.forget_server();
@@ -2861,6 +2868,9 @@ impl App {
             || self.issue_result(&key, &result)
             || self.server_settings_result(&key, &result)
             || self.provider_sign_in_result(&key, &result)
+            || self.provider_install_result(&key, &result)
+            || self.acp_agents_result(&key, &result)
+            || self.acp_registry_result(&key, &result)
             || self.auth_session_result(&key, &result)
             || self.project_result(&key, &result)
             || self.clone_result(&key, &result)

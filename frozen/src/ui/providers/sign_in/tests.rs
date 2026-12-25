@@ -9,52 +9,52 @@ use crate::protocol::Action;
 const PAGE: &str = "https://accounts.example/authorize?state=a1";
 const PASTE_ADDRESS: &str = "If the final localhost page does not load, paste its full URL here.";
 
-fn provider(instance: &str, driver: &str, auth: Value) -> Value {
+pub(super) fn provider(instance: &str, driver: &str, auth: Value) -> Value {
     json!({"instanceId": instance, "driver": driver, "enabled": true, "installed": true,
         "status": "ready", "auth": auth, "models": [],
         "setup": {"canAuthenticate": true, "canInstall": false}})
 }
 
-fn grok_build() -> Value {
+pub(super) fn grok_build() -> Value {
     provider("cursor", "cursor", json!({"status": "unauthenticated"}))
 }
 
 /// `value` with the keys of `changes` in place of its own.
-fn with(mut value: Value, changes: Value) -> Value {
+pub(super) fn with(mut value: Value, changes: Value) -> Value {
     for (key, change) in changes.as_object().expect("changes") {
         value[key] = change.clone();
     }
     value
 }
 
-fn idle(instance: &str) -> Value {
+pub(super) fn idle(instance: &str) -> Value {
     json!({"instanceId": instance, "phase": "idle", "flowId": null, "authorizationUrl": null,
         "expiresAt": null, "message": null, "interaction": null})
 }
 
 /// The cause of a refused request, `ProviderSetupError` as the server encodes it.
-fn refusal(detail: &str) -> Value {
+pub(super) fn refusal(detail: &str) -> Value {
     json!({"_tag": "Fail", "error": {"_tag": "ProviderSetupError", "instanceId": "cursor",
         "operation": "respond", "detail": detail}})
 }
 
 /// The cause of a refusal that says nothing: its message is made by T3's own client.
-fn unnamed() -> Value {
+pub(super) fn unnamed() -> Value {
     json!({"_tag": "Fail", "error": {"_tag": "EnvironmentScopeRequiredError"}})
 }
 
 /// The cause that ends a request the server does not know (`RpcServer`).
-fn unknown_request(method: &str) -> Value {
+pub(super) fn unknown_request(method: &str) -> Value {
     json!({"_tag": "Die", "defect": format!("Unknown request tag: {method}")})
 }
 
 /// Flow `flow` waits for `interaction`.
-fn waiting(flow: &str, interaction: Value) -> Value {
+pub(super) fn waiting(flow: &str, interaction: Value) -> Value {
     let changes = json!({"phase": "waiting", "flowId": flow, "interaction": interaction});
     with(idle("cursor"), changes)
 }
 
-fn browser(changes: Value) -> Value {
+pub(super) fn browser(changes: Value) -> Value {
     let page = json!({"type": "browser", "id": "step", "url": PAGE, "requiresConsent": false});
     with(page, changes)
 }
@@ -66,7 +66,7 @@ fn pasting(flow: &str) -> Value {
 
 /// What the page asked of the sign-in since the last look: key, method and payload; the end of
 /// the subscription is "stop".
-fn asked(client: &mut Client) -> Vec<(String, &'static str, Value)> {
+pub(super) fn asked(client: &mut Client) -> Vec<(String, &'static str, Value)> {
     let sent = client.sent().into_iter().filter_map(|action| match action {
         Action::Request {
             key,
@@ -91,7 +91,7 @@ fn asked(client: &mut Client) -> Vec<(String, &'static str, Value)> {
 
 /// The one thing asked since the last look: its key and payload.
 #[track_caller]
-fn one(client: &mut Client, wanted: &str) -> (String, Value) {
+pub(super) fn one(client: &mut Client, wanted: &str) -> (String, Value) {
     let mut asked = asked(client);
     assert_eq!(asked.len(), 1, "{asked:?}");
     let (key, method, payload) = asked.remove(0);
@@ -101,7 +101,7 @@ fn one(client: &mut Client, wanted: &str) -> (String, Value) {
 
 /// The page of `live`, whose sign-in is in `state`, and the subscription's key.
 #[track_caller]
-fn opened(live: Value, state: Value) -> (Client, String) {
+pub(super) fn opened(live: Value, state: Value) -> (Client, String) {
     let instance = live["instanceId"].as_str().expect("an id").to_owned();
     let settings = json!({"providerInstances": {
         instance.as_str(): {"driver": live["driver"], "enabled": true}}});
@@ -113,11 +113,11 @@ fn opened(live: Value, state: Value) -> (Client, String) {
     (client, key)
 }
 
-fn pages(client: &Client) -> &[String] {
+pub(super) fn pages(client: &Client) -> &[String] {
     &client.harness.state().provider_sign_in.opened
 }
 
-fn copied(client: &Client) -> Option<String> {
+pub(super) fn copied(client: &Client) -> Option<String> {
     let commands = &client.harness.output().platform_output.commands;
     commands.iter().find_map(|command| match command {
         OutputCommand::CopyText(text) => Some(text.clone()),
@@ -575,11 +575,9 @@ fn the_subscription_lasts_as_long_as_the_page() {
 }
 
 #[test]
-fn a_terminal_and_what_a_later_server_asks_are_left_to_t3_s_client() {
+fn what_a_later_server_asks_is_left_to_t3_s_client() {
     let ends = "it must be finished in T3's web client. Cancel it here, then sign in from there.";
-    let terminal = json!({"type": "terminal", "id": "step", "output": "Pick one"});
     let steps = [
-        (terminal, "a terminal, which this client lacks"),
         (
             json!({"type": "passkey", "id": "step"}),
             "a step this client does not know (`passkey`)",
@@ -732,6 +730,27 @@ fn a_refused_subscription_says_why_and_can_be_asked_again() {
     }
 }
 
+/// The server follows an agent anew once it looked at it again, which a sign-in that fails has it do.
+#[test]
+fn the_method_chosen_outlives_the_subscription() {
+    let method = |id: &str| json!({"id": id, "name": format!("By {id}"), "type": "agent"});
+    let offered = with(
+        idle("cursor"),
+        json!({"methods": [method("browser"), method("terminal")]}),
+    );
+    let (mut client, stream) = opened(grok_build(), offered.clone());
+    client.click("Provider default");
+    client.click("By terminal");
+    client.answer(&stream, Ok(Value::Null));
+    client.click("Try again");
+    let (stream, ..) = asked(&mut client).pop().expect("a subscription");
+    client.answer(&stream, Ok(offered));
+    client.assert_shows("By terminal");
+    client.click("Sign in");
+    let (_, payload) = one(&mut client, "provider.auth.start");
+    assert_eq!(payload["methodId"], "terminal");
+}
+
 fn codex() -> Value {
     provider("codex", "codex", json!({"status": "unauthenticated"}))
 }
@@ -825,7 +844,7 @@ fn an_unknown_step_with_a_page_is_done_there_and_nowhere_else() {
     // A terminal is needed whatever the page.
     let terminal = json!({"type": "terminal", "id": "step", "output": "Pick one"});
     let (client, _) = opened(grok_build(), with(waiting("f", terminal), page));
-    assert!(says_elsewhere(&client));
+    client.assert_shows("Complete sign-in in the terminal below.");
     client.assert_hides("Open browser");
     client.assert_hides(PASTE_ADDRESS);
 }
@@ -856,4 +875,80 @@ fn the_method_chosen_is_the_one_asked_for() {
     let one_left = json!({"methods": [{"id": "work", "name": "Company account"}]});
     client.answer(&stream, Ok(with(idle("cursor"), one_left)));
     client.assert_hides("Sign-in method");
+}
+
+#[test]
+fn a_method_that_has_just_gone_is_asked_for_again() {
+    let method = |id: &str| json!({"id": id, "name": format!("By {id}"), "type": "agent"});
+    let methods =
+        |ids: &[&str]| -> Value { ids.iter().copied().map(method).collect::<Vec<_>>().into() };
+    let state = |ids: &[&str]| with(idle("cursor"), json!({"methods": methods(ids)}));
+    let (mut client, stream) = opened(grok_build(), state(&["work", "home", "lab"]));
+    client.click("Provider default");
+    client.click("By home");
+    client.answer(&stream, Ok(state(&["work", "lab"])));
+    client.click("Sign in");
+    assert_eq!(asked(&mut client), [], "another one was asked for");
+    let gone = "What was chosen to sign in with is no longer offered. Choose again.";
+    client.assert_shows(gone);
+    // What shows as chosen now is what the next press asks for.
+    client.assert_shows("Provider default");
+    client.click("Sign in");
+    let (_, payload) = one(&mut client, "provider.auth.start");
+    assert_eq!(payload["methodId"], Value::Null);
+    client.assert_hides(gone);
+}
+
+#[test]
+fn a_refusal_goes_once_the_sign_in_succeeds() {
+    let done = with(idle("cursor"), json!({"phase": "succeeded", "flowId": "f"}));
+    let (mut client, stream) = opened(grok_build(), pasting("f"));
+    fill(&mut client, PASTE_ADDRESS, "http://localhost/?code=1");
+    client.click("Continue");
+    let (key, _) = one(&mut client, "provider.auth.complete");
+    client.fail(&key, refusal("That is not the address."));
+    client.assert_shows("That is not the address.");
+    client.answer(&stream, Ok(done.clone()));
+    client.assert_hides("That is not the address.");
+
+    // Nor does one come after it.
+    let (mut client, stream) = opened(grok_build(), pasting("f"));
+    fill(&mut client, PASTE_ADDRESS, "http://localhost/?code=1");
+    client.click("Continue");
+    let (key, _) = one(&mut client, "provider.auth.complete");
+    client.answer(&stream, Ok(done));
+    client.fail(&key, refusal("This sign-in is over."));
+    client.assert_hides("This sign-in is over.");
+}
+
+#[test]
+fn an_agent_s_hidden_characters_are_named_where_it_signs_in() {
+    let methods = json!([{"id": "a", "name": "Wo\u{202e}rk", "type": "agent"},
+        {"id": "b", "name": "Home", "type": "agent"}]);
+    let failed = json!({"phase": "failed", "flowId": "f", "methods": methods,
+        "message": "Denied\u{202e}."});
+    let (mut client, stream) = opened(grok_build(), with(idle("cursor"), failed));
+    client.assert_shows("DeniedU+202E.");
+    client.click("Provider default");
+    client.assert_shows("WoU+202Erk");
+    client.press(Modifiers::NONE, Key::Escape);
+
+    let fields = json!([{"name": "KEY", "label": "Ke\u{202e}y", "secret": true}]);
+    let form = json!({"type": "credentials", "id": "form", "fields": fields});
+    client.answer(&stream, Ok(waiting("g", form)));
+    client.assert_shows("KeU+202Ey");
+    client.click("Connect");
+    let (key, _) = one(&mut client, "provider.auth.respond");
+    client.fail(&key, refusal("No\u{202e}pe."));
+    client.assert_shows("NoU+202Epe.");
+
+    let code = json!({"type": "deviceCode", "id": "code", "url": PAGE, "userCode": "AB\u{202e}CD"});
+    client.answer(&stream, Ok(waiting("h", code)));
+    client.assert_shows("Enter code ABU+202ECD in your browser.");
+
+    client.answer(&stream, Ok(idle("cursor")));
+    let named = json!({"displayName": "Sa\u{202e}ge", "auth": {"status": "authenticated"}});
+    client.providers(json!([with(grok_build(), named)]));
+    client.click("Sign out");
+    client.assert_shows("Sign out of SaU+202Ege on Workshop?");
 }

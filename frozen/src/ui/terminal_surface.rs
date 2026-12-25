@@ -13,6 +13,9 @@
 //! lines) open on click, paths in the preferred editor. The cursor blinks
 //! while focused. Closing asks first (`terminalCloseConfirm.ts`).
 //!
+//! A page may borrow one for a program of its own ([`App::lent_terminal`]): the sign-in of a
+//! provider does.
+//!
 //! Not ported: the Kitty keyboard protocol, links opening in the preview
 //! browser, server session labels and the read-only mode.
 use std::collections::HashMap;
@@ -23,10 +26,12 @@ use eframe::egui::{
     Vec2,
 };
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::app::{App, PanelTab};
 use crate::terminal::{self, Color, Terminal};
 use crate::theme::{self, Weight, font};
+use crate::timeline::notices::web_url;
 use crate::ui::widgets;
 
 mod focus;
@@ -97,6 +102,43 @@ pub struct TerminalView {
     mouse_cell: Option<(usize, usize)>,
     /// When the blink cycle last restarted on its visible phase.
     blink_since: std::time::Instant,
+}
+
+/// Whose terminal is drawn.
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    /// A session of a thread's workspace.
+    Thread { thread: &'a str, id: &'a str },
+    /// A page that borrows a terminal for a program of its own, and what a screen reader calls it.
+    Page { name: &'a str },
+}
+
+/// What the user did in a terminal, for its owner to act on.
+struct Done {
+    /// What its program is to read. It may be a password: it is wiped once handed over.
+    typed: Zeroizing<String>,
+    /// The link pressed, and whether it is a URL: a path otherwise.
+    link: Option<(bool, String)>,
+}
+
+/// What a page writes in the terminal that it borrows as `key`, which is no thread's.
+pub(crate) struct Loan<'a> {
+    pub key: &'a str,
+    pub name: &'a str,
+    /// What its program wrote since the last frame.
+    pub output: &'a str,
+    /// The terminal starts over with `output`.
+    pub over: bool,
+    /// Another terminal showed `output` already, and answered what the program asked in it.
+    pub answered: bool,
+}
+
+/// What the page gets back: what to write to its program, the web address pressed, as it was shown,
+/// and the size that the program is to know.
+pub(crate) struct Lent {
+    pub typed: Zeroizing<String>,
+    pub link: Option<String>,
+    pub size: (usize, usize),
 }
 
 /// The link under the pointer: its (line, start, end) row spans, whether
@@ -309,6 +351,29 @@ fn resolve_path_link(path: &str, cwd: &str) -> String {
 }
 
 impl TerminalView {
+    fn new(cols: usize, rows: usize) -> Self {
+        Self {
+            terminal: Terminal::new(cols, rows),
+            status: "starting".into(),
+            error: None,
+            offset: 0,
+            selection: None,
+            replies: String::new(),
+            mouse_button: None,
+            mouse_cell: None,
+            blink_since: std::time::Instant::now(),
+        }
+    }
+
+    /// What its program writes.
+    fn write(&mut self, output: &str) {
+        self.terminal.feed(output);
+        self.offset = 0;
+        self.blink_since = std::time::Instant::now();
+        let replies = self.terminal.take_replies();
+        self.replies.push_str(&replies);
+    }
+
     /// The selected text: each line's cells trimmed at the end, joined by
     /// newlines (`getSelection`).
     fn selected_text(&self) -> Option<String> {
@@ -360,7 +425,7 @@ pub struct Terminals {
 impl App {
     /// `terminalContextMenuItems` / `terminalSelectionMenuItems`: Copy
     /// (disabled without a selection) and Paste. "Add to chat" is not ported.
-    fn terminal_menu(&mut self, ui: &mut Ui, key: &str, thread: &str, id: &str) {
+    fn terminal_menu(&mut self, ui: &mut Ui, key: &str, owner: Owner<'_>) {
         let Some((menu_key, state)) = self.terminals.menu.take() else {
             return;
         };
@@ -387,9 +452,12 @@ impl App {
                 )
             });
         // A thread's composer takes the excerpt.
-        let can_add = self.selected.as_deref() == Some(thread);
+        let excerpt_of = match owner {
+            Owner::Thread { thread, id } if self.selected.as_deref() == Some(thread) => Some(id),
+            _ => None,
+        };
         let mut items = Vec::new();
-        if can_add {
+        if excerpt_of.is_some() {
             items.push(crate::ui::context_menu::Item {
                 disabled: selection.is_none(),
                 ..crate::ui::context_menu::Item::new("add-to-chat", "Add to chat")
@@ -411,7 +479,7 @@ impl App {
         }
         match clicked.as_deref() {
             Some("add-to-chat") => {
-                if let (Some(text), Some((start, end))) = (selection, lines)
+                if let (Some(id), Some(text), Some((start, end))) = (excerpt_of, selection, lines)
                     && let Some(record) = crate::ui::composer_context::terminal_record(
                         id,
                         &terminal_label(id),
@@ -433,10 +501,10 @@ impl App {
                 if let Some(view) = self.terminals.views.get_mut(key) {
                     view.selection = None;
                 }
-                self.focus_terminal(thread, id);
+                self.focus_terminal_of(key.to_owned());
             }
             Some("paste") => {
-                self.focus_terminal(thread, id);
+                self.focus_terminal_of(key.to_owned());
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
@@ -446,13 +514,13 @@ impl App {
                     let last = screen.len().saturating_sub(1);
                     view.selection = Some(((0, 0), (last, screen.cols)));
                 }
-                self.focus_terminal(thread, id);
+                self.focus_terminal_of(key.to_owned());
             }
             Some("scroll-to-bottom") => {
                 if let Some(view) = self.terminals.views.get_mut(key) {
                     view.offset = 0;
                 }
-                self.focus_terminal(thread, id);
+                self.focus_terminal_of(key.to_owned());
             }
             _ => {}
         }
@@ -480,14 +548,7 @@ impl Terminals {
                         .unwrap_or("running")
                         .to_owned();
                 }
-                Some("output") => {
-                    view.terminal
-                        .feed(event["data"].as_str().unwrap_or_default());
-                    view.offset = 0;
-                    view.blink_since = std::time::Instant::now();
-                    let replies = view.terminal.take_replies();
-                    view.replies.push_str(&replies);
-                }
+                Some("output") => view.write(event["data"].as_str().unwrap_or_default()),
                 Some("cleared") => view.terminal.reset(),
                 Some("exited") => view.status = "exited".into(),
                 Some("closed") => view.status = "closed".into(),
@@ -497,6 +558,17 @@ impl Terminals {
         }
         true
     }
+}
+
+/// The width of a cell, and the columns and rows of a terminal in `body`.
+fn grid(ui: &Ui, body: Rect) -> (f32, usize, usize) {
+    let cell_width = widgets::text_width(ui, "M", theme::terminal_font(false)).max(1.0);
+    // The screen's own minimum, so that its size and the one the program is told agree.
+    let cols =
+        (((body.width() - PADDING * 2.0) / cell_width).floor() as usize).max(terminal::MIN_COLUMNS);
+    let rows = (((body.height() - PADDING * 2.0) / theme::terminal_cell_height()).floor() as usize)
+        .max(terminal::MIN_ROWS);
+    (cell_width, cols, rows)
 }
 
 /// The screen cell (row, column) under `pos`.
@@ -553,12 +625,27 @@ fn paste_bytes(text: &str, bracketed: bool) -> String {
     if !bracketed {
         return text.to_owned();
     }
+    const START: &str = "\x1b[200~";
+    const END: &str = "\x1b[201~";
+    let mut bytes = String::with_capacity(START.len() + text.len() + END.len());
+    bytes.push_str(START);
     // ESC, its 8-bit form of the control sequence introducer, and Ctrl-C.
-    let text: String = text
-        .chars()
-        .filter(|c| !matches!(c, '\x1b' | '\u{9b}' | '\x03'))
-        .collect();
-    format!("\x1b[200~{text}\x1b[201~")
+    let kept = |c: &char| !matches!(c, '\x1b' | '\u{9b}' | '\x03');
+    bytes.extend(text.chars().filter(kept));
+    bytes.push_str(END);
+    bytes
+}
+
+/// The room, in bytes, for what `events` give a program. It is taken at once: a text that grows
+/// leaves copies of what it held, and this one may be a password.
+fn room(events: &[Event]) -> usize {
+    // More than a key, a mouse report or the marks around a paste; the wheel reports five times.
+    const OTHER: usize = 32;
+    let events = events.iter().map(|event| match event {
+        Event::Text(text) | Event::Paste(text) => text.len() + OTHER,
+        _ => OTHER,
+    });
+    events.sum::<usize>() + 5 * OTHER
 }
 
 /// The bytes a key press sends (xterm conventions).
@@ -797,6 +884,43 @@ impl App {
         );
     }
 
+    /// Draws the terminal that a page borrows, and tells it what the user did there.
+    pub(crate) fn lent_terminal(&mut self, ui: &mut Ui, body: Rect, loan: &Loan<'_>) -> Lent {
+        let (_, cols, rows) = grid(ui, body);
+        let views = &mut self.terminals.views;
+        let view = views.entry(loan.key.to_owned());
+        let view = view.or_insert_with(|| TerminalView::new(cols, rows));
+        if (view.terminal.screen.cols, view.terminal.screen.rows) != (cols, rows) {
+            view.terminal.screen.resize(cols, rows);
+        }
+        if loan.over {
+            view.terminal.reset();
+        }
+        if !loan.output.is_empty() {
+            view.write(loan.output);
+        }
+        let mut replies = std::mem::take(&mut view.replies);
+        if loan.answered {
+            replies.clear();
+        }
+        let owner = Owner::Page { name: loan.name };
+        let done = self.terminal_screen(ui, body, loan.key, owner);
+        let mut typed = Zeroizing::new(String::with_capacity(replies.len() + done.typed.len()));
+        typed.push_str(&replies);
+        typed.push_str(&done.typed);
+        Lent {
+            typed,
+            link: done.link.filter(|(url, _)| *url).map(|(_, link)| link),
+            size: (cols, rows),
+        }
+    }
+
+    /// Ends the loan of the terminal `key`: nothing of its screen is kept.
+    pub(crate) fn return_terminal(&mut self, key: &str) {
+        self.terminals.views.remove(key);
+        self.terminals.menu.take_if(|(of, _)| of == key);
+    }
+
     /// One session's grid in `body` for the terminal `id`.
     pub(crate) fn terminal_view(&mut self, ui: &mut Ui, body: Rect, id: &str) {
         ui.painter().rect_filled(body, 0.0, theme::background());
@@ -812,29 +936,10 @@ impl App {
             return;
         };
         let key = format!("term:{thread}\0{id}");
-        let mono = theme::terminal_font(false);
-        let cell_width = widgets::text_width(ui, "M", mono.clone()).max(1.0);
-        // The screen's own minimum, so that its size and the one the program is told agree.
-        let cols = (((body.width() - PADDING * 2.0) / cell_width).floor() as usize)
-            .max(crate::terminal::MIN_COLUMNS);
-        let rows = (((body.height() - PADDING * 2.0) / theme::terminal_cell_height()).floor()
-            as usize)
-            .max(crate::terminal::MIN_ROWS);
+        let (_, cols, rows) = grid(ui, body);
         if !self.terminals.views.contains_key(&key) {
-            self.terminals.views.insert(
-                key.clone(),
-                TerminalView {
-                    terminal: Terminal::new(cols, rows),
-                    status: "starting".into(),
-                    error: None,
-                    offset: 0,
-                    selection: None,
-                    replies: String::new(),
-                    mouse_button: None,
-                    mouse_cell: None,
-                    blink_since: std::time::Instant::now(),
-                },
-            );
+            let view = TerminalView::new(cols, rows);
+            self.terminals.views.insert(key.clone(), view);
             self.send(crate::protocol::Action::Stream {
                 key: key.clone(),
                 method: "terminal.attach",
@@ -876,9 +981,43 @@ impl App {
                 json!({"threadId": thread, "terminalId": id, "cols": cols, "rows": rows}),
             );
         }
+        let owner = Owner::Thread {
+            thread: &thread,
+            id,
+        };
+        let done = self.terminal_screen(ui, body, &key, owner);
+        if !done.typed.is_empty() {
+            self.terminal_write(&thread, id, &done.typed);
+        }
+        match done.link {
+            Some((true, url)) => widgets::open_external(&url),
+            Some((false, path)) => {
+                let target = resolve_path_link(&path, &cwd);
+                match self.preferred_editor() {
+                    Some(editor) => self.open_in_editor(&target, editor),
+                    None => self.notify(crate::ui::toasts::Kind::Error, "Unable to open path"),
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The screen of the terminal `key` in `body`, with its mouse, its keyboard and its menu.
+    fn terminal_screen(&mut self, ui: &mut Ui, body: Rect, key: &str, owner: Owner<'_>) -> Done {
+        let room = ui.input(|i| room(&i.events));
+        let mut done = Done {
+            typed: Zeroizing::new(String::with_capacity(room)),
+            link: None,
+        };
+        let mono = theme::terminal_font(false);
+        let (cell_width, ..) = grid(ui, body);
 
         // Focus, keyboard and paste, wheel scrolling.
-        let response = ui.interact(body, focus::field(&key), Sense::click_and_drag());
+        let response = ui.interact(body, focus::field(key), Sense::click_and_drag());
+        if let Owner::Page { name } = owner {
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
+        }
         // egui makes a click of Enter and Space too: they are the program's.
         let clicked = response.clicked_by(egui::PointerButton::Primary);
         // A program that asked for the mouse gets it; Shift keeps it for
@@ -888,13 +1027,17 @@ impl App {
         let mouse = self
             .terminals
             .views
-            .get(&key)
+            .get(key)
             .and_then(|v| v.terminal.screen.mouse())
             .filter(|_| !shift);
         if let Some(mode) = mouse {
-            let mut reports = String::new();
-            let events = ui.input(|i| i.events.clone());
-            if let Some(view) = self.terminals.views.get_mut(&key) {
+            // Not the texts among them, of which no copy is left behind.
+            let pointer = |event: &&Event| {
+                matches!(event, Event::PointerButton { .. } | Event::PointerMoved(_))
+            };
+            let events: Vec<Event> =
+                ui.input(|i| i.events.iter().filter(pointer).cloned().collect());
+            if let Some(view) = self.terminals.views.get_mut(key) {
                 let screen = &view.terminal.screen;
                 let (rows, cols) = (screen.rows, screen.cols);
                 for event in events {
@@ -914,7 +1057,8 @@ impl App {
                                 _ => continue,
                             };
                             let (row, col) = grid_point(pos, origin, cell_width, rows, cols);
-                            reports.push_str(&mouse_report(mode, code, pressed, row, col));
+                            let report = mouse_report(mode, code, pressed, row, col);
+                            done.typed.push_str(&report);
                             view.mouse_button = pressed.then_some(code);
                             view.mouse_cell = Some((row, col));
                         }
@@ -926,15 +1070,13 @@ impl App {
                             if view.mouse_cell != Some(cell) {
                                 view.mouse_cell = Some(cell);
                                 let code = view.mouse_button.unwrap_or(3) + 32;
-                                reports.push_str(&mouse_report(mode, code, true, cell.0, cell.1));
+                                let report = mouse_report(mode, code, true, cell.0, cell.1);
+                                done.typed.push_str(&report);
                             }
                         }
                         _ => {}
                     }
                 }
-            }
-            if !reports.is_empty() {
-                self.terminal_write(&thread, id, &reports);
             }
         }
         // Mouse selection on the cell grid; a release opens the selection
@@ -950,7 +1092,7 @@ impl App {
                 (((pos.x - origin.x) / cell_width).round().max(0.0) as usize).min(screen.cols);
             (first + row, col)
         };
-        if let Some(view) = self.terminals.views.get_mut(&key)
+        if let Some(view) = self.terminals.views.get_mut(key)
             && let Some(pos) = response.interact_pointer_pos()
             && mouse.is_none()
         {
@@ -967,18 +1109,18 @@ impl App {
             && self
                 .terminals
                 .views
-                .get(&key)
+                .get(key)
                 .is_some_and(|v| v.selected_text().is_some())
             && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
         {
-            self.terminals.menu = Some((key.clone(), crate::ui::context_menu::State::new(pos)));
+            self.terminals.menu = Some((key.to_owned(), crate::ui::context_menu::State::new(pos)));
         }
         // Links: an OSC 8 hyperlink, a URL or a path under the pointer
         // underlines (across wrapped lines) and opens on click: URLs in the
         // browser, paths in the preferred editor.
         let mut hovered_link: Option<HoveredLink> = None;
         if let Some(pos) = response.hover_pos()
-            && let Some(view) = self.terminals.views.get(&key)
+            && let Some(view) = self.terminals.views.get(key)
         {
             let screen = &view.terminal.screen;
             let (line, _) = cell_at(view, pos);
@@ -1022,38 +1164,39 @@ impl App {
                 }
             }
         }
+        // A page opens web addresses alone, as a browser reads them: what is shown is what opens.
+        if matches!(owner, Owner::Page { .. }) {
+            hovered_link = hovered_link
+                .and_then(|(spans, url, text)| Some((spans, url, web_url(&text).filter(|_| url)?)));
+        }
         if let Some((_, url, text)) = &hovered_link {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            // What a program writes over its link says nothing of where it leads.
+            if matches!(owner, Owner::Page { .. }) {
+                response.clone().on_hover_text(text);
+            }
             if clicked {
-                if *url {
-                    crate::ui::widgets::open_external(text);
-                } else {
-                    let target = resolve_path_link(text, &cwd);
-                    match self.preferred_editor() {
-                        Some(editor) => self.open_in_editor(&target, editor),
-                        None => self.notify(crate::ui::toasts::Kind::Error, "Unable to open path"),
-                    }
-                }
+                done.link = Some((*url, text.clone()));
             }
         }
-        if clicked && let Some(view) = self.terminals.views.get_mut(&key) {
+        if clicked && let Some(view) = self.terminals.views.get_mut(key) {
             view.selection = None;
         }
         if response.secondary_clicked()
             && mouse.is_none()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            self.terminals.menu = Some((key.clone(), crate::ui::context_menu::State::new(pos)));
+            self.terminals.menu = Some((key.to_owned(), crate::ui::context_menu::State::new(pos)));
         }
         let menu = self.terminals.menu.as_ref();
         let menu_open = menu.is_some_and(|(of, _)| *of == key);
-        self.terminal_menu(ui, &key, &thread, id);
-        let focused = self.terminal_keyboard(ui, id, &response) && self.open_menu.is_none();
+        self.terminal_menu(ui, key, owner);
+        let focused = self.terminal_keyboard(ui, owner, &response) && self.open_menu.is_none();
         if focused {
             let (app_cursor, bracketed) = self
                 .terminals
                 .views
-                .get(&key)
+                .get(key)
                 .map(|v| {
                     (
                         v.terminal.screen.app_cursor(),
@@ -1061,7 +1204,8 @@ impl App {
                     )
                 })
                 .unwrap_or((false, false));
-            let mut out = String::new();
+            let out = &mut done.typed;
+            let before = out.len();
             // The platform gives Ctrl+C and Ctrl+X as a copy and a cut, which are the program's:
             // but not with a selection to copy, nor with Shift.
             let copying = ui.input(|i| i.events.contains(&Event::Copy));
@@ -1069,7 +1213,7 @@ impl App {
             let changed = |event: &Event| matches!(event, Event::ModifiersChanged(_));
             let ctrl = ui.input(|i| i.modifiers.ctrl || i.events.iter().any(changed));
             let to_program = ctrl && !shift;
-            let view = self.terminals.views.get(&key).filter(|_| copying);
+            let view = self.terminals.views.get(key).filter(|_| copying);
             let selection = view.and_then(TerminalView::selected_text);
             ui.input_mut(|input| {
                 input.events.retain(|event| match event {
@@ -1078,7 +1222,7 @@ impl App {
                         false
                     }
                     Event::Paste(text) => {
-                        out.push_str(&paste_bytes(text, bracketed));
+                        out.push_str(&Zeroizing::new(paste_bytes(text, bracketed)));
                         false
                     }
                     Event::Copy => {
@@ -1099,6 +1243,8 @@ impl App {
                         pressed: true,
                         ..
                     } if menu_open => true,
+                    // Tab goes on to what follows on the page.
+                    Event::Key { key: Key::Tab, .. } if matches!(owner, Owner::Page { .. }) => true,
                     Event::Key {
                         key,
                         pressed: true,
@@ -1117,15 +1263,14 @@ impl App {
             if let Some(text) = selection {
                 ui.ctx().copy_text(text);
                 // The next Ctrl+C is the program's (`surface.ts`).
-                if !shift && let Some(view) = self.terminals.views.get_mut(&key) {
+                if !shift && let Some(view) = self.terminals.views.get_mut(key) {
                     view.selection = None;
                 }
             }
-            if !out.is_empty() {
-                if let Some(view) = self.terminals.views.get_mut(&key) {
-                    view.blink_since = std::time::Instant::now();
-                }
-                self.terminal_write(&thread, id, &out);
+            if done.typed.len() > before
+                && let Some(view) = self.terminals.views.get_mut(key)
+            {
+                view.blink_since = std::time::Instant::now();
             }
         }
         if response.hovered() {
@@ -1133,7 +1278,7 @@ impl App {
             let lines = (scroll / theme::terminal_cell_height()).round() as i64;
             let mut wheel = String::new();
             if lines != 0
-                && let Some(view) = self.terminals.views.get_mut(&key)
+                && let Some(view) = self.terminals.views.get_mut(key)
             {
                 let screen = &view.terminal.screen;
                 let pointer = ui.input(|i| i.pointer.latest_pos()).unwrap_or(origin);
@@ -1156,14 +1301,19 @@ impl App {
                     view.offset = (view.offset as i64 + lines).clamp(0, max) as usize;
                 }
             }
-            if !wheel.is_empty() {
-                self.terminal_write(&thread, id, &wheel);
+            done.typed.push_str(&wheel);
+            // Over a terminal that scrolls, the wheel does not move the page as well.
+            let screen = self.terminals.views.get(key).map(|v| &v.terminal.screen);
+            let scrolls =
+                screen.is_some_and(|s| s.history_len() > 0 || s.alternate() || s.mouse().is_some());
+            if scrolls && matches!(owner, Owner::Page { .. }) {
+                ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
             }
         }
 
         // The grid.
-        let Some(view) = self.terminals.views.get(&key) else {
-            return;
+        let Some(view) = self.terminals.views.get(key) else {
+            return done;
         };
         let screen = &view.terminal.screen;
         let foreground = theme::foreground();
@@ -1256,6 +1406,7 @@ impl App {
                 16.0,
             );
         }
+        done
     }
 }
 
@@ -1661,6 +1812,29 @@ mod tests {
             paste_bytes("x\x03rm -rf ~\n", true),
             "\x1b[200~xrm -rf ~\n\x1b[201~"
         );
+    }
+
+    #[test]
+    fn what_a_frame_types_fits_the_room_taken_for_it() {
+        let paste = "\u{1f600}x".repeat(500);
+        let key = Event::Key {
+            key: Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let events = [Event::Text("é".into()), Event::Paste(paste.clone()), key];
+        let mode = terminal::MouseMode {
+            drag: true,
+            motion: true,
+            sgr: true,
+            utf8: false,
+        };
+        let wheel = mouse_report(mode, 65, true, 998, 998).len() * 5;
+        let typed = "é".len() + paste_bytes(&paste, true).len() + "\x1b[3~".len() + wheel;
+        assert!(room(&events) >= typed);
+        assert!(room(&[]) >= wheel);
     }
 
     #[test]

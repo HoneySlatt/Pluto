@@ -1,0 +1,1 @@
+- A quick tap on a touchpad gives the keyboard to a terminal.

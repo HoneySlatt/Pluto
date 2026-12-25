@@ -35,6 +35,7 @@ pub mod pasted_secrets;
 pub mod peer_links;
 pub mod projects;
 pub mod protocol;
+pub mod provider_setup;
 pub mod pull_requests;
 pub mod requests;
 pub mod secret_requests;

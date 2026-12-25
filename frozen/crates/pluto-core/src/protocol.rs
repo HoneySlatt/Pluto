@@ -111,6 +111,9 @@ fn slow_threshold(method: &str) -> Option<Duration> {
     {
         return None;
     }
+    if method == "server.prepareAcpRegistryAgent" {
+        return Some(AGENT_PREPARED);
+    }
     Some(Duration::from_secs(
         if matches!(
             method,
@@ -126,6 +129,10 @@ fn slow_threshold(method: &str) -> Option<Duration> {
         },
     ))
 }
+
+/// How long the server gives itself to install the package of an agent (`PACKAGE_INSTALL_TIMEOUT`),
+/// which it does before it answers.
+const AGENT_PREPARED: Duration = Duration::from_secs(20 * 60);
 
 /// How long the answer to a write on a forge may take. The server cuts each command of the forge's
 /// tool after 30 or 60 s by itself, and runs a few for one write: a rebase, then the merge.
@@ -1084,6 +1091,8 @@ mod tests {
             assert_eq!(after(short), Some(15), "{short}");
         }
         assert_eq!(after("subscribeThread"), None);
+        // As long as the server's own limit: a large agent on a slow line is no stalled request.
+        assert_eq!(after("server.prepareAcpRegistryAgent"), Some(1200));
     }
 
     /// Errors as the server encodes them: their `message` is a getter, so it is often not sent.

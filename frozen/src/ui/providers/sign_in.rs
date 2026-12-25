@@ -5,17 +5,20 @@
 //! key, a code or the address a browser landed on, is sent once and forgotten as it leaves; it
 //! never goes to the drafts, the settings, the toasts or the logs.
 //!
-//! Not ported: the sign-in terminal, which stays with T3's web client, and what T3 asks of the
-//! agents of its ACP registry before they can sign in.
+//! A sign-in in a `terminal` ends with the page, even when that is left before the terminal shows;
+//! the others go on without it.
 use std::collections::BTreeMap;
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, CornerRadius, Key, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::provider_setup::{LAST_CHATGPT_ACCOUNT, OTHER_CHATGPT_ACCOUNT, site};
+use pluto_core::undrawn::named;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::InstanceRow;
 use super::add_instance::{Kind, dialog_button_enabled};
+use super::setup::keeps_accounts;
 use crate::app::App;
 use crate::protocol::{Action, UNKNOWN_REQUEST, UNNAMED_ERROR};
 use crate::theme::{self, Weight, font};
@@ -27,16 +30,20 @@ use crate::ui::settings::{
 use crate::ui::thread_menu::Confirm;
 use crate::ui::widgets;
 
+pub(super) mod accounts;
+mod terminal;
+
 const KEY: &str = "provider-auth:";
-/// The command of a confirmed sign-out: `App::dispatch` hands it to `provider_sign_out`.
-pub(crate) const SIGN_OUT_COMMAND: &str = "pluto.provider.sign-out";
+/// The command of a confirmed sign-out, for `App::provider_act_confirmed`.
+pub(super) const SIGN_OUT_COMMAND: &str = "pluto.provider.sign-out";
 /// The longest value the server takes (`ProviderAuthCompleteInput`, `ProviderAuthResponse`).
 const TYPED_MAX: usize = 16_384;
-const FAILED: &str = "Provider sign-in failed. Try again.";
+pub(super) const FAILED: &str = "Provider sign-in failed. Try again.";
+const GONE: &str = "What was chosen to sign in with is no longer offered. Choose again.";
 
-const PAD: Vec2 = Vec2::new(16.0, 12.0);
-const BUTTON: f32 = 28.0;
-const GAP: f32 = 6.0;
+pub(super) const PAD: Vec2 = Vec2::new(16.0, 12.0);
+pub(super) const BUTTON: f32 = 28.0;
+pub(super) const GAP: f32 = 6.0;
 
 /// The sign-in of the instance on screen.
 #[derive(Default)]
@@ -46,6 +53,9 @@ pub(crate) struct ProviderSignIn {
     asked: u64,
     /// The section was drawn since the last `settle_provider_sign_in`.
     drawn: bool,
+    /// The instances whose sign-in in a terminal was left before the server told its flow, by the
+    /// key of the request that began it: it is cancelled then.
+    left: BTreeMap<String, String>,
     /// The pages a test would have opened.
     #[cfg(test)]
     opened: Vec<String>,
@@ -66,13 +76,19 @@ struct Followed {
     failure: Option<String>,
     /// The sign-in method chosen, empty for the provider's own choice.
     method: String,
+    /// The accounts of a Codex that the server keeps.
+    picker: accounts::Picker,
     /// The user could not end a page that answers to the server's own machine.
     by_code: bool,
     typed: Typed,
+    /// The program of the step, when it is one in a terminal.
+    program: Option<terminal::Program>,
+    /// The server does not look at the provider again by itself once this sign-in is over.
+    reads_again: bool,
 }
 
-enum Lost {
-    /// The server is older than sign-ins: the section is not shown.
+pub(super) enum Lost {
+    /// The server is older than what was asked: what it is for is not shown.
     Unknown,
     /// Its words, or the client's.
     Because(String),
@@ -88,6 +104,10 @@ struct Pending {
 /// What follows a request that the server took.
 enum Then {
     Nothing,
+    /// The sign-in goes on: the answer tells its flow, as the subscription does.
+    Begun,
+    /// The account chosen in the list was removed from it.
+    Removed,
     /// The page opens: the server has the user's consent.
     Open(String),
     /// The sign-in begins again: the server has stopped the last one, before which it takes no
@@ -202,13 +222,16 @@ impl Followed {
                 return;
             }
             Ok(state) if state["instanceId"].is_string() && state["phase"].is_string() => {
-                if state["flowId"] != self.state["flowId"] {
+                // What was refused before the sign-in succeeded no longer matters.
+                let succeeded = state["phase"] == "succeeded";
+                if succeeded || state["flowId"] != self.state["flowId"] {
                     self.failure = None;
                 }
                 let flow = state["flowId"].as_str();
-                // What the answer to an earlier flow's request says is no longer of use.
-                self.pending
-                    .take_if(|pending| pending.flow.is_some() && pending.flow.as_deref() != flow);
+                // Nor does what the answer to a request about it says, or about an earlier flow.
+                self.pending.take_if(|pending| {
+                    pending.flow.is_some() && (succeeded || pending.flow.as_deref() != flow)
+                });
                 self.state = state.clone();
                 self.lost = None;
                 return;
@@ -226,6 +249,11 @@ impl Followed {
 
     fn flow(&self) -> Option<&str> {
         self.state["flowId"].as_str()
+    }
+
+    /// Whether a sign-in goes on, this client's or another's.
+    fn is_active(&self) -> bool {
+        is_active(&self.state)
     }
 
     /// `draftId`: what is typed for one step serves no other.
@@ -251,13 +279,21 @@ impl Followed {
     /// `ProviderAuthMethod`s, as (value, label) after the provider's own choice.
     fn methods(&self) -> Vec<(String, String)> {
         let methods = self.state["methods"].as_array().into_iter().flatten();
-        let named = methods.filter_map(|method| {
+        let offered = methods.filter_map(|method| {
             let id = method["id"].as_str()?.to_owned();
-            Some((id, method["name"].as_str()?.to_owned()))
+            Some((id, named(method["name"].as_str()?)))
         });
         let own = (String::new(), "Provider default".to_owned());
-        std::iter::once(own).chain(named).collect()
+        std::iter::once(own).chain(offered).collect()
     }
+}
+
+/// A phase of a later server is one that is not known to be over.
+fn is_active(state: &Value) -> bool {
+    !matches!(
+        state["phase"].as_str(),
+        None | Some("idle" | "succeeded" | "failed" | "cancelled")
+    )
 }
 
 /// What the state of a provider's program and account was: a subscription that failed under one
@@ -286,6 +322,14 @@ enum Act {
     /// The address or the code the browser ended on.
     Complete,
     Credentials,
+    /// The provider's own pages about its setup.
+    Docs(String),
+    /// Opens the list of accounts, or closes it.
+    Choose(bool),
+    /// Signs in by the method of an account, or of another one.
+    Connect(String),
+    /// Forgets the account of a method, which never connected.
+    RemoveAccount(String),
 }
 
 struct Button {
@@ -297,6 +341,7 @@ struct Button {
 
 /// What the section says and offers.
 struct Account {
+    title: &'static str,
     text: String,
     /// Shown after `text`, blurred until it is asked for.
     email: Option<String>,
@@ -317,15 +362,21 @@ impl Account {
         let state = followed.map_or(&none, |f| &f.state);
         let phase = state["phase"].as_str();
         let ask = Ask::of(state);
+        // It may hold an agent's words, or the last of what its program wrote.
         let message = state["message"].as_str().filter(|m| !m.trim().is_empty());
+        let message = message.map(named);
+        let message = message.as_deref();
         let auth = &live["auth"];
-        // A phase of a later server is one that is not known to be over.
-        let active = !matches!(
-            phase,
-            None | Some("idle" | "succeeded" | "failed" | "cancelled")
-        );
+        let active = is_active(state);
         let signed_in = auth["status"] == "authenticated"
             || (auth["status"] == "unknown" && phase == Some("succeeded"));
+        // An agent of the ACP registry may tell of no way to sign in.
+        let no_way = live["driver"] == "acpRegistry"
+            && !active
+            && !signed_in
+            && state["methods"].as_array().is_some_and(Vec::is_empty);
+        let docs = live["setup"]["documentationUrl"].as_str();
+        let docs = docs.filter(|_| no_way).and_then(web_url);
         let connects = live["driver"] == "antigravity"
             && matches!(
                 auth["type"].as_str(),
@@ -351,7 +402,9 @@ impl Account {
                 "Checking your account\u{2026}",
             )
             .to_owned(),
-            (Some("waiting"), Ask::Terminal) => elsewhere("a terminal, which this client lacks"),
+            (Some("waiting"), Ask::Terminal) => {
+                "Complete sign-in in the terminal below.".to_owned()
+            }
             (Some("waiting"), Ask::Unknown(kind)) if page.is_none() => {
                 elsewhere(&format!("a step this client does not know{}", quoted(kind)))
             }
@@ -363,6 +416,14 @@ impl Account {
             ),
             _ if email.is_some() => "Signed in as".to_owned(),
             _ if signed_in => "Signed in.".to_owned(),
+            _ if no_way => {
+                let site = docs.as_deref().and_then(site);
+                let at = site.map(|site| format!(" They are at {site}."));
+                format!(
+                    "No in-app sign-in advertised. Follow the provider's docs to finish setup.{}",
+                    at.unwrap_or_default()
+                )
+            }
             _ if connects => format!("Connect on {server} to load models."),
             _ => format!("Sign in on {server}."),
         };
@@ -399,12 +460,17 @@ impl Account {
                 _ => or("Connect", "Sign in"),
             };
             let runs = live["enabled"] != false && live["installed"] != false;
-            button(Act::SignIn, label, Kind::Outline, known && runs);
+            if let Some(docs) = docs {
+                button(Act::Docs(docs), "Open docs", Kind::Outline, true);
+            } else if !no_way {
+                button(Act::SignIn, label, Kind::Outline, known && runs);
+            }
             if signed_in && auth["canLogout"] != false {
                 button(Act::SignOut, "Sign out", Kind::GhostMuted, known);
             }
         }
         Self {
+            title: "Account",
             text,
             email: email.map(str::to_owned),
             status: message
@@ -457,6 +523,11 @@ impl App {
 
     /// Asks for the state of the sign-in of `instance`, in place of what was followed.
     fn subscribe_to_sign_in(&mut self, ctx: &egui::Context, instance: &str, live: &Value) {
+        // What was chosen still is: the server ends a subscription when it looks at the agent again,
+        // as after a sign-in that failed.
+        let followed = self.provider_sign_in.followed.as_ref();
+        let same = followed.filter(|followed| followed.instance == instance);
+        let method = same.map_or_else(String::new, |followed| followed.method.clone());
         self.leave_provider_sign_in(ctx);
         let key = self.provider_sign_in.next_key();
         self.provider_sign_in.followed = Some(Followed {
@@ -467,9 +538,12 @@ impl App {
             lost: None,
             pending: None,
             failure: None,
-            method: String::new(),
+            method,
+            picker: accounts::Picker::default(),
             by_code: false,
             typed: Typed::default(),
+            program: None,
+            reads_again: false,
         });
         self.send(Action::Stream {
             key,
@@ -487,10 +561,20 @@ impl App {
         }
     }
 
-    fn leave_provider_sign_in(&mut self, ctx: &egui::Context) {
+    /// The connection dropped, or is left: the server gives no flow to cancel any more.
+    pub(super) fn sign_ins_lost(&mut self) {
+        self.provider_sign_in.left.clear();
+    }
+
+    pub(super) fn leave_provider_sign_in(&mut self, ctx: &egui::Context) {
         if let Some(mut followed) = self.provider_sign_in.followed.take() {
             followed.typed.forget(ctx);
+            self.leave_terminal(&mut followed);
+            let undecided = followed.reads_again && followed.is_active();
             self.send(Action::StopStream(followed.key));
+            if undecided {
+                self.read_provider_again(&followed.instance);
+            }
         }
     }
 
@@ -504,14 +588,33 @@ impl App {
         if !key.starts_with(KEY) {
             return false;
         }
+        if self.program_answered(key, result.is_ok()) || self.left_sign_in_answered(key, result) {
+            return true;
+        }
         let Some(followed) = self.provider_sign_in.followed.as_mut() else {
             return true;
         };
         if followed.key == key {
+            let (first, active) = (followed.state.is_null(), followed.is_active());
             followed.hear(result);
+            let ended = followed.hear_terminal(first);
+            let over = active && !followed.state.is_null() && !followed.is_active();
+            let changed = (over && std::mem::take(&mut followed.reads_again))
+                .then(|| followed.instance.clone());
+            let connected = over || first;
+            if let Some(terminal) = ended {
+                self.return_terminal(&terminal);
+            }
+            if let Some(instance) = changed {
+                self.read_provider_again(&instance);
+            }
+            if connected {
+                self.account_connected(first);
+            }
         } else if let Some(pending) = followed.pending.take_if(|pending| pending.key == key) {
             match (result, pending.then) {
-                (Ok(_), Then::Nothing) => {}
+                (Ok(_), Then::Nothing | Then::Begun) => {}
+                (Ok(_), Then::Removed) => followed.picker.forget_choice(),
                 (Ok(_), Then::Open(page)) => self.open_sign_in_page(&page),
                 (Ok(_), Then::StartAgain) => self.start_provider_sign_in(),
                 (Err(error), then) => {
@@ -524,6 +627,14 @@ impl App {
             }
         }
         true
+    }
+
+    /// Has the server look at a provider again, whose sign-in is over or was left: it tells what it
+    /// finds as it does any change of a provider.
+    pub(super) fn read_provider_again(&mut self, instance: &str) {
+        let key = self.provider_sign_in.next_key();
+        let payload = json!({"instanceId": instance});
+        self.send_request(key, "server.refreshProviders", payload);
     }
 
     /// Begins the followed sign-in, by the method chosen.
@@ -539,10 +650,25 @@ impl App {
         };
         let mut payload = json!({"callbackMode": mode});
         let chosen = &followed.method;
-        if !chosen.is_empty() && followed.methods().iter().any(|(id, _)| id == chosen) {
+        // These are the server's own, which it takes whether it lists them or not.
+        let own = [LAST_CHATGPT_ACCOUNT, OTHER_CHATGPT_ACCOUNT].contains(&chosen.as_str());
+        if !(own || followed.methods().iter().any(|(id, _)| id == chosen)) {
+            // Without it, the server would sign in with another account than the one chosen.
+            followed.method.clear();
+            self.choose_account(true);
+            if let Some(followed) = self.provider_sign_in.followed.as_mut() {
+                followed.failure = Some(GONE.into());
+            }
+            return;
+        }
+        if !chosen.is_empty() {
             payload["methodId"] = json!(chosen);
         }
-        self.ask_provider_sign_in("provider.auth.start", None, payload, Then::Nothing);
+        let instance = followed.instance.clone();
+        // It is wanted again: the server gives the one that was begun, if it has not ended.
+        let left = &mut self.provider_sign_in.left;
+        left.retain(|_, of| *of != instance);
+        self.ask_provider_sign_in("provider.auth.start", None, payload, Then::Begun);
     }
 
     /// Whether the server is on this machine, where it catches the browser's answer itself. A
@@ -587,7 +713,7 @@ impl App {
     }
 
     /// The confirmed sign-out of `instance`; the connection may have dropped before the answer.
-    pub(crate) fn provider_sign_out(&mut self, instance: &str) {
+    pub(super) fn provider_sign_out(&mut self, instance: &str) {
         let followed = self.provider_sign_in.followed.as_ref();
         if followed.is_some_and(|f| f.instance == instance && f.pending.is_none()) {
             self.ask_provider_sign_in("provider.auth.logout", None, json!({}), Then::Nothing);
@@ -613,13 +739,23 @@ impl App {
         width: f32,
     ) -> f32 {
         let server = self.environment_label();
-        let account = Account::of(self.provider_sign_in.followed.as_ref(), live, &server);
+        let followed = self.provider_sign_in.followed.as_ref();
+        let chatgpt = keeps_accounts(row);
+        let account = if chatgpt {
+            Account::of_chatgpt(followed, live)
+        } else {
+            Account::of(followed, live, &server)
+        };
         let (y, act) = self.account_row(ui, row, &account, min, width);
         let place = Rect::from_min_max(
             Pos2::new(min.x + PAD.x, y),
             Pos2::new(min.x + width - PAD.x, y),
         );
         let (mut y, step) = self.account_step(ui, live, &account, place);
+        y = self.sign_in_terminal(
+            ui,
+            Rect::from_min_max(Pos2::new(place.left(), y), place.max),
+        );
         let followed = self.provider_sign_in.followed.as_ref();
         let lost = followed.and_then(|f| match &f.lost {
             Some(Lost::Because(why)) => Some(why),
@@ -627,14 +763,22 @@ impl App {
         });
         if let Some(why) = followed.and_then(|f| f.failure.as_ref()).or(lost) {
             let at = Pos2::new(place.left(), y);
-            y += paragraph(ui, why, theme::error(), at, place.width()) + 8.0;
+            y += paragraph(ui, &named(why), theme::error(), at, place.width()) + 8.0;
         }
         // The rows above end on their own padding; what follows them needs some.
         if y > place.top() {
             y += PAD.y - 8.0;
         }
-        y = self.account_methods(ui, row, &account, Pos2::new(min.x, y), width);
-        if let Some(act) = act.or(step) {
+        let chosen = if chatgpt {
+            let place = Rect::from_min_max(Pos2::new(place.left(), y), place.max);
+            let (bottom, chosen) = self.account_list(ui, live, &account, place);
+            y = bottom;
+            chosen
+        } else {
+            y = self.account_methods(ui, row, &account, Pos2::new(min.x, y), width);
+            None
+        };
+        if let Some(act) = act.or(step).or(chosen) {
             self.act_on_sign_in(ui, act, live, &server);
         }
         y
@@ -715,7 +859,7 @@ impl App {
     ) -> f32 {
         let muted = theme::muted_foreground();
         let title = font(14.0, Weight::Medium);
-        widgets::text(ui, at, "Account", title, theme::foreground(), 20.0);
+        widgets::text(ui, at, account.title, title, theme::foreground(), 20.0);
         let mut y = at.y + 24.0;
         let text = Pos2::new(at.x, y);
         // As the other settings rows' descriptions.
@@ -767,7 +911,12 @@ impl App {
                 callback: true,
                 code,
                 ..
-            } if has_page => (vec![callback_field(claude || code)], Act::Complete),
+            } if has_page => {
+                let mut field = callback_field(claude || code);
+                // It holds what connects the account.
+                field.secret |= account.title == accounts::TITLE;
+                (vec![field], Act::Complete)
+            }
             Ask::Nothing | Ask::Unknown(_) if has_page => {
                 (vec![callback_field(claude)], Act::Complete)
             }
@@ -778,7 +927,7 @@ impl App {
             let label = font(14.0, Weight::Regular);
             let label = widgets::galley(
                 ui,
-                field.label,
+                &named(field.label),
                 label,
                 theme::foreground(),
                 20.0,
@@ -905,7 +1054,7 @@ impl App {
                 self.confirm = Some(Confirm {
                     title: format!(
                         "Sign out of {} on {server}?",
-                        name.unwrap_or("this provider")
+                        named(name.unwrap_or("this provider"))
                     ),
                     message: "This stops running threads that share this sign-in. \
                         Thread history is kept."
@@ -914,6 +1063,14 @@ impl App {
                     command: json!({"type": SIGN_OUT_COMMAND, "instanceId": followed.instance}),
                     more: Vec::new(),
                 });
+            }
+            Act::Docs(page) => self.open_sign_in_page(&page),
+            Act::Choose(open) => self.choose_account(open),
+            Act::Connect(method) => self.connect_account(method),
+            Act::RemoveAccount(method) => {
+                let method = json!({"methodId": method});
+                let then = Then::Removed;
+                self.ask_provider_sign_in("provider.auth.removeMethod", None, method, then);
             }
             Act::Complete => {
                 let typed = followed.typed.values.values().next();
@@ -951,6 +1108,18 @@ impl App {
 }
 
 impl ProviderSignIn {
+    /// Whether a sign-in goes on for the provider on screen, whoever began it.
+    pub(super) fn is_active(&self) -> bool {
+        self.followed.as_ref().is_some_and(Followed::is_active)
+    }
+
+    /// Whether the sign-in of `instance` runs in a terminal of the page. What the server says of
+    /// the provider meanwhile does not end it.
+    pub(super) fn runs_program(&self, instance: &str) -> bool {
+        let followed = self.followed.as_ref().filter(|f| f.instance == instance);
+        followed.is_some_and(|f| f.program.is_some())
+    }
+
     fn next_key(&mut self) -> String {
         self.asked += 1;
         format!("{KEY}{}", self.asked)
@@ -979,7 +1148,7 @@ fn device_code(ui: &mut Ui, code: &str, place: Rect) -> (f32, Option<Act>) {
         sentence.append(text, 0.0, widgets::format(font, color, 20.0));
     };
     say("Enter code ", regular(), muted);
-    say(code, theme::mono(14.0), theme::foreground());
+    say(&named(code), theme::mono(14.0), theme::foreground());
     say(" in your browser.", regular(), muted);
     sentence.wrap.max_width = (place.width() - BUTTON - 5.0).max(1.0);
     let sentence = ui.fonts_mut(|fonts| fonts.layout_job(sentence));
@@ -993,7 +1162,7 @@ fn device_code(ui: &mut Ui, code: &str, place: Rect) -> (f32, Option<Act>) {
     (place.top() + size.y + 16.0, act)
 }
 
-fn copy_button(ui: &mut Ui, rect: Rect, tooltip: &str, enabled: bool) -> bool {
+pub(super) fn copy_button(ui: &mut Ui, rect: Rect, tooltip: &str, enabled: bool) -> bool {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     if !enabled {
         child.disable();
@@ -1003,12 +1172,12 @@ fn copy_button(ui: &mut Ui, rect: Rect, tooltip: &str, enabled: bool) -> bool {
     widgets::icon_button(&mut child, rect, id, "copy", 14.0, muted, tooltip).clicked()
 }
 
-fn button_width(ui: &Ui, label: &str) -> f32 {
+pub(super) fn button_width(ui: &Ui, label: &str) -> f32 {
     (widgets::text_width(ui, label, font(14.0, Weight::Medium)) + 24.0).ceil()
 }
 
 /// A wrapped text of the row, 12px on 18px lines; returns its height.
-fn paragraph(ui: &Ui, text: &str, color: Color32, at: Pos2, width: f32) -> f32 {
+pub(super) fn paragraph(ui: &Ui, text: &str, color: Color32, at: Pos2, width: f32) -> f32 {
     let galley = widgets::galley(
         ui,
         text,
