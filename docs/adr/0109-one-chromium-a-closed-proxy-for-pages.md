@@ -53,7 +53,9 @@ in, what its search box may offer and the time, and one time in thirty, in the t
 its own (`optimizationguide-pa`). Switches stop some of it (`--disable-component-update`,
 `--disable-features`), others send the rest to an address of this machine where nothing listens
 (`--gaia-url`, `--google-base-url`, `--optimization-guide-service-…-url`). A machine's own policy can
-hide these calls: they are looked for where there is none, as on CI's machines.
+hide these calls: they are looked for where there is none, as on CI's machines. Brave asks its maker
+for a spelling dictionary: the profile's settings turn the spell checker off. CI has Chromium alone:
+`T3_PREVIEW_BROWSER` runs the same tests with another.
 
 ## Alternatives considered
 

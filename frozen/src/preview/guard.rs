@@ -89,11 +89,13 @@ pub(super) const SCRIPT: &str = r#"(() => {
 })();"#;
 
 /// The profile's settings: calls go through a context's proxy or not at all, nothing is loaded
-/// before it is asked for, which `Fetch` would not see, and no page starts the mail program, which
-/// Chromium does without asking and no sandbox prevents outside a frame.
+/// before it is asked for, which `Fetch` would not see, nor a dictionary, which Brave asks of its
+/// maker to check spelling, and no page starts the mail program, which Chromium does without asking
+/// and no sandbox prevents outside a frame.
 pub(super) const PREFERENCES: &str = r#"{
     "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
     "net": {"network_prediction_options": 2},
+    "browser": {"enable_spellchecking": false},
     "policy": {"url_blocklist": ["mailto:*"]}
 }"#;
 
