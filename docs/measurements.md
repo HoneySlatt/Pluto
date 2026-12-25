@@ -256,6 +256,18 @@ its processes' own share of memory (PSS) summed.
 The client is between the first two lines: agents' pages of one server share a context, and each MCP
 app that declares other hosts has its own.
 
+## A tall page
+
+A page of 800 x 20,000 CSS pixels at a scale of 1.5, on 2026-12-25, on a machine loaded by other
+builds (load 20): the figures compare, they are not a reference. The client has the browser draw a
+part of the page, twice the height of what is seen (`frozen/src/preview/window.rs`).
+
+| What | The whole page | The part around what is seen |
+|---|---|---|
+| Pixels in a frame | 36 million | 1.6 to 3.2 million |
+| A still (`Page.captureScreenshot`) | 849 ms | 56 to 75 ms |
+| The first frame after a jump elsewhere in the page | not measured | about 40 ms |
+
 ## The fork
 
 Budget: at most 80 MB resident at rest, agents' processes and Chromium excluded; 0 wake-ups of its

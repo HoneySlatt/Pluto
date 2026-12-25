@@ -650,7 +650,8 @@ impl App {
             }
             if let Some((_, texture)) = self.preview.textures.get(&tab) {
                 let size = drawn_size(frame.size, state.display_size, ppp);
-                let min = (area.min * ppp).round() / ppp;
+                let min = area.min + Vec2::new(0.0, state.display_top);
+                let min = (min * ppp).round() / ppp;
                 ui.painter().image(
                     texture.id(),
                     Rect::from_min_size(min, size),

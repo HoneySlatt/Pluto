@@ -22,7 +22,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,10 +34,16 @@ mod find;
 mod guard;
 #[cfg(test)]
 mod reach_tests;
+#[cfg(test)]
+mod size_tests;
+mod window;
 
 use find::Search;
 pub use find::{Found, Outcome};
 use guard::{Answer, Frames, Reach};
+use window::{Window, Windows};
+
+use crate::html_render::HeightFollower;
 
 /// Chromium-family browsers that can run headless, by command name;
 /// `T3_PREVIEW_BROWSER` names another.
@@ -133,6 +139,8 @@ enum Request {
         width: u32,
         height: u32,
         scale: f32,
+        /// What the owner sees of the page, from its top; none for a page seen whole.
+        view: Option<(f32, f32)>,
     },
     Visible {
         tab: u64,
@@ -210,12 +218,16 @@ pub struct TabState {
     /// The latest frame and a counter that moves with each new one.
     pub frame: Option<Arc<egui::ColorImage>>,
     pub frame_seq: u64,
-    /// The page's size in CSS pixels in the latest frame, which may hold more
-    /// or fewer pixels than the screen gives the page.
+    /// The size in CSS pixels of the page, or of the part of it that is drawn, in the latest frame,
+    /// which may hold more or fewer pixels than the screen gives it.
     pub display_size: Option<(f32, f32)>,
+    /// Where that part starts, in CSS pixels from the page's top.
+    pub display_top: f32,
     pub error: Option<String>,
     /// A render tab's content height in CSS pixels, as its page reports it.
     pub content_height: Option<f32>,
+    /// The width a render tab's page was laid out at, and the one its content takes, in CSS pixels.
+    pub content_width: Option<(f32, f32)>,
     /// The last address a render tab's page asked to go to or to open after a click, for the client
     /// to offer.
     pub links: Vec<String>,
@@ -228,6 +240,16 @@ pub struct TabState {
     /// Messages an MCP app posted to its host (`APP_BINDING`), for the
     /// client to take.
     pub app_messages: Vec<Value>,
+}
+
+impl TabState {
+    /// Shows a frame of what is `drawn` of the page: its width, and the part of its height.
+    fn show(&mut self, frame: Option<Arc<egui::ColorImage>>, drawn: Option<(f32, Window)>) {
+        self.frame = frame;
+        self.frame_seq += 1;
+        self.display_size = drawn.map(|(width, window)| (width, window.height));
+        self.display_top = drawn.map_or(0.0, |(_, window)| window.top);
+    }
 }
 
 /// The running preview browser.
@@ -250,13 +272,14 @@ impl Preview {
 
     /// The same, with `switches` of the browser's own besides.
     fn start_with(ctx: egui::Context, server: &str, switches: Vec<String>) -> Self {
-        let switches = [self::switches(ctx.pixels_per_point(), server), switches].concat();
+        let scale = ctx.pixels_per_point();
+        let switches = [self::switches(scale, server), switches].concat();
         let (commands, inbox) = mpsc::channel();
         let tabs = Arc::new(Mutex::new(HashMap::new()));
         let failure = Arc::new(Mutex::new(None));
         let (shared, failed, browser) = (tabs.clone(), failure.clone(), commands.clone());
         let engine = std::thread::spawn(move || {
-            if let Err(error) = run(inbox, browser, &shared, &ctx, &switches) {
+            if let Err(error) = run(inbox, browser, &shared, &ctx, &switches, scale) {
                 if let Ok(mut failure) = failed.lock() {
                     *failure = Some(error);
                 }
@@ -391,6 +414,24 @@ impl Preview {
             width,
             height,
             scale,
+            view: None,
+        });
+    }
+    /// The same for a page of which the owner sees `view`, in CSS pixels from its top: a tall one
+    /// is drawn around that part only.
+    pub fn resize_in_view(
+        &self,
+        tab: u64,
+        (width, height): (u32, u32),
+        scale: f32,
+        view: (f32, f32),
+    ) {
+        self.send(Request::Resize {
+            tab,
+            width,
+            height,
+            scale,
+            view: Some(view),
         });
     }
     pub fn set_visible(&self, tab: u64, visible: bool) {
@@ -538,6 +579,9 @@ impl Drop for Preview {
     }
 }
 
+/// A page's width and height in CSS pixels, and the screen's pixels for each.
+type Viewport = (u32, u32, f32);
+
 /// A tab's page: its DevTools target and session, and its viewport.
 struct Page {
     target: String,
@@ -545,7 +589,19 @@ struct Page {
     /// The address it goes to once set up, and how many of its settings are not answered yet.
     first: Option<String>,
     unset: usize,
-    viewport: Option<(u32, u32, f32)>,
+    viewport: Option<Viewport>,
+    /// The part of the viewport that is drawn.
+    windows: Windows,
+    /// The viewport its area gives it now, and what the owner sees of it. It is laid out so once
+    /// a frame shows the last one.
+    wanted: Option<(Viewport, (f32, f32))>,
+    /// When the frame that shows its present size and window is late, until one comes: Chromium
+    /// drops a frame when too many are on their way, the last one too.
+    late: Option<Instant>,
+    /// The window of the latest cast frame.
+    cast: Option<Window>,
+    /// The heights its page reported.
+    heights: HeightFollower,
     visible: bool,
     casting: bool,
     /// How many cast frames were shown, to tell one that came before a still.
@@ -556,6 +612,9 @@ struct Page {
     /// When the owner last clicked or pressed a key on it.
     used: Option<Instant>,
 }
+
+/// How long a frame of a page's new size or window may take before a still is asked for.
+const LATE: Duration = Duration::from_millis(120);
 
 /// How long after a click a page's window or link is taken for what was clicked.
 const CLICKED: Duration = Duration::from_secs(2);
@@ -569,10 +628,30 @@ impl Page {
         (clicked && site).then(|| url.to_owned())
     }
 
-    /// The page's size in CSS pixels, once its area gave it one.
-    fn size(&self) -> Option<(f32, f32)> {
-        self.viewport
-            .map(|(width, height, _)| (width as f32, height as f32))
+    /// What is drawn of the page, once its area gave it a size: its width, and the part of its
+    /// height.
+    fn drawn(&self) -> Option<(f32, Window)> {
+        let (width, _, _) = self.viewport?;
+        Some((width as f32, self.windows.current()?))
+    }
+
+    /// Whether a part of the page is drawn, and not the whole.
+    fn in_part(&self) -> bool {
+        let whole = |(_, height, _)| {
+            let window = self.windows.current();
+            window.is_none_or(|window| window.whole(height as f32))
+        };
+        self.viewport.is_some_and(|viewport| !whole(viewport))
+    }
+
+    /// What a cast frame shows, by its metadata: the page, or a part of it that was drawn lately.
+    /// Chromium started at the scale `started` counts in its own pixels.
+    fn shown(&self, metadata: &Value, started: f32) -> Option<(f32, Window)> {
+        let (width, _, scale) = self.viewport?;
+        let (width, ratio) = (width as f32, scale / started);
+        let side = |name: &str| Some(metadata[name].as_f64()? as f32 / ratio);
+        side("deviceWidth").filter(|given| (given - width).abs() * ratio < 1.5)?;
+        Some((width, self.windows.shown(side("deviceHeight")?)?))
     }
 }
 
@@ -612,7 +691,9 @@ fn encode(bytes: &[u8]) -> String {
 /// Reports the content height as the server measures it and as the
 /// render bootstrap reports it to a framed client (`size-changed`): the
 /// scroll height once the page overflows, else the document's own height.
-const HEIGHT_SCRIPT: &str = r#"(function(){if(window!==window.top)return;var h;function z(){var r=document.documentElement;if(!r||!window.__plutoContentHeight)return;var v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.__plutoContentHeight(String(v));}if(window.ResizeObserver){var o=new ResizeObserver(z);document.addEventListener("DOMContentLoaded",function(){o.observe(document.documentElement);if(document.body)o.observe(document.body);z();});}window.addEventListener("load",z);})();"#;
+/// With it, the width the page is laid out at and the one its content takes,
+/// unless the page hides what passes its edge.
+const HEIGHT_SCRIPT: &str = r#"(function(){if(window!==window.top)return;var h;function z(){var r=document.documentElement,b=document.body;if(!r||!window.__plutoContentHeight)return;function cut(e){return e&&/hidden|clip/.test(getComputedStyle(e).overflowX);}var i=innerWidth,w=cut(r)||cut(b)?i:Math.max(i,r.scrollWidth+i-r.clientWidth);var v=[Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height),i,w].join(" ");if(v===h)return;h=v;window.__plutoContentHeight(v);}if(window.ResizeObserver){var o=new ResizeObserver(z);document.addEventListener("DOMContentLoaded",function(){o.observe(document.documentElement);if(document.body)o.observe(document.body);z();});}window.addEventListener("load",z);})();"#;
 
 /// The headless browser process and its temporary profile.
 struct Process {
@@ -809,8 +890,8 @@ enum Pending {
         tab: u64,
         /// The page's `casts` when it was asked for.
         casts: u64,
-        /// The page's size in CSS pixels.
-        size: (f32, f32),
+        /// What it shows of the page.
+        drawn: (f32, Window),
     },
     Inspect {
         tab: u64,
@@ -961,6 +1042,11 @@ fn begin(
         first: url,
         unset,
         viewport: None,
+        windows: Windows::default(),
+        wanted: None,
+        late: None,
+        cast: None,
+        heights: HeightFollower::default(),
         visible: true,
         casting: false,
         casts: 0,
@@ -975,13 +1061,14 @@ fn run(
     tabs: &Mutex<HashMap<u64, TabState>>,
     ctx: &egui::Context,
     switches: &[String],
+    scale: f32,
 ) -> Result<(), String> {
     let (_process, pipe, answers) = launch(switches)?;
-    drive(pipe, answers, inbox, browser, tabs, ctx)
+    drive(pipe, answers, inbox, browser, tabs, ctx, scale)
 }
 
 /// Carries the panel's requests to a browser that reads them on `pipe` and answers on `answers`,
-/// until either is gone.
+/// until either is gone. It was started at the scale `started_at`.
 fn drive(
     pipe: File,
     answers: File,
@@ -989,6 +1076,7 @@ fn drive(
     browser: Sender<Input>,
     tabs: &Mutex<HashMap<u64, TabState>>,
     ctx: &egui::Context,
+    started_at: f32,
 ) -> Result<(), String> {
     // The browser's messages, one per NUL-terminated chunk.
     std::thread::spawn(move || {
@@ -1030,6 +1118,7 @@ fn drive(
     )?;
     let mut pages: HashMap<u64, Page> = HashMap::new();
     let mut frames = Frames::default();
+    let started = Instant::now();
     // The sessions of the tabs' pages that wait to be set up, by target.
     let mut arrived: HashMap<String, String> = HashMap::new();
     // The render tabs' contexts, by their settings.
@@ -1041,7 +1130,20 @@ fn drive(
         ctx.request_repaint();
     };
     loop {
-        let message = match inbox.recv() {
+        for (tab, page) in &mut pages {
+            if page.late.take_if(|late| *late <= Instant::now()).is_some()
+                && !follow(&mut devtools, page, *tab, started_at)?
+            {
+                still(&mut devtools, page, *tab)?;
+            }
+        }
+        let late = pages.values().filter_map(|page| page.late).min();
+        let input = match late {
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(late) => inbox.recv_timeout(late.saturating_duration_since(Instant::now())),
+        };
+        let message = match input {
+            Err(RecvTimeoutError::Timeout) => continue,
             Ok(Input::Browser(text)) => text,
             Ok(Input::Closed) => return Err("The preview browser closed".into()),
             Ok(Input::Panel(Request::Shutdown)) | Err(_) => return Ok(()),
@@ -1135,21 +1237,12 @@ fn drive(
                         width,
                         height,
                         scale,
+                        view,
                     } => {
                         if let Some(page) = pages.get_mut(&tab) {
-                            if page.viewport == Some((width, height, scale)) {
-                                continue;
-                            }
-                            page.viewport = Some((width, height, scale));
-                            let session = page.session.clone();
-                            devtools.send(
-                            Some(&session),
-                            "Emulation.setDeviceMetricsOverride",
-                            json!({"width": width, "height": height, "deviceScaleFactor": scale, "mobile": false}),
-                            Pending::Ignore,
-                        )?;
-                            cast(&mut devtools, page, true)?;
-                            still(&mut devtools, page, tab)?;
+                            let view = view.unwrap_or((0.0, height as f32));
+                            page.wanted = Some(((width, height, scale), view));
+                            follow(&mut devtools, page, tab, started_at)?;
                         }
                     }
                     Request::Visible { tab, visible } => {
@@ -1315,20 +1408,24 @@ fn drive(
         if let Some(id) = message["id"].as_u64() {
             let result = &message["result"];
             match devtools.pending.remove(&id) {
-                Some(Pending::Still { tab, casts, size }) => {
-                    // A cast frame that came first is newer.
-                    if pages.get(&tab).is_none_or(|page| page.casts != casts) {
-                        continue;
-                    }
-                    let Some(image) = result["data"].as_str().and_then(decode_frame) else {
+                Some(Pending::Still { tab, casts, drawn }) => {
+                    let Some(page) = pages.get_mut(&tab) else {
                         continue;
                     };
-                    let mut image = Some(Arc::new(image));
-                    update(tab, &mut |state| {
-                        state.frame = image.take();
-                        state.display_size = Some(size);
-                        state.frame_seq += 1;
-                    });
+                    // A cast frame that came first is newer, unless it shows an older window.
+                    let present = page.drawn() == Some(drawn);
+                    let newer = page.casts != casts && !(present && page.cast != Some(drawn.1));
+                    let image = result["data"].as_str().filter(|_| !newer);
+                    if let Some(image) = image.and_then(decode_frame) {
+                        let mut image = Some(Arc::new(image));
+                        update(tab, &mut |state| {
+                            state.show(image.take(), Some(drawn));
+                        });
+                        if present {
+                            page.late = None;
+                        }
+                    }
+                    follow(&mut devtools, page, tab, started_at)?;
                 }
                 Some(Pending::Inspect { tab, pick }) => {
                     let element = result["result"]["value"].clone();
@@ -1534,21 +1631,28 @@ fn drive(
                     json!({"sessionId": ack}),
                     Pending::Ignore,
                 )?;
-                let size = pages.get(&tab).and_then(Page::size);
-                // Its size or scale just changed: the page's still, asked for since, is newer.
-                let former = size.is_some_and(|size| !same_size(&params["metadata"], size));
-                if former && devtools.awaits_still(tab) {
+                let page = pages.get(&tab);
+                let shown = page.and_then(|page| page.shown(&params["metadata"], started_at));
+                let drawn = page.and_then(Page::drawn);
+                // Its size or scale just changed: the page's still, asked for since, is newer. And a
+                // part of a page that is not known has no place.
+                let part = page.is_some_and(Page::in_part);
+                if drawn.is_some() && shown.is_none() && (part || devtools.awaits_still(tab)) {
                     continue;
                 }
+                let shown = shown.or(drawn);
                 if let Some(image) = params["data"].as_str().and_then(decode_frame) {
                     if let Some(page) = pages.get_mut(&tab) {
                         page.casts += 1;
+                        page.cast = shown.map(|(_, window)| window);
+                        if shown == drawn {
+                            page.late = None;
+                            follow(&mut devtools, page, tab, started_at)?;
+                        }
                     }
                     let mut image = Some(Arc::new(image));
                     update(tab, &mut |state| {
-                        state.frame = image.take();
-                        state.display_size = size;
-                        state.frame_seq += 1;
+                        state.show(image.take(), shown);
                     });
                 }
             }
@@ -1560,7 +1664,13 @@ fn drive(
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                update(tab, &mut |state| state.url = url.clone());
+                update(tab, &mut |state| {
+                    state.url = url.clone();
+                    state.content_width = None;
+                });
+                if let Some(page) = pages.get_mut(&tab) {
+                    page.heights = HeightFollower::default();
+                }
                 if let Some(session) = session {
                     devtools.send(
                         Some(session),
@@ -1604,12 +1714,23 @@ fn drive(
                 update(tab, &mut |state| state.url = url.clone());
             }
             "Runtime.bindingCalled" if params["name"] == HEIGHT_BINDING => {
-                let height = params["payload"]
-                    .as_str()
-                    .and_then(|p| p.parse::<f32>().ok())
-                    .filter(|h| h.is_finite() && *h > 0.0);
-                if let (Some(tab), Some(height)) = (tab_of(session), height) {
-                    update(tab, &mut |state| state.content_height = Some(height));
+                let sizes: Option<Vec<f32>> = params["payload"].as_str().and_then(|sizes| {
+                    let sizes = sizes.split(' ').map(|size| size.parse::<f32>().ok());
+                    sizes.collect()
+                });
+                let Some(&[height, laid, needs]) = sizes.as_deref() else {
+                    continue;
+                };
+                if let Some(tab) = tab_of(session)
+                    && height > 0.0
+                    && [height, laid, needs].iter().all(|size| size.is_finite())
+                    && let Some(page) = pages.get_mut(&tab)
+                {
+                    let height = page.heights.follow(height, started.elapsed().as_secs_f64());
+                    update(tab, &mut |state| {
+                        state.content_height = Some(height);
+                        state.content_width = Some((laid, needs));
+                    });
                 }
             }
             "Fetch.requestPaused" => {
@@ -1759,26 +1880,83 @@ fn decode_frame(data: &str) -> Option<egui::ColorImage> {
     ))
 }
 
-/// Whether a cast frame, by its metadata, shows a page of `size` CSS pixels.
-fn same_size(metadata: &Value, size: (f32, f32)) -> bool {
-    let near = |name: &str, side: f32| {
-        metadata[name]
-            .as_f64()
-            .is_some_and(|given| (given as f32 - side).abs() < 1.0)
+/// Has the browser lay out `page` in its viewport, and draw its present window.
+fn lay_out(devtools: &mut Devtools, page: &Page, started_at: f32) -> Result<(), String> {
+    let (Some((width, height, scale)), Some(window)) = (page.viewport, page.windows.current())
+    else {
+        return Ok(());
     };
-    near("deviceWidth", size.0) && near("deviceHeight", size.1)
+    let mut metrics = json!({"width": width, "height": height, "deviceScaleFactor": scale,
+        "mobile": false});
+    if page.in_part() {
+        // Its place is counted at the scale the browser started at, whatever the page's.
+        metrics["viewport"] = json!({"x": 0, "y": window.top * started_at,
+            "width": width, "height": window.height, "scale": 1});
+    }
+    devtools.send(
+        Some(&page.session),
+        "Emulation.setDeviceMetricsOverride",
+        metrics,
+        Pending::Ignore,
+    )
+}
+
+/// Gives a page the size and the window that its area wants now. One change at a time: the next one
+/// waits for a frame of the last, so that Chromium draws nothing that is passed already, and each
+/// frame is known by its height. And it waits for the page's still: once it has taken one, Chromium
+/// gives the page back the size it had when it was asked. Whether the page changed.
+fn follow(
+    devtools: &mut Devtools,
+    page: &mut Page,
+    tab: u64,
+    started_at: f32,
+) -> Result<bool, String> {
+    let (Some((viewport, view)), None) = (page.wanted, page.late) else {
+        return Ok(false);
+    };
+    if devtools.awaits_still(tab) {
+        return Ok(false);
+    }
+    let (_, height, scale) = viewport;
+    let sized = page.viewport.replace(viewport) != Some(viewport);
+    let before = page.windows.current();
+    let moved = page.windows.follow(height as f32, view, scale);
+    if !(sized || moved) {
+        return Ok(false);
+    }
+    lay_out(devtools, page, started_at)?;
+    // A window that only moves is cast as the last one was.
+    let now = page.windows.current();
+    let near = before
+        .zip(now)
+        .is_some_and(|(before, now)| before.near(now));
+    if sized || !near {
+        cast(devtools, page, true)?;
+        still(devtools, page, tab)?;
+    }
+    page.late = page.casting.then(|| Instant::now() + LATE);
+    Ok(true)
 }
 
 /// Asks for a still of a page that started casting (`Pending::Still`).
 fn still(devtools: &mut Devtools, page: &Page, tab: u64) -> Result<(), String> {
-    let Some(size) = page.size().filter(|_| page.casting) else {
+    let Some(drawn) = page.drawn().filter(|_| page.casting) else {
         return Ok(());
     };
-    let format = if page.reach.is_some() {
+    if devtools.awaits_still(tab) {
+        return Ok(());
+    }
+    let mut format = if page.reach.is_some() {
         json!({"format": "png"})
     } else {
         json!({"format": "jpeg", "quality": 90})
     };
+    if page.in_part() {
+        // Else the whole page is drawn: 850 ms and 36 million pixels for one of 20,000.
+        let (width, window) = drawn;
+        format["clip"] = json!({"x": 0, "y": window.top, "width": width,
+            "height": window.height, "scale": 1});
+    }
     devtools.send(
         Some(&page.session),
         "Page.captureScreenshot",
@@ -1786,7 +1964,7 @@ fn still(devtools: &mut Devtools, page: &Page, tab: u64) -> Result<(), String> {
         Pending::Still {
             tab,
             casts: page.casts,
-            size,
+            drawn,
         },
     )
 }
@@ -1804,7 +1982,8 @@ fn cast(devtools: &mut Devtools, page: &mut Page, on: bool) -> Result<(), String
     }
     if on
         && page.visible
-        && let Some((width, height, scale)) = page.viewport
+        && let Some((width, _, scale)) = page.viewport
+        && let Some(window) = page.windows.current()
     {
         devtools.send(
             Some(&session),
@@ -1815,7 +1994,7 @@ fn cast(devtools: &mut Devtools, page: &mut Page, on: bool) -> Result<(), String
                 "format": if page.reach.is_some() { "png" } else { "jpeg" },
                 "quality": 90,
                 "maxWidth": (width as f32 * scale).round() as u32,
-                "maxHeight": (height as f32 * scale).round() as u32,
+                "maxHeight": (window.tallest() * scale).ceil() as u32,
                 "everyNthFrame": 1,
             }),
             Pending::Ignore,
@@ -1863,6 +2042,7 @@ mod tests {
                     browser,
                     &shared,
                     &ctx,
+                    1.0,
                 );
             });
             let mut browser = Self {
@@ -1999,17 +2179,65 @@ mod tests {
         assert_eq!(shown.display_size, Some((300.0, 200.0)));
     }
 
-    /// A window's edge dragged asks for stills faster than they come: the last one stays.
+    /// A page is drawn in part, and scrolled faster than its frames come: each is drawn in its
+    /// place. The browser drops a frame when too many are on their way: a still replaces it.
     #[test]
-    fn the_last_still_asked_for_stays() {
+    fn a_frame_of_a_part_of_a_page_keeps_its_place() {
         let mut browser = Browser::new();
-        browser.preview.resize(1, 300, 200, 1.0);
-        browser.preview.resize(1, 310, 200, 1.0);
-        let first = browser.until("Page.captureScreenshot");
-        let second = browser.until("Page.captureScreenshot");
-        browser.answer(&first, json!({"data": picture(300, 200)}));
-        browser.answer(&second, json!({"data": picture(310, 200)}));
-        assert_eq!(browser.frame(2).display_size, Some((310.0, 200.0)));
+        let mut parts = Vec::new();
+        for (seq, top) in [(1, 0.0), (2, 6_000.0)] {
+            let view = (top, top + 800.0);
+            browser.preview.resize_in_view(1, (300, 20_000), 2.0, view);
+            let asked = browser.until("Emulation.setDeviceMetricsOverride")["params"].clone();
+            assert_eq!(asked["height"], 20_000);
+            let part = &asked["viewport"];
+            let side = |name: &str| part[name].as_f64().expect("a side");
+            let (top, height) = (side("y"), side("height"));
+            // Asked for with a new size, and once the frame of the second part is late.
+            let still = browser.until("Page.captureScreenshot");
+            assert_eq!(still["params"]["clip"]["y"], top);
+            browser.answer(&still, json!({"data": picture(600, height as u32 * 2)}));
+            assert_eq!(browser.frame(seq).display_top, top as f32);
+            parts.push((top, height));
+        }
+        assert_ne!(parts[0].1, parts[1].1);
+        for (seq, (top, height)) in [(3, parts[0]), (4, parts[1])] {
+            // The browser counts in the pixels of the scale it started at, 1 here.
+            browser.cast((300, height as u32), (600.0, height * 2.0));
+            let shown = browser.frame(seq);
+            assert_eq!(shown.display_top, top as f32);
+            assert_eq!(shown.display_size, Some((300.0, height as f32)));
+        }
+    }
+
+    /// Chromium gives a page back the size it had when a still was asked for: another size given
+    /// meanwhile would be lost. A still that fails holds nothing up.
+    #[test]
+    fn a_page_keeps_its_size_while_a_still_is_taken() {
+        let mut browser = Browser::new();
+        for width in [300, 305, 310] {
+            browser.preview.resize(1, width, 200, 1.0);
+        }
+        let mut widths = Vec::new();
+        for _ in 0..2 {
+            let still = loop {
+                let request = browser.request();
+                match request["method"].as_str() {
+                    Some("Page.captureScreenshot") => break request,
+                    Some("Emulation.setDeviceMetricsOverride") => {
+                        widths.push(request["params"]["width"].clone())
+                    }
+                    _ => {}
+                }
+            };
+            if widths.len() == 1 {
+                browser.refuse(&still, "Unable to capture screenshot");
+                continue;
+            }
+            browser.answer(&still, json!({"data": picture(310, 200)}));
+        }
+        assert_eq!(widths, [300, 310]);
+        assert_eq!(browser.frame(1).display_size, Some((310.0, 200.0)));
     }
 
     #[test]

@@ -80,7 +80,11 @@ pub fn page_may_load(folder: &str, kind: &str, url: &str) -> bool {
 }
 
 pub const MIN_HEIGHT: f32 = 80.0;
+/// The most an agent may ask for, and the server's own measurement counts for.
 pub const MAX_HEIGHT: f32 = 2000.0;
+/// `HTML_RENDER_MAX_FIT_HEIGHT`: a frame fits its page up to this height. It only stops a page that
+/// grows with its frame.
+pub const MAX_FIT_HEIGHT: f32 = 20_000.0;
 const MAX_TITLE_LENGTH: usize = 200;
 const MAX_MEASURED_HEIGHTS: usize = 24;
 /// `HTML_RENDER_COLUMN_WIDTH`.
@@ -180,19 +184,66 @@ fn measured_height(heights: &[(f32, f32)], width: f32) -> f32 {
 }
 
 impl HtmlRender {
-    /// `htmlRenderFrameHeight`: the page's reported height when known, else
-    /// the server's measurement at this width; the agent's height caps it
-    /// only when it asked for a scrolling frame or nothing was measured.
+    /// `htmlRenderFrameHeight`: the height the page reports, when known; before it does, the
+    /// server's measurement at this width, or the agent's height, which caps the measurement only
+    /// when the agent asked for a scrolling frame.
     pub fn frame_height(&self, width: f32, content: Option<f32>) -> f32 {
+        if let Some(content) = content {
+            return fit_height(content);
+        }
         if self.heights.is_empty() {
-            return clamp_height(self.height.min(content.unwrap_or(self.height)));
+            return clamp_height(self.height);
         }
         let cap = if measured_height(&self.heights, COLUMN_WIDTH) > self.height {
             self.height
         } else {
             MAX_HEIGHT
         };
-        clamp_height(cap.min(content.unwrap_or_else(|| measured_height(&self.heights, width))))
+        clamp_height(cap.min(measured_height(&self.heights, width)))
+    }
+}
+
+/// `fitHtmlRenderHeight`.
+fn fit_height(content: f32) -> f32 {
+    content.ceil().clamp(MIN_HEIGHT, MAX_FIT_HEIGHT)
+}
+
+/// `htmlRenderHeightFollower`: a page that sizes itself from its frame can chase it forever and
+/// shake the thread. Once the heights it reports change direction four times within a second, the
+/// frame holds the taller of the last two for the rest of the page's life.
+#[derive(Default)]
+pub struct HeightFollower {
+    previous: Option<f32>,
+    /// Whether it last grew.
+    grew: Option<bool>,
+    /// When it last changed direction, in seconds.
+    turns: Vec<f64>,
+    held: Option<f32>,
+}
+
+impl HeightFollower {
+    /// The height to give the page that reports `height` at `now`, in seconds.
+    pub fn follow(&mut self, height: f32, now: f64) -> f32 {
+        if let Some(held) = self.held {
+            return held;
+        }
+        // As the frame shows them, so that a page past the cap is never held.
+        let height = fit_height(height);
+        let previous = self.previous.replace(height);
+        let grows = previous
+            .filter(|&previous| previous != height)
+            .map(|previous| height > previous);
+        if let Some(grows) = grows {
+            if self.grew.is_some_and(|grew| grew != grows) {
+                self.turns.retain(|&at| now - at < 1.0);
+                self.turns.push(now);
+                if self.turns.len() >= 4 {
+                    self.held = Some(height.max(previous.unwrap_or(height)));
+                }
+            }
+            self.grew = Some(grows);
+        }
+        self.held.unwrap_or(height)
     }
 }
 
@@ -330,12 +381,42 @@ mod tests {
             height: 300.0,
             ..render.clone()
         };
-        assert_eq!(capped.frame_height(728.0, Some(450.0)), 300.0);
+        assert_eq!(capped.frame_height(728.0, None), 300.0);
+        // The page's own word wins: a frame shorter than its page takes the reader's scroll.
+        assert_eq!(capped.frame_height(728.0, Some(449.2)), 450.0);
+        assert_eq!(capped.frame_height(728.0, Some(12_000.0)), 12_000.0);
+        assert_eq!(capped.frame_height(728.0, Some(90_000.0)), MAX_FIT_HEIGHT);
         // Never measured: the agent's height, or less once the page reports.
         let unmeasured = HtmlRender {
             heights: Vec::new(),
             ..capped
         };
         assert_eq!(unmeasured.frame_height(728.0, Some(10.0)), MIN_HEIGHT);
+    }
+
+    #[test]
+    fn a_page_that_chases_its_frame_is_held() {
+        let mut follower = HeightFollower::default();
+        let heights = [400.0, 420.0, 400.0, 420.0, 400.0, 420.0];
+        let given: Vec<f32> = (0..6)
+            .map(|at| follower.follow(heights[at], at as f64 * 0.1))
+            .collect();
+        assert_eq!(given[..4], heights[..4]);
+        assert_eq!(given[5], 420.0);
+        assert_eq!(follower.follow(900.0, 9.0), 420.0);
+    }
+
+    #[test]
+    fn a_page_that_grows_or_folds_is_followed() {
+        let mut follower = HeightFollower::default();
+        for at in 0..60 {
+            let height = 400.0 + at as f32 * 40.0;
+            assert_eq!(follower.follow(height, at as f64 * 0.02), height);
+        }
+        // A part opened and closed by hand, every other second.
+        for at in 0..20 {
+            let height = if at % 2 == 0 { 500.0 } else { 800.0 };
+            assert_eq!(follower.follow(height, 10.0 + at as f64 * 2.0), height);
+        }
     }
 }

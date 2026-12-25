@@ -160,11 +160,15 @@ impl App {
             if let Some(engine) = &self.preview.engine
                 && !drawn_in_main
             {
-                engine.resize(
+                let clip = ui.clip_rect();
+                engine.resize_in_view(
                     tab,
-                    area.width().floor().max(1.0) as u32,
-                    area.height().floor().max(1.0) as u32,
+                    (
+                        area.width().floor().max(1.0) as u32,
+                        area.height().floor().max(1.0) as u32,
+                    ),
                     ppp,
+                    (clip.top() - area.top(), clip.bottom() - area.top()),
                 );
             }
             // A page taller than its frame scrolls inside it; else the
