@@ -48,10 +48,12 @@ browser starts again when the owner changes server.
 An MCP app that declares frames (`frameDomains`) has no closed proxy: those frames load what their
 own site wants, but nothing of this machine or its network.
 
-Chromium itself asks Google, each time it starts, for the updates of its parts and the accounts
-signed in, and one time in thirty, in the tests, for models of its own (`optimizationguide-pa`): one
-switch stops the first (`--disable-component-update`), the others send the rest to an address of this
-machine where nothing listens (`--gaia-url`, `--optimization-guide-service-…-url`).
+Chromium itself asks Google, each time it starts, for the updates of its parts, the accounts signed
+in, what its search box may offer and the time, and one time in thirty, in the tests, for models of
+its own (`optimizationguide-pa`). Switches stop some of it (`--disable-component-update`,
+`--disable-features`), others send the rest to an address of this machine where nothing listens
+(`--gaia-url`, `--google-base-url`, `--optimization-guide-service-…-url`). A machine's own policy can
+hide these calls: they are looked for where there is none, as on CI's machines.
 
 ## Alternatives considered
 

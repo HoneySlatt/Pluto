@@ -830,10 +830,13 @@ fn switches(scale: f32, server: &str) -> Vec<String> {
         "--disable-background-networking",
         "--disable-sync",
         // Nothing is asked of Google that no page asked for: without these, Chromium asks for the
-        // updates of its parts, and for the accounts signed in, each time it starts; and now and
-        // then, for models that guess what a page needs.
+        // updates of its parts, for the accounts signed in, for what its search box may offer and
+        // for the time, each time it starts; and now and then, for models that guess what a page
+        // needs.
         "--disable-component-update",
         "--gaia-url=http://127.0.0.1:9",
+        "--google-base-url=http://127.0.0.1:9/",
+        "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch",
         "--optimization-guide-service-get-models-url=http://127.0.0.1:9",
         "--optimization-guide-service-get-hints-url=http://127.0.0.1:9",
     ]
