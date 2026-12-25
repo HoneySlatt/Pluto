@@ -56,8 +56,15 @@ impl Windows {
     }
 
     /// Follows a view from `top` to `bottom` of a page of `page` pixels, drawn at `scale` pixels per
-    /// CSS pixel. Whether the window moved.
-    pub(super) fn follow(&mut self, page: f32, (top, bottom): (f32, f32), scale: f32) -> bool {
+    /// CSS pixel. Whether the window moved. A page that `scrolled` under it has another one, even in
+    /// the same place: a frame from before is told from the next ones.
+    pub(super) fn follow(
+        &mut self,
+        page: f32,
+        (top, bottom): (f32, f32),
+        scale: f32,
+        scrolled: bool,
+    ) -> bool {
         let view = (bottom - top).clamp(1.0, page);
         let margin = view / 2.0;
         let base = (view + 2.0 * margin).ceil();
@@ -79,6 +86,7 @@ impl Windows {
             (bottom + margin / 4.0).clamp(0.0, page),
         );
         if let Some(now) = self.current()
+            && !scrolled
             && self.base == base
             && now.bottom() <= page
             && now.top <= near.0
@@ -116,12 +124,12 @@ mod tests {
     #[test]
     fn a_page_of_an_ordinary_height_is_drawn_whole() {
         let mut windows = Windows::default();
-        assert!(windows.follow(1800.0, (300.0, 1000.0), 1.5));
+        assert!(windows.follow(1800.0, (300.0, 1000.0), 1.5, false));
         let whole = windows.current().expect("a window");
         assert!(whole.whole(1800.0));
-        assert!(!windows.follow(1800.0, (900.0, 1600.0), 1.5));
+        assert!(!windows.follow(1800.0, (900.0, 1600.0), 1.5, false));
         // One that grows with its content is drawn whole again, at its new height.
-        assert!(windows.follow(1900.0, (900.0, 1600.0), 1.5));
+        assert!(windows.follow(1900.0, (900.0, 1600.0), 1.5, false));
         assert_eq!(windows.current().expect("a window").height, 1900.0);
     }
 
@@ -129,19 +137,19 @@ mod tests {
     fn a_tall_page_is_drawn_around_what_is_seen() {
         let mut windows = Windows::default();
         let page = 20_000.0;
-        assert!(windows.follow(page, (0.0, 1000.0), 1.5));
+        assert!(windows.follow(page, (0.0, 1000.0), 1.5, false));
         let first = windows.current().expect("a window");
         assert_eq!(first.top, 0.0);
         assert!(first.height < 2100.0);
         // A small scroll stays inside; a longer one moves it.
-        assert!(!windows.follow(page, (400.0, 1400.0), 1.5));
-        assert!(windows.follow(page, (5000.0, 6000.0), 1.5));
+        assert!(!windows.follow(page, (400.0, 1400.0), 1.5, false));
+        assert!(windows.follow(page, (5000.0, 6000.0), 1.5, false));
         let second = windows.current().expect("a window");
         assert!(second.top <= 4500.0 && second.bottom() >= 6500.0);
         // The end of the page: nothing is asked for past it.
-        assert!(windows.follow(page, (19_500.0, 20_500.0), 1.5));
+        assert!(windows.follow(page, (19_500.0, 20_500.0), 1.5, false));
         assert!(windows.current().expect("a window").bottom() <= page);
-        assert!(!windows.follow(page, (19_600.0, 20_600.0), 1.5));
+        assert!(!windows.follow(page, (19_600.0, 20_600.0), 1.5, false));
     }
 
     #[test]
@@ -150,7 +158,7 @@ mod tests {
         let mut went = Vec::new();
         for at in 0..KINDS {
             let top = at as f32 * 2000.0;
-            assert!(windows.follow(20_000.0, (top, top + 900.0), 1.5));
+            assert!(windows.follow(20_000.0, (top, top + 900.0), 1.5, false));
             went.push(windows.current().expect("a window"));
         }
         for window in went {
@@ -160,9 +168,28 @@ mod tests {
     }
 
     #[test]
+    fn a_window_under_which_the_page_scrolled_has_another_height() {
+        for view in [(5000.0, 6000.0), (19_500.0, 20_500.0)] {
+            let mut windows = Windows::default();
+            assert!(windows.follow(20_000.0, view, 1.5, false));
+            for _ in 0..3 * KINDS {
+                let before = windows.current().expect("a window");
+                assert!(windows.follow(20_000.0, view, 1.5, true));
+                let now = windows.current().expect("a window");
+                assert_ne!(windows.shown(before.height), Some(now));
+                assert!(now.near(before) && now.bottom() <= 20_000.0);
+                assert!(!windows.follow(20_000.0, view, 1.5, false));
+            }
+        }
+        let mut whole = Windows::default();
+        assert!(whole.follow(1800.0, (0.0, 900.0), 1.5, false));
+        assert!(!whole.follow(1800.0, (0.0, 900.0), 1.5, true));
+    }
+
+    #[test]
     fn a_window_starts_on_a_pixel_of_the_screen() {
         let mut windows = Windows::default();
-        windows.follow(20_000.0, (5000.3, 6000.3), 1.5);
+        windows.follow(20_000.0, (5000.3, 6000.3), 1.5, false);
         let top = windows.current().expect("a window").top * 1.5;
         assert!((top - top.round()).abs() < 0.01, "{top}");
     }
@@ -172,7 +199,7 @@ mod tests {
     fn a_view_beside_the_page_gives_a_window_on_it() {
         for view in [(-900.0, -100.0), (30_000.0, 31_000.0), (10.0, 10.0)] {
             let mut windows = Windows::default();
-            windows.follow(20_000.0, view, 2.0);
+            windows.follow(20_000.0, view, 2.0, false);
             let window = windows.current().expect("a window");
             assert!(window.top >= 0.0 && window.height >= 1.0 && window.bottom() <= 20_000.0);
         }

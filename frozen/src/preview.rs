@@ -648,8 +648,9 @@ struct Page {
     cast: Option<Window>,
     /// The heights its page reported.
     heights: HeightFollower,
-    /// How far it is scrolled inside its viewport.
+    /// How far it is scrolled inside its viewport, and how far it was when it was laid out.
     scrolled: f32,
+    laid: f32,
     visible: bool,
     casting: bool,
     /// How many cast frames were shown, to tell one that came before a still.
@@ -1145,6 +1146,7 @@ fn begin(
         cast: None,
         heights: HeightFollower::default(),
         scrolled: 0.0,
+        laid: 0.0,
         visible: true,
         casting: false,
         casts: 0,
@@ -1794,8 +1796,8 @@ fn drive(
                     page.heights = HeightFollower::default();
                     page.scrolled = 0.0;
                     // Its still may never be taken.
-                    if devtools.forget_still(tab) && !follow(&mut devtools, page, tab, started_at)?
-                    {
+                    let forgotten = devtools.forget_still(tab);
+                    if !follow(&mut devtools, page, tab, started_at)? && forgotten {
                         lay_out(&mut devtools, page, started_at)?;
                     }
                 }
@@ -1862,11 +1864,8 @@ fn drive(
                         state.content_width = Some((laid, needs));
                         state.scroll = (top, most);
                     });
-                    // Chromium counts the window from the top of what the page scrolls.
-                    if std::mem::replace(&mut page.scrolled, top) != top && page.in_part() {
-                        lay_out(&mut devtools, page, started_at)?;
-                        page.late = page.casting.then(|| Instant::now() + LATE);
-                    }
+                    page.scrolled = top;
+                    follow(&mut devtools, page, tab, started_at)?;
                 }
             }
             "Fetch.requestPaused" => {
@@ -2063,7 +2062,9 @@ fn follow(
     let (_, height, scale) = viewport;
     let sized = page.viewport.replace(viewport) != Some(viewport);
     let before = page.windows.current();
-    let moved = page.windows.follow(height as f32, view, scale);
+    // Chromium counts the window from the top of what the page scrolls.
+    let scrolled = std::mem::replace(&mut page.laid, page.scrolled) != page.scrolled;
+    let moved = page.windows.follow(height as f32, view, scale, scrolled);
     if !(sized || moved) {
         return Ok(false);
     }
@@ -2408,6 +2409,37 @@ mod tests {
             assert_eq!(shown.display_top, top as f32);
             assert_eq!(shown.display_size, Some((300.0, height as f32)));
         }
+    }
+
+    /// A page drawn in part scrolls inside its frame, and the browser drops the frame that shows it:
+    /// one drawn before is not taken for it, and a still replaces it.
+    #[test]
+    fn a_frame_from_before_a_scroll_is_not_taken_for_the_next() {
+        let mut browser = Browser::new();
+        let part = |browser: &mut Browser| {
+            let asked = browser.until("Emulation.setDeviceMetricsOverride");
+            let side = |name: &str| asked["params"]["viewport"][name].as_f64().expect("a side");
+            (side("y"), side("height"))
+        };
+        browser
+            .preview
+            .resize_in_view(1, (300, 20_000), 2.0, (0.0, 800.0));
+        let (_, height) = part(&mut browser);
+        let still = browser.until("Page.captureScreenshot");
+        browser.answer(&still, json!({"data": picture(600, height as u32 * 2)}));
+        browser.frame(1);
+        let scroll = json!({"name": HEIGHT_BINDING, "payload": "20000 20000 300 500 5000"});
+        browser.write(
+            json!({"method": "Runtime.bindingCalled", "sessionId": "session",
+            "params": scroll}),
+        );
+        let (top, scrolled) = part(&mut browser);
+        assert_eq!(top, 500.0);
+        assert_ne!(scrolled, height, "a frame tells whether it came before");
+        browser.cast((300, height as u32), (600.0, height * 2.0));
+        browser.frame(2);
+        let still = browser.until("Page.captureScreenshot");
+        assert_eq!(still["params"]["clip"]["y"], 500.0);
     }
 
     /// Chromium gives a page back the size it had when a still was asked for: another size given

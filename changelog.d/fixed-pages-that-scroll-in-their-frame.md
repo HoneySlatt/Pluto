@@ -1,0 +1,1 @@
+- An agent's page taller than its frame no longer keeps showing the picture from before a scroll.
