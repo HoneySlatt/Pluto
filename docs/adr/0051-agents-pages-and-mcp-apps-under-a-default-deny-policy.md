@@ -1,7 +1,9 @@
 # 0051. Agents' pages and MCP apps under a default-deny Content-Security-Policy
 
 - Status: Accepted; superseded in part by [0073](0073-permissions-approvals-and-provenance.md)
-  (an MCP app's origins in an exposed session)
+  (an MCP app's origins in an exposed session) and by
+  [0106](0106-agents-pages-reach-a-short-list-of-hosts.md) (an agent's page reaches nothing outside
+  itself)
 - Date: 2026-12-13
 
 ## Context

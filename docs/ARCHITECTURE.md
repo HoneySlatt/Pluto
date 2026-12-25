@@ -151,7 +151,8 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   DevTools protocol and paints its screencast frames. In a tab that shows an agent's page or an MCP
   app, every document it loads gets a Content-Security-Policy header on its way in (DevTools'
   `Fetch` domain): a page reaches nothing outside itself (`html_render::PAGE_POLICY`), an app only
-  the origins it declares (`mcp_app::content_security_policy`). `frozen/src/server_browser.rs` shows
+  the origins it declares (`mcp_app::content_security_policy`). **Chromium 159 ignores that header**:
+  until [DW1](design-and-web.md#milestones), a page reaches the internet. `frozen/src/server_browser.rs` shows
   the server's own browser tabs, streamed as JPEG frames over a second WebSocket
   (`/api/preview-stream/ws`). The files of the same names in `frozen/src/ui/` are their views.
 - **Theme.** `frozen/src/theme.rs` holds Pluto's palette, one constant: the client has no light

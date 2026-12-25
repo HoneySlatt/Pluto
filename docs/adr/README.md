@@ -44,7 +44,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; superseded in part by 0072; amends 0003 and 0009; amended by 0040 |
 | [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052 and 0062; amends 0003; amended by 0040 |
 | [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; superseded in part by 0086; amends 0006 and 0010 |
-| [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072, 0088 and 0089; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
+| [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072, 0088, 0089 and 0108; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
 | [0024](0024-cuts-kept-in-the-egui-client-until-uwui.md) | Cuts kept in the egui client until uwui | Accepted; amends 0022 |
 | [0025](0025-agents-sessions-recorded-and-replayed.md) | Agents' sessions recorded and replayed | Accepted; superseded in part by 0047 and 0088; amends 0012 |
@@ -73,7 +73,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0048](0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md) | Fuzzing with cargo-fuzz, what it finds replayed as tests | Accepted; superseded in part by 0053 |
 | [0049](0049-the-android-app-checked-in-ci.md) | The Android app checked in CI, when what it is built from changes and weekly | Superseded by 0056; supersedes in part 0012 |
 | [0050](0050-a-watch-of-what-is-new-at-each-stages-audit.md) | A watch of what is new, at each stage's audit and at each major release | Accepted |
-| [0051](0051-agents-pages-and-mcp-apps-under-a-default-deny-policy.md) | Agents' pages and MCP apps under a default-deny Content-Security-Policy | Accepted; superseded in part by 0073 |
+| [0051](0051-agents-pages-and-mcp-apps-under-a-default-deny-policy.md) | Agents' pages and MCP apps under a default-deny Content-Security-Policy | Accepted; superseded in part by 0073 and 0106 |
 | [0052](0052-gemini-through-the-official-antigravity-cli.md) | Gemini through the official Antigravity CLI, an engine like Claude Code and Codex | Superseded by 0062; supersedes in part 0020 and 0031 |
 | [0053](0053-the-frozen-code-in-a-workspace-of-its-own.md) | The frozen code in a workspace of its own, under `frozen/` | Accepted; supersedes in part 0048 |
 | [0054](0054-the-root-workspaces-rules.md) | The root workspace's rules: lints, toolchain, shared versions, and jiff for time | Accepted |
@@ -124,7 +124,10 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0099](0099-the-servers-keys-live-in-the-keyring.md) | The servers' keys live in the system's keyring | Accepted |
 | [0100](0100-of-the-agents-t3-lacks-mistral-vibe-stays.md) | Kimi Code and Z Code leave the server; Mistral Vibe stays | Accepted |
 | [0101](0101-ctrl-tab-goes-to-the-thread-used-last.md) | Ctrl+Tab goes to the thread used last | Accepted |
-| [0102](0102-stage-b-ends-when-the-inventory-is-empty.md) | Stage B ends when the inventory is empty | Accepted |
+| [0102](0102-stage-b-ends-when-the-inventory-is-empty.md) | Stage B ends when the inventory is empty | Accepted; superseded in part by 0107 |
 | [0103](0103-issues-come-from-the-git-hosts-alone.md) | Issues come from the git hosts alone | Accepted |
 | [0104](0104-mathematics-are-drawn-through-ratex.md) | Mathematics are drawn through RaTeX | Accepted |
 | [0105](0105-the-phone-scans-the-pairing-code-itself.md) | The phone scans the pairing code itself | Accepted |
+| [0106](0106-agents-pages-reach-a-short-list-of-hosts.md) | Agents' pages reach a short list of hosts | Accepted; supersedes in part 0051 |
+| [0107](0107-the-essentials-of-design-and-web-before-uwui.md) | The essentials of Design and Web are built before uwui | Accepted; supersedes in part 0102 |
+| [0108](0108-one-browser-profile-for-the-owner.md) | One browser profile for the owner | Accepted; supersedes in part 0022 |

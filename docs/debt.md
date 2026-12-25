@@ -102,8 +102,11 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   navigation. The client does not warn when an app declares external origins, which the MCP Apps
   specification recommends, and offers no click to load a page's external content (ADR-0022's
   rule), which the owner left to the client on uwui.
-- The Content-Security-Policy's injection through DevTools (`frozen/src/preview.rs`) has no
-  automated test, only M1.7's check in a real browser; an MCP app's policy sets no `form-action`,
+- **The Content-Security-Policy of agents' pages and MCP apps does not hold**: Chromium 159 ignores
+  the header that `Fetch.continueResponse` adds (`frozen/src/preview.rs`), so a page reaches the
+  internet, seen on 2026-12-25. No automated test told it. The repair is
+  [ADR-0106](adr/0106-agents-pages-reach-a-short-list-of-hosts.md)'s, in
+  [DW1](design-and-web.md#milestones). An MCP app's policy sets no `form-action`,
   while its frame allows forms.
 - The desktop client's settings file carries no version.
 - The egui client misses every accessibility need of the bar: its text is painted, many

@@ -1,6 +1,7 @@
 # 0102. Stage B ends when the inventory is empty
 
-- Status: Accepted
+- Status: Accepted; superseded in part by
+  [0107](0107-the-essentials-of-design-and-web-before-uwui.md) (the inventory alone ends Stage B)
 - Date: 2026-12-25
 
 ## Context
