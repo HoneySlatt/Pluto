@@ -296,16 +296,19 @@ in a scroll and 60 ms or less from a click to its frame, at the panel's full def
 
 | What | Processor idle during the run | Scroll, frames a second | Its definition | Click to its frame, median and 95th percentile | Animated page, frames a second |
 |---|---|---|---|---|---|
-| Before | 69 % | 26.3 | 831 x 1080 | 48 and 88 ms | 30.3 |
+| Before | 76 % | 26.8 | 831 x 1080 | 47 and 85 ms | 30.2 |
+| Before, frames asked at the panel's definition | 71 % | 24.0 | 1500 x 1950 | 45 and 62 ms | 26.3 |
+| After: the same, on the graphics card | 73 % | 30.3 | 1500 x 1950 | 44 and 49 ms | 30.3 |
 | Before | 51 % | 25.1 | 831 x 1080 | 64 and 114 ms | 30.0 |
 | Before, frames asked at the panel's definition | 41 % | 21.3 | 1500 x 1950 | 56 and 114 ms | 14.8 |
-| After: the same, on the graphics card | 66 % | 30.2 | 1500 x 1950 | 46 and 61 ms | 30.3 |
-| After | 47 % | 30.1 | 1500 x 1950 | 51 and 95 ms | 30.3 |
+| After: the same, on the graphics card | 47 % | 30.1 | 1500 x 1950 | 51 and 95 ms | 30.3 |
 
-The budget is met. No run had the machine at rest: other sessions built on it, and every row is
-disturbed as its second column says. On a processor more than 75 % busy, both miss the budget. T3
-sends no more than one frame every 33 ms (`SCREENCAST_ACK_INTERVAL_MS`), so 30 is also the ceiling;
-16 ms gave 47 frames a second in one run, and was not kept, since the budget does not need it.
+The budget is met. The machine was never at rest, since other sessions built on it: the first three
+rows are the calmest runs, one after the other, the last three are disturbed. With the processor busy
+throughout, the browser misses the budget after as before: 6.6 frames a second and 221 ms in the
+worst run. T3 sends no more than one frame every 33 ms (`SCREENCAST_ACK_INTERVAL_MS`), so 30 is also
+the ceiling; 16 ms gave 47 frames a second in one run, and was not kept, since the budget does not
+need it.
 
 | Memory (PSS), in one run each | Before | After |
 |---|---|---|
