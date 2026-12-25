@@ -787,6 +787,7 @@ impl App {
         let Some(thread) = self.current_thread() else {
             return;
         };
+        super::math::thread_shown(ui.ctx(), &thread.id);
         // Until its projection arrives the thread shows no rows.
         let detail = self.current_detail().unwrap_or_default();
         let revision = self.shown_revision(ui.ctx(), &thread.id, self.rows_revision());
@@ -1424,7 +1425,7 @@ impl App {
                 }
             }
             Row::Plan(plan) => {
-                self.plan_row(ui, plan, width);
+                blocks = self.plan_row(ui, plan, width);
                 ui.add_space(16.0);
             }
             Row::HtmlRender(page) => {
@@ -2077,6 +2078,7 @@ impl App {
             plugin.lock().source = Some(message.id.clone());
             let marks = self.find_marks(&message.id);
             let word_wrap = self.client_setting("wordWrap") != false;
+            let math = self.renders_math();
             let project = self.current_thread().map(|t| t.project_id.clone());
             let can_run_shell =
                 !message.streaming && project.is_some() && self.shares_main_folder();
@@ -2091,6 +2093,7 @@ impl App {
             markdown.media_root = workspace;
             markdown.media_thread = self.selected.clone();
             markdown.word_wrap = word_wrap;
+            markdown.math = math;
             // The terminals on screen are the main thread's.
             markdown.can_run_shell = can_run_shell;
             markdown.streaming = message.streaming;

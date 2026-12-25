@@ -32,6 +32,7 @@ mod subagent_cards;
 mod subagents_page;
 mod terminal_keys;
 mod tool_calls;
+mod typeset_answers;
 mod work_locally;
 mod work_locally_files;
 

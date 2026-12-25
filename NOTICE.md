@@ -17,6 +17,7 @@ Bundled assets and their licenses:
 | --- | --- | --- | --- |
 | DeepSeek provider mark (`provider-deepseek.svg`, desktop and Android) | [DeepSeek Harness v0.2.1-rc.3](https://github.com/deepseek-ai/deepseek-harness), `website/public/favicon.svg` | MIT; trademark retained by DeepSeek | `assets/DEEPSEEK-LICENSE` |
 | Geist, Geist Mono fonts | Vercel | SIL OFL 1.1 | `assets/fonts/OFL.txt` |
+| KaTeX fonts, for mathematics, from the crate `ratex-katex-fonts` 0.1.16 | Design Science, Inc.; Khan Academy | SIL OFL 1.1 | `assets/fonts/KATEX-OFL.txt` |
 | Lucide icons (`assets/icons`, `assets/lucide`) | Lucide Contributors | ISC (portions MIT, Feather) | `assets/icons/LUCIDE-LICENSE` |
 | `diffs-symbol-*` file status icons | @pierre/diffs | Apache-2.0 | `assets/PIERRE-DIFFS-LICENSE` |
 | `lang-*` file type icons, recolored white (`scripts/gen-lang-icons.mjs`) | @pierre/trees | Apache-2.0 | `assets/PIERRE-DIFFS-LICENSE` (same text), `assets/PIERRE-TREES-NOTICE.md` |

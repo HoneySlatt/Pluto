@@ -62,7 +62,7 @@ pub const PAGES: [(&str, &str); 16] = [
 
 /// `DEFAULT_CLIENT_SETTINGS` for the client keys the General page edits.
 pub fn default_client_settings() -> Value {
-    json!({
+    let mut settings = json!({
         "notificationMode": "off",
         "inAppNotificationsEnabled": false,
         "timestampFormat": "locale",
@@ -105,7 +105,10 @@ pub fn default_client_settings() -> Value {
         "speechSilenceFiltering": true,
         "speechCleanup": false,
         "speechPostProcessingPrompt": {"mode": "default", "customInstructions": ""},
-    })
+    });
+    // `json!` takes no more keys at once.
+    settings["mathRenderingEnabled"] = json!(false);
+    settings
 }
 
 /// Pluto's client state kept with the settings but not a setting: the
@@ -1231,6 +1234,7 @@ impl App {
             "tool-call-visibility" => Some("toolCallVisibility"),
             "chat-width" => Some("chatWidth"),
             "diff-color-scheme" => Some("diffColorScheme"),
+            "math-rendering" => Some("mathRenderingEnabled"),
             "thread-group-tint" => Some("sidebarThreadGroupTint"),
             "thread-details-items" => Some(DETAILS),
             "sidebar-row-layout" => Some(ROW_LAYOUT),
@@ -1846,9 +1850,14 @@ impl App {
         card.bottom()
     }
 
-    /// `AppearanceSettingsPanel`'s Interface section: diff colors, chat width, and what the
-    /// details card and the sidebar's cards show (the contrast, glass opacity and environment
-    /// identification rows are not ported).
+    /// Whether answers and Markdown previews typeset their mathematics ("Render math").
+    pub(super) fn renders_math(&self) -> bool {
+        self.client_setting("mathRenderingEnabled") == true
+    }
+
+    /// `AppearanceSettingsPanel`'s Interface section: diff colors, chat width, what the
+    /// details card and the sidebar's cards show, and mathematics (the contrast, glass
+    /// opacity and environment identification rows are not ported).
     fn appearance_sections(&self) -> Vec<Section> {
         let select = |key: &str, list: &[(&str, &str)]| Control::Select {
             value: self
@@ -1928,6 +1937,15 @@ impl App {
                     "Choose what sidebar thread cards show. With the time hidden, a thread's status stays.",
                     "Show in sidebar thread rows",
                 ),
+                Row {
+                    id: "math-rendering".into(),
+                    title: "Render math".into(),
+                    description: r"Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable.".into(),
+                    status: None,
+                    layers: false,
+                    reset: changed("mathRenderingEnabled"),
+                    control: Control::Switch(self.renders_math()),
+                },
             ],
         }]
     }

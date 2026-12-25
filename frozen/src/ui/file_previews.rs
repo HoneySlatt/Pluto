@@ -397,6 +397,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         let mut outputs = None;
+        let math = self.renders_math();
         egui::ScrollArea::vertical()
             .id_salt(("file-markdown", path))
             .auto_shrink([false, false])
@@ -416,6 +417,7 @@ impl App {
                         markdown.image_base = Some(base.clone());
                         markdown.media_thread = self.selected.clone();
                         markdown.task_links = tasks;
+                        markdown.math = math;
                         let height = markdown.show(ui, &text, column);
                         outputs = Some((
                             markdown.opened_file.take(),

@@ -16,6 +16,7 @@ use crate::theme::{self, Weight, font};
 use crate::timeline::ProposedPlan;
 use crate::ui::context_menu::{self, Item};
 use crate::ui::markdown::Markdown;
+use crate::ui::timeline_view::BlockTop;
 use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
@@ -163,8 +164,13 @@ const COLLAPSED_HEIGHT: f32 = 416.0; // max-h-104
 const PADDING: f32 = 20.0; // sm:p-5
 
 impl App {
-    /// `ProposedPlanTimelineRow`: the card in a `px-1 py-0.5` row.
-    pub(crate) fn plan_row(&mut self, ui: &mut Ui, plan: &ProposedPlan, width: f32) {
+    /// `ProposedPlanTimelineRow`: the card in a `px-1 py-0.5` row. Returns where its blocks start.
+    pub(crate) fn plan_row(
+        &mut self,
+        ui: &mut Ui,
+        plan: &ProposedPlan,
+        width: f32,
+    ) -> Vec<BlockTop> {
         let left = ui.cursor().left() + 4.0;
         let top = ui.cursor().top() + 2.0;
         let card_width = width - 8.0;
@@ -284,6 +290,7 @@ impl App {
                 .intersect(ui.clip_rect()),
         );
         let workspace = self.workspace_cwd();
+        let math = self.renders_math();
         let active = self
             .find_paint
             .as_ref()
@@ -291,8 +298,10 @@ impl App {
         let mut markdown = Markdown::new(&mut self.highlighter, ui.id().with(("plan", &plan.id)));
         markdown.media_root = workspace;
         markdown.media_thread = self.selected.clone();
+        markdown.math = math;
         markdown.find = marks;
         let text_height = markdown.show(&mut child, &text, inner_width);
+        let blocks = std::mem::take(&mut markdown.tops);
         let marks = markdown.find.take();
         let opened_file = markdown.opened_file.take();
         let asset_requests = std::mem::take(&mut markdown.asset_requests);
@@ -402,6 +411,7 @@ impl App {
             ),
             Sense::hover(),
         );
+        blocks
     }
 
     /// The card's actions menu.

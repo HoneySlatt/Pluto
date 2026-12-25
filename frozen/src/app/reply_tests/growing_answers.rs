@@ -41,12 +41,12 @@ impl Late {
     }
 }
 
-fn lines(from: usize, to: usize) -> String {
+pub(super) fn lines(from: usize, to: usize) -> String {
     (from..to).map(|n| format!("line {n}\n\n")).collect()
 }
 
 /// The thread `a` whose answer has 200 lines, with `picture` between the lines 99 and 100.
-fn answered(picture: &str) -> Desk {
+pub(super) fn answered(picture: &str) -> Desk {
     let mut desk = Desk::new();
     let text = format!("{}{picture}\n\n{}", lines(0, 100), lines(100, 200));
     let items = vec![
@@ -60,7 +60,7 @@ fn answered(picture: &str) -> Desk {
 }
 
 /// Scrolls until `line` is just under the top of the view, `by` points lower.
-fn read(desk: &mut Desk, line: &str, by: f32) {
+pub(super) fn read(desk: &mut Desk, line: &str, by: f32) {
     for _ in 0..60 {
         if top_of(desk, line).is_some() {
             break;
@@ -75,7 +75,7 @@ fn read(desk: &mut Desk, line: &str, by: f32) {
 }
 
 /// Whatever `act` brings, `line` is where it was in every frame.
-fn stays(desk: &mut Desk, line: &str, act: impl FnOnce(&mut Desk)) {
+pub(super) fn stays(desk: &mut Desk, line: &str, act: impl FnOnce(&mut Desk)) {
     let at = top_of(desk, line);
     assert!(at.is_some(), "{line} shows: {:?}", desk.texts());
     act(desk);

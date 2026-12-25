@@ -61,6 +61,7 @@ pub mod live_activity;
 pub mod logo;
 pub mod lucide;
 pub mod markdown;
+pub mod math;
 pub mod mcp_apps;
 pub mod md_copy;
 pub mod md_html;

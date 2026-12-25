@@ -29,6 +29,14 @@ merman = { version = "0.9.2", default-features = false, features = ["all-diagram
 image = { version = "0.25", default-features = false, features = ["png", "ico", "bmp", "jpeg", "gif", "webp"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 qrcode = { version = "0.15", default-features = false }
+# The mathematics of an answer (docs/adr/0104-mathematics-are-drawn-through-ratex.md): pinned, an
+# update is read before it is taken. Without default features: no chemistry, T3 has none.
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-katex-fonts = "=0.1.16"
+# Both come with the parser: what a layout is made of, and the names of its fonts' glyphs.
+ratex-types = "=0.1.16"
+ratex-font = "=0.1.16"
 rfd = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"

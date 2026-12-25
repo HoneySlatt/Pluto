@@ -164,6 +164,16 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - A pull request's page still names the threads that a tag hides (`ui/pull_requests/view.rs`), and
   the link of one whose source is not known reads "Linked by you" (`ui/linked_pull_requests.rs`).
   The issues do neither.
+- Mathematics: a frame that brings 100 formulas never seen takes 5.1 ms, over the 4.2 ms of a
+  240 Hz frame; of it the words take 2.2 ms ([figures](measurements.md#mathematics-in-an-answer)).
+  Past 160 KB of LaTeX in one paragraph, or in all, the rest stays as it was written. One short
+  formula among the slowest takes 2 to 5 ms: RaTeX cannot be stopped midway. Checked on Linux only.
+- A selection dragged past a block of code leaves it out when the line it starts on is narrower than
+  the code's indentation, such as a lone "i": egui extends a selection only to texts in the same
+  column.
+- Long texts are heavy, with mathematics or without: some 400 bytes a character, 2.4 GB for an
+  answer of 6.3 MB. Part of it is `center_rows` (`ui/widgets.rs`), which keeps up to 256 old layouts
+  whatever they weigh.
 - The client's settings file holds every key, the ones never touched included
   (`save_client_settings`). A default that changes later reaches new installs only: an install
   that saved its settings once keeps the old value, as if chosen. Seen with the follow-up

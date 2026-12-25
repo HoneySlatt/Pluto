@@ -202,6 +202,20 @@ alternately three times on the desktop at rest, with the fix, the long thread sc
 streams' answer is on screen in 594 of 600 frames, and was in none before the fix; why the 6 others
 miss is not known. The streams' times stay within the table's.
 
+### Mathematics in an answer
+
+Measured on 2026-12-25 on the owner's machine, in the tests' harness (no window), an optimised build,
+load average 8: provisional. The words are drawn in both cases; "off" is with "Render math" off.
+
+| Formulas new to a frame | Off | On, that frame | On, the next |
+|---|---|---|---|
+| 20 | 0.94 ms | 1.68 ms | 0.06 ms |
+| 100 | 2.2 ms | 5.1 ms | 2.6 ms |
+| 500 | 6.7 ms | 12.6 ms | 13.1 ms |
+
+The worst single formula found (`\cancel` over a rule, 5 KB of LaTeX, 3840 x 2160) takes 4.4 ms of a
+frame, against 190 ms before drawing had a budget. What draws the formulas is held to 32 MB.
+
 ## A frame of a long-time user
 
 2,600 threads, about what the owner's server holds after three months, and a 1440 x 900 window. The

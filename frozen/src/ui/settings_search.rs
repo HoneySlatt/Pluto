@@ -715,6 +715,15 @@ const BEFORE: &[Item] = &[
         auto_settlement: false,
     },
     Item {
+        id: "math-rendering",
+        title: "Render math",
+        page: 1,
+        target: "math-rendering",
+        terms: "latex tex katex equations formulas markdown",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
         id: "panel-animations",
         title: "Panel animations",
         page: 1,

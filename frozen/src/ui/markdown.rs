@@ -20,6 +20,7 @@ use crate::highlight::Highlighter;
 use crate::theme::{self, Weight, font};
 use crate::ui::attachments::MediaState;
 use crate::ui::citations::{self, Citation};
+use crate::ui::math::{self, Formula};
 use crate::ui::md_copy;
 use crate::ui::md_links::{self, FileRef};
 use crate::ui::settings_parts::{follow_keyboard, show_focus};
@@ -64,6 +65,8 @@ pub(crate) enum Inline {
     },
     /// An image among a stranger's words, set apart from them before it is drawn.
     Image(Picture),
+    /// A formula of an answer.
+    Math(Arc<Formula>, Style),
     Break,
 }
 
@@ -76,6 +79,20 @@ fn code_inline(code: &str) -> Inline {
     md_links::inline_code_candidate(code)
         .and_then(|candidate| md_links::parse_file_link(&candidate))
         .map_or_else(|| Inline::Code(code.to_owned()), Inline::File)
+}
+
+/// The words of a link whose events follow, for a chip, whose label holds no backslash: a formula as
+/// its LaTeX between dollars.
+fn link_label(events: &[Event]) -> String {
+    let inside = events
+        .iter()
+        .take_while(|event| !matches!(event, Event::End(TagEnd::Link)));
+    let words = inside.map(|event| match event {
+        Event::Text(text) | Event::Code(text) => text.to_string(),
+        Event::InlineMath(tex) | Event::DisplayMath(tex) => format!("${}$", tex.trim()),
+        _ => String::new(),
+    });
+    words.collect()
 }
 
 /// A link drawn as a chip: an assistant citation, a context reference
@@ -91,14 +108,7 @@ fn link_chip(href: &str, events: &[Event]) -> Option<Inline> {
         .strip_prefix("t3-thread://v1/")
         .filter(|id| !id.is_empty())
     {
-        let mut label = String::new();
-        for event in events {
-            match event {
-                Event::End(TagEnd::Link) => break,
-                Event::Text(t) | Event::Code(t) => label.push_str(t),
-                _ => {}
-            }
-        }
+        let mut label = link_label(events);
         let id = id.to_owned();
         if label.trim().is_empty() {
             label = id.clone();
@@ -112,17 +122,9 @@ fn link_chip(href: &str, events: &[Event]) -> Option<Inline> {
     if let Some(rest) = href.strip_prefix("t3-context://v1/")
         && let Some((kind, id)) = rest.split_once('/')
     {
-        let mut label = String::new();
-        for event in events {
-            match event {
-                Event::End(TagEnd::Link) => break,
-                Event::Text(t) | Event::Code(t) => label.push_str(t),
-                _ => {}
-            }
-        }
         return Some(Inline::Context {
             kind: kind.to_owned(),
-            label: crate::ui::composer_context::sanitize_label(&label, kind),
+            label: crate::ui::composer_context::sanitize_label(&link_label(events), kind),
             id: id.to_owned(),
         });
     }
@@ -263,16 +265,23 @@ struct CodePart {
 /// takes two or three tags (the list, the item, its paragraph).
 const MAX_NESTING: usize = 32;
 
+/// The Markdown of answers, messages and files.
+pub(super) const MARKDOWN: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_GFM)
+    .union(Options::ENABLE_FOOTNOTES);
+
+/// `text` as it is, without mathematics.
+fn parse_with(text: &str, line_breaks: bool) -> Vec<Block> {
+    parse_events(Parser::new_ext(text, MARKDOWN).collect(), line_breaks)
+}
+
 /// With `line_breaks`, every line break is a break (`remark-breaks`, the
 /// `lineBreaks` of user messages).
-fn parse_with(text: &str, line_breaks: bool) -> Vec<Block> {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_GFM);
-    options.insert(Options::ENABLE_FOOTNOTES);
-    let events: Vec<Event> = Parser::new_ext(text, options)
+fn parse_events(events: Vec<Event>, line_breaks: bool) -> Vec<Block> {
+    let events: Vec<Event> = events
+        .into_iter()
         .map(|event| match event {
             Event::SoftBreak if line_breaks => Event::HardBreak,
             event => event,
@@ -1127,7 +1136,12 @@ fn parse_blocks_until(
             }
             Event::Rule => blocks.push(Block::Rule),
             // Tight list items carry inline content without a paragraph.
-            Event::Text(_) | Event::Code(_) | Event::SoftBreak | Event::HardBreak => {
+            Event::Text(_)
+            | Event::Code(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_)
+            | Event::SoftBreak
+            | Event::HardBreak => {
                 *index -= 1;
                 loose.extend(parse_inline_run(events, index));
                 blocks.push(Block::Paragraph(std::mem::take(&mut loose)));
@@ -1190,6 +1204,8 @@ fn parse_inline_run(events: &[Event], index: &mut usize) -> Vec<Inline> {
                 None => out.push(Inline::Text(t.to_string(), style.clone())),
             },
             Event::Code(t) => out.push(code_inline(t)),
+            Event::InlineMath(t) => put_formula(t, false, &style, &mut out, &mut html_code),
+            Event::DisplayMath(t) => put_formula(t, true, &style, &mut out, &mut html_code),
             Event::SoftBreak => out.push(Inline::Text(" ".into(), style.clone())),
             Event::HardBreak => out.push(Inline::Break),
             Event::InlineHtml(t) => inline_html(t, &mut style, &mut out, &mut html_code),
@@ -1219,7 +1235,7 @@ fn parse_inline_run(events: &[Event], index: &mut usize) -> Vec<Inline> {
         }
         *index += 1;
     }
-    out
+    clear_around_formulas(out)
 }
 
 fn parse_inlines(events: &[Event], index: &mut usize, end: TagEnd) -> Vec<Inline> {
@@ -1253,6 +1269,8 @@ fn parse_inlines(events: &[Event], index: &mut usize, end: TagEnd) -> Vec<Inline
                 None => out.push(Inline::Text(t.to_string(), style.clone())),
             },
             Event::Code(t) => out.push(code_inline(t)),
+            Event::InlineMath(t) => put_formula(t, false, &style, &mut out, &mut html_code),
+            Event::DisplayMath(t) => put_formula(t, true, &style, &mut out, &mut html_code),
             Event::SoftBreak => out.push(Inline::Text(" ".into(), style.clone())),
             Event::HardBreak => out.push(Inline::Break),
             Event::Html(t) | Event::InlineHtml(t) => {
@@ -1268,6 +1286,61 @@ fn parse_inlines(events: &[Event], index: &mut usize, end: TagEnd) -> Vec<Inline
             }
             _ => {}
         }
+    }
+    clear_around_formulas(out)
+}
+
+/// A formula where the text has come to: HTML's code takes its LaTeX, as it takes words.
+fn put_formula(
+    tex: &str,
+    display: bool,
+    style: &Style,
+    out: &mut Vec<Inline>,
+    html_code: &mut Option<String>,
+) {
+    let formula = Formula::new(tex, display);
+    match html_code {
+        _ if style.hidden => {}
+        Some(code) => code.push_str(&formula.line()),
+        None => out.push(Inline::Math(Arc::new(formula), style.clone())),
+    }
+}
+
+/// `inlines` without the spaces and line breaks beside a formula that has a line of its own.
+fn clear_around_formulas(inlines: Vec<Inline>) -> Vec<Inline> {
+    let alone = |inline: &Inline| matches!(inline, Inline::Math(formula, _) if formula.display);
+    if !inlines.iter().any(alone) {
+        return inlines;
+    }
+    let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
+    for mut inline in inlines {
+        if alone(&inline) {
+            loop {
+                match out.last_mut() {
+                    Some(Inline::Break) => drop(out.pop()),
+                    Some(Inline::Text(text, _)) => {
+                        text.truncate(text.trim_end().len());
+                        if !text.is_empty() {
+                            break;
+                        }
+                        out.pop();
+                    }
+                    _ => break,
+                }
+            }
+        } else if out.last().is_some_and(alone) {
+            match &mut inline {
+                Inline::Break => continue,
+                Inline::Text(text, _) => {
+                    *text = text.trim_start().to_owned();
+                    if text.is_empty() {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(inline);
     }
     out
 }
@@ -1286,8 +1359,42 @@ struct Inlines {
     /// Section index → the inline it renders, and those inlines (copies).
     owners: Vec<Option<usize>>,
     source: Vec<Inline>,
+    /// The formulas, and where each stands in the galley.
+    units: Vec<math::Unit>,
+    places: Arc<[math::Place]>,
+    /// How much lower they put the words of its first line.
+    drop: f32,
+    /// The section of each formula that is not typeset, and why.
+    refused: Vec<(usize, Arc<str>)>,
     /// Its links lead where a stranger chose.
     strangers: bool,
+}
+
+impl Inlines {
+    /// Gives the galley's rows the room of their formulas.
+    fn settle(&mut self, ui: &Ui, line_height: f32) {
+        let first = |galley: &Galley| galley.rows.first()?.row.glyphs.first().map(|g| g.pos.y);
+        let before = first(&self.galley);
+        let galley = self.galley.clone();
+        (self.galley, self.places) = math::settle(ui.ctx(), galley, &self.units, line_height);
+        self.drop = first(&self.galley).zip(before).map_or(0.0, |(y, b)| y - b);
+    }
+
+    /// Its text as "Select All" copies it: a formula as it was written, not as its room holds it.
+    fn written(&self) -> String {
+        let job = &self.galley.job;
+        let mut out = String::with_capacity(job.text.len());
+        let mut last = None;
+        for (section, owner) in job.sections.iter().zip(&self.owners) {
+            match owner.and_then(|owner| self.source.get(owner)) {
+                Some(Inline::Math(formula, _)) if last != *owner => out += &formula.written(),
+                Some(Inline::Math(..)) => {}
+                _ => out += &job.text[section.byte_range.start.0..section.byte_range.end.0],
+            }
+            last = owner.or(last);
+        }
+        out
+    }
 }
 
 /// What a click in a text opens.
@@ -1355,10 +1462,23 @@ struct Chips<'s> {
     suffixes: &'s HashMap<String, String>,
     sources: &'s HashSet<String>,
     strangers: bool,
+    /// Whose formulas the text's are.
+    owner: math::Owner,
+}
+
+/// An inline code chip's text between its pads. CSS: 12px mono, padding .1rem .35rem, 1px border.
+fn code_sections<'c>(ui: &Ui, code: &'c str, line_height: f32) -> [(&'c str, egui::TextFormat); 3] {
+    let code_font = theme::mono(12.0);
+    let space = ui.fonts_mut(|f| f.glyph_width(&code_font, ' '));
+    let mut pad = widgets::format(code_font.clone(), Color32::TRANSPARENT, line_height);
+    pad.extra_letter_spacing = 6.6 - space;
+    let code_format = widgets::format(code_font, theme::foreground(), line_height);
+    [(" ", pad.clone()), (code, code_format), (" ", pad)]
 }
 
 /// The job and its per-section metadata, with a line break inserted before
-/// the sections (by their index without the inserted breaks) in `breaks`.
+/// the sections (by their index without the inserted breaks) in `breaks`, and
+/// around the formulas that have a line of their own, unless all goes on `one_line`.
 #[allow(clippy::too_many_arguments)]
 fn build_inlines(
     ui: &Ui,
@@ -1367,6 +1487,7 @@ fn build_inlines(
     line_height: f32,
     base_weight: Weight,
     color: Color32,
+    (wrap, one_line): (f32, bool),
     context: Chips<'_>,
     breaks: &std::collections::HashSet<usize>,
 ) -> (LayoutJob, Inlines, Vec<Option<usize>>) {
@@ -1400,13 +1521,47 @@ fn build_inlines(
     let mut file_chip = 0;
     let mut previous_link: Option<String> = None;
     let mut owned: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut units: Vec<math::Unit> = Vec::new();
+    let mut refused = Vec::new();
+    let mut after_formula = false;
+    let latex = inlines.iter().map(|inline| match inline {
+        Inline::Math(formula, _) => formula.latex(),
+        _ => 0,
+    });
+    let typesets = latex.sum::<usize>() <= math::MOST_LATEX;
     for (inline_index, inline) in inlines.iter().enumerate() {
+        let look = match inline {
+            Inline::Math(..) if !typesets => Some(math::Look::Text),
+            Inline::Math(formula, style) => {
+                let color = style.link.as_ref().map_or(color, |_| INFO_FOREGROUND);
+                let text = (size, color);
+                Some(math::look(
+                    ui.ctx(),
+                    context.owner,
+                    formula,
+                    text,
+                    (wrap, one_line),
+                ))
+            }
+            _ => None,
+        };
+        let alone = matches!(&look, Some(math::Look::Typeset(unit)) if unit.alone);
+        if after_formula || alone && !chips.is_empty() {
+            inserted.push(chips.len());
+            // A copy keeps this one.
+            push_section(&mut job, "\n", 0.0, newline.clone());
+            chips.push(None);
+            files.push(None);
+            icons.push(None);
+            links.push(None);
+        }
+        after_formula = alone;
         let first_section = chips.len();
         // A link leads with its site's icon (`ms-[0.25em] me-[0.2em]`
         // around 14px), kept on the line of its first word.
         // The room goes before the link's first text (`leading_space`).
         let link = match inline {
-            Inline::Text(_, style) => style.link.clone(),
+            Inline::Text(_, style) | Inline::Math(_, style) => style.link.clone(),
             _ => None,
         };
         let mut link_icon = None;
@@ -1575,21 +1730,40 @@ fn build_inlines(
                 }
                 file_chip += 1;
             }
+            Inline::Math(formula, style) => {
+                let mut format = widgets::format(font(size, base_weight), color, line_height);
+                if style.link.is_some() {
+                    format.color = INFO_FOREGROUND;
+                }
+                match look {
+                    Some(math::Look::Typeset(mut unit)) => {
+                        for (text, format) in unit.sections(job.text.len(), format) {
+                            push_section(&mut job, &text, 0.0, format);
+                            chips.push(None);
+                        }
+                        units.push(unit);
+                    }
+                    Some(math::Look::Refused(reason)) => {
+                        for (text, format) in code_sections(ui, &formula.tex, line_height) {
+                            refused.push((chips.len(), reason.clone()));
+                            push_section(&mut job, text, 0.0, format);
+                            chips.push(Some(chip));
+                        }
+                        chip += 1;
+                    }
+                    _ => {
+                        push_section(&mut job, &formula.line(), 0.0, format);
+                        chips.push(None);
+                    }
+                }
+                files.resize(chips.len(), None);
+                icons.resize_with(chips.len(), || None);
+                links.resize(chips.len(), style.link.clone());
+            }
             Inline::Code(code) => {
-                // CSS: 12px mono, padding .1rem .35rem, 1px border.
-                let code_font = theme::mono(12.0);
-                let pad_font = theme::mono(12.0);
-                let space = ui.fonts_mut(|f| f.glyph_width(&pad_font, ' '));
-                let mut pad = widgets::format(pad_font, Color32::TRANSPARENT, line_height);
-                pad.extra_letter_spacing = 6.6 - space;
-                push_section(&mut job, " ", 0.0, pad.clone());
-                push_section(
-                    &mut job,
-                    code,
-                    0.0,
-                    widgets::format(code_font, theme::foreground(), line_height),
-                );
-                push_section(&mut job, " ", 0.0, pad);
+                for (text, format) in code_sections(ui, code, line_height) {
+                    push_section(&mut job, text, 0.0, format);
+                }
                 chips.extend([Some(chip), Some(chip), Some(chip)]);
                 files.extend([None, None, None]);
                 icons.extend([None, None, None]);
@@ -1617,7 +1791,7 @@ fn build_inlines(
     let mut owners = vec![None; chips.len()];
     for (sections, inline_index) in owned {
         for section in sections {
-            if !inserted.contains(&section) {
+            if inserted.binary_search(&section).is_err() {
                 owners[section] = Some(inline_index);
             }
         }
@@ -1626,7 +1800,7 @@ fn build_inlines(
     let mut original = 0;
     let origins: Vec<Option<usize>> = (0..chips.len())
         .map(|index| {
-            if inserted.contains(&index) {
+            if inserted.binary_search(&index).is_ok() {
                 None
             } else {
                 original += 1;
@@ -1646,6 +1820,10 @@ fn build_inlines(
             size,
             owners,
             source: Vec::new(),
+            units,
+            places: Arc::default(),
+            drop: 0.0,
+            refused,
             strangers: context.strangers,
         },
         origins,
@@ -1676,6 +1854,7 @@ fn layout_inlines(
             line_height,
             base_weight,
             color,
+            (wrap, false),
             context,
             &breaks,
         );
@@ -1708,6 +1887,7 @@ fn layout_inlines(
             char_index += placed.row.glyphs.len() + usize::from(placed.ends_with_newline);
         }
         if !added {
+            laid.settle(ui, line_height);
             return laid;
         }
     }
@@ -1731,6 +1911,7 @@ fn layout_line(
         line_height,
         weight,
         color,
+        (max_width, true),
         context,
         &Default::default(),
     );
@@ -1742,24 +1923,25 @@ fn layout_line(
     };
     laid.galley = widgets::center_rows(ui.fonts_mut(|f| f.layout_job(job)));
     laid.source = inlines.to_vec();
+    laid.settle(ui, line_height);
     laid
 }
 
 /// Section index of every character of the galley's text.
 fn char_sections(galley: &Galley) -> Vec<usize> {
-    galley
-        .job
-        .text
-        .char_indices()
-        .map(|(byte, _)| {
-            galley
-                .job
-                .sections
-                .iter()
-                .position(|s| s.byte_range.start.0 <= byte && byte < s.byte_range.end.0)
-                .unwrap_or(0)
-        })
-        .collect()
+    let sections = &galley.job.sections;
+    // They follow one another in the text's order.
+    let mut section = 0;
+    let at = |(byte, _)| {
+        while sections
+            .get(section)
+            .is_some_and(|s| s.byte_range.end.0 <= byte)
+        {
+            section += 1;
+        }
+        section
+    };
+    galley.job.text.char_indices().map(at).collect()
 }
 
 /// Registers how the galley copies as markdown (`md_copy`): each inline's
@@ -1774,15 +1956,14 @@ fn register_copy(
     let text = &inlines.galley.job.text;
     let mut segments: Vec<(Range<usize>, Inline)> = Vec::new();
     let mut last_owner = None;
+    let mut end = 0;
     for (section, owner) in inlines.galley.job.sections.iter().zip(&inlines.owners) {
+        let start = end;
+        let bytes = section.byte_range.start.0..section.byte_range.end.0;
+        end += text[bytes].chars().count();
         let Some(owner) = *owner else {
             continue;
         };
-        let start = text[..section.byte_range.start.0].chars().count();
-        let end = start
-            + text[section.byte_range.start.0..section.byte_range.end.0]
-                .chars()
-                .count();
         match segments.last_mut() {
             Some((range, _)) if last_owner == Some(owner) => range.end = end,
             _ => {
@@ -2148,8 +2329,20 @@ fn paint_inlines(
             char_index += 1;
         }
     }
+    let copies = has_formula(&inlines.source).then(|| {
+        let copies = ui.ctx().plugin::<widgets::CopyCleanup>();
+        let gathered = copies.lock().gathered();
+        (copies, gathered)
+    });
     let response =
         widgets::selectable_galley(ui, id, pos, inlines.galley.clone(), theme::foreground());
+    if let Some((copies, gathered)) = copies {
+        let mut copies = copies.lock();
+        if copies.select_all {
+            copies.gather_whole(gathered, inlines.written());
+        }
+    }
+    math::paint(ui, pos, &inlines.units, &inlines.places, id);
     if let Some(marks) = &marks {
         FindMarks::recolor(ui, pos, &inlines.galley, marks);
     }
@@ -2193,6 +2386,10 @@ fn paint_inlines(
         }
         let cursor = inlines.galley.cursor_from_pos(pointer - pos);
         let section = sections.get(cursor.index.0).copied();
+        let refused = inlines.refused.iter().find(|(s, _)| Some(*s) == section);
+        if let Some((_, reason)) = refused {
+            response.clone().on_hover_text(&**reason);
+        }
         if let Some(url) = section.and_then(|s| inlines.links.get(s).cloned().flatten()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if response.clicked() {
@@ -2378,6 +2575,8 @@ pub struct Markdown<'a> {
     pub(crate) task_links: bool,
     /// Code blocks start wrapped (the `wordWrap` setting).
     pub(crate) word_wrap: bool,
+    /// Formulas are typeset (the `mathRenderingEnabled` setting).
+    pub(crate) math: bool,
     /// An answer in a project: a shell command can run in its terminal,
     /// and the one clicked lands here.
     pub(crate) can_run_shell: bool,
@@ -2387,6 +2586,9 @@ pub struct Markdown<'a> {
     /// bubble that fits its text.
     pub(crate) used_width: f32,
     origin_x: f32,
+    /// How much lower a formula puts the first line of the list's item being drawn: its marker
+    /// goes with it.
+    drop: Option<f32>,
     /// Inside the footnotes: 12px text.
     small: bool,
     /// The text is of people the owner did not choose: it shows, and does nothing by itself.
@@ -2420,11 +2622,13 @@ impl<'a> Markdown<'a> {
             skill_chips: false,
             task_links: false,
             word_wrap: true,
+            math: false,
             can_run_shell: false,
             streaming: false,
             run_command: None,
             used_width: 0.0,
             origin_x: 0.0,
+            drop: None,
             small: false,
             strangers: None,
         }
@@ -2435,6 +2639,7 @@ impl<'a> Markdown<'a> {
             suffixes: &self.suffixes,
             sources: &self.sources,
             strangers: self.strangers.is_some(),
+            owner: math::Owner::thread(self.media_thread.as_deref()),
         }
     }
 
@@ -2504,6 +2709,7 @@ impl<'a> Markdown<'a> {
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (text, self.line_breaks, self.skill_chips, self.task_links).hash(&mut hasher);
+        self.math.then_some(self.streaming).hash(&mut hasher);
         for record in &self.context_records {
             record.to_string().hash(&mut hasher);
         }
@@ -2518,7 +2724,13 @@ impl<'a> Markdown<'a> {
             return parsed;
         }
         TASK_LINKS.set(self.task_links);
-        let mut blocks = parse_with(text, self.line_breaks);
+        let formulas = self
+            .math
+            .then(|| math::events(text, MARKDOWN, self.streaming));
+        let mut blocks = match formulas.flatten() {
+            Some(events) => parse_events(events, self.line_breaks),
+            None => parse_with(text, self.line_breaks),
+        };
         TASK_LINKS.set(false);
         if self.skill_chips {
             skill_chip_blocks(&mut blocks);
@@ -2586,6 +2798,12 @@ impl<'a> Markdown<'a> {
                 picture: match block {
                     Block::Image(_) => true,
                     Block::Code { language, .. } => language.eq_ignore_ascii_case("mermaid"),
+                    // A formula is as tall as its LaTeX until it is typeset.
+                    Block::Paragraph(words) | Block::Heading(_, words) => has_formula(words),
+                    Block::Table { head, rows, .. } => {
+                        let mut cells = std::iter::once(head).chain(rows).flatten();
+                        cells.any(|cell| has_formula(cell))
+                    }
                     _ => false,
                 },
             });
@@ -2633,6 +2851,7 @@ impl<'a> Markdown<'a> {
                     width,
                     self.chips(),
                 );
+                self.drop.get_or_insert(laid.drop);
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(width, laid.galley.size().y), Sense::hover());
                 self.note_width(rect.left() + laid.galley.size().x);
@@ -2701,6 +2920,7 @@ impl<'a> Markdown<'a> {
                             None => "- ".to_owned(),
                         },
                     });
+                    let around = self.drop.take();
                     ui.scope_builder(
                         egui::UiBuilder::new().max_rect(Rect::from_min_size(
                             Pos2::new(left + 20.0, top),
@@ -2709,6 +2929,11 @@ impl<'a> Markdown<'a> {
                         |ui| self.blocks(ui, item, width - 20.0, depth + 1, id.with(number)),
                     );
                     self.prefixes.pop();
+                    let drop = std::mem::replace(&mut self.drop, around);
+                    let top = match item.first() {
+                        Some(Block::Paragraph(_)) => top + drop.unwrap_or_default(),
+                        _ => top,
+                    };
                     let (body, body_line) = self.body();
                     let marker_center = Pos2::new(left + 6.5, top + body_line / 2.0);
                     match start {
@@ -3709,6 +3934,7 @@ impl Markdown<'_> {
         let sources = self.sources.clone();
         let highlight = self.highlight.clone();
         let strangers = self.strangers.is_some();
+        let owner = self.chips().owner;
         let images = self.strangers.as_ref().and_then(Strangers::images);
         let mut find = self.find.take();
         let mut chosen = None;
@@ -3727,6 +3953,7 @@ impl Markdown<'_> {
                             suffixes: &suffixes,
                             sources: &sources,
                             strangers,
+                            owner,
                         },
                     )
                     .galley
@@ -3746,16 +3973,24 @@ impl Markdown<'_> {
             .data(|d| d.get_temp::<bool>(expanded_key))
             .unwrap_or(self.word_wrap);
         // Auto table layout (`width:100%; min-width:max-content`): columns
-        // share the width by their content width; wider tables scroll.
+        // share the width by their content width; wider tables scroll. A cell
+        // with a formula has no limit of its own.
+        let most = |cell: &[Inline]| {
+            if has_formula(cell) {
+                f32::INFINITY
+            } else {
+                CELL_MAX
+            }
+        };
         let mut natural = vec![0.0f32; columns];
         for (i, cell) in head.iter().enumerate() {
             let w = measure(ui, cell, Weight::SemiBold) + 24.0;
-            natural[i] = natural[i].max(if expanded { w } else { w.min(CELL_MAX) });
+            natural[i] = natural[i].max(if expanded { w } else { w.min(most(cell)) });
         }
         for row in rows {
             for (i, cell) in row.iter().enumerate() {
                 natural[i] =
-                    natural[i].max((measure(ui, cell, Weight::Regular) + 24.0).min(CELL_MAX));
+                    natural[i].max((measure(ui, cell, Weight::Regular) + 24.0).min(most(cell)));
             }
         }
         let total: f32 = natural.iter().sum();
@@ -3795,6 +4030,7 @@ impl Markdown<'_> {
                                 suffixes: &suffixes,
                                 sources: &sources,
                                 strangers,
+                                owner,
                             },
                         );
                     }
@@ -3812,6 +4048,7 @@ impl Markdown<'_> {
                         suffixes: &suffixes,
                         sources: &sources,
                         strangers,
+                        owner,
                     },
                 )
             };
@@ -3823,7 +4060,10 @@ impl Markdown<'_> {
                         CellPart::Words(words) => {
                             let words = lay(ui, i, words);
                             // CSS line boxes are fractional; epaint rounds each row to whole pixels.
-                            let height = words.galley.rows.len().max(1) as f32 * cell_line;
+                            let height = match words.places.is_empty() {
+                                true => words.galley.rows.len().max(1) as f32 * cell_line,
+                                false => words.galley.size().y,
+                            };
                             let size = Vec2::new(words.galley.size().x, height);
                             (CellPart::Words(words), size)
                         }
@@ -4110,32 +4350,33 @@ pub(crate) fn inline_markdown(inlines: &[Inline]) -> String {
         };
         format!("{fence}{pad}{text}{pad}{fence}")
     };
+    let styled = |mut out: String, style: &Style| {
+        if style.strike {
+            out = wrap(&out, "~~");
+        }
+        if style.italic {
+            out = wrap(&out, "*");
+        }
+        if style.bold {
+            out = wrap(&out, "**");
+        }
+        match &style.link {
+            Some(href) if href.starts_with("http://") || href.starts_with("https://") => {
+                let label = out.trim();
+                if label == href {
+                    href.clone()
+                } else {
+                    format!("[{label}]({href})")
+                }
+            }
+            _ => out,
+        }
+    };
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Text(text, style) => {
-                let mut out = text.clone();
-                if style.strike {
-                    out = wrap(&out, "~~");
-                }
-                if style.italic {
-                    out = wrap(&out, "*");
-                }
-                if style.bold {
-                    out = wrap(&out, "**");
-                }
-                match &style.link {
-                    Some(href) if href.starts_with("http://") || href.starts_with("https://") => {
-                        let label = out.trim();
-                        if label == href {
-                            href.clone()
-                        } else {
-                            format!("[{label}]({href})")
-                        }
-                    }
-                    _ => out,
-                }
-            }
+            Inline::Text(text, style) => styled(text.clone(), style),
+            Inline::Math(formula, style) => styled(formula.markdown(), style),
             Inline::Code(text) => code(text),
             Inline::File(file) => code(&match file.line {
                 Some(line) => format!("{}:{line}", file.path),
@@ -4170,9 +4411,17 @@ fn plain(inlines: &[Inline]) -> String {
             Inline::Citation(citation) => citation.text.clone(),
             Inline::Context { label, .. } => label.clone(),
             Inline::Image(picture) => picture.alt.clone(),
+            Inline::Math(formula, _) if formula.display => format!(" {} ", formula.line()),
+            Inline::Math(formula, _) => formula.line(),
             Inline::Break => " ".to_owned(),
         })
         .collect()
+}
+
+fn has_formula(inlines: &[Inline]) -> bool {
+    inlines
+        .iter()
+        .any(|inline| matches!(inline, Inline::Math(..)))
 }
 
 fn margins(block: &Block) -> (f32, f32) {
@@ -4393,6 +4642,7 @@ mod tests {
                     suffixes: &HashMap::new(),
                     sources: &HashSet::new(),
                     strangers: false,
+                    owner: math::Owner::default(),
                 },
             ));
         });
