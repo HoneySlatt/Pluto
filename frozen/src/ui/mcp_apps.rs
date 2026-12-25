@@ -91,6 +91,7 @@ struct Approval {
 enum Approve {
     Call { name: String, arguments: Value },
     Message(String),
+    Link(String),
 }
 
 struct AppState {
@@ -317,12 +318,8 @@ impl App {
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             page_ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            self.page_link_card(&mut page_ui, area, tab);
             shown = self.page_view(&mut page_ui, area, tab, tab_state, true, true);
-            if let Some(engine) = &self.preview.engine {
-                for link in engine.take_links(tab) {
-                    widgets::open_external(&link);
-                }
-            }
         }
         if app.prefers_border {
             ui.painter().rect_stroke(
@@ -396,8 +393,9 @@ impl App {
             };
             self.preview.next_tab += 1;
             let tab = self.preview.next_tab;
-            let policy = mcp_app::content_security_policy(&entry.app.csp);
-            self.preview_engine(ctx).open_app(tab, host, page, policy);
+            let (document, csp) = (url.clone(), entry.app.csp.clone());
+            self.preview_engine(ctx)
+                .open_app(tab, host, page, document, csp);
             if let Some(state) = self.mcp_apps.apps.get_mut(&id) {
                 state.tab = Some(tab);
                 state.shown = true;
@@ -559,8 +557,9 @@ impl App {
             },
             "ui/open-link" => match params["url"].as_str() {
                 Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
-                    widgets::open_external(url);
-                    self.respond_mcp(entry, id, json!({}));
+                    // The app may ask without a click, and the address carry what it holds.
+                    let ask = format!("Open this address for {}?\n{url}", entry.app.server);
+                    self.ask_mcp(entry, id, ask, Approve::Link(url.to_owned()));
                 }
                 _ => self.fail_mcp(entry, id, -32602, "Only http(s) links can be opened."),
             },
@@ -635,7 +634,7 @@ impl App {
                     && let Some(engine) = &self.preview.engine
                 {
                     engine.close(tab);
-                    self.preview.textures.remove(&tab);
+                    self.preview.forget(tab);
                 }
             }
             _ => {}
@@ -722,6 +721,10 @@ impl App {
                 "mcpApps.callTool",
                 json!({"name": name, "arguments": arguments}),
             ),
+            Approve::Link(url) => {
+                widgets::open_external(&url);
+                self.respond_mcp(entry, approval.id, json!({}));
+            }
             Approve::Message(text) => {
                 // `sendAppMessage`: queued like a typed message.
                 let Some(thread) = self.current_thread() else {
@@ -878,7 +881,7 @@ impl App {
             state.drawn = false;
         }
         for tab in closed {
-            self.preview.textures.remove(&tab);
+            self.preview.forget(tab);
         }
     }
 }

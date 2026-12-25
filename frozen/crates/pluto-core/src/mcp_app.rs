@@ -116,16 +116,7 @@ pub fn allow_attribute(app: &McpApp) -> String {
 /// `_meta.ui.csp` declares and nothing more, each origin checked; with nothing declared, the
 /// specification's default, which reaches no network.
 pub fn content_security_policy(csp: &Value) -> String {
-    let declared = |key: &str| -> String {
-        csp[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|origin| plain_origin(origin))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let declared = |key: &str| declared(csp, key).collect::<Vec<_>>().join(" ");
     let resources = declared("resourceDomains");
     let with = |base: &str| [base, &resources].join(" ").trim_end().to_owned();
     let or = |list: String, otherwise: &str| {
@@ -148,8 +139,97 @@ pub fn content_security_policy(csp: &Value) -> String {
         format!("frame-src {}", or(declared("frameDomains"), "'none'")),
         "object-src 'none'".to_owned(),
         format!("base-uri {}", or(declared("baseUriDomains"), "'self'")),
+        // The frame allows forms, for the scripts that read them: one that is sent leaves.
+        "form-action 'none'".to_owned(),
     ]
     .join("; ")
+}
+
+/// The plain origins that `csp` declares under `key`.
+fn declared<'a>(csp: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+    let origins = csp[key].as_array().into_iter().flatten();
+    origins
+        .filter_map(Value::as_str)
+        .filter(|origin| plain_origin(origin))
+}
+
+/// Whether an app's document, at `document`, may ask for `url` (`page_may_load`): what it declared
+/// for that use.
+pub fn app_may_load(csp: &Value, document: &str, kind: &str, url: &str) -> bool {
+    let named = |key| declared(csp, key).any(|origin| origin_covers(origin, url));
+    match kind {
+        "Document" => url == document || named("frameDomains"),
+        "Script" | "Stylesheet" | "Image" | "Font" | "Media" | "TextTrack" => {
+            url.starts_with("data:") || named("resourceDomains")
+        }
+        "XHR" | "Fetch" | "EventSource" | "Ping" | "Preflight" => named("connectDomains"),
+        _ => false,
+    }
+}
+
+/// Whether `url` is of a site that the app declared it frames: the site then loads what it needs.
+pub fn app_frames(csp: &Value, url: &str) -> bool {
+    declared(csp, "frameDomains").any(|origin| origin_covers(origin, url))
+}
+
+/// Every host an app may connect to, each with its port; `None` when it frames sites, which reach
+/// what they need.
+pub fn app_hosts(csp: &Value) -> Option<Vec<String>> {
+    if declared(csp, "frameDomains").next().is_some() {
+        return None;
+    }
+    let mut hosts: Vec<String> = ["connectDomains", "resourceDomains"]
+        .into_iter()
+        .flat_map(|key| declared(csp, key))
+        .flat_map(|origin| {
+            let (_, host, port) = parts(origin);
+            ports(origin, port).map(move |port| format!("{host}:{port}"))
+        })
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    Some(hosts)
+}
+
+/// The scheme, the host and the port of a plain origin.
+fn parts(origin: &str) -> (&str, &str, Option<u16>) {
+    let (scheme, authority) = origin.split_once("://").unwrap_or_default();
+    match authority.rsplit_once(':') {
+        Some((host, port)) => (scheme, host, port.parse().ok()),
+        None => (scheme, authority, None),
+    }
+}
+
+/// The ports an origin covers: its own, or its scheme's; one without TLS covers TLS too, as in a
+/// Content-Security-Policy.
+fn ports(origin: &str, port: Option<u16>) -> impl Iterator<Item = u16> {
+    let plain = origin.starts_with("http://") || origin.starts_with("ws://");
+    let first = port.unwrap_or(if plain { 80 } else { 443 });
+    let second = (plain && port.is_none()).then_some(443);
+    std::iter::once(first).chain(second)
+}
+
+/// Whether a declared origin covers `url`, as in a Content-Security-Policy.
+fn origin_covers(origin: &str, url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let (scheme, host, port) = parts(origin);
+    let schemes = match scheme {
+        "http" => ["http", "https"],
+        "ws" => ["ws", "wss"],
+        other => [other, other],
+    };
+    let asked = url.host_str().unwrap_or_default();
+    let host = host.to_ascii_lowercase();
+    let same_host = match host.strip_prefix('*') {
+        Some(domain) => asked.len() > domain.len() && asked.ends_with(domain),
+        None => asked == host,
+    };
+    let asked = url.port_or_known_default();
+    schemes.contains(&url.scheme())
+        && same_host
+        && ports(origin, port).any(|port| Some(port) == asked)
 }
 
 /// A scheme, `://`, a host (its first label may be `*`) and an optional port: what an app may
@@ -193,6 +273,7 @@ mod tests {
             "frame-src 'none'",
             "object-src 'none'",
             "base-uri 'self'",
+            "form-action 'none'",
         ] {
             assert!(none.contains(directive), "{directive} missing from {none}");
         }
@@ -224,6 +305,49 @@ mod tests {
         );
         assert_eq!(policy.matches("script-src").count(), 1, "{policy}");
         assert!(!policy.contains("unsafe-eval") && !policy.contains("javascript"));
+    }
+
+    #[test]
+    fn an_app_asks_only_for_what_it_declared_for_that_use() {
+        let csp = json!({
+            "connectDomains": ["https://api.example.com", "http://plain.example.com", "*"],
+            "resourceDomains": ["https://*.cdn.example.org:8443"],
+        });
+        let document = "http://127.0.0.1:3999/api/assets/t/app.html";
+        let may = |kind, url| app_may_load(&csp, document, kind, url);
+        assert!(may("Document", document));
+        assert!(may("Fetch", "https://api.example.com/v1?q=1"));
+        assert!(may("XHR", "https://plain.example.com/"));
+        assert!(may("Script", "https://a.cdn.example.org:8443/a.js"));
+        for (kind, url) in [
+            ("Document", "http://127.0.0.1:3999/api/assets/t/other.html"),
+            ("Document", "https://api.example.com/"),
+            ("Script", "https://api.example.com/a.js"),
+            ("Fetch", "https://a.cdn.example.org:8443/a.js"),
+            ("Script", "https://a.cdn.example.org/a.js"),
+            ("Script", "https://cdn.example.org:8443/a.js"),
+            ("Script", "https://evilcdn.example.org:8443/a.js"),
+            ("Fetch", "http://api.example.com/"),
+            ("Fetch", "https://api.example.com.evil.example/"),
+            ("Fetch", "https://evil.example/"),
+            ("Manifest", "https://api.example.com/"),
+        ] {
+            assert!(!may(kind, url), "{kind} {url}");
+        }
+        let hosts = [
+            "*.cdn.example.org:8443",
+            "api.example.com:443",
+            "plain.example.com:443",
+            "plain.example.com:80",
+        ];
+        assert_eq!(app_hosts(&csp), Some(hosts.map(String::from).to_vec()));
+        assert_eq!(app_hosts(&Value::Null), Some(Vec::new()));
+
+        let framing = json!({"frameDomains": ["https://maps.example.net"]});
+        let map = "https://maps.example.net/map";
+        assert!(app_may_load(&framing, document, "Document", map));
+        assert!(app_frames(&framing, map) && !app_frames(&framing, document));
+        assert_eq!(app_hosts(&framing), None);
     }
 
     #[test]

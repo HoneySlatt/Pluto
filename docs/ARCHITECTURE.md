@@ -148,11 +148,15 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **Terminal.** `frozen/src/terminal.rs` uses `alacritty_terminal` as an emulator only. The shell
   runs on the server; its input and size go out as `terminal.write` and `terminal.resize`.
 - **Preview.** `frozen/src/preview.rs` drives a local headless Chromium-family browser over the
-  DevTools protocol and paints its screencast frames. In a tab that shows an agent's page or an MCP
-  app, every document it loads gets a Content-Security-Policy header on its way in (DevTools'
-  `Fetch` domain): a page reaches nothing outside itself (`html_render::PAGE_POLICY`), an app only
-  the origins it declares (`mcp_app::content_security_policy`). **Chromium 159 ignores that header**:
-  until [DW1](design-and-web.md#milestones), a page reaches the internet. `frozen/src/server_browser.rs` shows
+  DevTools protocol and paints its screencast frames. A tab that shows an agent's page or an MCP app
+  is held (`frozen/src/preview/guard.rs`,
+  [ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)): it lives in a browser context
+  whose proxy leads nowhere but for the hosts it may reach, each of its requests is checked before
+  it leaves (DevTools' `Fetch` domain), and each document it loads is handed over with a
+  Content-Security-Policy header. A page reaches its own folder on the server, and scripts, styles
+  and fonts of a short list of hosts (`html_render::page_policy`, `page_may_load`); an app, the
+  origins it declares (`mcp_app::content_security_policy`, `app_may_load`). A link that the owner
+  clicks in one shows its address before it opens in their browser (`ui/page_links.rs`). `frozen/src/server_browser.rs` shows
   the server's own browser tabs, streamed as JPEG frames over a second WebSocket
   (`/api/preview-stream/ws`). The files of the same names in `frozen/src/ui/` are their views.
 - **Theme.** `frozen/src/theme.rs` holds Pluto's palette, one constant: the client has no light

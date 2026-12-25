@@ -241,6 +241,21 @@ While an agent thinks and nothing comes from the server, the window draws 14 tim
 pace of its label. It asked for about 27 before, as the owner's client was seen to draw (28 a second,
 35 to 40 % of a core); while a worktree is made, 60, against the screen's 240.
 
+## Agents' pages held
+
+What keeping an agent's page to its hosts costs
+([ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)), on 2026-12-25: Chromium 159, headless,
+its processes' own share of memory (PSS) summed.
+
+| Where the pages live, beside a browser's tab | One page | Five pages |
+|---|---|---|
+| In the tab's own context | 438 MB | 474 MB |
+| Each in a context of its own, with a closed proxy | 477 MB | 665 MB |
+| In a second Chromium | 620 MB | 657 MB |
+
+The client is between the first two lines: agents' pages of one server share a context, and each MCP
+app that declares other hosts has its own.
+
 ## The fork
 
 Budget: at most 80 MB resident at rest, agents' processes and Chromium excluded; 0 wake-ups of its

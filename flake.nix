@@ -78,6 +78,9 @@
         pkgs.python3
         # scripts/durable-write-order.py, which sees the durable write's syncs.
         pkgs.strace
+        # The client's tests of what an agent's page reaches, in a real browser
+        # (frozen/src/preview/reach_tests.rs).
+        pkgs.chromium
       ];
       # What scripts/measure.sh runs (docs/measurements.md): the heap by call stack, repeated
       # starts, wake-ups per thread, and a headless compositor for the client's real window. And

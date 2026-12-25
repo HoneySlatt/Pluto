@@ -77,6 +77,7 @@ pub mod organize;
 pub mod organize_dialog;
 #[cfg(test)]
 mod organize_tests;
+pub(crate) mod page_links;
 pub mod palette;
 pub mod park;
 pub mod pickers;

@@ -8,13 +8,76 @@ use serde_json::Value;
 
 use crate::model::TurnItem;
 
-/// The Content-Security-Policy of an agent's published page: the page itself, its inline code
-/// and `data:` images, nothing from elsewhere, no network, no frames (ADR-0051: a page that
-/// loads a script from a CDN shows without it).
-pub const PAGE_POLICY: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; \
-    style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; \
-    media-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; \
-    base-uri 'self'; form-action 'none'";
+/// The hosts of libraries whose scripts, styles and fonts an agent's page may load (ADR-0106).
+const LIBRARY_HOSTS: [&str; 6] = [
+    "cdnjs.cloudflare.com",
+    "cdn.jsdelivr.net",
+    "cdn.tailwindcss.com",
+    "code.jquery.com",
+    "unpkg.com",
+    "cdn.plot.ly",
+];
+/// Google Fonts: its styles come from the first host, its fonts from the second.
+const STYLE_HOST: &str = "fonts.googleapis.com";
+const FONT_HOST: &str = "fonts.gstatic.com";
+
+/// Every host an agent's page may load from, besides its own folder.
+pub fn page_hosts() -> impl Iterator<Item = &'static str> {
+    LIBRARY_HOSTS.into_iter().chain([STYLE_HOST, FONT_HOST])
+}
+
+/// The Content-Security-Policy of an agent's published page: its own files and inline code, `data:`
+/// images, fonts and media, the scripts, styles and fonts of the listed hosts, and nothing else of
+/// the network (ADR-0106). `'unsafe-eval'` reaches nothing more, and libraries of the list compile
+/// their templates with it.
+pub fn page_policy() -> String {
+    let libraries = LIBRARY_HOSTS
+        .map(|host| format!("https://{host}"))
+        .join(" ");
+    format!(
+        "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' {libraries}; \
+         style-src 'self' 'unsafe-inline' {libraries} https://{STYLE_HOST}; \
+         img-src 'self' data:; font-src 'self' data: {libraries} https://{FONT_HOST}; \
+         media-src 'self' data:; connect-src 'none'; frame-src 'self'; object-src 'none'; \
+         base-uri 'self'; form-action 'none'"
+    )
+}
+
+/// The folder of the page at `url`, whose files it may load and frame: the server signs an address
+/// for a page and what lies beside and below it.
+pub fn page_folder(url: &str) -> &str {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let folder = url[..end].rfind('/').map_or(end, |slash| slash + 1);
+    &url[..folder]
+}
+
+/// Whether an agent's page whose files are in `folder` may ask for `url`, `kind` being DevTools'
+/// name for what it asks (`Network.ResourceType`). The policy says the same to the page; this holds
+/// where a policy has no word, as for a page that goes elsewhere.
+pub fn page_may_load(folder: &str, kind: &str, url: &str) -> bool {
+    if url.starts_with("data:") {
+        return kind != "Document";
+    }
+    if folder.contains("://") && url.starts_with(folder) {
+        return matches!(
+            kind,
+            "Document" | "Script" | "Stylesheet" | "Font" | "Image" | "Media" | "TextTrack"
+        );
+    }
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    let library = LIBRARY_HOSTS.contains(&host);
+    url.scheme() == "https"
+        && url.port().is_none()
+        && match kind {
+            "Script" => library,
+            "Stylesheet" => library || host == STYLE_HOST,
+            "Font" => library || host == FONT_HOST,
+            _ => false,
+        }
+}
 
 pub const MIN_HEIGHT: f32 = 80.0;
 pub const MAX_HEIGHT: f32 = 2000.0;
@@ -135,26 +198,84 @@ impl HtmlRender {
 
 #[cfg(test)]
 mod tests {
-    /// A published page reaches nothing outside itself.
+    use super::*;
+    use serde_json::json;
+
+    /// The policy leaves nothing open but what ADR-0106 lists.
     #[test]
-    fn a_page_reaches_nothing_outside_itself() {
+    fn a_pages_policy_names_the_listed_hosts_alone() {
+        let policy = page_policy();
         for directive in [
             "default-src 'none'",
             "connect-src 'none'",
-            "frame-src 'none'",
+            "img-src 'self' data:;",
+            "frame-src 'self';",
             "object-src 'none'",
             "form-action 'none'",
         ] {
-            assert!(
-                super::PAGE_POLICY.contains(directive),
-                "{directive} missing"
-            );
+            assert!(policy.contains(directive), "{directive} missing");
         }
-        assert!(!super::PAGE_POLICY.contains("https:"));
+        let named = policy.split([' ', ';']).filter(|word| word.contains("//"));
+        for source in named {
+            let host = source
+                .strip_prefix("https://")
+                .expect("an address in https");
+            assert!(page_hosts().any(|listed| listed == host), "{host}");
+        }
+        for host in page_hosts() {
+            assert!(policy.contains(&format!("https://{host}")), "{host}");
+        }
     }
 
-    use super::*;
-    use serde_json::json;
+    #[test]
+    fn a_page_loads_its_folder_and_the_listed_hosts() {
+        let page = "http://127.0.0.1:3999/api/assets/t.s/deck.html?v=1#two";
+        let folder = page_folder(page);
+        assert_eq!(folder, "http://127.0.0.1:3999/api/assets/t.s/");
+        let may = |kind, url| page_may_load(folder, kind, url);
+        assert!(may("Document", page));
+        assert!(may(
+            "Image",
+            "http://127.0.0.1:3999/api/assets/t.s/assets/a.png"
+        ));
+        assert!(may("Script", "https://unpkg.com/react@19/index.js"));
+        assert!(may(
+            "Stylesheet",
+            "https://fonts.googleapis.com/css2?family=Inter"
+        ));
+        assert!(may("Font", "https://fonts.gstatic.com/s/inter.woff2"));
+        assert!(may("Image", "data:image/png;base64,AA=="));
+        for (kind, url) in [
+            (
+                "Document",
+                "http://127.0.0.1:3999/api/assets/other/deck.html",
+            ),
+            ("Script", "http://127.0.0.1:3999/api/threads"),
+            ("Fetch", "http://127.0.0.1:3999/api/assets/t.s/deck.html"),
+            ("Document", "https://unpkg.com/react@19/index.js"),
+            ("Image", "https://unpkg.com/a.png"),
+            ("Fetch", "https://unpkg.com/react@19/index.js"),
+            ("Script", "http://unpkg.com/react@19/index.js"),
+            ("Script", "https://unpkg.com:8443/react@19/index.js"),
+            ("Script", "https://unpkg.com.evil.example/a.js"),
+            ("Script", "https://unpkg.com@evil.example/a.js"),
+            ("Script", "https://sub.unpkg.com/a.js"),
+            ("Script", "https://fonts.gstatic.com/a.js"),
+            ("Document", "data:text/html,x"),
+            ("Script", "file:///etc/passwd"),
+            ("Script", "not an address"),
+        ] {
+            assert!(!may(kind, url), "{kind} {url}");
+        }
+        // Without a server's address there is no folder that everything starts with.
+        for odd in ["", "about:blank", "?", "page.html"] {
+            assert!(!page_may_load(
+                page_folder(odd),
+                "Script",
+                "http://a.example/x"
+            ));
+        }
+    }
 
     fn item(tool: &str, status: &str, output: Value) -> TurnItem {
         serde_json::from_value(json!({

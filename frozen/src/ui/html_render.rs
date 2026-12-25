@@ -177,15 +177,11 @@ impl App {
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             page_ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            self.page_link_card(&mut page_ui, area, tab);
             // Shown once the page reported its height, like upstream's
             // `ready` on the frame's first size message.
             shown = self.page_view(&mut page_ui, area, tab, state, scrolls, true)
                 && state.content_height.is_some();
-            if let Some(engine) = &self.preview.engine {
-                for link in engine.take_links(tab) {
-                    widgets::open_external(&link);
-                }
-            }
         }
         if !shown {
             // The frame stays clear until the page is ready.
@@ -318,7 +314,7 @@ impl App {
             page.drawn = false;
         }
         for tab in closed {
-            self.preview.textures.remove(&tab);
+            self.preview.forget(tab);
         }
     }
 }

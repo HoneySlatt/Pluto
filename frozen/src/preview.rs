@@ -21,17 +21,23 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use eframe::egui;
 use serde_json::{Value, json};
 
 mod find;
+mod guard;
+#[cfg(test)]
+mod reach_tests;
 
 use find::Search;
 pub use find::{Found, Outcome};
+use guard::{Answer, Frames, Reach};
 
 /// Chromium-family browsers that can run headless, by command name;
 /// `T3_PREVIEW_BROWSER` names another.
@@ -156,8 +162,9 @@ enum Request {
         tab: u64,
         url: String,
         html: String,
-        /// The Content-Security-Policy of the app's documents.
-        policy: String,
+        /// The address of the app's own document, and what it declared to reach (`_meta.ui.csp`).
+        document: String,
+        csp: Value,
     },
     /// Runs a script in the page (an MCP app host's message to its app).
     Evaluate {
@@ -207,7 +214,8 @@ pub struct TabState {
     pub error: Option<String>,
     /// A render tab's content height in CSS pixels, as its page reports it.
     pub content_height: Option<f32>,
-    /// Links a render tab's page opened, for the client to open elsewhere.
+    /// The last address a render tab's page asked to go to or to open after a click, for the client
+    /// to offer.
     pub links: Vec<String>,
     /// What the last search of the page found.
     pub found: Option<Found>,
@@ -225,19 +233,28 @@ pub struct Preview {
     commands: Sender<Input>,
     tabs: Arc<Mutex<HashMap<u64, TabState>>>,
     pub failure: Arc<Mutex<Option<String>>>,
+    /// The origin the browser was started to take for a safe one (`guard::plain_origin`).
+    origin: Option<String>,
     /// Joined on drop, so the browser and its profile are gone before the
     /// client exits.
     engine: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Preview {
-    pub fn start(ctx: egui::Context) -> Self {
+    /// Starts the browser for the pages of the Pluto server at `server`.
+    pub fn start(ctx: egui::Context, server: &str) -> Self {
+        Self::start_with(ctx, server, Vec::new())
+    }
+
+    /// The same, with `switches` of the browser's own besides.
+    fn start_with(ctx: egui::Context, server: &str, switches: Vec<String>) -> Self {
+        let switches = [self::switches(ctx.pixels_per_point(), server), switches].concat();
         let (commands, inbox) = mpsc::channel();
         let tabs = Arc::new(Mutex::new(HashMap::new()));
         let failure = Arc::new(Mutex::new(None));
         let (shared, failed, browser) = (tabs.clone(), failure.clone(), commands.clone());
         let engine = std::thread::spawn(move || {
-            if let Err(error) = run(inbox, browser, &shared, &ctx) {
+            if let Err(error) = run(inbox, browser, &shared, &ctx, &switches) {
                 if let Ok(mut failure) = failed.lock() {
                     *failure = Some(error);
                 }
@@ -248,8 +265,15 @@ impl Preview {
             commands,
             tabs,
             failure,
+            origin: guard::plain_origin(server),
             engine: Some(engine),
         }
+    }
+
+    /// Whether the pages of `server` load in this browser. One it was not started for may not.
+    pub fn serves(&self, server: &str) -> bool {
+        let origin = guard::plain_origin(server);
+        origin.is_none() || origin == self.origin
     }
 
     pub fn tab(&self, tab: u64) -> Option<TabState> {
@@ -295,13 +319,15 @@ impl Preview {
             })
             .unwrap_or_default()
     }
-    /// A render tab showing `html` as the document at `url`.
-    pub fn open_app(&self, tab: u64, url: String, html: String, policy: String) {
+    /// A render tab for an MCP app: `html`, shown as the document at `url`, frames the app's own at
+    /// `document`, which reaches what `csp`, its `_meta.ui.csp`, declares.
+    pub fn open_app(&self, tab: u64, url: String, html: String, document: String, csp: Value) {
         self.send(Request::OpenApp {
             tab,
             url,
             html,
-            policy,
+            document,
+            csp,
         });
     }
     /// Runs `expression` in the tab's page.
@@ -396,6 +422,11 @@ pub(crate) struct FakeBrowser {
 #[cfg(test)]
 impl FakeBrowser {
     pub(crate) fn new() -> (Preview, Self) {
+        Self::serving("")
+    }
+
+    /// The browser of the pages of `server`.
+    pub(crate) fn serving(server: &str) -> (Preview, Self) {
         let (commands, inbox) = mpsc::channel();
         let tabs = Arc::default();
         let browser = Self {
@@ -406,6 +437,7 @@ impl FakeBrowser {
             commands,
             tabs,
             failure: Arc::default(),
+            origin: guard::plain_origin(server),
             engine: None,
         };
         (preview, browser)
@@ -453,6 +485,7 @@ impl FakeBrowser {
         let inputs = self.inbox.try_iter();
         let gone_to = inputs.filter_map(|input| match input {
             Input::Panel(Request::Navigate { url, .. }) => Some(url),
+            Input::Panel(Request::Open { url, .. }) => url,
             _ => None,
         });
         gone_to.collect()
@@ -489,16 +522,33 @@ impl Drop for Preview {
 struct Page {
     target: String,
     session: String,
+    /// The address it goes to once set up, and how many of its settings are not answered yet.
+    first: Option<String>,
+    unset: usize,
     viewport: Option<(u32, u32, f32)>,
     visible: bool,
     casting: bool,
     /// How many cast frames were shown, to tell one that came before a still.
     casts: u64,
-    /// A published page: lossless frames, a height binding, no popups.
-    render: bool,
+    /// What a render tab's page may reach: such a page has lossless frames, a height binding and no
+    /// windows. None for a browser's tab, which goes where the owner sends it.
+    reach: Option<Arc<Reach>>,
+    /// When the owner last clicked or pressed a key on it.
+    used: Option<Instant>,
 }
 
+/// How long after a click a page's window or link is taken for what was clicked.
+const CLICKED: Duration = Duration::from_secs(2);
+
 impl Page {
+    /// The address `url` that the page asked for, when the owner can be asked about it: it comes
+    /// from their click, and leads to a site.
+    fn offered(&self, url: &str) -> Option<String> {
+        let clicked = self.used.is_some_and(|used| used.elapsed() < CLICKED);
+        let site = url.starts_with("http://") || url.starts_with("https://");
+        (clicked && site).then(|| url.to_owned())
+    }
+
     /// The page's size in CSS pixels, once its area gave it one.
     fn size(&self) -> Option<(f32, f32)> {
         self.viewport
@@ -514,30 +564,35 @@ const ELEMENT_SCRIPT: &str = r#"(function(x,y){var el=document.elementFromPoint(
 /// The binding a render tab's page reports its content height through.
 const HEIGHT_BINDING: &str = "__plutoContentHeight";
 
+/// Lets a page, a frame or a worker that waits before it runs go on.
+const RESUME: &str = "Runtime.runIfWaitingForDebugger";
+
 /// The binding an MCP app's host page relays the app's messages through
 /// (`crate::ui::mcp_apps`).
 pub const APP_BINDING: &str = "__plutoMcpApp";
 
-/// An MCP app's tab: the host page the client answers at `host`, and the policy of the app's
-/// documents.
-struct AppPage {
-    host: String,
-    html: String,
-    policy: String,
+/// A tab on its way to its page.
+struct Opening {
+    tab: u64,
+    url: Option<String>,
+    reach: Option<Arc<Reach>>,
 }
 
-/// A document's response headers with `policy` added. A policy the document sent itself stays:
-/// browsers enforce every policy given, so it can only narrow what `policy` allows.
-fn with_policy(headers: &Value, policy: &str) -> Value {
-    let mut headers = headers.as_array().cloned().unwrap_or_default();
-    headers.push(json!({"name": "Content-Security-Policy", "value": policy}));
-    Value::Array(headers)
+/// A browser context of the render tabs, by its settings (`Reach::context`).
+enum Context {
+    /// Asked for, with the tabs that wait for it.
+    Awaited(Vec<Opening>),
+    Ready(String),
+}
+
+fn encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// Reports the content height as the server measures it and as the
 /// render bootstrap reports it to a framed client (`size-changed`): the
 /// scroll height once the page overflows, else the document's own height.
-const HEIGHT_SCRIPT: &str = r#"(function(){var h;function z(){var r=document.documentElement;if(!r||!window.__plutoContentHeight)return;var v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.__plutoContentHeight(String(v));}if(window.ResizeObserver){var o=new ResizeObserver(z);document.addEventListener("DOMContentLoaded",function(){o.observe(document.documentElement);if(document.body)o.observe(document.body);z();});}window.addEventListener("load",z);})();"#;
+const HEIGHT_SCRIPT: &str = r#"(function(){if(window!==window.top)return;var h;function z(){var r=document.documentElement;if(!r||!window.__plutoContentHeight)return;var v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.__plutoContentHeight(String(v));}if(window.ResizeObserver){var o=new ResizeObserver(z);document.addEventListener("DOMContentLoaded",function(){o.observe(document.documentElement);if(document.body)o.observe(document.body);z();});}window.addEventListener("load",z);})();"#;
 
 /// The headless browser process and its temporary profile.
 struct Process {
@@ -563,12 +618,16 @@ impl Drop for Process {
 struct Profile(PathBuf);
 
 impl Profile {
-    /// A fresh, empty profile: one per process.
+    /// A fresh, empty profile.
     fn create() -> Result<Self, String> {
         let path = profile_path();
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).map_err(|_| "Could not create the preview profile")?;
-        Ok(Self(path))
+        let profile = Self(path);
+        let folder = profile.0.join("Default");
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(folder.join("Preferences"), guard::PREFERENCES))
+            .map_err(|_| "Could not create the preview profile")?;
+        Ok(profile)
     }
 }
 
@@ -578,9 +637,12 @@ impl Drop for Profile {
     }
 }
 
-/// The temporary profile's path.
+/// The temporary profile's path, another at each call: a browser may start while the last one of
+/// this process stops.
 fn profile_path() -> PathBuf {
-    std::env::temp_dir().join(format!("pluto-preview-{}", std::process::id()))
+    static STARTED: AtomicU64 = AtomicU64::new(0);
+    let nth = STARTED.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("pluto-preview-{}-{nth}", std::process::id()))
 }
 
 /// A pipe's read and write ends, closed when dropped.
@@ -596,34 +658,46 @@ fn pipe() -> Result<(OwnedFd, OwnedFd), String> {
 
 /// Starts the browser; returns it, the pipe it reads commands from and
 /// the pipe it answers on.
-fn launch(scale: f32) -> Result<(Process, File, File), String> {
+fn launch(switches: &[String]) -> Result<(Process, File, File), String> {
     let binary = browser_binary().ok_or("No Chromium-based browser was found")?;
-    start(&binary, scale)
+    start(&binary, switches, Profile::create()?)
 }
 
-/// The browser's switches, for a window drawn at `scale`.
+/// The browser's switches, for a window drawn at `scale` and the pages of `server`.
 ///
 /// Chromium casts at the scale it started with, whatever scale a page is given after: without the
 /// switch, a page at 1.5 is cast at 1 and its text blurs. A window moved to a denser screen keeps
 /// the first screen's detail while its page moves.
-fn switches(scale: f32) -> Vec<String> {
+fn switches(scale: f32, server: &str) -> Vec<String> {
     let mut switches = [
         "--no-first-run",
         "--no-default-browser-check",
         "--mute-audio",
         "--disable-background-networking",
         "--disable-sync",
+        // Nothing is asked of Google that no page asked for: without these, Chromium asks for the
+        // updates of its parts, and for the accounts signed in, each time it starts.
+        "--disable-component-update",
+        "--gaia-url=http://127.0.0.1:9",
     ]
     .map(String::from)
     .to_vec();
     switches.push(format!("--force-device-scale-factor={scale}"));
+    if let Some(origin) = guard::plain_origin(server) {
+        switches.push(format!(
+            "--unsafely-treat-insecure-origin-as-secure={origin}"
+        ));
+    }
     switches
 }
 
-/// Starts `binary` headless on a fresh profile, for a window drawn at `scale`. Whatever fails, the
-/// profile and the pipes' descriptors are released.
-fn start(binary: &std::path::Path, scale: f32) -> Result<(Process, File, File), String> {
-    let profile = Profile::create()?;
+/// Starts `binary` headless on `profile`. Whatever fails, the profile and the pipes'
+/// descriptors are released.
+fn start(
+    binary: &std::path::Path,
+    switches: &[String],
+    profile: Profile,
+) -> Result<(Process, File, File), String> {
     let (commands_read, commands_write) = pipe()?;
     let (answers_read, answers_write) = pipe()?;
     let mut command = Command::new(binary);
@@ -631,7 +705,7 @@ fn start(binary: &std::path::Path, scale: f32) -> Result<(Process, File, File), 
         .arg("--headless=new")
         .arg("--remote-debugging-pipe")
         .arg(format!("--user-data-dir={}", profile.0.display()))
-        .args(switches(scale))
+        .args(switches)
         .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -686,16 +760,24 @@ struct Devtools {
 }
 
 enum Pending {
-    Created {
-        tab: u64,
-        url: Option<String>,
-        render: bool,
+    /// The render tabs' context with these settings.
+    Context {
+        settings: String,
     },
+    Created(Opening),
     Attached {
-        tab: u64,
+        opening: Opening,
         target: String,
-        url: Option<String>,
-        render: bool,
+    },
+    /// A setting of a new page, which loads nothing before all are answered.
+    Setting {
+        tab: u64,
+    },
+    /// The body of a document paused in `session`, which its answer gives back with its policy.
+    Body {
+        session: String,
+        reach: Arc<Reach>,
+        paused: Value,
     },
     History {
         tab: u64,
@@ -754,13 +836,127 @@ impl Devtools {
     }
 }
 
+/// Creates the target of a tab, in its context if it has one.
+fn create(devtools: &mut Devtools, opening: Opening, context: Option<&str>) -> Result<(), String> {
+    let mut params = json!({"url": "about:blank"});
+    if let Some(context) = context {
+        params["browserContextId"] = json!(context);
+    }
+    devtools.send(
+        None,
+        "Target.createTarget",
+        params,
+        Pending::Created(opening),
+    )
+}
+
+/// Opens a tab: in the browser's own context, or for a render tab in the one that lets it reach
+/// what it may, created if none has these settings yet.
+fn open(
+    devtools: &mut Devtools,
+    contexts: &mut HashMap<String, Context>,
+    opening: Opening,
+) -> Result<(), String> {
+    let Some(reach) = &opening.reach else {
+        return create(devtools, opening, None);
+    };
+    let settings = reach.context();
+    let key = settings.to_string();
+    match contexts.get_mut(&key) {
+        Some(Context::Ready(context)) => create(devtools, opening, Some(context.as_str())),
+        Some(Context::Awaited(waiting)) => {
+            waiting.push(opening);
+            Ok(())
+        }
+        None => {
+            contexts.insert(key.clone(), Context::Awaited(vec![opening]));
+            devtools.send(
+                None,
+                "Target.createBrowserContext",
+                settings,
+                Pending::Context { settings: key },
+            )
+        }
+    }
+}
+
+/// What holds a render tab's page, or one of its frames, to what it may reach.
+fn holds() -> Vec<(&'static str, Value)> {
+    let patterns = json!([
+        {"urlPattern": "*", "requestStage": "Request"},
+        {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"},
+    ]);
+    vec![
+        ("Page.enable", json!({})),
+        ("Fetch.enable", json!({"patterns": patterns})),
+        (
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": guard::WITHOUT_CALLS, "runImmediately": true}),
+        ),
+        // Its frames and workers, each held in its turn.
+        (
+            "Target.setAutoAttach",
+            json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
+        ),
+    ]
+}
+
+/// Sets up a new tab's page in `session`. It goes to its address once Chromium has answered every
+/// setting: sent along with them, the first document would load before they hold it.
+fn begin(
+    devtools: &mut Devtools,
+    opening: Opening,
+    target: String,
+    session: String,
+) -> Result<Page, String> {
+    let Opening { tab, url, reach } = opening;
+    let mut settings = Vec::new();
+    if reach.is_some() {
+        settings.extend(holds());
+        settings.extend([
+            // The client draws dark appearances only.
+            (
+                "Emulation.setEmulatedMedia",
+                json!({"features": [{"name": "prefers-color-scheme", "value": "dark"}]}),
+            ),
+            ("Runtime.addBinding", json!({"name": HEIGHT_BINDING})),
+            ("Runtime.addBinding", json!({"name": APP_BINDING})),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": HEIGHT_SCRIPT}),
+            ),
+            ("Runtime.enable", json!({})),
+        ]);
+    } else {
+        settings.push(("Page.enable", json!({})));
+    }
+    settings.push((RESUME, json!({})));
+    let unset = settings.len();
+    for (method, params) in settings {
+        devtools.send(Some(&session), method, params, Pending::Setting { tab })?;
+    }
+    Ok(Page {
+        target,
+        session,
+        first: url,
+        unset,
+        viewport: None,
+        visible: true,
+        casting: false,
+        casts: 0,
+        reach,
+        used: None,
+    })
+}
+
 fn run(
     inbox: Receiver<Input>,
     browser: Sender<Input>,
     tabs: &Mutex<HashMap<u64, TabState>>,
     ctx: &egui::Context,
+    switches: &[String],
 ) -> Result<(), String> {
-    let (_process, pipe, answers) = launch(ctx.pixels_per_point())?;
+    let (_process, pipe, answers) = launch(switches)?;
     drive(pipe, answers, inbox, browser, tabs, ctx)
 }
 
@@ -804,11 +1000,20 @@ fn drive(
         json!({"discover": true}),
         Pending::Ignore,
     )?;
+    // Every page waits before it loads, so that a window a render tab opens never does.
+    devtools.send(
+        None,
+        "Target.setAutoAttach",
+        json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+            "filter": [{"type": "page"}]}),
+        Pending::Ignore,
+    )?;
     let mut pages: HashMap<u64, Page> = HashMap::new();
-    // Windows a render tab's page opened, by target, with the tab.
-    let mut popups: HashMap<String, u64> = HashMap::new();
-    // MCP app host pages: their URL, document and the app's policy, by tab.
-    let mut app_pages: HashMap<u64, AppPage> = HashMap::new();
+    let mut frames = Frames::default();
+    // The sessions of the tabs' pages that wait to be set up, by target.
+    let mut arrived: HashMap<String, String> = HashMap::new();
+    // The render tabs' contexts, by their settings.
+    let mut contexts: HashMap<String, Context> = HashMap::new();
     let update = |tab: u64, f: &mut dyn FnMut(&mut TabState)| {
         if let Ok(mut tabs) = tabs.lock() {
             f(tabs.entry(tab).or_default());
@@ -830,39 +1035,39 @@ fn drive(
                         tab,
                         url,
                         html,
-                        policy,
+                        document,
+                        csp,
                     } => {
-                        app_pages.insert(
-                            tab,
-                            AppPage {
-                                host: url.clone(),
-                                html,
-                                policy,
-                            },
-                        );
                         update(tab, &mut |state| state.loading = true);
-                        devtools.send(
-                            None,
-                            "Target.createTarget",
-                            json!({"url": "about:blank"}),
-                            Pending::Created {
-                                tab,
-                                url: Some(url),
-                                render: true,
-                            },
-                        )?;
+                        let reach = Some(Arc::new(Reach::App {
+                            host: url.clone(),
+                            html,
+                            document,
+                            csp,
+                        }));
+                        let url = Some(url);
+                        let opening = Opening { tab, url, reach };
+                        open(&mut devtools, &mut contexts, opening)?;
                     }
                     Request::Open { tab, url, render } => {
                         update(tab, &mut |state| state.loading = url.is_some());
-                        devtools.send(
-                            None,
-                            "Target.createTarget",
-                            json!({"url": "about:blank"}),
-                            Pending::Created { tab, url, render },
-                        )?;
+                        let page = url.as_deref().filter(|_| render);
+                        let reach = page.map(|url| Arc::new(Reach::page(url)));
+                        let opening = Opening { tab, url, reach };
+                        open(&mut devtools, &mut contexts, opening)?;
                     }
                     Request::Navigate { tab, url } => {
-                        if let Some(session) = session_of(&pages, tab) {
+                        // Another page of the same tab is held to its own folder.
+                        if let Some(page) = pages.get_mut(&tab)
+                            && matches!(page.reach.as_deref(), Some(Reach::Page { .. }))
+                        {
+                            page.reach = Some(Arc::new(Reach::page(&url)));
+                        }
+                        if let Some(page) = pages.get_mut(&tab)
+                            && page.unset > 0
+                        {
+                            page.first = Some(url);
+                        } else if let Some(session) = session_of(&pages, tab) {
                             update(tab, &mut |state| {
                                 state.loading = true;
                                 state.error = None;
@@ -943,6 +1148,11 @@ fn drive(
                         event,
                         modifiers,
                     } => {
+                        if let Pointer::Press { .. } | Pointer::Release { .. } = event
+                            && let Some(page) = pages.get_mut(&tab)
+                        {
+                            page.used = Some(Instant::now());
+                        }
                         if let Some(session) = session_of(&pages, tab) {
                             let params = match event {
                                 Pointer::Move { x, y } => {
@@ -977,6 +1187,9 @@ fn drive(
                         }
                     }
                     Request::Key { tab, stroke } => {
+                        if let Some(page) = pages.get_mut(&tab) {
+                            page.used = Some(Instant::now());
+                        }
                         if let Some(session) = session_of(&pages, tab) {
                             let kind = match (stroke.pressed, stroke.text.is_some()) {
                                 (true, true) => "keyDown",
@@ -1057,7 +1270,7 @@ fn drive(
                         }
                     }
                     Request::Close { tab } => {
-                        app_pages.remove(&tab);
+                        frames.closed(tab);
                         if let Some(page) = pages.remove(&tab) {
                             devtools.send(
                                 None,
@@ -1130,105 +1343,113 @@ fn drive(
                     let found = find::answer(asked, &message);
                     update(tab, &mut |state| state.found = Some(found));
                 }
-                Some(Pending::Created { tab, url, render }) => {
-                    let Some(target) = result["targetId"].as_str() else {
-                        update(tab, &mut |state| {
+                Some(Pending::Context { settings }) => {
+                    let ready = result["browserContextId"].as_str().map(str::to_owned);
+                    let Some(Context::Awaited(waiting)) = contexts.remove(&settings) else {
+                        continue;
+                    };
+                    let Some(context) = ready else {
+                        // Never in a context that would let it reach more.
+                        for Opening { tab, .. } in waiting {
+                            update(tab, &mut |state| {
+                                state.error = Some("Could not open the page".into())
+                            });
+                        }
+                        continue;
+                    };
+                    for name in guard::LOCAL_NETWORK {
+                        devtools.send(
+                            None,
+                            "Browser.setPermission",
+                            json!({"permission": {"name": name}, "setting": "granted",
+                                "browserContextId": context}),
+                            Pending::Ignore,
+                        )?;
+                    }
+                    devtools.send(
+                        None,
+                        "Browser.setDownloadBehavior",
+                        json!({"behavior": "deny", "browserContextId": context}),
+                        Pending::Ignore,
+                    )?;
+                    for opening in waiting {
+                        create(&mut devtools, opening, Some(&context))?;
+                    }
+                    contexts.insert(settings, Context::Ready(context));
+                }
+                Some(Pending::Body {
+                    session,
+                    reach,
+                    paused,
+                }) => {
+                    let (method, answer) = guard::document(&reach, &paused, result);
+                    devtools.send(Some(&session), method, answer, Pending::Ignore)?;
+                }
+                Some(Pending::Created(opening)) => {
+                    let Some(target) = result["targetId"].as_str().map(str::to_owned) else {
+                        update(opening.tab, &mut |state| {
                             state.error = Some("Could not open the page".into())
                         });
                         continue;
                     };
+                    let session = arrived.remove(&target);
+                    // Closed before it had a page.
+                    if !tabs
+                        .lock()
+                        .is_ok_and(|tabs| tabs.contains_key(&opening.tab))
+                    {
+                        devtools.send(
+                            None,
+                            "Target.closeTarget",
+                            json!({"targetId": target}),
+                            Pending::Ignore,
+                        )?;
+                        continue;
+                    }
+                    if let Some(session) = session {
+                        let tab = opening.tab;
+                        let page = begin(&mut devtools, opening, target, session)?;
+                        pages.insert(tab, page);
+                        continue;
+                    }
                     devtools.send(
                         None,
                         "Target.attachToTarget",
                         json!({"targetId": target, "flatten": true}),
-                        Pending::Attached {
-                            tab,
-                            target: target.to_owned(),
-                            url,
-                            render,
-                        },
+                        Pending::Attached { target, opening },
                     )?;
                 }
-                Some(Pending::Attached {
-                    tab,
-                    target,
-                    url,
-                    render,
-                }) => {
+                Some(Pending::Attached { opening, target }) => {
                     let Some(session) = result["sessionId"].as_str().map(str::to_owned) else {
                         continue;
                     };
-                    devtools.send(Some(&session), "Page.enable", json!({}), Pending::Ignore)?;
-                    if render {
-                        // The client draws dark appearances only.
-                        devtools.send(
-                            Some(&session),
-                            "Emulation.setEmulatedMedia",
-                            json!({"features": [{"name": "prefers-color-scheme", "value": "dark"}]}),
-                            Pending::Ignore,
-                        )?;
-                        devtools.send(
-                            Some(&session),
-                            "Runtime.addBinding",
-                            json!({"name": HEIGHT_BINDING}),
-                            Pending::Ignore,
-                        )?;
-                        devtools.send(
-                            Some(&session),
-                            "Runtime.addBinding",
-                            json!({"name": APP_BINDING}),
-                            Pending::Ignore,
-                        )?;
-                        // Every document's response, to give it its policy; an app's host
-                        // page, answered by the client itself.
-                        let mut patterns = vec![json!({
-                            "urlPattern": "*",
-                            "resourceType": "Document",
-                            "requestStage": "Response",
-                        })];
-                        if let Some(app) = app_pages.get(&tab) {
-                            patterns
-                                .push(json!({"urlPattern": app.host, "requestStage": "Request"}));
-                        }
-                        devtools.send(
-                            Some(&session),
-                            "Fetch.enable",
-                            json!({"patterns": patterns}),
-                            Pending::Ignore,
-                        )?;
-                        devtools.send(
-                            Some(&session),
-                            "Page.addScriptToEvaluateOnNewDocument",
-                            json!({"source": HEIGHT_SCRIPT}),
-                            Pending::Ignore,
-                        )?;
-                        devtools.send(
-                            Some(&session),
-                            "Runtime.enable",
-                            json!({}),
-                            Pending::Ignore,
-                        )?;
+                    let tab = opening.tab;
+                    let page = begin(&mut devtools, opening, target, session)?;
+                    pages.insert(tab, page);
+                }
+                Some(Pending::Setting { tab }) => {
+                    let Some(page) = pages.get_mut(&tab) else {
+                        continue;
+                    };
+                    // Never a page that is not held whole.
+                    if !message["error"].is_null() && page.reach.is_some() {
+                        page.first = None;
+                        update(tab, &mut |state| {
+                            state.loading = false;
+                            state.error = Some("Could not open the page".into())
+                        });
                     }
-                    if let Some(url) = url {
+                    page.unset = page.unset.saturating_sub(1);
+                    if page.unset == 0
+                        && let Some(url) = page.first.take()
+                    {
                         devtools.send(
-                            Some(&session),
+                            Some(&page.session),
                             "Page.navigate",
                             json!({"url": url}),
                             Pending::Ignore,
                         )?;
                     }
-                    pages.insert(
-                        tab,
-                        Page {
-                            target,
-                            session,
-                            viewport: None,
-                            visible: true,
-                            casting: false,
-                            casts: 0,
-                            render,
-                        },
-                    );
                 }
                 Some(Pending::History { tab, offset }) => {
                     let current = result["currentIndex"].as_i64().unwrap_or(0);
@@ -1371,45 +1592,99 @@ fn drive(
                 }
             }
             "Fetch.requestPaused" => {
-                let request = params["requestId"].clone();
-                let app = tab_of(session).and_then(|tab| app_pages.get(&tab));
-                let url = params["request"]["url"].as_str();
-                let host = app.filter(|app| url == Some(app.host.as_str()));
-                let (method, answer) = match (host, params["responseStatusCode"].as_u64()) {
-                    // The host page, which the client answers itself, with its own policy.
-                    (Some(app), None) => (
-                        "Fetch.fulfillRequest",
-                        json!({
-                            "requestId": request,
-                            "responseCode": 200,
-                            "responseHeaders": [
-                                {"name": "Content-Type", "value": "text/html; charset=utf-8"},
-                                {"name": "Content-Security-Policy", "value": crate::ui::mcp_apps::HOST_POLICY},
-                            ],
-                            "body": base64::engine::general_purpose::STANDARD.encode(&app.html),
-                        }),
-                    ),
-                    // Any other document: the app's policy in an app's tab, else a page's.
-                    (None, Some(status)) => {
-                        let policy =
-                            app.map_or(crate::html_render::PAGE_POLICY, |app| app.policy.as_str());
-                        let mut answer = json!({
-                            "requestId": request,
-                            "responseCode": status,
-                            "responseHeaders": with_policy(&params["responseHeaders"], policy),
-                        });
-                        if let Some(phrase) = params["responseStatusText"]
-                            .as_str()
-                            .filter(|phrase| !phrase.is_empty())
-                        {
-                            answer["responsePhrase"] = json!(phrase);
-                        }
-                        ("Fetch.continueResponse", answer)
-                    }
-                    (Some(_), Some(_)) => ("Fetch.continueResponse", json!({"requestId": request})),
-                    (None, None) => ("Fetch.continueRequest", json!({"requestId": request})),
+                let Some(session) = session else {
+                    continue;
                 };
-                devtools.send(session, method, answer, Pending::Ignore)?;
+                let tab = tab_of(Some(session)).or_else(|| frames.tab(session));
+                let Some((tab, page)) = tab.and_then(|tab| Some((tab, pages.get(&tab)?))) else {
+                    continue;
+                };
+                let Some(reach) = page.reach.clone() else {
+                    continue;
+                };
+                match frames.answer(&reach, &page.target, session, params) {
+                    Answer::Now(method, answer) => {
+                        devtools.send(Some(session), method, answer, Pending::Ignore)?;
+                    }
+                    Answer::WithBody(request) => {
+                        let body = Pending::Body {
+                            session: session.to_owned(),
+                            reach,
+                            paused: params.clone(),
+                        };
+                        devtools.send(Some(session), "Fetch.getResponseBody", request, body)?;
+                    }
+                    Answer::Leaves(url, nothing) => {
+                        if let Some(link) = page.offered(&url) {
+                            update(tab, &mut |state| state.links = vec![link.clone()]);
+                        }
+                        devtools.send(
+                            Some(session),
+                            "Fetch.fulfillRequest",
+                            nothing,
+                            Pending::Ignore,
+                        )?;
+                    }
+                }
+            }
+            // Every page the browser opens, and each frame and worker of a render tab, waits here.
+            "Target.attachedToTarget" => {
+                let Some(attached) = params["sessionId"].as_str() else {
+                    continue;
+                };
+                let info = &params["targetInfo"];
+                let id = info["targetId"].as_str().unwrap_or_default();
+                if let Some(parent) = session {
+                    if let Some(tab) = tab_of(session).or_else(|| frames.tab(parent)) {
+                        frames.attached(tab, parent, attached, id);
+                        for (method, params) in holds() {
+                            devtools.send(Some(attached), method, params, Pending::Ignore)?;
+                        }
+                    }
+                    devtools.send(Some(attached), RESUME, json!({}), Pending::Ignore)?;
+                    continue;
+                }
+                // Attached by `Target.attachToTarget`, which answers with the session.
+                if params["waitingForDebugger"] != true {
+                    continue;
+                }
+                if info["openerId"].as_str().is_none_or(str::is_empty) {
+                    // A tab's own: it is set up once `Target.createTarget` answers.
+                    arrived.insert(id.to_owned(), attached.to_owned());
+                    continue;
+                }
+                let context = info["browserContextId"].as_str().unwrap_or_default();
+                let mut held = contexts.values();
+                let held = held.any(|of| matches!(of, Context::Ready(id) if id == context));
+                if held {
+                    // Left waiting, it would hold up the page that opened it: it goes on, unable to
+                    // load, then closes.
+                    let all = json!({"patterns": [{"urlPattern": "*"}]});
+                    devtools.send(Some(attached), "Fetch.enable", all, Pending::Ignore)?;
+                }
+                devtools.send(Some(attached), RESUME, json!({}), Pending::Ignore)?;
+                let (method, params) = if held {
+                    ("Target.closeTarget", json!({"targetId": id}))
+                } else {
+                    // A window of a browser's tab: no one follows it.
+                    ("Target.detachFromTarget", json!({"sessionId": attached}))
+                };
+                devtools.send(None, method, params, Pending::Ignore)?;
+            }
+            "Target.detachedFromTarget" => {
+                if let Some(session) = params["sessionId"].as_str() {
+                    frames.detached(session);
+                }
+            }
+            "Page.windowOpen" => {
+                let tab = tab_of(session).or_else(|| frames.tab(session.unwrap_or_default()));
+                let page = tab.and_then(|tab| pages.get(&tab));
+                if let (Some(tab), Some(page)) = (tab, page)
+                    && page.reach.is_some()
+                    && let Some(link) = params["url"].as_str().and_then(|url| page.offered(url))
+                {
+                    update(tab, &mut |state| state.links = vec![link.clone()]);
+                }
             }
             "Runtime.bindingCalled" if params["name"] == APP_BINDING => {
                 let message = params["payload"]
@@ -1419,45 +1694,6 @@ fn drive(
                     update(tab, &mut |state| state.app_messages.push(message.clone()));
                     ctx.request_repaint();
                 }
-            }
-            // A render tab's page opening a window: the client gets its
-            // link, the window goes.
-            "Target.targetCreated" | "Target.targetInfoChanged"
-                if popups.contains_key(
-                    params["targetInfo"]["targetId"]
-                        .as_str()
-                        .unwrap_or_default(),
-                ) || pages.values().any(|p| {
-                    p.render && params["targetInfo"]["openerId"].as_str() == Some(p.target.as_str())
-                }) =>
-            {
-                let info = &params["targetInfo"];
-                let target = info["targetId"].as_str().unwrap_or_default().to_owned();
-                let tab = match popups.get(&target) {
-                    Some(tab) => *tab,
-                    None => {
-                        let Some((tab, _)) = pages
-                            .iter()
-                            .find(|(_, p)| info["openerId"].as_str() == Some(p.target.as_str()))
-                        else {
-                            continue;
-                        };
-                        popups.insert(target.clone(), *tab);
-                        *tab
-                    }
-                };
-                let url = info["url"].as_str().unwrap_or_default().to_owned();
-                if url.is_empty() || url == "about:blank" {
-                    continue;
-                }
-                popups.remove(&target);
-                update(tab, &mut |state| state.links.push(url.clone()));
-                devtools.send(
-                    None,
-                    "Target.closeTarget",
-                    json!({"targetId": target}),
-                    Pending::Ignore,
-                )?;
             }
             "Target.targetInfoChanged" => {
                 let info = &params["targetInfo"];
@@ -1517,7 +1753,7 @@ fn still(devtools: &mut Devtools, page: &Page, tab: u64) -> Result<(), String> {
     let Some(size) = page.size().filter(|_| page.casting) else {
         return Ok(());
     };
-    let format = if page.render {
+    let format = if page.reach.is_some() {
         json!({"format": "png"})
     } else {
         json!({"format": "jpeg", "quality": 90})
@@ -1555,7 +1791,7 @@ fn cast(devtools: &mut Devtools, page: &mut Page, on: bool) -> Result<(), String
             json!({
                 // Text in a published page stays crisp; a browser tab
                 // trades that for smaller frames.
-                "format": if page.render { "png" } else { "jpeg" },
+                "format": if page.reach.is_some() { "png" } else { "jpeg" },
                 "quality": 90,
                 "maxWidth": (width as f32 * scale).round() as u32,
                 "maxHeight": (height as f32 * scale).round() as u32,
@@ -1572,32 +1808,14 @@ fn cast(devtools: &mut Devtools, page: &mut Page, on: bool) -> Result<(), String
 mod tests {
     use super::*;
 
-    /// A document keeps its headers and its own policy, and gains the client's.
-    #[test]
-    fn a_document_gains_the_policy_and_keeps_its_own() {
-        let headers = json!([
-            {"name": "Content-Type", "value": "text/html"},
-            {"name": "Content-Security-Policy", "value": "img-src 'none'"},
-        ]);
-        let given = with_policy(&headers, "default-src 'none'");
-        let policies: Vec<&str> = given
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|h| h["name"] == "Content-Security-Policy")
-            .filter_map(|h| h["value"].as_str())
-            .collect();
-        assert_eq!(policies, ["img-src 'none'", "default-src 'none'"]);
-        assert_eq!(given[0]["name"], "Content-Type");
-        assert_eq!(with_policy(&Value::Null, "x").as_array().unwrap().len(), 1);
-    }
-
     /// A browser found but unable to start leaves no profile behind.
     #[test]
     fn a_browser_that_cannot_start_leaves_no_profile() {
         let missing = std::path::Path::new("/nonexistent/pluto-test-chromium");
-        assert!(start(missing, 1.0).is_err());
-        assert!(!profile_path().exists());
+        let profile = Profile::create().expect("a profile");
+        let path = profile.0.clone();
+        assert!(start(missing, &[], profile).is_err());
+        assert!(!path.exists());
     }
 
     /// A browser played by the test, at the other end of the pipes.
@@ -1633,6 +1851,7 @@ mod tests {
                     commands,
                     tabs,
                     failure: Arc::default(),
+                    origin: None,
                     engine: Some(engine),
                 },
             };
@@ -1641,8 +1860,14 @@ mod tests {
             browser.answer(&created, json!({"targetId": "main-frame"}));
             let attached = browser.until("Target.attachToTarget");
             browser.answer(&attached, json!({"sessionId": "session"}));
-            browser.until("Page.navigate");
-            browser
+            // It goes nowhere before each of its settings is answered.
+            loop {
+                let request = browser.request();
+                if request["method"] == "Page.navigate" {
+                    return browser;
+                }
+                browser.answer(&request, json!({}));
+            }
         }
 
         fn request(&mut self) -> Value {
@@ -1768,7 +1993,7 @@ mod tests {
 
     #[test]
     fn the_browser_starts_at_the_windows_scale() {
-        assert!(switches(1.5).contains(&"--force-device-scale-factor=1.5".to_owned()));
+        assert!(switches(1.5, "").contains(&"--force-device-scale-factor=1.5".to_owned()));
     }
 
     /// A page's own world never has the words, and cannot change what counts them.

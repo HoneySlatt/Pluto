@@ -97,17 +97,12 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   that one frame lays out; the bench has not run again on a quiet machine.
 - Context menus (`frozen/src/ui/context_menu.rs`) open from the keyboard but take no arrow keys: an
   entry is chosen with the pointer.
-- The Content-Security-Policy of agents' pages and MCP apps (M1.7) cannot stop a page from
-  navigating itself or opening a window to a URL that carries data out: CSP has no rule for
-  navigation. The client does not warn when an app declares external origins, which the MCP Apps
-  specification recommends, and offers no click to load a page's external content (ADR-0022's
-  rule), which the owner left to the client on uwui.
-- **The Content-Security-Policy of agents' pages and MCP apps does not hold**: Chromium 159 ignores
-  the header that `Fetch.continueResponse` adds (`frozen/src/preview.rs`), so a page reaches the
-  internet, seen on 2026-12-25. No automated test told it. The repair is
-  [ADR-0106](adr/0106-agents-pages-reach-a-short-list-of-hosts.md)'s, in
-  [DW1](design-and-web.md#milestones). An MCP app's policy sets no `form-action`,
-  while its frame allows forms.
+- The client does not warn when an MCP app declares external origins, which the MCP Apps
+  specification recommends, and offers no click to load the rest of a page's external content
+  (ADR-0022's rule), which the owner left to the client on uwui.
+- An MCP app that declares frames of its own (`frameDomains`) keeps the network without the closed
+  proxy of [ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md): what those frames load is
+  their site's affair, so only its requests and its policy hold it.
 - The desktop client's settings file carries no version.
 - The egui client misses every accessibility need of the bar: its text is painted, many
   controls outside the settings have no name, most draw no focus ring, a thread is renamed, archived or deleted only by

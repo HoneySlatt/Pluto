@@ -45,8 +45,18 @@ pub(crate) struct PreviewUi {
     find: Option<find::Find>,
     asks: u64,
     surface: find::Surface,
+    /// The addresses that pages asked to open, by tab, until the owner answers.
+    pub(super) links: HashMap<u64, crate::ui::page_links::LinkCard>,
     /// The page that last had the keyboard.
     focused_page: Option<egui::Id>,
+}
+
+impl PreviewUi {
+    /// A page that is gone: its picture and what it asked go too.
+    pub(crate) fn forget(&mut self, tab: u64) {
+        self.textures.remove(&tab);
+        self.links.remove(&tab);
+    }
 }
 
 /// What a page takes the keyboard with.
@@ -122,9 +132,27 @@ pub(crate) fn modifier_bits(modifiers: egui::Modifiers) -> u32 {
 
 impl App {
     pub(crate) fn preview_engine(&mut self, ctx: &egui::Context) -> &Preview {
+        let server = &self.connect.server;
+        let engine = self.preview.engine.as_ref();
+        if engine.is_some_and(|engine| !engine.serves(server)) {
+            self.restart_pages();
+        }
+        let server = &self.connect.server;
         self.preview
             .engine
-            .get_or_insert_with(|| Preview::start(ctx.clone()))
+            .get_or_insert_with(|| Preview::start(ctx.clone(), server))
+    }
+
+    /// Forgets every page drawn here, and its browser: the next page starts another.
+    fn restart_pages(&mut self) {
+        // The browser takes a moment to stop.
+        let engine = self.preview.engine.take();
+        std::thread::spawn(move || drop(engine));
+        self.preview.textures.clear();
+        self.preview.links.clear();
+        self.html_renders = Default::default();
+        self.mcp_apps = Default::default();
+        self.design.forget_page();
     }
 
     /// `addBrowserSurface` / `openDiscoveredPort`: a new Browser tab in the
@@ -152,7 +180,7 @@ impl App {
         if let Some(engine) = &self.preview.engine {
             engine.close(tab);
         }
-        self.preview.textures.remove(&tab);
+        self.preview.forget(tab);
         self.preview.drafts.remove(&tab);
     }
 
@@ -723,7 +751,14 @@ impl App {
         let events = ui.input(|i| i.events.clone());
         let local = |pos: Pos2| (pos.x - area.left(), pos.y - area.top());
         let bar = self.preview.surface.bar;
-        let on_page = |pos: Pos2| area.contains(pos) && !bar.is_some_and(|bar| bar.contains(pos));
+        let card = self.preview.links.get(&tab).map(|card| card.rect);
+        let on_page = |pos: Pos2| {
+            let covered = [bar, card]
+                .into_iter()
+                .flatten()
+                .any(|over| over.contains(pos));
+            area.contains(pos) && !covered
+        };
         let local_engine = self.preview.engine.as_ref().filter(|_| !server);
         let browser = &self.server_browser;
         let pointer_to = |event: Pointer, bits: u32| match local_engine {

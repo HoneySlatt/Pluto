@@ -34,6 +34,9 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Chromium's sandbox needs user namespaces, which GitHub's machines refuse; the pages it loads
+      # there are the tests' own (frozen/src/preview/reach_tests.rs).
+      PLUTO_TEST_BROWSER_NO_SANDBOX: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -288,7 +288,11 @@ fn an_empty_tab_does_not_open_this_machines_port_for_another_machines_server() {
     assert_eq!(browser.visited(), [""; 0]);
     assert_eq!(toasts(&mut desk), ["Unable to open preview"]);
     assert!(desk.shows("localhost:5173 runs on another machine, and port forwarding"));
-    desk.app().connect.server = "http://192.168.1.4:3773".into();
+    // The pages of a server there have a browser of their own (ADR-0109).
+    let server = "http://192.168.1.4:3773";
+    desk.app().connect.server = server.into();
+    let (preview, browser) = FakeBrowser::serving(server);
+    desk.app().preview.engine = Some(preview);
     desk.click("localhost:5173");
     assert_eq!(browser.visited(), ["http://192.168.1.4:5173/"]);
 }

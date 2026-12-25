@@ -39,7 +39,12 @@ impl App {
         if self.server_browser.owns(tab) {
             self.server_browser.navigate(tab, url);
         } else if let Some(engine) = &self.preview.engine {
-            engine.navigate(tab, url);
+            // One that the browser before it had, for another server.
+            if engine.tab(tab).is_none() {
+                engine.open(tab, Some(url));
+            } else {
+                engine.navigate(tab, url);
+            }
         }
     }
 
@@ -115,7 +120,7 @@ impl App {
                 json!({"threadId": closed.thread, "tabId": closed.tab_id}),
             );
         }
-        self.preview.textures.remove(&tab);
+        self.preview.forget(tab);
     }
 
     /// Shows a server tab in its thread's panel.
@@ -149,7 +154,7 @@ impl App {
         {
             panel.close(index);
         }
-        self.preview.textures.remove(&id);
+        self.preview.forget(id);
     }
 
     /// `preview.list`, `preview.open` and the events; false for other keys.

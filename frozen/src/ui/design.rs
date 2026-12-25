@@ -97,6 +97,16 @@ pub(crate) struct DesignState {
     inspected_at: Option<Pos2>,
 }
 
+impl DesignState {
+    /// The page's browser is gone.
+    pub(crate) fn forget_page(&mut self) {
+        self.tab = None;
+        self.loaded = None;
+        self.loaded_url = None;
+        self.shown_version = None;
+    }
+}
+
 #[derive(Default)]
 struct FileUrl {
     /// The change the newest request answers.
@@ -785,9 +795,6 @@ impl App {
             frame.height().floor().max(1.0) as u32,
             ui.ctx().pixels_per_point(),
         );
-        for link in engine.take_links(tab) {
-            widgets::open_external(&link);
-        }
         let picked = engine.take_picked(tab);
         let state = engine.tab(tab).unwrap_or_default();
         // An earlier version replaces the loaded document, so its relative
@@ -824,6 +831,7 @@ impl App {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         page_ui.set_clip_rect(frame.intersect(ui.clip_rect()));
+        self.page_link_card(&mut page_ui, frame, tab);
         let commenting = self.design.commenting;
         if !self.page_view(&mut page_ui, frame, tab, &state, true, !commenting) || state.loading {
             if state.frame.is_none() {
