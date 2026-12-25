@@ -31,8 +31,8 @@ use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::Item;
 use crate::ui::diff_panel::FILE_HEADER;
 use crate::ui::forge::{
-    AMBER, Blank, Chosen, Confirm, Feelings, Felt, Folds, Line, Listing, Menu, Notice, Origin,
-    Picker, Reader, SMALL, Wish, Words, badge, badge_width, bars, held, link, paint_icon,
+    AMBER, Blank, Chosen, Confirm, Feelings, Folds, Line, Listing, Menu, Notice, Origin, Picker,
+    Reader, SMALL, Wish, Words, badge, badge_width, bars, held, link, paint_icon,
 };
 use crate::ui::in_view;
 use crate::ui::settings_parts::{show_focus, told};
@@ -419,37 +419,14 @@ impl Sheet<'_> {
 
     /// The reactions to choose from, over the page.
     fn feelings(&mut self, ui: &mut Ui) {
-        let mut wishes = std::mem::take(&mut self.reader.wishes);
-        for wish in wishes.extract_if(.., |wish| {
-            matches!(wish, Wish::Feelings(_) | Wish::React { .. })
-        }) {
-            match wish {
-                Wish::React {
-                    subject,
-                    feeling,
-                    given,
-                } => self.asks.push(Ask::Write(Write::React {
-                    subject,
-                    feeling,
-                    given,
-                })),
-                Wish::Feelings(feelings) => self.view.feelings = Some(feelings),
-                _ => {}
-            }
-        }
-        self.reader.wishes = wishes;
-        let Some(mut feelings) = self.view.feelings.take() else {
-            return;
-        };
-        match feelings.show(ui) {
-            Felt::Nothing => self.view.feelings = Some(feelings),
-            Felt::Closed => {}
-            Felt::Chosen(feeling) => self.asks.push(Ask::Write(Write::React {
-                subject: feelings.subject,
-                feeling,
-                given: true,
-            })),
-        }
+        let given = self.reader.given(ui, &mut self.view.feelings);
+        self.asks.extend(given.into_iter().map(|one| {
+            Ask::Write(Write::React {
+                subject: one.subject,
+                feeling: one.feeling,
+                given: one.given,
+            })
+        }));
     }
 
     /// Whose it is and its number, and its title once that is scrolled away.

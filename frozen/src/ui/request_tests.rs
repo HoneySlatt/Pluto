@@ -50,7 +50,6 @@ impl Scene {
     /// scene's from now on.
     fn connect(&mut self) {
         let (connection, actions, events) = Connection::fake(crate::repaint(&self.harness.ctx));
-        self.app().reconnect = None;
         self.app().use_connection_for_tests(connection);
         self.actions = actions;
         self.events = events;

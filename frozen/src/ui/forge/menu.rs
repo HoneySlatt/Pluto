@@ -6,6 +6,8 @@ use crate::ui::context_menu::{self, Item, State};
 
 pub(crate) struct Menu {
     at: Pos2,
+    /// Its left edge is at `at`, instead of its right one.
+    onwards: bool,
     state: State,
     /// The item that the arrows came to.
     cursor: Option<usize>,
@@ -26,12 +28,30 @@ pub(crate) enum Chosen {
 impl Menu {
     /// Under a button, their right edges at `at`.
     pub(crate) fn under(at: Pos2) -> Self {
+        Self::new(at, false)
+    }
+
+    /// The same, their left edges at `at`.
+    pub(crate) fn onwards_from(at: Pos2) -> Self {
+        Self::new(at, true)
+    }
+
+    fn new(at: Pos2, onwards: bool) -> Self {
         Self {
             at,
-            state: State::dropdown(at).aligned_end(),
+            onwards,
+            state: Self::fresh(at, onwards),
             cursor: None,
             step: 0,
             go: false,
+        }
+    }
+
+    fn fresh(at: Pos2, onwards: bool) -> State {
+        let state = State::dropdown(at);
+        match onwards {
+            true => state,
+            false => state.aligned_end(),
         }
     }
 
@@ -77,7 +97,7 @@ impl Menu {
                 return Chosen::Item(item.id.clone());
             }
         }
-        let fresh = State::dropdown(self.at).aligned_end();
+        let fresh = Self::fresh(self.at, self.onwards);
         let mut open = Some(std::mem::replace(&mut self.state, fresh));
         let chosen = context_menu::show(ui, &mut open, items);
         match (chosen, open) {

@@ -199,7 +199,7 @@ impl Session {
             let url = value["relativeUrl"]
                 .as_str()
                 .and_then(|relative| {
-                    url::Url::parse(self.server.trim())
+                    url::Url::parse(self.link.address().trim())
                         .ok()?
                         .join(relative)
                         .ok()

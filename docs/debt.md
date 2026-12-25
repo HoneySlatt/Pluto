@@ -150,9 +150,11 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   0; its warm start, 125 ms against 100; the 5,000-message thread, p99 8.5 ms a frame against 4.17;
   the fork at rest, 394 to 892 MB against 80 and 4 to 30 wake-ups a second against 0. M1.4's start
   and Stage 1's audit's figures were taken on a loaded machine and wait for an idle one.
-- The core's connection thread wakes at least once a second while connected (`wait` in
-  `frozen/crates/pluto-core/src/protocol.rs`): 1.1 a second, measured by M1.2. By the owner's
-  decision of 2026-11-07, it stays until this code is next reworked.
+- The desktop does not learn that the machine's network came back: a lost server is then tried at the
+  next delay, five minutes at most, or as soon as the window gets the focus. The phone does learn it.
+- Before several servers show on the desktop, the sidebar's order (`ui/sidebar.rs`,
+  `thread_groups/order.rs`) moves to the core: it is keyed by the thread's id alone, which two
+  servers may share.
 - AccessKit's D-Bus thread (`blocking-1`, zbus) wakes the client twice a second at rest, the
   largest of its wake-ups (M1.2). It comes with eframe's accessibility, which the screen reader
   needs.
@@ -191,11 +193,13 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   less than a second before a crash is lost. Pending comments are kept for 256 pages and never
   pruned when a pull request is merged; past that the oldest go, with a notice. In a narrow panel
   the reason why a comment is held is cut before its commit.
-- Issues: seen on made-up answers only, never against a real tracker. The pickers of the issues
-  (`ui/issues/choices.rs`) repeat about 56 lines of those of the pull requests
-  (`ui/forge/picker.rs`), to be joined when the issues get their writes. A field that a later
-  version adds to a saved issue or pull request tab is lost when this one saves the panel
-  (`ui/issues/opened.rs`).
+- Issues: read and written against a made-up tracker only, never a real one. GitHub seems to drop,
+  without a word, the labels and people of a new issue whose author may not set them: the form says
+  "may". A title or a description edited over an issue read long ago goes without a new read, as in
+  T3; the characters that a description hides are named for a new issue, not while an existing one is
+  edited. A comment on its way when Pluto stops comes back as a draft, without a word that it may have
+  been sent. A field that a later version adds to a saved issue or pull request tab is lost when this
+  one saves the panel (`ui/issues/opened.rs`).
 - A pull request's page still names the threads that a tag hides (`ui/pull_requests/view.rs`), and
   the link of one whose source is not known reads "Linked by you" (`ui/linked_pull_requests.rs`).
   The issues do neither.

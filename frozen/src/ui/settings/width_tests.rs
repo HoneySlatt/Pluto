@@ -1174,6 +1174,9 @@ fn every_result_of_the_search_leads_to_its_row() {
                 app.open_settings_result(found.page, found.target.clone());
                 client.harness.run_steps(2);
                 answer(&mut client);
+                if found.page == VOICE_PAGE {
+                    wait_for_voices(&mut client);
+                }
                 client.harness.run_steps(2);
                 let target = client.harness.state().settings_target.as_ref();
                 if target.is_some_and(|target| target.pulse_from.is_none()) {

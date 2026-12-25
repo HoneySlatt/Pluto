@@ -1,92 +1,25 @@
-//! When a server that was lost, or did not answer at launch, is tried again:
-//! by itself, for as long as the app or its service runs. The delays are
-//! those of T3's clients (`client-runtime/src/connection/supervisor.ts`):
-//! the tries slow down to one every few minutes, stop while the phone has
-//! no network, and start over at once when Android tells of a network or
-//! the app comes to the front.
+//! A server that was lost, or did not answer at launch, is tried again by
+//! itself, for as long as the app or its service runs. When is the core's to
+//! say (`pluto_core::server_link`). Here is what shows meanwhile, and what
+//! Android tells: a network, the app that comes to the front, the end of a
+//! wait.
 //!
 //! The wait itself is the app's (`RetryTimer.kt`): Android's clocks know how
 //! long the phone slept, a thread's sleep does not.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use pluto_core::protocol::Action;
 
 use super::{Net, Session};
 use crate::{Core, Hub};
 
-/// The most a live session that was just lost waits.
-const JUST_LOST: Duration = Duration::from_millis(250);
-const BASE: Duration = Duration::from_secs(1);
-const CEILING: Duration = Duration::from_secs(300);
-/// A connection shorter than this does not start the delays over: a server
-/// that takes it and drops it would be tried in a loop.
-const STABLE: Duration = Duration::from_secs(30);
 /// How many tries the bar counts before it says the server is out of reach.
 const SHOWN: u8 = 3;
 
-/// The wait before the next try, after `failures` in a row: half of a
-/// ceiling that doubles, and a part of the other half by `chance` (0 to 1),
-/// so that clients of one server do not all come back together.
-fn delay(failures: u32, chance: f64) -> Duration {
-    let ceiling = match failures {
-        0 => JUST_LOST,
-        // 2^9 seconds is past the ceiling.
-        _ => (BASE * (1 << failures.min(9))).min(CEILING),
-    };
-    let chance = if chance.is_nan() { 0.0 } else { chance };
-    ceiling.mul_f64(0.5 + chance.clamp(0.0, 1.0) / 2.0)
-}
-
-fn chance() -> f64 {
-    // The last four bytes of a random UUID are all random.
-    f64::from(uuid::Uuid::new_v4().as_u128() as u32) / f64::from(u32::MAX)
-}
-
-#[derive(Default)]
-pub struct Retries {
-    /// Failures in a row, short connections included.
-    failures: u32,
-    /// When the present connection synchronized.
-    since: Option<Instant>,
-    /// The phone's default network; none when it has none, or when neither
-    /// the app nor its service is there to use one.
-    pub network: Option<i64>,
-    /// The wait before the next try, until the app's timer takes it.
-    wait: Option<Duration>,
-}
-
-impl Retries {
-    /// The connection synchronized.
-    pub fn reached(&mut self) {
-        self.since = Some(Instant::now());
-        self.wait = None;
-    }
-
-    /// The connection ended or never started: plans the next try, unless
-    /// there is no network to try on.
-    fn failed(&mut self) {
-        let lasted = self.since.take().is_some_and(|at| at.elapsed() >= STABLE);
-        self.failures = if lasted {
-            0
-        } else {
-            self.failures.saturating_add(1)
-        };
-        self.wait = self.network.map(|_| delay(self.failures, chance()));
-    }
-
-    /// Nothing waits any more, and the next failure counts as the first.
-    pub fn start_over(&mut self) {
-        self.failures = 0;
-        self.wait = None;
-    }
-}
-
 impl Session {
-    /// The server is out of reach: what shows, and the next try.
+    /// The server is out of reach: what shows.
     pub(super) fn lost(&mut self) {
-        self.retries.failed();
         if !self.established {
             self.net = Net::Unreachable;
             self.launch = Some(true);
@@ -97,32 +30,23 @@ impl Session {
             Net::Offline => SHOWN + 1,
             _ => 1,
         };
-        self.net = if attempt > SHOWN || self.retries.network.is_none() {
+        self.net = if attempt > SHOWN || !self.link.has_network() {
             Net::Offline
         } else {
             Net::Reconnecting { attempt }
         };
     }
 
-    /// Whether the server is out of reach and no try is on its way.
-    fn waits(&self) -> bool {
-        self.connection.is_none()
-            && matches!(
-                self.net,
-                Net::Reconnecting { .. } | Net::Offline | Net::Unreachable
-            )
-    }
-
     /// Whether a try is on its way that nobody asked for by hand.
     fn tries(&self) -> bool {
-        self.connection.is_some()
+        self.link.connection().is_some()
             && !self.net.online()
             && (self.established || self.launch.is_some())
     }
 
     /// Tries at once, the delays starting over.
     fn try_now(&mut self, hub: &Arc<Hub>) {
-        self.retries.start_over();
+        self.link.hurry();
         if self.established {
             self.net = Net::Reconnecting { attempt: 1 };
         }
@@ -144,34 +68,33 @@ impl Session {
         if self.net.online() {
             self.send(Action::Ping);
             self.request("probe", "server.getSettings", serde_json::json!({}));
-        } else if self.waits() {
+        } else if self.link.waits() {
             self.try_now(hub);
         }
     }
 
     /// The phone's default network is `network` now.
     fn network(&mut self, hub: &Arc<Hub>, network: Option<i64>) {
-        if std::mem::replace(&mut self.retries.network, network) == network {
+        if !self.link.set_network(network) {
             return;
         }
         if network.is_none() {
             // An open socket is left alone: it may outlive a short loss.
-            self.retries.wait = None;
-            if self.waits() && self.established {
+            if self.link.waits() && self.established {
                 self.net = Net::Offline;
             }
         } else if self.net.online() {
             // The socket may belong to the network before: it answers this,
             // or the session reconnects.
             self.send(Action::Ping);
-        } else if self.waits() || self.tries() {
+        } else if self.link.waits() || self.tries() {
             self.try_now(hub);
         }
     }
 
     /// Whether the server is out of reach for want of a network.
     pub fn no_network(&self) -> bool {
-        self.waits() && self.retries.network.is_none()
+        self.link.waits() && !self.link.has_network()
     }
 }
 
@@ -186,7 +109,7 @@ impl Core {
 
     /// The milliseconds to wait before `try_again`, told once.
     pub fn take_retry_wait(&self) -> Option<u64> {
-        let wait = self.hub.lock().session.retries.wait.take()?;
+        let wait = self.hub.lock().session.link.take_wait()?;
         Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX))
     }
 
@@ -194,7 +117,7 @@ impl Core {
     pub fn try_again(&self) {
         self.update(|app, hub| {
             let session = &mut app.session;
-            if session.waits() && session.retries.network.is_some() {
+            if session.link.waits() && session.link.has_network() {
                 session.open(hub, !session.established);
             }
         });
@@ -205,11 +128,11 @@ impl Core {
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
 
-    use super::super::fake_server::{core, online, silent};
+    use super::super::fake_server::{core, online, online_at, silent};
     use super::*;
 
     const WIFI: Option<i64> = Some(100);
@@ -221,7 +144,7 @@ mod tests {
 
     /// How many connections were opened so far.
     fn tries(core: &Core) -> u64 {
-        core.hub.lock().session.generation
+        core.hub.lock().session.link.generation()
     }
 
     fn until(what: &str, done: impl Fn() -> bool) {
@@ -230,28 +153,6 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "never {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
-    }
-
-    #[test]
-    fn the_tries_slow_down_to_a_ceiling() {
-        let ms = |failures, chance| delay(failures, chance).as_millis();
-        // A live session just lost is tried almost at once.
-        assert_eq!((ms(0, 0.0), ms(0, 1.0)), (125, 250));
-        // Then the ceiling doubles, half of it left to chance.
-        assert_eq!((ms(1, 0.0), ms(1, 1.0)), (1_000, 2_000));
-        assert_eq!((ms(2, 0.0), ms(2, 1.0)), (2_000, 4_000));
-        assert_eq!((ms(8, 0.0), ms(8, 1.0)), (128_000, 256_000));
-        // Up to five minutes, however long the server stays away.
-        for failures in [9, 10, 31, 32, 33, 64, u32::MAX] {
-            assert_eq!(
-                (ms(failures, 0.0), ms(failures, 1.0)),
-                (150_000, 300_000),
-                "{failures}"
-            );
-        }
-        // Chance out of its range changes nothing.
-        assert_eq!((ms(1, -1.0), ms(1, 9.0)), (1_000, 2_000));
-        assert_eq!(ms(1, f64::NAN), 1_000);
     }
 
     #[test]
@@ -348,24 +249,6 @@ mod tests {
         core.retry();
         assert_eq!(tries(&core), before + 1);
         assert_eq!(net(&core), Net::Offline);
-    }
-
-    #[test]
-    fn a_long_session_starts_the_delays_over_and_a_short_one_does_not() {
-        for (lasted, longest) in [(STABLE, 250), (STABLE - BASE, 300_000)] {
-            let core = core();
-            core.set_network(WIFI);
-            // As after a long absence.
-            core.hub.lock().session.retries.failures = 20;
-            let server = online(&core);
-            core.hub.lock().session.retries.since = Instant::now().checked_sub(lasted);
-            server.hangs_up(&core);
-            let wait = core.take_retry_wait().unwrap();
-            assert!(
-                (longest / 2..=longest).contains(&wait),
-                "{lasted:?}: {wait}"
-            );
-        }
     }
 
     #[test]
@@ -491,8 +374,7 @@ mod tests {
             core.set_notifications(true);
             core.set_foreground(false);
             if lost {
-                let server = online(&core);
-                core.hub.lock().session.server = address.clone();
+                let server = online_at(&core, &address, json!({"settings": {}}));
                 server.hangs_up(&core);
                 core.try_again();
             } else {
@@ -644,7 +526,7 @@ mod tests {
         assert!(app.session.replies["asked"].is_err());
         // Nothing failed: the try that replaces it is on its way.
         assert_eq!(app.session.net, Net::Connecting);
-        assert_eq!(app.session.retries.wait, None);
+        assert_eq!(app.session.link.next_try(), None);
     }
 
     #[test]

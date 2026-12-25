@@ -5,7 +5,7 @@
 //! What came of a write is said on its page, which keeps it, and besides in a toast when it is done
 //! or when its page does not show.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eframe::egui::{self, Ui};
 use pluto_core::access::Grants;
@@ -59,7 +59,8 @@ impl PullRequestsState {
         self.grants = answer.as_ref().ok().map(Grants::of);
     }
 
-    pub(super) fn may_write(&self) -> bool {
+    /// Whether it may write to a forge, to an issue as to a pull request.
+    pub(crate) fn may_write(&self) -> bool {
         let grants = self.grants.as_ref();
         grants.is_none_or(|grants| grants.allow(SCOPE))
     }
@@ -80,15 +81,7 @@ impl App {
             return;
         };
         let place = gone.split_once(WORDS_OF).map_or(&*gone, |(_, place)| place);
-        let why = format!(
-            "Pluto keeps those of {} pages. These were left on {place}.",
-            Drafts::PAGES
-        );
-        let toast = Toast::new(
-            Kind::Warning,
-            "The oldest words that were not sent are gone",
-        );
-        self.toasts.add(toast.description(why));
+        self.toasts.add(Drafts::gone(place));
     }
 
     /// The method that the project's settings ask for.
@@ -312,13 +305,8 @@ impl App {
 
     /// Saves the words that were typed, once the typing pauses.
     pub(super) fn save_words(&mut self, ctx: &egui::Context, now: Instant) {
-        match self.prs.drafts.unsaved(now) {
-            None => {}
-            Some(Duration::ZERO) => {
-                self.prs.drafts.saved();
-                save_ui_state(self);
-            }
-            Some(left) => ctx.request_repaint_after(left),
+        if self.prs.drafts.due(ctx, now) {
+            save_ui_state(self);
         }
     }
 }

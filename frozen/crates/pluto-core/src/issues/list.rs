@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::{Summary, UNREADABLE, same};
+use super::{Reference, Summary, UNREADABLE, same};
 use crate::change_request::pull_request_host_of;
-use crate::forge::{Label, Person, filled, instant, line_of, too_long, words};
+use crate::forge::{self, Label, Offer, Person, filled, instant, line_of, too_long, words};
 use crate::model::Project;
 
 /// How many issues of each repository a page has (`PAGE_SIZE`).
@@ -231,8 +231,12 @@ pub struct Tracker {
     pub detail: Option<String>,
     /// It looks for words by itself.
     searches: bool,
-    /// Its issues have labels or people to narrow the list by.
-    narrows: bool,
+    /// Its issues have labels, and people they are given to.
+    pub labels: bool,
+    pub assignees: bool,
+    /// An issue can be created on it from here, and has templates to start from.
+    pub creates: bool,
+    pub templates: bool,
 }
 
 impl Tracker {
@@ -245,7 +249,10 @@ impl Tracker {
             configured: value["configured"] == true,
             detail: Some(line_of(&value["detail"])).filter(|detail| !detail.is_empty()),
             searches: can("search"),
-            narrows: can("labels") || can("assignees"),
+            labels: can("labels"),
+            assignees: can("assignees"),
+            creates: can("create"),
+            templates: can("templates"),
         })
     }
 
@@ -259,16 +266,19 @@ impl Tracker {
             configured: true,
             detail: None,
             searches: true,
-            narrows: false,
+            labels: false,
+            assignees: false,
+            creates: false,
+            templates: false,
         }
     }
 
-    fn is(&self, kind: &str, host: &str) -> bool {
+    pub(super) fn is(&self, kind: &str, host: &str) -> bool {
         self.kind == kind && same(&self.host, host)
     }
 }
 
-/// A repository that the list covers, and a project that reads it (`IssueScopeRef`).
+/// A repository that has issues, and a project that reads it (`IssueScopeRef`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scope {
     pub project: String,
@@ -278,7 +288,8 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn read(value: &Value) -> Option<Self> {
+    /// From the server, or from what `payload` saved.
+    pub fn read(value: &Value) -> Option<Self> {
         Some(Self {
             project: filled(&value["projectId"])?,
             tracker: filled(&value["tracker"])?,
@@ -287,7 +298,34 @@ impl Scope {
         })
     }
 
-    pub(super) fn payload(&self) -> Value {
+    /// The repository of an issue.
+    pub fn of(issue: &Reference) -> Self {
+        Self {
+            project: issue.project.clone(),
+            tracker: issue.tracker.clone(),
+            host: issue.host.clone(),
+            scope: issue.scope.clone(),
+        }
+    }
+
+    /// The issue called `key` in it.
+    pub(super) fn issue(&self, key: String) -> Reference {
+        Reference {
+            project: self.project.clone(),
+            tracker: self.tracker.clone(),
+            host: self.host.clone(),
+            scope: self.scope.clone(),
+            key,
+        }
+    }
+
+    /// Whether both are the same repository, whatever projects they are read through.
+    pub fn same_place(&self, other: &Self) -> bool {
+        self.issue(String::new())
+            .same_place(&other.issue(String::new()))
+    }
+
+    pub fn payload(&self) -> Value {
         let mut payload = json!({
             "projectId": self.project,
             "tracker": self.tracker,
@@ -470,29 +508,27 @@ impl Held {
     pub(super) fn scopes(&self, filters: &Filters) -> Vec<Scope> {
         let of_rows = || {
             let rows = self.entries.iter().map(|issue| &issue.reference);
-            rows.map(|of| Scope {
-                project: of.project.clone(),
-                tracker: of.tracker.clone(),
-                host: of.host.clone(),
-                scope: of.scope.clone(),
-            })
-            .collect()
+            rows.map(Scope::of).collect()
         };
         let mut seen = HashSet::new();
         let mut scopes = self.first.scopes.clone().unwrap_or_else(of_rows);
         scopes.retain(|scope| {
             let host = scope.host.as_deref().unwrap_or_default().to_lowercase();
             let shown = filters.host.as_ref().is_none_or(|only| same(only, &host));
-            let narrows = self
-                .trackers()
-                .iter()
-                .any(|one| one.is(&scope.tracker, &host) && one.configured && one.narrows);
+            let narrows = self.trackers().iter().any(|one| {
+                one.is(&scope.tracker, &host) && one.configured && (one.labels || one.assignees)
+            });
             shown
                 && narrows
                 && !filters.hides(&scope.project)
                 && seen.insert((scope.tracker.clone(), host, scope.scope.to_lowercase()))
         });
         scopes
+    }
+
+    /// The repositories that the server named for this list.
+    pub(super) fn named(&self) -> &[Scope] {
+        self.first.scopes.as_deref().unwrap_or_default()
     }
 
     /// The rows by tracker (`groupIssues`), the newest first.
@@ -625,14 +661,23 @@ impl Group {
     }
 }
 
-/// What the list can be narrowed by: the labels and the people of its repositories
-/// (`IssueCandidates`), each once.
+/// Someone whom an issue can be given to (`IssueAssigneeCandidate`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Someone {
+    /// Their login as it came: the one that shows may have been cut.
+    pub login: String,
+    /// What the tracker is sent for them, their login on most.
+    pub id: String,
+    pub person: Person,
+}
+
+/// The labels and the people of a repository, or of those that a list is of (`IssueCandidates`),
+/// each once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Candidates {
     /// By the name that the tracker knows each by: the one that shows may have been cut.
     pub labels: Vec<(String, Label)>,
-    /// By login, in the same way.
-    pub people: Vec<(String, Person)>,
+    pub people: Vec<Someone>,
     /// The trackers have more than they gave.
     pub truncated: bool,
 }
@@ -655,7 +700,11 @@ impl Candidates {
                 .filter_map(|person| {
                     let login = filled(&person["login"]);
                     let login = login.filter(|login| !too_long(login, LONGEST_LOGIN))?;
-                    Some((login, Person::read(person)?))
+                    Some(Someone {
+                        id: filled(&person["id"]).unwrap_or_else(|| login.clone()),
+                        person: Person::read(person)?,
+                        login,
+                    })
                 })
                 .collect(),
             truncated: value["truncated"] == true,
@@ -673,16 +722,53 @@ impl Candidates {
                     .entry((name.to_lowercase(), name.clone()))
                     .or_insert_with(|| (name.clone(), label.clone()));
             }
-            for (login, person) in &one.people {
+            for someone in &one.people {
                 people
-                    .entry((login.to_lowercase(), login.clone()))
-                    .or_insert_with(|| (login.clone(), person.clone()));
+                    .entry((someone.login.to_lowercase(), someone.login.clone()))
+                    .or_insert_with(|| someone.clone());
             }
         }
         Self {
             labels: labels.into_values().collect(),
             people: people.into_values().collect(),
             truncated,
+        }
+    }
+
+    /// What a picker of labels offers: the ones that are `held` and that the repository does not
+    /// name, then its own.
+    pub fn labels_with(&self, held: &[(String, Label)]) -> forge::Candidates {
+        let all = self.labels.iter().map(|(name, label)| (name, label));
+        let held = held.iter().map(|(name, label)| (name, label));
+        self.offered(held, all, |label| Offer::Label(label.clone()))
+    }
+
+    /// The same of the people it can be given to.
+    pub fn people_with(&self, held: &[(String, Person)]) -> forge::Candidates {
+        let all = self.people.iter().map(|one| (&one.login, &one.person));
+        let held = held.iter().map(|(login, person)| (login, person));
+        self.offered(held, all, |person| Offer::Person(person.clone()))
+    }
+
+    fn offered<'a, T: 'a>(
+        &self,
+        held: impl Iterator<Item = (&'a String, &'a T)> + Clone,
+        all: impl Iterator<Item = (&'a String, &'a T)> + Clone,
+        offer: impl Fn(&T) -> Offer,
+    ) -> forge::Candidates {
+        let own: HashSet<&String> = all.clone().map(|(id, _)| id).collect();
+        let on: HashSet<&String> = held.clone().map(|(id, _)| id).collect();
+        let others = held.filter(|(id, _)| !own.contains(id));
+        forge::Candidates {
+            all: others
+                .chain(all)
+                .map(|(id, what)| forge::Candidate {
+                    id: id.clone(),
+                    offer: offer(what),
+                    held: on.contains(id),
+                })
+                .collect(),
+            truncated: self.truncated,
         }
     }
 }

@@ -1,19 +1,23 @@
 //! What the pages of a forge have in common, whatever they are about: its people, its labels, its
 //! times, the text and the comments left there, the tabs of a page, what stands for what is not
 //! read yet, and why it could not be. What a reader writes there too: the field for their words and
-//! the words not sent yet, the list that people and labels are picked from, their reactions, and
-//! what takes a second press.
+//! the words not sent yet, the lists that something is chosen from, their reactions, what takes a
+//! second press, and what came of the last thing they did.
 //!
 //! A page is drawn with a `Reader`, and does afterwards what the `Reader` heard (`Wish`): nothing
 //! here opens a page, and only the forge's own images are fetched without a click (ADR-0096).
 
+mod choices;
 mod comments;
 mod confirm;
 mod drafts;
 mod field;
+mod fields;
 mod menu;
+mod outcome;
 mod parts;
 mod picker;
+mod popup;
 mod reactions;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -27,7 +31,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     Vec2,
 };
-use pluto_core::forge::{Body, Feeling, Images, Label, Person, breaks_lines};
+use pluto_core::forge::{Body, Images, Label, Person, breaks_lines};
 use url::Url;
 
 use crate::highlight::Highlighter;
@@ -38,16 +42,22 @@ use crate::ui::media;
 use crate::ui::settings_parts::{show_focus, told};
 use crate::ui::widgets;
 
+pub(crate) use choices::{Choice, Choices, Choosing, Chose};
 pub(crate) use comments::{Card, Folds, Listing, framed, guess};
 pub(crate) use confirm::{Confirm, clicked_again, held};
 pub(crate) use drafts::{Drafts, Words};
 pub(crate) use field::Field;
+pub(crate) use fields::{
+    DESCRIPTION, EDIT_DESCRIPTION, Edited, Edition, Fields, LONGEST_TITLE, Own, TITLE, Written,
+    replaced,
+};
 pub(crate) use menu::{Chosen, Menu};
+pub(crate) use outcome::{Next, Outcome, Until, picks_wait};
 pub(crate) use parts::{
     Act, Blank, Notice, Pressed, acts, bars, ghost_button, ghost_width, give_back, nothing, section,
 };
 pub(crate) use picker::{Picked, Picker, Stock};
-pub(crate) use reactions::{Feelings, Felt};
+pub(crate) use reactions::{Feelings, Given};
 
 pub(crate) const AMBER: Color32 = Color32::from_rgb(0xff, 0xb9, 0x00);
 /// The height of a line of 12 pixel text.
@@ -78,12 +88,7 @@ pub(crate) enum Wish {
     Show(media::Source, Arc<image::RgbaImage>),
     /// The menu of an image.
     ImageMenu(media::Source, Pos2),
-    /// A reaction given, or taken back, to a comment or to the text of the page.
-    React {
-        subject: Option<String>,
-        feeling: Feeling,
-        given: bool,
-    },
+    React(Given),
     /// The reactions to choose from.
     Feelings(Feelings),
 }

@@ -7,10 +7,10 @@ use std::sync::Arc;
 use eframe::egui::{Id, Rect, Ui};
 use pluto_core::forge::humanized;
 use pluto_core::issues::cache::Cache;
-use pluto_core::issues::list::{Candidates, Filters, MOST_LABELS, Which, Whose};
+use pluto_core::issues::list::{Candidates, Filters, MOST_LABELS, Someone, Which, Whose};
 use pluto_core::model::Project;
 
-use super::choices::{Choice, Choices, Chose, Offer};
+use crate::ui::forge::{Choice, Choices, Choosing, Chose};
 
 /// More projects than this are searched (`PROJECT_SEARCH_THRESHOLD`).
 const SEARCHED: usize = 8;
@@ -131,7 +131,7 @@ impl FiltersMenu {
             if first && matches!(self.list, List::State | List::Involvement) {
                 // One of them stands: the arrows start there.
                 let on = self.rows.iter().position(|row| row.on == Some(true));
-                self.choices.cursor = on.unwrap_or(0);
+                self.choices.start_at(on.unwrap_or(0));
             }
         }
         let (waiting, failed) = cache.candidates_state();
@@ -142,7 +142,7 @@ impl FiltersMenu {
             List::Assignee => Some("Search people"),
             _ => None,
         };
-        let offer = Offer {
+        let offer = Choosing {
             title: self.list.title(),
             hint,
             nested: self.list != List::Filters,
@@ -206,7 +206,7 @@ impl FiltersMenu {
             _ => return None,
         };
         // "Anyone" is no one found.
-        let none = self.rows.len() <= usize::from(people && self.choices.query.is_empty());
+        let none = self.rows.len() <= usize::from(people && self.choices.query().is_empty());
         Some(match (none, people) {
             (true, _) if waiting => "Loading\u{2026}",
             (_, false) if failed => "The labels could not be read",
@@ -223,7 +223,7 @@ impl FiltersMenu {
     fn make(&mut self, filters: &Filters, candidates: &Candidates, projects: &[Project]) {
         self.rows.clear();
         self.picks.clear();
-        let needle = self.choices.query.trim().to_lowercase();
+        let needle = self.choices.query().trim().to_lowercase();
         let found = |text: &str| needle.is_empty() || text.to_lowercase().contains(&needle);
         let mut add = |pick: Pick, row: Choice| {
             self.picks.push(pick);
@@ -318,12 +318,12 @@ impl FiltersMenu {
                     );
                 }
                 let own = filters.assignee.as_deref();
-                let known = |login: &str| candidates.people.iter().any(|(own, _)| own == login);
+                let known = |login: &str| candidates.people.iter().any(|one| one.login == login);
                 if let Some(login) = own.filter(|login| !known(login) && found(login)) {
                     let row = one(&pluto_core::forge::one_line(login), true);
                     add(Pick::Assignee(Some(login.to_owned())), row);
                 }
-                for (login, person) in &candidates.people {
+                for Someone { login, person, .. } in &candidates.people {
                     if !found(login) && !person.name.as_deref().is_some_and(found) {
                         continue;
                     }

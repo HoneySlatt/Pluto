@@ -548,6 +548,13 @@ impl App {
                 let terms = ["open issues", "bugs", "tracker", "github", "triage"];
                 issues.terms = terms.map(str::to_owned).to_vec();
                 actions.push(issues);
+                if self.writes_issues() {
+                    let write = Action::Call(App::new_issue);
+                    let mut new = Item::new("plus", "New issue", write);
+                    let terms = ["new issue", "create issue", "report", "bug", "tracker"];
+                    new.terms = terms.map(str::to_owned).to_vec();
+                    actions.push(new);
+                }
                 if self.linked_issue_count() > 0 {
                     let show = Action::Open(App::go_to_linked_pull_requests);
                     let mut linked = Item::new("link-2", "Show linked issues", show);

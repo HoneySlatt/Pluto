@@ -90,10 +90,19 @@ protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
 - **Liveness.** A ping every 15 seconds; 45 seconds without a word from the server is a lost
   connection. When the window or the app comes back to the front, a ping must be answered within 6
   seconds. A request without an answer after its threshold is reported as slow (`Event::Slow`),
-  so the interface can say a command may have been accepted. Reconnecting is each client's own, with
-  a growing delay: the desktop's is `Reconnect` in `frozen/src/app.rs`. The phone's is
-  `frozen/crates/pluto-ffi/src/session/retries.rs`: it starts over when the network changes, stops
-  while there is none, and leaves the waiting to Android (`RetryTimer.kt`).
+  so the interface can say a command may have been accepted.
+- **The link to a server.** The desktop's `App` and the phone's `Session` each hold one
+  `ServerLink` (`frozen/crates/pluto-core/src/server_link.rs`): the server's address, its key in
+  memory, its own id (`environmentId`), the connection, whether its first snapshot came, and when a
+  lost server is tried again. The delays are T3's, up to five minutes; none runs without a network.
+  Coming back to the front, the network's return and the owner each try at once. A key refused
+  (HTTP 401) is tried only on those three, never on a timer, and the desktop's notice says so ahead
+  of the thread's activity. The link says when; the client waits: a frame on the desktop,
+  `RetryTimer.kt` on Android. The desktop finds that the machine slept by the wall clock, and
+  tries again at its next frame. It does not watch the network.
+- **Several servers.** `frozen/crates/pluto-core/src/merged_threads.rs` merges their lists of
+  threads and names those that do not answer. No client uses it before uwui
+  ([ADR-0110](adr/0110-several-servers-wait-for-uwui.md)).
 
 ### The threads of the core
 
@@ -253,9 +262,14 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   says that it has the `issues` capability; without it nothing is asked and one line says why.
   `pluto-core`'s `issues/list.rs` holds the list, its filters and each project's failures,
   `issues/cache.rs` the issues that were read, bounded. The list is read when it shows, when the
-  server says that it changed, and never because time passes. The client writes nothing to a
-  tracker: a link lives in the thread, and one to a tracker that Pluto does not read (Linear, Jira)
-  is kept as it came.
+  server says that it changed, and never because time passes. What the user writes
+  (`issues/writes.rs`) is sent once, one write at a time for an issue; when an answer is lost, the
+  page says that nobody knows and reads the issue again. Labels and people are sent whole, so a
+  change of them is applied to an issue read just before. A new issue is marked as sent on the disk
+  before it leaves, so that a client that stops does not send it twice. What a tracker or the account
+  does not allow (`issues/rights.rs`) has no control. A link lives in the thread, and one to a tracker
+  that Pluto does not read (Linear, Jira) is kept as it came. The pages of issues and of pull requests
+  share their fields, pickers, menus and the words of an outcome (`ui/forge/`).
 - **Workflows run on the server**, from files in its folder. The client follows the runs only while
   their page shows. An answer names the run, the question and when it was asked: a question asked
   again is another one. After a lost connection nothing is answered, saved or deleted before the page
@@ -314,7 +328,7 @@ The screens of `frozen/src/ui/`, by group:
 | `workflows.rs` (and `workflows/`) | The workflow files, their runs, step by step, and the questions they ask |
 | `local_servers.rs` | Which of the machine's local servers belong to a thread |
 | `pull_requests.rs` (and `pull_requests/`), `forge.rs` | A pull request, its checks and its conversation as the server reads them, what is kept of them, and each forge's addresses |
-| `issues.rs` (and `issues/`) | The issues of the projects' trackers as the server reads them: the list and its filters, what is kept of each, the links between issues and threads |
+| `issues.rs` (and `issues/`) | The issues of the projects' trackers through the server: the list and its filters, what is kept of each, what is written to them and what the account may write, the links between issues and threads |
 | `peer_links.rs`, `thread_handoff.rs` | The machines linked to the server, what agents here may do there, and the states of a thread that goes to one of them |
 | `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
 | `notifications.rs` | Which events of a thread deserve a notification |
@@ -420,9 +434,8 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 ## Limits of the code as it is
 
 - The core uses `eventfd` and `poll()`: it builds for Linux and Android only.
-- The connection's thread wakes at least once a second while connected, to check its deadlines and
-  send the ping every 15 seconds: 1.1 times a second at rest, measured by M1.2, against the zero
-  wake-ups of the quality bar.
+- The connection's thread sleeps until its socket, a command or its next deadline: at rest that is
+  the ping, every 15 seconds.
 - The interface, the core's errors and the server's routes keep T3's names, and many comments cite
   the T3 file a piece was ported from: Pluto was a port until
   [ADR-0003](adr/0003-what-pluto-is-to-become.md).

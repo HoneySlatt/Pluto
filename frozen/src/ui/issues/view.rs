@@ -1,33 +1,78 @@
-//! One issue (`IssueDetailPanel.tsx`, `IssueThreadLinks.tsx`), to be read: its title, where it
-//! stands, its labels, its people, its text, and the threads that name it. Nothing here asks the
-//! server: what is wanted is handed back as `Ask`s, and as the `Reader`'s wishes.
+//! One issue (`IssueDetailPanel.tsx`, `IssueThreadLinks.tsx`): its title, where it stands, its
+//! labels, its people, its text, the threads that name it and what was said of it. What is done to
+//! it is in `actions`, what is written on it in `words`. Nothing here asks the server: what is
+//! wanted is handed back as `Ask`s, and as the `Reader`'s wishes.
+
+use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui::{
     CornerRadius, Id, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo,
     WidgetType,
 };
-use pluto_core::forge::Person;
-use pluto_core::issues::cache::Known;
+use pluto_core::forge::{Label, Person};
+use pluto_core::issues::cache::{Known, Read};
+use pluto_core::issues::list::Candidates;
+use pluto_core::issues::writes::Write;
 use pluto_core::issues::{Detail, Failure, LinkedThread, Reference, Summary, tracker_name};
 
+use super::actions::{Acts, Pick, Picking};
 use super::opened::Reading;
 use super::{counted, state_glyph, tracker_icon};
 use crate::theme::{self, Weight, font};
 use crate::ui::forge::{
-    AMBER, Blank, Line, Notice, Reader, badge, badge_width, bars, held, label, label_width, link,
-    nothing, paint_icon, section,
+    AMBER, Blank, Confirm, Feelings, Folds, Line, Listing, Menu, Notice, Reader, Words, badge,
+    badge_width, bars, held, label, label_width, link, nothing,
 };
 use crate::ui::in_view::{self, Guess};
 use crate::ui::settings_parts::{icon_button, show_focus};
 use crate::ui::widgets;
 
-const PAD: f32 = 16.0;
-const CRUMBS: f32 = 36.0;
+pub(super) const PAD: f32 = 16.0;
+pub(super) const CRUMBS: f32 = 36.0;
 /// Wider than this, a line of text is hard to follow.
-const COLUMN: f32 = 896.0;
+pub(super) const COLUMN: f32 = 896.0;
 /// The room of a name before what it names.
 const NAMES: f32 = 96.0;
 const THREAD: f32 = 30.0;
+
+/// How an issue is read and written on, which the last few that were opened keep.
+pub(super) struct View {
+    /// What was folded, and the comments opened whole.
+    pub folds: Folds,
+    pub comments: Listing,
+    /// The states that it can be moved to are open, under this button.
+    pub menu: Option<(Menu, Id)>,
+    /// The state pressed once that takes two presses.
+    pub confirm: Confirm,
+    pub picker: Option<Picking>,
+    /// What was picked and is not sent yet.
+    pub picks: Vec<(Pick, Write)>,
+    /// When the issue was asked to be read again for the first of them.
+    pub asked: Option<Instant>,
+    /// The reactions that one is chosen from.
+    pub feelings: Option<Feelings>,
+    /// The field, or the button, that gets the keyboard once it is drawn.
+    pub focus: Option<String>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        let mut comments = Listing::of("comment");
+        comments.oldest_first = true;
+        Self {
+            folds: Folds::default(),
+            comments,
+            menu: None,
+            confirm: Confirm::default(),
+            picker: None,
+            picks: Vec::new(),
+            asked: None,
+            feelings: None,
+            focus: None,
+        }
+    }
+}
 
 /// What the page says of what is around the issue.
 pub(super) struct Around<'a> {
@@ -45,6 +90,9 @@ pub(super) struct Around<'a> {
     /// Where the first words may start.
     pub left: f32,
     pub linking: Linking,
+    pub acts: Acts<'a>,
+    /// The labels and the people of its repository, once they were asked for.
+    pub candidates: Option<&'a Read<Arc<Candidates>>>,
 }
 
 /// Whether the issue can be named in a thread, or taken off it.
@@ -69,21 +117,28 @@ pub(super) enum Ask {
     /// The threads to choose from, under a button.
     Pick(Rect, Id),
     OpenThread(String),
+    Write(Write),
+    /// What came of the last write was read.
+    Dismiss,
+    /// The next page of the comments.
+    MoreComments,
+    /// What it can be given is about to be picked from.
+    Look,
 }
 
-/// A button of the page's bar.
-struct Tool<'a> {
-    id: Id,
-    icon: &'a str,
-    name: &'a str,
-    enabled: bool,
+/// A button of the page, of an icon alone.
+pub(super) struct Tool<'a> {
+    pub id: Id,
+    pub icon: &'a str,
+    pub name: &'a str,
+    pub enabled: bool,
     /// Its last press is not answered yet: it takes no other, and keeps the keyboard.
-    waits: bool,
+    pub waits: bool,
 }
 
 impl Tool<'_> {
     /// Its id when it was pressed.
-    fn show(&self, ui: &mut Ui, place: Rect) -> Option<Id> {
+    pub(super) fn show(&self, ui: &mut Ui, place: Rect) -> Option<Id> {
         let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt(self.id));
         if self.waits {
             child.multiply_opacity(0.5);
@@ -100,12 +155,21 @@ impl Tool<'_> {
     }
 }
 
-struct Sheet<'a, 'b> {
-    known: Option<&'a Known>,
-    around: &'a Around<'a>,
-    reader: &'a mut Reader<'b>,
-    reading: &'a mut Reading,
-    asks: Vec<Ask>,
+/// What the page keeps from one frame to the next.
+pub(super) struct Kept<'a> {
+    pub reading: &'a mut Reading,
+    pub view: &'a mut View,
+    pub words: &'a mut Words,
+}
+
+pub(super) struct Sheet<'a, 'b> {
+    pub(super) known: Option<&'a Known>,
+    pub(super) around: &'a Around<'a>,
+    pub(super) reader: &'a mut Reader<'b>,
+    pub(super) reading: &'a mut Reading,
+    pub(super) view: &'a mut View,
+    pub(super) words: &'a mut Words,
+    pub(super) asks: Vec<Ask>,
 }
 
 /// Draws the issue in `body`; what is asked of the page.
@@ -115,15 +179,23 @@ pub(super) fn show(
     known: Option<&Known>,
     around: &Around<'_>,
     reader: &mut Reader<'_>,
-    reading: &mut Reading,
+    kept: Kept<'_>,
 ) -> Vec<Ask> {
     let mut sheet = Sheet {
         known,
         around,
         reader,
-        reading,
+        reading: kept.reading,
+        view: kept.view,
+        words: kept.words,
         asks: Vec::new(),
     };
+    if let Some((menu, _)) = &mut sheet.view.menu {
+        menu.keys(ui);
+    }
+    let free = sheet.free();
+    let reacts = sheet.rights().is_some_and(|rights| rights.reactions);
+    sheet.reader.reacts = reacts.then_some(free);
     let crumbs = Rect::from_min_size(body.min, Vec2::new(body.width(), CRUMBS));
     sheet.crumbs(ui, crumbs);
     let border = Stroke::new(1.0, theme::alpha(theme::border(), 0.6));
@@ -131,23 +203,101 @@ pub(super) fn show(
         .hline(body.x_range(), crumbs.bottom() - 0.5, border);
     let page = Rect::from_min_max(crumbs.left_bottom(), body.max);
     match known.and_then(Known::summary) {
-        Some(summary) if around.offered => sheet.page(ui, page, summary),
+        Some(summary) if around.offered => {
+            sheet.page(ui, page, summary);
+            sheet.feelings(ui);
+            sheet.picker(ui);
+            sheet.states(ui);
+        }
         _ => sheet.nothing_read(ui, page),
     }
     sheet.asks
 }
 
-impl Sheet<'_, '_> {
-    fn tracker(&self) -> String {
+/// The name of a row, and the room at its right.
+pub(super) fn row(ui: &mut Ui, icon: &str, name: &str, width: f32) -> (Rect, Line) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    let muted = theme::muted_foreground();
+    let mut line = Line::new(rect);
+    line.icon(ui, icon, 12.0, muted, 6.0);
+    line.text(ui, name, font(12.0, Weight::Regular), muted, 0.0);
+    line.x = rect.left() + NAMES;
+    (rect, line)
+}
+
+/// Labels from where `line` is, and below when they do not fit.
+pub(super) fn chips(ui: &mut Ui, id: Id, (rect, mut line): (Rect, Line), labels: &[Label]) {
+    if labels.is_empty() {
+        let small = font(12.0, Weight::Regular);
+        line.text(ui, "None", small, theme::muted_foreground(), 0.0);
+        return;
+    }
+    let (left, right) = (line.x, line.right);
+    let mut at = Pos2::new(left, rect.center().y - 8.0);
+    for (index, one) in labels.iter().enumerate() {
+        let own = label_width(ui, &one.name).min(right - left);
+        if at.x + own > right && at.x > left {
+            at = Pos2::new(left, at.y + 20.0);
+        }
+        let chip = Rect::from_min_size(at, Vec2::new(own, 16.0));
+        label(ui, chip, id.with(index), one, &one.name);
+        at.x += own + 4.0;
+    }
+    ui.add_space((at.y + 22.0 - rect.bottom()).max(0.0));
+}
+
+/// People from where `line` is, and below when they do not fit.
+pub(super) fn faces(
+    ui: &mut Ui,
+    reader: &mut Reader<'_>,
+    id: Id,
+    (rect, mut line): (Rect, Line),
+    people: &[Person],
+) {
+    let small = font(12.0, Weight::Regular);
+    if people.is_empty() {
+        line.text(ui, "None", small, theme::muted_foreground(), 0.0);
+        return;
+    }
+    let (start, right) = (line.x, line.right);
+    for (index, person) in people.iter().enumerate() {
+        let bot = if person.bot { 30.0 } else { 0.0 };
+        let name = widgets::text_width(ui, &person.login, small.clone()).ceil();
+        if line.x + 28.0 + name + bot > right && line.x > start {
+            let size = Vec2::new(rect.width(), 24.0);
+            let (next, _) = ui.allocate_exact_size(size, Sense::hover());
+            line = Line::new(next);
+            (line.x, line.right) = (start, right);
+        }
+        let name = (small.clone(), theme::foreground());
+        reader.person(ui, &mut line, id.with(index), Some(person), name);
+        line.x += 6.0;
+    }
+}
+
+impl<'a> Sheet<'a, '_> {
+    pub(super) fn tracker(&self) -> String {
         tracker_name(&self.around.reference.tracker)
     }
 
-    fn detail(&self) -> Option<&Detail> {
+    pub(super) fn detail(&self) -> Option<&'a Detail> {
         self.known?.detail.value().map(|detail| &**detail)
     }
 
+    /// The reactions that were given or taken back, and the ones to choose from, over the page.
+    fn feelings(&mut self, ui: &mut Ui) {
+        let given = self.reader.given(ui, &mut self.view.feelings);
+        self.asks.extend(given.into_iter().map(|one| {
+            Ask::Write(Write::React {
+                subject: one.subject,
+                feeling: one.feeling,
+                given: one.given,
+            })
+        }));
+    }
+
     /// Leads to its own page.
-    fn go_out(&mut self) {
+    pub(super) fn go_out(&mut self) {
         let address = self.reader.origin.address.clone();
         self.reader.wish(&address);
     }
@@ -321,6 +471,7 @@ impl Sheet<'_, '_> {
             let mut inner = ui.new_child(UiBuilder::new().max_rect(column));
             in_view::follow(&mut inner, |ui| {
                 self.head(ui, issue, width);
+                self.outcomes(ui, width);
                 self.labels(ui, issue, width);
                 self.assignees(ui, issue, width);
                 ui.add_space(8.0);
@@ -343,22 +494,13 @@ impl Sheet<'_, '_> {
         let muted = theme::muted_foreground();
         ui.add_space(12.0);
         self.may_be_old(ui, width);
-        let color = theme::foreground();
-        let bold = font(16.0, Weight::SemiBold);
-        let title = widgets::galley(ui, &issue.title, bold, color, 24.0, width);
-        let (at, height) = (ui.cursor().min, title.size().y);
-        let said = widgets::selectable_galley(ui, id.with("title"), at, title, color);
-        said.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &issue.title));
-        ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        self.title(ui, id.with("title"), issue, width);
         ui.add_space(8.0);
 
         let small = font(12.0, Weight::Regular);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
         let mut line = Line::new(rect);
-        let (glyph, tone) = state_glyph(issue.state.standing());
-        line.icon(ui, glyph, 14.0, tone, 6.0);
-        let medium = font(12.0, Weight::Medium);
-        line.text(ui, &issue.state.name, medium, tone, 10.0);
+        self.standing(ui, &mut line, issue);
         if self.detail().is_some_and(|detail| !detail.writable) {
             let word = "Read-only";
             if let Some(place) = line.take(badge_width(ui, word), 18.0, 6.0) {
@@ -406,80 +548,45 @@ impl Sheet<'_, '_> {
         ui.add_space(12.0);
     }
 
-    /// The name of a row, and the room at its right.
-    fn row(&self, ui: &mut Ui, icon: &str, name: &str, width: f32) -> (Rect, Line) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
-        let muted = theme::muted_foreground();
-        let mut line = Line::new(rect);
-        line.icon(ui, icon, 12.0, muted, 6.0);
-        line.text(ui, name, font(12.0, Weight::Regular), muted, 0.0);
-        line.x = rect.left() + NAMES;
-        (rect, line)
-    }
-
     fn labels(&mut self, ui: &mut Ui, issue: &Summary, width: f32) {
-        let (rect, mut line) = self.row(ui, "tag", "Labels", width);
-        if issue.labels.is_empty() {
-            let small = font(12.0, Weight::Regular);
-            line.text(ui, "None", small, theme::muted_foreground(), 0.0);
-            return;
+        let (rect, mut line) = row(ui, "tag", "Labels", width);
+        if self.rights().is_some_and(|rights| rights.labels) {
+            self.pencil(ui, &mut line, Pick::Labels);
         }
-        let (left, right) = (line.x, rect.right());
-        let mut at = Pos2::new(left, rect.center().y - 8.0);
         let id = self.around.id.with("labels");
-        for (index, one) in issue.labels.iter().enumerate() {
-            let own = label_width(ui, &one.name).min(right - left);
-            if at.x + own > right && at.x > left {
-                at = Pos2::new(left, at.y + 20.0);
-            }
-            let chip = Rect::from_min_size(at, Vec2::new(own, 16.0));
-            label(ui, chip, id.with(index), one, &one.name);
-            at.x += own + 4.0;
-        }
-        ui.add_space((at.y + 22.0 - rect.bottom()).max(0.0));
+        chips(ui, id, (rect, line), &issue.labels);
     }
 
     fn assignees(&mut self, ui: &mut Ui, issue: &Summary, width: f32) {
-        let (rect, mut line) = self.row(ui, "users", "Assignees", width);
-        let small = font(12.0, Weight::Regular);
-        if issue.assignees.is_empty() {
-            line.text(ui, "None", small, theme::muted_foreground(), 0.0);
-            return;
+        let (rect, mut line) = row(ui, "users", "Assignees", width);
+        if self.rights().is_some_and(|rights| rights.assignees) {
+            self.pencil(ui, &mut line, Pick::Assignees);
         }
         let id = self.around.id.with("assignees");
-        let wide = |person: &Person| {
-            let bot = if person.bot { 30.0 } else { 0.0 };
-            28.0 + widgets::text_width(ui, &person.login, small.clone()).ceil() + bot
-        };
-        let widths: Vec<f32> = issue.assignees.iter().map(wide).collect();
-        let start = line.x;
-        for (index, (person, own)) in issue.assignees.iter().zip(widths).enumerate() {
-            if line.x + own > rect.right() && line.x > start {
-                let (next, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-                line = Line::new(next);
-                line.x = start;
-            }
-            let name = (small.clone(), theme::foreground());
-            self.reader
-                .person(ui, &mut line, id.with(index), Some(person), name);
-            line.x += 6.0;
-        }
+        faces(ui, self.reader, id, (rect, line), &issue.assignees);
     }
 
     fn description(&mut self, ui: &mut Ui, issue: &Summary, width: f32) {
         let id = self.around.id.with("description");
-        let open = !self.reading.folded;
-        if section(ui, id, width, "Description", open, |_, _| {}) {
-            self.reading.folded = open;
+        if !self.describes(ui, id, width) {
+            return;
         }
-        let Some(known) = self.known.filter(|_| open) else {
+        let Some(known) = self.known else {
             return;
         };
         match known.detail.value() {
-            Some(detail) => match &detail.body {
-                Some(body) => self.reader.body(ui, id.with("body"), body, width),
-                None => nothing(ui, width, "No description provided."),
-            },
+            Some(detail) => {
+                match &detail.body {
+                    Some(body) => self.reader.body(ui, id.with("body"), body, width),
+                    None => nothing(ui, width, "No description provided."),
+                }
+                if !detail.reactions.is_empty() || self.reader.reacts.is_some() {
+                    ui.add_space(8.0);
+                    let left = ui.cursor().left();
+                    self.reader
+                        .reactions(ui, left, width, None, &detail.reactions);
+                }
+            }
             // The list said the rest; its text is on its way, or said above not to have come.
             None if known.detail.failure().is_none() => {
                 let top = ui.cursor().min;
@@ -580,34 +687,6 @@ impl Sheet<'_, '_> {
         line.text(ui, title, font(13.0, Weight::Regular), color, 0.0);
         if response.clicked() {
             self.asks.push(Ask::OpenThread(thread.id.clone()));
-        }
-    }
-
-    /// Its comments, which are read on its tracker for now.
-    fn comments(&mut self, ui: &mut Ui, issue: &Summary, width: f32) {
-        if issue.comments == 0 || self.reader.origin.address.is_empty() {
-            return;
-        }
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-        let comments = counted(issue.comments, "comment");
-        let words = format!("Read {comments} on {}", self.tracker());
-        let small = font(12.0, Weight::Medium);
-        let own = 20.0 + widgets::text_width(ui, &words, small.clone()).ceil() + 18.0;
-        let place = Rect::from_min_size(rect.min, Vec2::new(own.min(width), rect.height()));
-        let response = ui.interact(place, self.around.id.with("comments"), Sense::click());
-        let color = match response.hovered() {
-            true => theme::foreground(),
-            false => theme::muted_foreground(),
-        };
-        let mut line = Line::new(place);
-        line.icon(ui, "message-square", 14.0, color, 6.0);
-        line.text(ui, &words, small, color, 6.0);
-        if let Some(mark) = line.take(10.0, 10.0, 0.0) {
-            paint_icon(ui, "external-link", mark, color);
-        }
-        let address = self.reader.origin.address.clone();
-        if link(ui, response, &words, &address) {
-            self.go_out();
         }
     }
 }

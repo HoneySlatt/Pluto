@@ -1709,8 +1709,8 @@ impl Core {
             let s = &mut app.session;
             // Over a connected session, its images still come from the server.
             if !s.net.in_session() {
-                if s.server.is_empty() {
-                    s.server = "http://demo.invalid:3773".into();
+                if s.link.address().is_empty() {
+                    s.link.aim("http://demo.invalid:3773".into(), None);
                 }
                 s.net = Net::Connected;
                 s.state.config_event(&demo["config"]);

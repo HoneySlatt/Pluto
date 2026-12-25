@@ -1,3 +1,5 @@
+mod writing;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -440,8 +442,7 @@ fn a_server_without_issues_is_asked_nothing() {
         issue: Some(&issue(12)),
         links: &[issue(12)],
         filters: true,
-        away: false,
-        projects: &[],
+        ..Screen::default()
     };
     let none = Offers::default();
     assert!(cache.look(screen, none, Instant::now()).is_empty());
@@ -1150,6 +1151,39 @@ fn what_was_on_its_way_is_asked_again_once_the_connection_is_back() {
     assert!(cache.answer(&refresh.key, &late, now));
     assert_eq!(rows(&mut cache), ["#1", "#2"]);
     only(cache.look(list(), OFFERS, now), "issues.list");
+}
+
+/// It is no longer said to be old: it is read again when it is, and not for a short loss.
+#[test]
+fn a_list_and_a_threads_issues_grown_old_are_read_again_once_the_connection_is_back() {
+    let then = Instant::now();
+    let links = [gitlab(5)];
+    let of = Reference::of(&links[0]).unwrap();
+    let screen = Screen {
+        list: true,
+        links: std::slice::from_ref(&of),
+        ..Screen::default()
+    };
+    let mut cache = Cache::default();
+    let read = |cache: &mut Cache, now: Instant| {
+        let asked = cache.look(screen, OFFERS, now);
+        for request in &asked {
+            let answer = match request.method {
+                "issues.list" => page(vec![entry(1)], json!({})),
+                _ => json!(links),
+            };
+            cache.answer(&request.key, &Ok(answer), now);
+        }
+        asked.len()
+    };
+    assert_eq!(read(&mut cache, then), 2);
+    let soon = then + Duration::from_secs(5);
+    cache.lost();
+    assert_eq!(read(&mut cache, soon), 0);
+    let later = then + Duration::from_secs(600);
+    assert_eq!(read(&mut cache, later), 0, "time alone reads nothing");
+    cache.lost();
+    assert_eq!(read(&mut cache, later), 2);
 }
 
 #[test]

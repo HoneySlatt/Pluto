@@ -6,7 +6,7 @@
 //! workflows are for the commit that was read: a later one is said, and nothing is sent for it until
 //! the reader has loaded it.
 
-use eframe::egui::{Align, Id, Ui};
+use eframe::egui::{Align, Ui};
 use pluto_core::pull_requests::cache::Known;
 use pluto_core::pull_requests::rights::{Method, Primary, Update};
 use pluto_core::pull_requests::writes::{Ending, Settled, Unread, Write};
@@ -15,7 +15,7 @@ use pluto_core::pull_requests::{Detail, Handoff, State};
 use super::view::{Ask, ForAgent, Sheet};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::Item;
-use crate::ui::forge::{AMBER, Act, Line, Notice, acts, held};
+use crate::ui::forge::{AMBER, Act, Line, Next, Notice, Outcome, Until, acts, held, picks_wait};
 use crate::ui::settings_parts::show_focus;
 use crate::ui::widgets;
 
@@ -265,42 +265,31 @@ impl Sheet<'_> {
             ..
         } = self.around.acts;
         let id = self.around.id.with("outcome");
+        let connected = self.around.connected;
         if let Some(settled) = told {
-            let (title, why) = settled.told(detail.terms());
-            let mut text = format!("{title}.");
-            if let Some(why) = why {
-                text.push(' ');
-                text.push_str(&why);
-            }
-            let unreadable = self.known.is_some_and(Known::is_unreadable);
-            let read = match self.around.connected {
-                _ if !doubt => "",
-                false => " The page is read again once the server is back.",
-                true if unreadable => " The page could not be read again.",
-                true => " The page is being read again.",
+            let outcome = Outcome {
+                told: settled.told(detail.terms()),
+                refused: !matches!(settled.ending, Ending::Partly(_) | Ending::Unknown(_)),
+                doubt,
+                waits,
+                connected,
+                unreadable: self.known.is_some_and(Known::is_unreadable),
             };
-            text.push_str(read);
-            let (icon, color) = match settled.ending {
-                Ending::Partly(_) | Ending::Unknown(_) => ("triangle-alert", AMBER),
-                _ => ("circle-x", theme::error()),
-            };
-            let button = match self.around.connected {
-                _ if !waits => Some(("Dismiss", Ask::Dismiss)),
-                true if unreadable => Some(("Refresh", Ask::Refresh)),
-                _ => None,
-            };
-            let notice = Notice {
-                icon,
-                color,
-                text: &text,
-                button: button.as_ref().map(|(label, _)| *label),
-            };
-            ui.add_space(12.0);
-            if notice.show(ui, id.with("told"), width) {
-                self.asks.extend(button.map(|(_, ask)| ask));
-            }
+            let next = outcome.show(ui, id.with("told"), width);
+            self.asks.extend(next.map(|next| match next {
+                Next::Dismiss => Ask::Dismiss,
+                Next::Refresh => Ask::Refresh,
+            }));
         }
-        self.picks_wait(ui, id.with("picks"), width);
+        let picks: Vec<&str> = self.view.picks.iter().map(|(of, _)| of.word()).collect();
+        let until = match connected {
+            false => Until::Back,
+            true if !waits && told.is_some() => Until::Dismissed,
+            true => Until::Over,
+        };
+        if picks_wait(ui, id.with("picks"), width, &picks, until) {
+            self.view.picks.clear();
+        }
         if self.moved(detail)
             && let Some(seen) = self.view.seen.as_deref()
         {
@@ -347,34 +336,6 @@ impl Sheet<'_> {
             };
             ui.add_space(12.0);
             notice.show(ui, id.with("missing"), width);
-        }
-    }
-
-    /// Says that what was picked is not sent yet, and why.
-    fn picks_wait(&mut self, ui: &mut Ui, id: Id, width: f32) {
-        let Acts { told, waits, .. } = self.around.acts;
-        let picks: Vec<&str> = self.view.picks.iter().map(|(of, _)| of.word()).collect();
-        if picks.is_empty() {
-            return;
-        }
-        let until = match self.around.connected {
-            false => "the server is back",
-            true if !waits && told.is_some() => "you dismiss what came of the last change",
-            true => "the last change is over",
-        };
-        let text = format!(
-            "The {} you picked are sent once {until}.",
-            picks.join(" and ")
-        );
-        let notice = Notice {
-            icon: "clock",
-            color: theme::muted_foreground(),
-            text: &text,
-            button: Some("Cancel"),
-        };
-        ui.add_space(12.0);
-        if notice.show(ui, id, width) {
-            self.view.picks.clear();
         }
     }
 

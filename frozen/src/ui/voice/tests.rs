@@ -461,9 +461,13 @@ fn nothing_is_downloaded_before_a_button_that_says_how_much() {
     assert_eq!(recorded.load(Ordering::Relaxed), 0);
 
     desk.catalogue(ENGLISH_ONLY, &[], &[(PARAKEET, "downloading", 369_754_288)]);
+    // The progress is looked at each second of the clock, from another thread: on a loaded machine
+    // that look would reach the server before the press does.
+    desk.app().voice.asked_models = Some(Instant::now() + Duration::from_secs(3_600));
     desk.client.click("Download 705 MB from Hugging Face");
     let asked = desk.asked("models/download");
     assert_eq!(asked.json(), json!({"modelId": PARAKEET}));
+    desk.app().voice.asked_models = None;
     desk.client
         .wait(|app| app.voice.models.iter().flatten().any(Model::arriving));
     assert!(desk.client.shows("50% downloaded") && desk.client.shows("Cancel download"));

@@ -198,7 +198,9 @@ fn another_start_before_the_list_keeps_the_words() {
     // The threads are there already.
     let interrupted = std::mem::take(&mut desk.app().drafts.interrupted);
     desk.select("a");
-    desk.app().synced = false;
+    let (connection, actions, events) = Connection::fake(crate::repaint(&desk.harness.ctx));
+    desk.app().link.hold(connection);
+    (desk.actions, desk.events) = (actions, events);
     desk.app().drafts.interrupted = interrupted;
     let nothing = crate::ui::side_chat::Opening::Nothing;
     assert!(desk.app().start_side_chat(nothing));
@@ -210,7 +212,7 @@ fn another_start_before_the_list_keeps_the_words() {
     );
     let kept = saved(&mut desk)["sideChats"].to_string();
     assert!(kept.contains("a long question"), "{kept}");
-    desk.app().synced = true;
+    desk.app().link.config(&json!({"type": "snapshot"}));
     desk.steps(3);
     assert_eq!(desk.app().composer, QUESTION);
 }

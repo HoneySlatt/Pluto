@@ -366,7 +366,8 @@ mod tests {
         assert_eq!(confirm.command["runId"], "r");
     }
 
-    /// Clicks the Stop button drawn under `label`, in thread `t`.
+    /// Clicks the composer's Stop button drawn under `label`, in thread `t`. The notice above it may
+    /// have one of the same name.
     fn click_stop(items: Value, label: &str) -> egui_kittest::Harness<'static, App> {
         use egui_kittest::kittest::Queryable;
         let mut harness = crate::app::offline_harness();
@@ -377,7 +378,13 @@ mod tests {
             items,
         );
         harness.run_steps(3);
-        harness.get_by_label(label).click();
+        let composer = harness.state().composer_rect.expect("the composer");
+        let named = harness.get_all_by_label(label);
+        let mut stops = named.filter(|button| composer.contains_rect(button.rect()));
+        let stop = stops.next().expect("the composer's Stop");
+        assert!(stops.next().is_none(), "two of them");
+        stop.click();
+        drop(stops);
         harness.run_steps(2);
         harness
     }

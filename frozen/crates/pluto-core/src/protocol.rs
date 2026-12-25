@@ -74,15 +74,30 @@ pub enum Action {
     },
     StopStream(String),
     /// Checks the connection now (the app came back to the foreground): the
-    /// server must answer within `PROBE` or the connection is lost.
+    /// server must answer within `LIMITS.probe` or the connection is lost.
     Ping,
 }
 
-/// Silence after which an open socket counts as lost: the server answers
-/// every heartbeat, so three missed ones mean it is gone.
-const SILENCE: Duration = Duration::from_secs(45);
-/// How long an explicit probe (`Action::Ping`) waits for any answer.
-const PROBE: Duration = Duration::from_secs(6);
+/// How long a connection waits for the server. A value, so that a test waits less.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Silence after which an open socket counts as lost: the server answers
+    /// every heartbeat, so three missed ones mean it is gone.
+    silence: Duration,
+    /// How long an explicit probe (`Action::Ping`) waits for any answer.
+    probe: Duration,
+    /// How often the server is asked whether it is still there.
+    heartbeat: Duration,
+    /// How long the server may take to send its first snapshot.
+    handshake: Duration,
+}
+
+const LIMITS: Limits = Limits {
+    silence: Duration::from_secs(45),
+    probe: Duration::from_secs(6),
+    heartbeat: Duration::from_secs(15),
+    handshake: Duration::from_secs(15),
+};
 
 pub enum Event {
     Data(Route, Value),
@@ -154,6 +169,11 @@ pub(crate) fn writes_on_a_forge(method: &str) -> bool {
             | "pullRequests.update"
             | "pullRequests.requestReviewers"
             | "pullRequests.setLabels"
+            | "issues.create"
+            | "issues.comment"
+            | "issues.update"
+            | "issues.setState"
+            | "issues.react"
     )
 }
 
@@ -198,7 +218,7 @@ impl Connection {
                     repaint.now();
                     sent
                 };
-                if let Err(error) = run(url, token, inbox, &worker_wake, &emit) {
+                if let Err(error) = run(url, token, inbox, &worker_wake, LIMITS, &emit) {
                     emit(Event::Disconnected(error));
                 }
             })
@@ -511,14 +531,15 @@ fn set_blocking(socket: &Socket, blocking: bool) {
     }
 }
 
-/// Sleeps until the server writes, the client wakes the worker, or
-/// `timeout` passes.
-fn wait(socket: &Socket, wake: &Wake, timeout: Duration) {
+/// Sleeps until the server writes, the client wakes the worker, or `due` comes, if it does.
+fn wait(socket: &Socket, wake: &Wake, due: Option<Instant>) {
+    let timeout = due.map(|due| due.saturating_duration_since(Instant::now()));
     let Some(tcp) = tcp_of(socket) else {
-        std::thread::sleep(timeout.min(Duration::from_millis(100)));
+        let most = Duration::from_millis(100);
+        std::thread::sleep(timeout.map_or(most, |timeout| timeout.min(most)));
         return;
     };
-    wake.sleep(tcp, Some(timeout));
+    wake.sleep(tcp, timeout);
 }
 
 fn connect(url: &url::Url, token: &str) -> Result<Socket, String> {
@@ -590,26 +611,57 @@ fn interrupt(
     Ok(())
 }
 
-/// The requests whose answer is no longer waited for, and whether the server is told to stop them. No
-/// receipt after 30 s: a command may have been accepted; the long-running requests get a minute past
-/// their threshold, and the writes on a forge a time of their own.
+/// How long the request `id` is waited for. No receipt after 30 s: a command may have been accepted;
+/// the long-running requests get a minute past their threshold, and the writes on a forge a time of
+/// their own.
+fn patience(id: u64, watched: &BTreeMap<u64, SlowRequest>, writes: &BTreeSet<u64>) -> Duration {
+    let usual = Duration::from_secs(30);
+    match watched.get(&id) {
+        _ if writes.contains(&id) => WRITE_ANSWER,
+        Some(r) => (r.threshold + Duration::from_secs(60)).max(usual),
+        None => usual,
+    }
+}
+
+/// The requests whose answer is no longer waited for, and whether the server is told to stop them.
 fn late(
     pending: &Pending,
     watched: &BTreeMap<u64, SlowRequest>,
     writes: &BTreeSet<u64>,
     now: Instant,
 ) -> Vec<(u64, bool)> {
-    let usual = Duration::from_secs(30);
-    let limit = |id: &u64| match watched.get(id) {
-        _ if writes.contains(id) => WRITE_ANSWER,
-        Some(r) => (r.threshold + Duration::from_secs(60)).max(usual),
-        None => usual,
-    };
     let requests = pending.iter();
     requests
-        .filter(|(id, (_, at))| at.is_some_and(|at| now.saturating_duration_since(at) > limit(id)))
+        .filter(|(id, (_, at))| {
+            at.is_some_and(|at| now.saturating_duration_since(at) > patience(**id, watched, writes))
+        })
         .map(|(id, _)| (*id, !writes.contains(id)))
         .collect()
+}
+
+/// The requests that take longer than usual.
+fn slow(pending: &Pending, watched: &BTreeMap<u64, SlowRequest>, now: Instant) -> Vec<SlowRequest> {
+    let watched = watched.iter().filter(|(id, request)| {
+        let at = pending.get(id).and_then(|(_, at)| *at);
+        at.is_some_and(|at| now.saturating_duration_since(at) > request.threshold)
+    });
+    watched.map(|(_, request)| request.clone()).collect()
+}
+
+/// When each request becomes slow, then late.
+fn request_deadlines(
+    pending: &Pending,
+    watched: &BTreeMap<u64, SlowRequest>,
+    writes: &BTreeSet<u64>,
+) -> impl Iterator<Item = Instant> {
+    let awaited = pending
+        .iter()
+        .filter_map(|(id, (_, at))| Some((*id, (*at)?)));
+    awaited.flat_map(move |(id, at)| {
+        let slow = watched.get(&id).map(|request| at + request.threshold);
+        let late = at + patience(id, watched, writes);
+        [slow, Some(late)].into_iter().flatten()
+    })
 }
 
 fn run(
@@ -617,6 +669,7 @@ fn run(
     token: Zeroizing<String>,
     inbox: mpsc::Receiver<Action>,
     wake: &Wake,
+    limits: Limits,
     emit: &impl Fn(Event) -> bool,
 ) -> Result<(), String> {
     let mut socket = connect(&url, &token)?;
@@ -814,25 +867,23 @@ fn run(
                 }
             }
         }
-        for (key, _) in held.extract_if(.., |_, until| *until <= Instant::now()) {
+        // One time for all that follows: what is not due by it is slept until below.
+        let now = Instant::now();
+        for (key, _) in held.extract_if(.., |_, until| *until <= now) {
             let ended = Route::Rpc(key);
             interrupt(&mut socket, &mut pending, |route| *route == ended)?;
         }
         // A request no longer pending is no longer watched.
         watched.retain(|id, _| pending.contains_key(id));
         writes.retain(|id| pending.contains_key(id));
-        let slow: Vec<SlowRequest> = watched
-            .values()
-            .filter(|r| r.started.elapsed().is_ok_and(|e| e > r.threshold))
-            .cloned()
-            .collect();
+        let slow = slow(&pending, &watched, now);
         if slow != reported_slow {
             reported_slow = slow.clone();
             if !emit(Event::Slow(slow)) {
                 return Ok(());
             }
         }
-        for (id, stopped) in late(&pending, &watched, &writes, Instant::now()) {
+        for (id, stopped) in late(&pending, &watched, &writes, now) {
             if let Some((route, _)) = pending.remove(&id) {
                 emit(Event::Failed(route, NO_RECEIPT.into()));
                 if stopped {
@@ -843,14 +894,15 @@ fn run(
                 }
             }
         }
-        if !negotiated && opened.elapsed() > Duration::from_secs(15) {
+        let passed = |from: Instant, limit| now.saturating_duration_since(from) > limit;
+        if !negotiated && passed(opened, limits.handshake) {
             return Err("The server did not complete the handshake".into());
         }
-        if heartbeat.elapsed() > Duration::from_secs(15) {
+        if passed(heartbeat, limits.heartbeat) {
             send(&mut socket, json!({"_tag":"Ping"}))?;
-            heartbeat = Instant::now();
+            heartbeat = now;
         }
-        if heard.elapsed() > SILENCE || probe.is_some_and(|at| at.elapsed() > PROBE) {
+        if passed(heard, limits.silence) || probe.is_some_and(|at| passed(at, limits.probe)) {
             return Err("The server stopped answering".into());
         }
         let read = socket.read();
@@ -962,16 +1014,28 @@ fn run(
             }
             Ok(Message::Close(_)) => return Err("The server closed the connection".into()),
             Ok(_) => {}
-            // Nothing to read: sleep until there is, or until the next
-            // heartbeat or deadline check.
+            // Nothing to read: sleep until there is, the client wakes this
+            // thread, or the next deadline comes.
             Err(tungstenite::Error::Io(error))
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                let heartbeat_due = Duration::from_secs(15).saturating_sub(heartbeat.elapsed());
-                wait(&socket, wake, heartbeat_due.min(Duration::from_secs(1)));
+                let due = [
+                    Some(heartbeat + limits.heartbeat),
+                    Some(heard + limits.silence),
+                    probe.map(|at| at + limits.probe),
+                    (!negotiated).then(|| opened + limits.handshake),
+                ];
+                let due = due.into_iter().flatten();
+                let due = due
+                    .chain(held.values().copied())
+                    .chain(request_deadlines(&pending, &watched, &writes))
+                    // What was due by then is done, but for a slow request, told once.
+                    .filter(|due| *due >= now)
+                    .min();
+                wait(&socket, wake, due);
             }
             Err(error) => {
                 return Err(format!(
@@ -1068,6 +1132,8 @@ fn link_request_error(reason: &str) -> &'static str {
 
 #[cfg(test)]
 mod following_tests;
+#[cfg(test)]
+mod rest_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1241,6 +1307,10 @@ mod tests {
         pending.insert(3, (Route::Rpc("stream".into()), None));
         assert!(!writes_on_a_forge("pullRequests.detail"));
         assert!(writes_on_a_forge("pullRequests.runAction"));
+        assert!(!writes_on_a_forge("issues.templates"));
+        for write in ["create", "comment", "update", "setState", "react"] {
+            assert!(writes_on_a_forge(&format!("issues.{write}")), "{write}");
+        }
         let late = |now| late(&pending, &BTreeMap::new(), &BTreeSet::from([2]), now);
         assert!(late(after(30)).is_empty());
         // A rebase of 30 s, then a merge of 30 s, then the reading of what came of it.

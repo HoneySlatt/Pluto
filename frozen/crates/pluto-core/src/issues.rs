@@ -1,20 +1,30 @@
 //! The issues of the git hosts as the server reads them (T3's `contracts/issue.ts`): an issue, its
 //! detail, a page of its comments, and the threads that name it. The list is in `list`, what is
-//! asked and when in `cache`.
+//! asked and when in `cache`, the pages of comments in `conversation`, what may be done to an issue
+//! in `rights`, what is done to it in `writes`, and where a new one goes and what it starts from in
+//! `places` and `templates`.
 //!
 //! Pluto reads those of GitHub, GitLab and Forgejo (ADR-0103). One of another tracker that the
 //! server sends all the same is read like them, and what nobody here knows of it is kept: a word as
 //! it came, a field in `unread`.
 
 pub mod cache;
+pub mod conversation;
 pub mod list;
+pub mod places;
+pub mod rights;
+pub mod templates;
 #[cfg(test)]
 mod tests;
+pub mod writes;
+
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use self::rights::Rights;
 use crate::forge::{
-    self, Body, Label, Person, Terms, filled, humanized, line_of, readable_failure, words,
+    self, Body, Label, Person, Reaction, Terms, filled, humanized, line_of, readable_failure, words,
 };
 use crate::model::command;
 use crate::protocol::UNKNOWN_REQUEST;
@@ -255,6 +265,11 @@ impl Summary {
         &self.named[2]
     }
 
+    /// Its title as it was written, which an edition starts from.
+    pub fn written_title(&self) -> &str {
+        &self.named[1]
+    }
+
     /// `issues.summaries`' answer, for references of one repository. One that it leaves out is not
     /// known, and is no failure.
     fn read_all(value: &Value, project: &str) -> Result<Vec<Self>, String> {
@@ -266,17 +281,25 @@ impl Summary {
     }
 }
 
-/// An issue as its own page shows it (`IssueDetail`). What the page does not show yet, its events,
-/// its states and what may be done to it, is in `summary.unread`.
+/// An issue as its own page shows it (`IssueDetail`). What the page does not show, such as its
+/// events, is in `summary.unread`, beside what `rights` is read from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub summary: Summary,
     /// False for one outside of every project's repository, which this server only reads.
     pub writable: bool,
     pub body: Option<Body>,
+    /// The same as it was written, with what does not show: what an edition starts from.
+    pub written_body: Arc<str>,
+    pub reactions: Vec<Reaction>,
+    /// The first page of them that the server gives.
     pub comments: Comments,
     /// The issue was read and its comments were not.
     pub comments_unavailable: bool,
+    pub rights: Rights,
+    /// The labels and the people it has, by the names that the tracker knows them by.
+    pub label_names: Vec<String>,
+    pub assignee_logins: Vec<String>,
 }
 
 impl Detail {
@@ -288,13 +311,30 @@ impl Detail {
             "comments",
             "commentsCursor",
             "commentsUnavailable",
+            "reactions",
         ] {
             summary.unread.remove(read);
         }
+        let body = value["body"].as_str().unwrap_or_default();
+        // One that could not be read would be lost by the first change of the others: a write names
+        // them all.
+        let names = |field: &str, name: &str| {
+            let all = value[field].as_array().into_iter().flatten();
+            let names: Option<Vec<_>> = all.map(|one| filled(&one[name])).collect();
+            (names.is_some(), names.unwrap_or_default())
+        };
+        let (labels, label_names) = names("labels", "name");
+        let (people, assignee_logins) = names("assignees", "login");
         Ok(Self {
             summary,
             writable: value["writable"] == true,
-            body: Body::read(value["body"].as_str().unwrap_or_default()),
+            body: Body::read(body),
+            // A field has one character at the end of a line, as a browser's.
+            written_body: body.replace("\r\n", "\n").into(),
+            reactions: Reaction::read_all(&value["reactions"]),
+            rights: Rights::read(value, labels, people),
+            label_names,
+            assignee_logins,
             comments: Comments::of(&value["comments"], &value["commentsCursor"]),
             comments_unavailable: value["commentsUnavailable"] == true,
         })
@@ -307,6 +347,15 @@ pub struct Comment {
     pub said: forge::Comment,
     /// Kept from the customer, on a tracker that has some.
     pub internal: bool,
+}
+
+impl Comment {
+    fn read(value: &Value) -> Option<Self> {
+        Some(Self {
+            said: forge::Comment::read(value)?,
+            internal: value["internal"] == true,
+        })
+    }
 }
 
 /// Some comments of an issue, and where the older ones carry on (`IssueCommentsPage`).
@@ -328,19 +377,12 @@ impl Comments {
     fn of(comments: &Value, cursor: &Value) -> Self {
         let all = comments.as_array().into_iter().flatten();
         Self {
-            all: all
-                .filter_map(|comment| {
-                    Some(Comment {
-                        said: forge::Comment::read(comment)?,
-                        internal: comment["internal"] == true,
-                    })
-                })
-                .collect(),
+            all: all.filter_map(Comment::read).collect(),
             cursor: filled(cursor),
         }
     }
 
-    /// The payload that reads the ones older than these.
+    /// The payload that reads the ones past these.
     pub fn older(&self, of: &Reference) -> Option<Value> {
         let mut payload = of.payload();
         payload["cursor"] = json!(self.cursor.as_ref()?);

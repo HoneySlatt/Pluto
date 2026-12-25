@@ -92,7 +92,7 @@ impl Core {
     pub fn pair(&self, pairing: Arc<Pairing>) -> Option<String> {
         let code = pairing.code().take()?;
         let server = &pairing.address;
-        let attempt = self.update(|app, hub| app.session.start_pairing(hub, server));
+        let attempt = self.update(|app, _| app.session.start_pairing(server));
         let answer = pair(server, &code);
         match &answer {
             Err(Unpaired::Failed(_)) => *pairing.code() = Some(code),
@@ -104,16 +104,14 @@ impl Core {
 
 impl Session {
     /// The session waits for a token of `server`. Returns this attempt, for `paired`.
-    fn start_pairing(&mut self, hub: &Arc<Hub>, server: &str) -> u64 {
-        self.server = server.to_owned();
-        self.token = None;
+    fn start_pairing(&mut self, server: &str) -> u64 {
+        // Without a token this only ends the connection there was.
+        self.link.aim(server.to_owned(), None);
+        self.settle();
         self.established = false;
-        self.retries.start_over();
         self.launch = None;
         self.net = Net::Connecting;
-        // Without a token this only ends the connection there was.
-        self.open(hub, false);
-        self.generation
+        self.link.generation()
     }
 
     fn paired(
@@ -122,13 +120,14 @@ impl Session {
         attempt: u64,
         answer: Result<Zeroizing<String>, Unpaired>,
     ) -> Option<String> {
-        if self.generation != attempt {
+        if self.link.generation() != attempt {
             return None;
         }
         let refused = matches!(answer, Err(Unpaired::Refused(_)));
         match answer {
             Ok(token) => {
-                self.connect(hub, self.server.clone(), token.clone(), false);
+                let server = self.link.address().to_owned();
+                self.connect(hub, server, token.clone(), false);
                 Some(token.to_string())
             }
             Err(Unpaired::Refused(why) | Unpaired::Failed(why)) => {
@@ -383,14 +382,14 @@ mod tests {
                 text.starts_with("POST ") && !text.contains("Bearer"),
                 "{text}"
             );
-            let connects = core.hub.lock().session.connection.is_some();
+            let connects = core.hub.lock().session.link.connection().is_some();
             assert!(!connects, "with the token of the last server");
             answer(stream, "401 Unauthorized", "{}");
             assert_eq!(paired.join().unwrap(), None);
         });
         // Nor when something tries the connection again.
         core.retry();
-        assert!(core.hub.lock().session.connection.is_none());
+        assert!(core.hub.lock().session.link.connection().is_none());
     }
 
     /// A remembered server's launch has screens of its own, which hold no link.

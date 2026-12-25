@@ -1,0 +1,3 @@
+- Comment on an issue, react, close or reopen it with a reason, change its title, text, labels and assignees, as far as its tracker and your account allow. Closing takes a second press, and a change of labels or people keeps what others changed meanwhile.
+- Write a new issue from the Issues page or the palette: its repository, a template, labels and assignees. Characters that a template hides are named before it is sent, and it opens once created.
+- What you write in an issue is kept as a draft until the tracker has it. A write is sent once; when its answer is lost, the page says so and reads the issue again.

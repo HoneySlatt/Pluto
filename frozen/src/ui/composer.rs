@@ -1484,7 +1484,11 @@ impl App {
             .filter(|_| !editing || stopped)
             .map(str::to_owned);
         // `submitStatus`: why the button is off, shown as its tooltip.
-        let status = if !self.connected() {
+        let refused = self.link.lost().is_some_and(|lost| lost.refused);
+        let refused = refused.then_some(crate::app::KEY_REFUSED);
+        let status = if refused.is_some() {
+            refused
+        } else if !self.connected() {
             Some(if self.connecting() {
                 "Connecting"
             } else {
@@ -1610,7 +1614,11 @@ impl App {
         } else if dictated.is_some() {
             let why = status.unwrap_or("Send it when you are ready.").to_owned();
             self.dictation_not_sent(why);
-        } else if let Some(reason) = blocked.filter(|_| submit && has_content) {
+        } else if let Some(reason) = refused
+            .map(str::to_owned)
+            .or(blocked)
+            .filter(|_| submit && has_content)
+        {
             // The prompt hides the reason, and the button's tooltip is out of the keyboard's reach.
             self.notify(crate::ui::toasts::Kind::Warning, reason);
         }

@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::time::{Duration, Instant};
 
+use eframe::egui;
 use serde_json::{Value, json};
+
+use crate::ui::toasts::{Kind, Toast};
 
 /// The pause in typing before they are saved.
 const PAUSE: Duration = Duration::from_millis(800);
@@ -52,6 +55,11 @@ impl Words {
 
     pub(crate) fn remove(&mut self, field: &str) {
         self.changed |= self.fields.remove(field).is_some();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.changed |= !self.fields.is_empty();
+        self.fields.clear();
     }
 
     /// `text` has reached the forge: it goes, unless it was changed while it was on its way.
@@ -107,6 +115,12 @@ impl Drafts {
         Value::Array(pages.collect())
     }
 
+    /// The words of a page, to be looked at.
+    pub(crate) fn page(&self, page: &str) -> Option<&Words> {
+        let mut pages = self.pages.iter();
+        pages.find(|(of, _)| of == page).map(|(_, words)| words)
+    }
+
     /// The words of a page, to be put back once it was drawn.
     pub(crate) fn take(&mut self, page: &str) -> Words {
         let place = self.pages.iter_mut().find(|(of, _)| of == page);
@@ -137,10 +151,35 @@ impl Drafts {
         gone
     }
 
+    /// Tells that the words left on `place` went to make room for others.
+    pub(crate) fn gone(place: &str) -> Toast {
+        let title = "The oldest words that were not sent are gone";
+        let pages = Self::PAGES;
+        Toast::new(Kind::Warning, title).description(format!(
+            "Pluto keeps those of {pages} pages. These were left on {place}."
+        ))
+    }
+
     /// How long until they are to be saved, `None` when they are.
     pub(crate) fn unsaved(&self, now: Instant) -> Option<Duration> {
         let since = now.saturating_duration_since(self.changed?);
         Some(PAUSE.saturating_sub(since))
+    }
+
+    /// Whether the pause in typing is over, and they are to be saved now; the frame of its end is
+    /// asked for before it is.
+    pub(crate) fn due(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+        match self.unsaved(now) {
+            None => false,
+            Some(Duration::ZERO) => {
+                self.saved();
+                true
+            }
+            Some(left) => {
+                ctx.request_repaint_after(left);
+                false
+            }
+        }
     }
 
     pub(crate) fn saved(&mut self) {

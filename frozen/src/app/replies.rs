@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use super::App;
+use super::{App, KEY_REFUSED};
 use crate::protocol::{Action, NO_RECEIPT};
 use crate::ui::attachments::{FILE_UPLOAD, SENT_FILE};
 use crate::ui::toasts::{Action as ToastAction, Kind, Toast};
@@ -17,9 +17,10 @@ pub(super) struct Replies {
     answering: Option<String>,
 }
 
-/// What failed and why, or only why when the server may have done it all the same.
+/// What failed and why, or only why when the server may have done it all the same, and when that
+/// says it all.
 pub(crate) fn not_done(failure: &str, error: &str) -> String {
-    if error == NO_RECEIPT {
+    if [NO_RECEIPT, KEY_REFUSED].contains(&error) {
         error.to_owned()
     } else {
         format!("{failure}: {error}")

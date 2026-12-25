@@ -137,6 +137,126 @@ fn the_issues_are_drawn_at_every_width() {
     }
 }
 
+/// An issue that this account may do everything to, and the form of a new one.
+#[test]
+fn what_is_written_is_drawn_at_every_width() {
+    let mut desk = Desk::new(Vec2::new(360.0, 900.0));
+    desk.held = busy();
+    desk.candidates = json!({"truncated": true, "labels": [{"name": "bug", "color": "d73a4a",
+        "description": "Something is broken"}, {"name": "wind", "color": "0e8a16"},
+        {"name": "no color"}], "assignees": [{"id": "1", "login": "mary", "name": "Mary"},
+        {"id": "2", "login": "zoe"}]});
+    desk.templates = json!({"blankIssuesEnabled": true,
+        "templates": [{"key": "bug.md", "name": "Bug report", "about": "Something is broken, and \
+            you know how to break it again", "title": "[\u{202e}Bug] ",
+            "body": "**What\u{200b} happened**\n\nTurn the sails by hand\u{e0041}\u{e0042}, and wait",
+            "labels": ["bug"], "assignees": ["mary"]}],
+        "externalTemplates": [{"key": "x", "name": "Ask a question", "about": "In the forum",
+            "url": "https://forum.example/ask"}]});
+    let heart = json!([{"content": "heart", "count": 2, "viewerHasReacted": true,
+        "actors": ["ada", "mary"]}]);
+    let comments = [
+        with(
+            remark("a", 1, "Mine turns.\n\n```rust\nfn turn(way: Way) {}\n```"),
+            json!({"reactions": heart}),
+        ),
+        with(
+            remark("b", 2, "Between us: `wind` is a hard word."),
+            json!({"internal": true}),
+        ),
+        remark("c", 3, "See #13."),
+    ];
+    desk.pages.insert(
+        "back",
+        json!({"comments": [remark("z", 0, "The first of all")], "nextCursor": null}),
+    );
+    let detail = json!({"body": "It stops **every night**.", "reactions": heart,
+        "comments": comments, "commentsCursor": "back"});
+    desk.details
+        .insert("#12".into(), with(open_to_all(), detail));
+    desk.details.insert("#13".into(), open_to_all());
+    let more = json!({"comments": [remark("a", 1, "The first")], "commentsCursor": "next"});
+    desk.details.insert("#5".into(), with(open_to_all(), more));
+    if std::env::var("PLUTO_SETTINGS_SNAPSHOT_DIR").is_ok() {
+        // The emoji's font loads on a thread of its own.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    for width in [360.0, 720.0, 1440.0] {
+        desk.client.harness.set_size(Vec2::new(width, 1200.0));
+        desk.app().forget_issues();
+        desk.app().sidebar_open = width > 720.0;
+        desk.open_page();
+        desk.client.click("#12");
+        desk.serve();
+        desk.client.steps(3);
+        desk.client.picture("write");
+        desk.client.click_named("Issue state, Open");
+        desk.client.click("Completed");
+        desk.client.picture("state");
+        desk.client.press(Key::Escape);
+        desk.client.click_named("Change labels");
+        desk.serve();
+        desk.client.picture("pick");
+        desk.client.press(Key::Escape);
+        desk.client.click_named("Edit title");
+        desk.client.click_named("Edit description");
+        desk.client.picture("edit");
+        desk.client.click_named("Description");
+        desk.client.press(Key::Escape);
+        desk.client.click_named("Title");
+        desk.client.press(Key::Escape);
+        desk.client.click_named("Add a comment");
+        desk.client.type_text("Fine by me");
+        desk.refuses.insert(
+            "issues.comment",
+            "GitHub refused it: the conversation is locked.".into(),
+        );
+        desk.client.click("Comment");
+        desk.serve();
+        desk.client.picture("refused-write");
+        desk.refuses.clear();
+        desk.client.click("Dismiss");
+        desk.client.click_named("Add a comment");
+        for _ in 0.."Fine by me".len() {
+            desk.client.press(Key::Backspace);
+        }
+        desk.client.click_named("Collapse issue panel");
+
+        desk.client.click("#5");
+        desk.serve();
+        desk.client.steps(3);
+        desk.client.click_named("Add a comment");
+        desk.client.type_text("Fine by me");
+        desk.client.click("Comment");
+        desk.serve();
+        assert!(desk.mentions("Some comments before this one"));
+        desk.client.picture("posted");
+        desk.client.click_named("Collapse issue panel");
+
+        desk.client.click_named("New issue");
+        desk.serve();
+        desk.client.steps(3);
+        desk.client.picture("new");
+        desk.client.click_named("Repository, ada/engine");
+        desk.client.picture("repositories");
+        desk.client.press(Key::Escape);
+        desk.client.click_named("Template, Blank issue");
+        desk.client.picture("templates");
+        desk.client.click("Bug report");
+        desk.client.picture("template");
+        desk.refuses
+            .insert("issues.create", "The GitHub issue request failed.".into());
+        desk.client.click("Create issue");
+        desk.serve();
+        desk.client.picture("doubt");
+        desk.refuses.clear();
+        desk.client.click("Dismiss");
+        desk.client.click_named("Template, Bug report");
+        desk.client.click("Blank issue");
+        desk.client.click_named("Close new issue");
+    }
+}
+
 #[test]
 fn an_older_server_is_told_at_every_width() {
     let mut desk = Desk::with(Vec2::new(360.0, 900.0), json!({}), json!({}));
