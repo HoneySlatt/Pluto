@@ -46,6 +46,9 @@ pub struct StreamState {
     /// Why the stream stopped for good (gone, host setup, unauthorized).
     pub failure: Option<String>,
     pub connected: bool,
+    /// The server takes another size for its frames while it streams, and the one it was told last.
+    takes_cap: bool,
+    cap: Option<(u32, u32)>,
     /// Its page is out of sight: no picture of it is wanted.
     paused: bool,
 }
@@ -494,6 +497,26 @@ impl ServerBrowser {
         );
     }
 
+    /// Asks for frames of the page in the panel's own `pixels`, whoever controls it. The server
+    /// halves the size it is asked for while the page moves, so twice as much is asked.
+    pub fn fit_frames(&self, id: u64, pixels: (f32, f32)) {
+        // By steps: a panel being resized would otherwise start the stream again at each frame.
+        let twice = |pixels: f32, most: u32| (2 * pixels as u32).next_multiple_of(256).min(most);
+        let cap = (twice(pixels.0, 7680), twice(pixels.1, 4320));
+        let Some(mut state) = self.state(id) else {
+            return;
+        };
+        if !state.takes_cap || state.cap == Some(cap) || cap.0 == 0 || cap.1 == 0 {
+            return;
+        }
+        state.cap = Some(cap);
+        drop(state);
+        self.send(
+            id,
+            json!({"type": "frameCap", "maxWidth": cap.0, "maxHeight": cap.1}),
+        );
+    }
+
     pub fn pointer(&self, id: u64, event: Pointer, bits: u32) {
         if !self.controlling(id) {
             return;
@@ -606,6 +629,8 @@ fn stream(
             state.control = None;
             state.menu = None;
             state.chooser = None;
+            state.takes_cap = false;
+            state.cap = None;
             // It worked for a while.
             if state.frame_seq != shown {
                 shown = state.frame_seq;
@@ -823,6 +848,7 @@ fn apply(state: &Arc<Mutex<StreamState>>, message: &Value, ctx: &egui::Context) 
             }
         }
         Some("control") => state.control = Some(message.clone()),
+        Some("frameCapSupported") => state.takes_cap = true,
         Some("pointer") => {
             if let (Some(x), Some(y)) = (message["x"].as_f64(), message["y"].as_f64()) {
                 state.pointer = Some((x as f32, y as f32, Instant::now()));
@@ -919,6 +945,37 @@ mod tests {
 
     fn heard(socket: &mut Played) -> Value {
         serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap()
+    }
+
+    /// The frames follow the panel's own pixels, once the server says that it can, and again on
+    /// another connection.
+    #[test]
+    fn the_frames_are_asked_in_the_panels_pixels() {
+        let ctx = egui::Context::default();
+        let mut browser = ServerBrowser::default();
+        let snapshot = json!({"threadId": "a", "tabId": "tab"});
+        let id = browser.upsert(&snapshot, &mut 0).expect("a tab");
+        let sent = browser.overhear(id);
+        browser.fit_frames(id, (1500.0, 1950.0));
+        assert!(sent.try_recv().is_err(), "an older server is asked nothing");
+        browser.hear(id, &json!({"type": "frameCapSupported"}), &ctx);
+        browser.fit_frames(id, (1500.0, 1950.0));
+        let asked: Value = serde_json::from_str(&sent.try_recv().expect("a size")).unwrap();
+        // The server halves it while the page moves: no fewer pixels than the panel's then.
+        assert_eq!(
+            asked,
+            json!({"type": "frameCap", "maxWidth": 3072, "maxHeight": 4096})
+        );
+        for pixels in [(1500.0, 1950.0), (1510.0, 1960.0), (0.0, 0.0)] {
+            browser.fit_frames(id, pixels);
+            assert!(sent.try_recv().is_err(), "{pixels:?}");
+        }
+        browser.fit_frames(id, (9000.0, 9000.0));
+        let asked: Value = serde_json::from_str(&sent.try_recv().expect("a size")).unwrap();
+        assert_eq!(
+            asked,
+            json!({"type": "frameCap", "maxWidth": 7680, "maxHeight": 4320})
+        );
     }
 
     /// Keys typed while the link is cut are not for the page that comes back later.

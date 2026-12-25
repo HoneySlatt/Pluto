@@ -232,6 +232,8 @@ those sessions with real agents, so only the owner runs it; its procedure is in
 long thread, switching threads, opening settings, the 5,000-message thread, 15 replayed streams)
 against the same fixture. `scripts/measure.sh`, in `nix develop .#measure`, takes every figure of
 `docs/measurements.md`: the bench, the start, the memory and wake-ups at rest, and the fork's.
+`node scripts/server-browser-bench.mjs <server> <bearer file>` measures the browser that the server
+runs: its frames, the time from a click to its frame, its memory.
 
 `scripts/gen-icons.mjs` and `scripts/gen-lang-icons.mjs` regenerate the icon
 assets from the upstream packages; `scripts/gen-lucide-catalog.mjs` bundles the

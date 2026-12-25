@@ -638,6 +638,8 @@ impl App {
         let height = area.height().floor().max(1.0) as u32;
         if self.server_browser.owns(tab) {
             self.server_browser.resize(tab, width, height);
+            let pixels = (area.size() * ppp).ceil();
+            self.server_browser.fit_frames(tab, pixels.into());
         } else {
             let Some(engine) = &self.preview.engine else {
                 return;
