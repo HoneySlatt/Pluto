@@ -8,7 +8,8 @@
 // - android.json: every library of the app's runtime classpath, with its
 //   license and any NOTICE file it carries. A library from a group that is
 //   not known to be Apache-2.0 stops the build until its license is
-//   reviewed here;
+//   reviewed here. The licenses of what a library embeds are added to its
+//   notices (`embedded`);
 // - texts/: Pluto's LICENSE, the Geist fonts' OFL and Lucide's ISC license.
 //
 // Applied by build.gradle.kts; run in `nix develop .#mobile` (cargo-about).
@@ -36,7 +37,18 @@ val androidLicenses = linkedMapOf(
     "com.google.errorprone" to "Apache-2.0",
     "org.jspecify" to "Apache-2.0",
     "net.java.dev.jna" to "Apache-2.0",
+    // The scanner's: ZXing, and what CameraX brings.
+    "com.google.zxing" to "Apache-2.0",
+    "com.google.auto.value" to "Apache-2.0",
+    "com.google.code.findbugs" to "Apache-2.0",
+    "com.google.dagger" to "Apache-2.0",
+    "jakarta.inject" to "Apache-2.0",
+    "javax.inject" to "Apache-2.0",
 )
+
+// What a library embeds under another license, which its archive does not say: the file of its text.
+// CameraX's native code has libyuv in it (BSD-3-Clause, https://chromium.googlesource.com/libyuv/libyuv).
+val embedded = mapOf("androidx.camera:camera-core" to "licenses/LIBYUV.txt")
 
 val rustAbout = tasks.register<Exec>("rustAbout") {
     description = "Lists the Rust core's crates and their licenses with cargo-about."
@@ -179,6 +191,7 @@ fun notices(file: File): List<String> {
 val androidNotice = tasks.register("androidNotice") {
     description = "Writes the Android libraries' notice for the Licenses page."
     val out = noticeDir.map { it.file("android.json") }
+    inputs.files(embedded.values)
     outputs.file(out)
     outputs.upToDateWhen { false }
     doLast {
@@ -201,8 +214,14 @@ val androidNotice = tasks.register("androidNotice") {
                 @Suppress("UNCHECKED_CAST")
                 val list = entry["notices"] as MutableList<String>
                 for (text in notices(artifact.file)) if (text !in list) list += text
+                embedded[key]?.let { path ->
+                    val text = File(projectDir, path).readText().trim()
+                    if (text !in list) list += text
+                }
             }
         }
+        val absent = embedded.keys - libraries.keys
+        check(absent.isEmpty()) { "$absent left the app: remove it from `embedded`" }
         out.get().asFile.apply { parentFile.mkdirs() }.writeText(JsonOutput.toJson(libraries.values.toList()))
     }
 }

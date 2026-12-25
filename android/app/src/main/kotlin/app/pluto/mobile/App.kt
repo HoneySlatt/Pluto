@@ -92,6 +92,29 @@ fun Modifier.safeBars(top: Dp = 12.dp, bottom: Dp = 8.dp): Modifier = composed {
     padding(top = max(bars.calculateTopPadding(), top), bottom = max(bars.calculateBottomPadding(), bottom))
 }
 
+enum class Front { Splash, Connect, Unreachable, Session }
+
+// The screen of a connection's state. `PlutoApp` draws each in one place:
+// Compose then keeps what the connection screen holds while a try goes on
+// and when it fails, such as a pairing link, which is saved nowhere.
+fun front(net: Net, launch: Boolean?): Front = when (net) {
+    is Net.Connecting -> when (launch) {
+        // The remembered server's first answer: a quiet splash.
+        false -> Front.Splash
+        true -> Front.Unreachable
+        null -> Front.Connect
+    }
+    is Net.Disconnected -> Front.Connect
+    is Net.Unreachable -> Front.Unreachable
+    else -> Front.Session
+}
+
+// Whether the app connects to the remembered server as its screen is made.
+// Android makes it again when the language or the size of the text changes,
+// while the session goes on: a connection on its way is left alone, for it may
+// be the one that a pairing code, which serves once, is about to give.
+fun connectsAtLaunch(net: Net): Boolean = net !is Net.Connecting
+
 @Composable
 fun PlutoApp(model: Model) {
     // Selected text and its handles take Pluto's accent.
@@ -109,22 +132,17 @@ fun PlutoApp(model: Model) {
     ) {
         // A remembered server connects at once.
         LaunchedEffect(Unit) {
-            model.secret.load()?.let { (server, token) ->
+            if (connectsAtLaunch(model.core.shell().net)) model.secret.load()?.let { (server, token) ->
                 gate.connect(server) { model.core.connect(server, token, true) }
             }
         }
         val shell = remember(model.revision) { model.core.shell() }
         Box(Modifier.fillMaxSize().background(P.canvas)) {
-            when (val net = shell.net) {
-                // The remembered server's first answer: a quiet splash.
-                is Net.Connecting -> when (shell.launch) {
-                    false -> Splash()
-                    true -> Unreachable()
-                    null -> Connect()
-                }
-                is Net.Disconnected -> Connect()
-                is Net.Unreachable -> Unreachable()
-                else -> Session(net)
+            when (front(shell.net, shell.launch)) {
+                Front.Splash -> Splash()
+                Front.Connect -> Connect()
+                Front.Unreachable -> Unreachable()
+                Front.Session -> Session(shell.net)
             }
             app.pluto.mobile.ui.Viewer()
             Toast(shell.toast)

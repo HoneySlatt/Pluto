@@ -110,8 +110,10 @@ the phone's session with the server and builds what each screen shows from
 `frozen/crates/pluto-core` (the connection, model, timeline, requests, diff, context
 references and Chat | Code spaces the desktop client uses too); UniFFI
 exposes it to Kotlin, and Compose draws it, laid out after the validated
-mobile prototype (Grok's Android layout, Pluto stock theme). Build it in the
-Nix shell:
+mobile prototype (Grok's Android layout, Pluto stock theme). It pairs with a server by
+scanning the QR code the desktop client shows in Settings → Connections,
+with a scanner of its own (CameraX and ZXing, no Google service), or by an
+address and a token typed by hand. Build it in the Nix shell:
 
 ```sh
 nix develop .#mobile

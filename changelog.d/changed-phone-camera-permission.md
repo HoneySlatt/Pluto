@@ -1,0 +1,1 @@
+- The Android app asks for the camera permission the first time you scan a pairing code or take a photo from the Attach sheet.

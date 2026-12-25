@@ -167,6 +167,20 @@ fun AttachSheet() {
     val camera = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.TakePicture(),
     ) { saved -> shot[0]?.takeIf { saved }?.let { take(listOf(it)) } }
+    val shoot: () -> Unit = {
+        val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = java.io.File(dir, "photo-${System.currentTimeMillis()}.jpg")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        shot[0] = uri
+        runCatching { camera.launch(uri) }.onFailure { core.toast("No camera app is available") }
+    }
+    // Android opens its camera app for an app that declares the camera, as
+    // the pairing scanner makes Pluto do, only once the user allowed it.
+    val allowed = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) shoot() else core.toast("Allow the camera in Android's settings to take a photo")
+    }
     // `.tiles`: three tiles in a row.
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
@@ -190,15 +204,10 @@ fun AttachSheet() {
                             )
                             "Files" -> files.launch(arrayOf("*/*"))
                             else -> {
-                                val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-                                val file = java.io.File(dir, "photo-${System.currentTimeMillis()}.jpg")
-                                val uri = androidx.core.content.FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.files",
-                                    file,
-                                )
-                                shot[0] = uri
-                                runCatching { camera.launch(uri) }.onFailure { core.toast("No camera app is available") }
+                                val permission = android.Manifest.permission.CAMERA
+                                val granted = context.checkSelfPermission(permission) ==
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (granted) shoot() else allowed.launch(permission)
                             }
                         }
                     }

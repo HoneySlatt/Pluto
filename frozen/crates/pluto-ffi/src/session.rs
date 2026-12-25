@@ -32,6 +32,7 @@ use crate::prefs::Prefs;
 
 #[cfg(test)]
 pub(crate) mod fake_server;
+mod pairing;
 mod retries;
 
 use retries::Retries;

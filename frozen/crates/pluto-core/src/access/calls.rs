@@ -1,5 +1,6 @@
 //! The changes to who may use the server: `POST` requests of its HTTP API, on their caller's
-//! thread, which must not be the interface's (T3's `state/auth.ts`).
+//! thread, which must not be the interface's (T3's `state/auth.ts`). One of them is a new device's
+//! own, which has no token yet: a link's code gives it one (`pair`).
 //!
 //! `crate::http` has no `POST` that carries a credential and hands over the answer, so this has a
 //! small one of its own. It follows no redirect, which would send the token elsewhere.
@@ -15,6 +16,7 @@ use tungstenite::stream::MaybeTlsStream;
 use zeroize::Zeroizing;
 
 use super::Link;
+use crate::peer_links;
 use crate::protocol::{UNKNOWN_REQUEST, socket_url};
 
 /// `ACCESS_REQUEST_TIMEOUT_MS`, for the whole exchange.
@@ -106,12 +108,84 @@ fn unreadable() -> Failure {
     Failure::Unsaid(UNREADABLE.into())
 }
 
+/// Why a link's code gave no token, in words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unpaired {
+    /// The server refuses the code: only another one helps.
+    Refused(String),
+    /// The server was not reached, or said nothing that can be read: the same code may serve.
+    Failed(String),
+}
+
+/// Trades the code of a pairing link for a token of this device's own, which lasts as long as the
+/// server says (T3's `bootstrapRemoteBearerSession`). The code serves once.
+pub fn pair(server: &str, code: &str) -> Result<Zeroizing<String>, Unpaired> {
+    #[derive(Deserialize)]
+    struct Wire {
+        access_token: String,
+        token_type: String,
+    }
+    let mut url = origin(server).map_err(Unpaired::Failed)?;
+    url.set_path("/oauth/token");
+    let about = [
+        (
+            "grant_type",
+            "urn:ietf:params:oauth:grant-type:token-exchange",
+        ),
+        (
+            "subject_token_type",
+            "urn:t3:params:oauth:token-type:environment-bootstrap",
+        ),
+        (
+            "requested_token_type",
+            "urn:ietf:params:oauth:token-type:access_token",
+        ),
+        // How the server's list of clients names it.
+        ("client_label", "Pluto"),
+        ("client_device_type", "mobile"),
+        ("client_os", "Android"),
+    ];
+    // More than it takes, each byte of the code being three at most: a text that grows leaves
+    // copies of the code behind.
+    let form = String::with_capacity(512 + 3 * code.len());
+    let mut form = url::form_urlencoded::Serializer::new(form);
+    form.extend_pairs(about).append_pair("subject_token", code);
+    let form = Zeroizing::new(form.finish());
+
+    let sent = Some(("application/x-www-form-urlencoded", form.as_str()));
+    let (status, answer) = post(&url, None, sent).map_err(|failure| match failure {
+        Failure::Refused(words) | Failure::Unsaid(words) => Unpaired::Failed(words),
+    })?;
+    match status {
+        200..300 => {}
+        401 => {
+            let words = "The server refused this code: it was already used, or it has expired. \
+                         Create another link.";
+            return Err(Unpaired::Refused(words.into()));
+        }
+        _ => {
+            let words = peer_links::failure(&refusal(status, &answer), code);
+            return Err(Unpaired::Failed(words));
+        }
+    }
+    let unreadable = || Unpaired::Failed(UNREADABLE.into());
+    let wire: Wire = serde_json::from_slice(&answer).map_err(|_| unreadable())?;
+    let token = Zeroizing::new(wire.access_token);
+    // One bound to a key is worth nothing without it, and one with a space or a line's end would
+    // break the header that carries it.
+    let usable = wire.token_type.eq_ignore_ascii_case("bearer")
+        && !token.is_empty()
+        && token.bytes().all(|byte| byte.is_ascii_graphic());
+    usable.then_some(token).ok_or_else(unreadable)
+}
+
 /// Makes `call` on `server` with the client's `token`.
 pub fn send(server: &str, token: &str, call: &Call) -> Result<Answer, Failure> {
     let mut url = origin(server).map_err(Failure::Refused)?;
     url.set_path(call.path());
     let body = call.body().map(|body| body.to_string());
-    let (status, answer) = post(&url, token, body.as_deref())?;
+    let sent = body.as_deref().map(|body| ("application/json", body));
+    let (status, answer) = post(&url, Some(token), sent)?;
     if !(200..300).contains(&status) {
         return Err(Failure::Refused(refusal(status, &answer)));
     }
@@ -194,11 +268,11 @@ fn refusal(status: u16, answer: &[u8]) -> String {
     }
 }
 
-/// The status and the body of the answer.
+/// The status and the body of the answer to `sent`, a content type and its body.
 fn post(
     url: &url::Url,
-    token: &str,
-    body: Option<&str>,
+    token: Option<&str>,
+    sent: Option<(&str, &str)>,
 ) -> Result<(u16, Zeroizing<Vec<u8>>), Failure> {
     let deadline = Instant::now() + PATIENCE;
     let unreachable = || Failure::Refused(UNREACHABLE.into());
@@ -210,15 +284,18 @@ fn post(
         .port()
         .map(|port| format!(":{port}"))
         .unwrap_or_default();
-    let kind = body.map_or("", |_| "Content-Type: application/json\r\n");
-    let body = body.unwrap_or_default();
+    let kind = sent.map(|(kind, _)| format!("Content-Type: {kind}\r\n"));
+    let (_, body) = sent.unwrap_or_default();
+    let bearer = token.map_or("", |_| "\r\nAuthorization: Bearer ");
     let head = [
         &format!("POST {} HTTP/1.1\r\nHost: {host}{port}\r\n", url.path()),
         "User-Agent: pluto\r\nAccept: application/json\r\nConnection: close\r\n",
-        kind,
-        &format!("Content-Length: {}\r\nAuthorization: Bearer ", body.len()),
+        kind.as_deref().unwrap_or_default(),
+        &format!("Content-Length: {}", body.len()),
+        bearer,
     ];
     // Its whole size at once: a text that grows leaves copies of the token behind.
+    let token = token.unwrap_or_default();
     let size = head.iter().map(|part| part.len()).sum::<usize>() + token.len() + 4 + body.len();
     let mut request = Zeroizing::new(String::with_capacity(size));
     for part in head.into_iter().chain([token, "\r\n\r\n", body]) {

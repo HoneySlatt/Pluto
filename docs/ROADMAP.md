@@ -140,8 +140,8 @@ out, and Pluto keeps what T3 lacks.
      ([ADR-0104](adr/0104-mathematics-are-drawn-through-ratex.md)), several environments with
      their keys in the keyring ([ADR-0099](adr/0099-the-servers-keys-live-in-the-keyring.md)), a
      QR code to pair a phone
-     ([ADR-0105](adr/0105-the-phone-scans-the-pairing-code-itself.md)), and the minor rows (the
-     rest).
+     ([ADR-0105](adr/0105-the-phone-scans-the-pairing-code-itself.md)) (done), and the minor rows
+     (the rest).
 - The rows the owner cut since are in the inventory's group 5 with their ADRs: 1Password, guest
   links, the interface's language, the issues of Linear and Jira. None of the others waits for uwui
   ([ADR-0092](adr/0092-workflows-issues-and-webhooks-before-uwui.md)).

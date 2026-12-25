@@ -229,7 +229,7 @@ The screens of `frozen/src/ui/`, by group:
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests` (their page, and in `pull_requests/` one of them in the right panel), `linked_pull_requests`, `worktree_setup`, `publish` |
 | Panels | `surfaces` (the right panel's launcher), `subagents`, `terminal_drawer`, `terminal_surface`, `preview`, `server_browser`, `thread_servers` (the local servers of a thread, and how to stop one), `html_render`, `mcp_apps`, `video`, `media`, `lightbox` |
-| Settings | `settings*`, `shown_items` (what the sidebar's rows and a thread's details show), `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
+| Settings | `settings*`, `shown_items` (what the sidebar's rows and a thread's details show), `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `qr_code` (a pairing link drawn as a code), `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Workflows | `workflows` (and `workflows/`): the runs, the questions that wait, the files and their editor |
 | Dictation | `voice` (and `voice/`): the recording, its keys and its first use; `voice_settings` (and `voice_settings/`): the page |
 | Chats | `chat_mode`, `chat_projects`, `chat_research`, `chat_image`, `chat_versions` |
@@ -272,6 +272,16 @@ The desktop client re-exports most of these modules under its own name (`frozen/
   `android/app/src/main/kotlin/app/pluto/mobile/ui/`.
 - **In the background.** `ConnectionService` is a foreground service that keeps the connection, and
   so notifications, alive when the setting asks it (`Notifications.kt`).
+- **Pairing by a QR code**
+  ([ADR-0105](adr/0105-the-phone-scans-the-pairing-code-itself.md)). The desktop client draws a
+  pairing link as a code (`ui/qr_code.rs`, from Settings → Connections). The app scans it with a
+  scanner of its own: `Lens.kt` holds the camera (CameraX) while the scan page shows,
+  `QrReader.kt` reads a frame (ZXing), and `Scanner.kt` decides what a text read is: only a pairing
+  link to an address the app may connect to is taken, through the core's link parser
+  (`pluto-ffi`'s `session/pairing.rs`). `ui/ConnectForm.kt` decides what each text put in a field
+  is: a pairing link is taken as one however it comes, and its code stays in no field, no saved
+  state and never leaves as a token. The link fills the address; nothing is sent before
+  Connect, which trades the link's code for a token (`pluto-core`'s `access::pair`).
 - **Building.** `scripts/android-apk.sh` builds the APK in `nix develop .#mobile`; the
   [README](../README.md#android-app-android) has the details.
 
@@ -303,8 +313,8 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   weekly, builds and tests the root workspace's portable crates on Windows and macOS, and checks
   a pull request's sign-off (`scripts/sign-off.py`) ([ADR-0056](adr/0056-the-checks-and-ci.md)).
 - Tests: in the modules of each crate, and `frozen/tests/ui.rs`, which drives the desktop's
-  screens with `egui_kittest` without rendering them, so without a GPU. The Android app has one
-  file of Kotlin unit tests (`LocalNetworkTest.kt`), which `scripts/check.sh --apk` runs. The
+  screens with `egui_kittest` without rendering them, so without a GPU. The Android app has
+  Kotlin unit tests (`android/app/src/test/`), which `scripts/check.sh --apk` runs. The
   scripts that check the repository have their own tests, `scripts/test_*.py`.
 - `frozen/examples/bench.rs` measures the cost of each frame against a server, the 5,000-message
   thread and 15 replayed streams among its scenarios; `frozen/examples/live.rs` runs the client in

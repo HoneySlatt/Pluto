@@ -69,6 +69,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 
 ## The egui client and the Android app
 
+- Pairing a phone by a QR code has never run on a phone: the camera, its permission, a real
+  keyboard's paste and HTTPS wait for the owner's trial. A pairing code pasted alone in the app's
+  Token field is sent as a token, since nothing tells one from the other, and refused. On the
+  desktop, a code that was used stays shown until it expires when the server cannot say so.
 - What the composer's files leave open: a HEIC picture is not converted, and a WebP or an animated
   image over 2,000 pixels a side goes whole when it is under 10 MiB, as in T3; a picture that cannot
   be drawn is attached as a file when dropped or chosen, but refused when pasted; a read that never

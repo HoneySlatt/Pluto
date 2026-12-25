@@ -103,6 +103,15 @@ dependencies {
     // Installs the app's startup profile (src/main/baseline-prof.txt).
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // The scanner of pairing codes (docs/adr/0105): the camera's picture, and what reads it.
+    val camerax = "1.7.0"
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-compose:$camerax") {
+        // Guava's annotations for a checker (MIT): nothing reads them when the app runs.
+        exclude(group = "org.checkerframework")
+    }
+    implementation("com.google.zxing:core:3.6.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }

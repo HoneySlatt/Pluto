@@ -1,0 +1,1 @@
+- When a connection fails, the Android app keeps the address you typed, even with "Remember on this phone" off.

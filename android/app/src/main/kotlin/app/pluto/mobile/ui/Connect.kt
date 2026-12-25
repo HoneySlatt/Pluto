@@ -1,11 +1,13 @@
 package app.pluto.mobile.ui
 
-// The connection screen (`#connect`): the server's address with the
-// remembered one as a chip, the token with show and paste, "Remember on
-// this phone" (the Android Keystore), errors under the fields, and "Where
-// do I get a token?". Plain http is accepted for private addresses only,
-// like `pluto_core::protocol::socket_url`. `#unreachable` is the launch
-// with a remembered server that does not answer.
+// The connection screen (`#connect`): the scanner of pairing codes, the
+// server's address with the remembered one as a chip, the token with show
+// and paste, "Remember on this phone" (the Android Keystore), errors under
+// the fields, and "Where do I get a token?". A pairing link fills the address
+// and stands for the token: nothing is sent before Connect is pressed, and its
+// code goes to that address only (`ConnectForm.kt`). Plain http is accepted
+// for private addresses only, like `pluto_core::protocol::socket_url`.
+// `#unreachable` is the launch with a remembered server that does not answer.
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,11 +57,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.pluto.core.Net
-import app.pluto.core.checkAddress
 import app.pluto.mobile.LocalGate
 import kotlinx.coroutines.launch
 import app.pluto.mobile.LocalModel
@@ -72,11 +75,15 @@ private const val TOKEN_COMMAND =
 fun urlHost(server: String) = app.pluto.core.serverHost(server)
 
 // A field in its pill (`.inbox`): its border lights when focused, reddens
-// when wrong.
+// when wrong. `onPaste` may take a pasted text for itself: the field then
+// keeps what it had. `onWhole` when its text is not being typed any more:
+// after a paste, and when the field is left.
 @Composable
 fun Inbox(
     value: String,
     onValue: (String) -> Unit,
+    onPaste: (String) -> Boolean = { false },
+    onWhole: () -> Unit = {},
     bad: Boolean = false,
     mono: Boolean = false,
     hidden: Boolean = false,
@@ -92,6 +99,10 @@ fun Inbox(
         bad -> P.error.copy(alpha = .6f)
         else -> P.input
     }
+    // The cursor is the field's own; the text is its caller's.
+    var edit by remember { mutableStateOf(TextFieldValue(value)) }
+    val shown = edit.copy(text = value)
+    SideEffect { edit = shown }
     val shape = RoundedCornerShape(28.dp)
     Row(
         Modifier
@@ -105,9 +116,16 @@ fun Inbox(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         BasicTextField(
-            value,
-            onValue,
-            Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+            shown,
+            { now ->
+                val before = edit
+                edit = now
+                edited(before, now, onPaste, onValue, onWhole)
+            },
+            Modifier.weight(1f).onFocusChanged {
+                if (focused && !it.isFocused) onWhole()
+                focused = it.isFocused
+            },
             enabled = enabled,
             singleLine = true,
             textStyle = if (mono) style(15f, mono = true, track = .02f) else style(17f),
@@ -143,46 +161,59 @@ fun Connect() {
     val model = LocalModel.current
     val core = model.core
     val shell = remember(model.revision) { core.shell() }
-    val remembered = remember { model.secret.server() }
-    var server by rememberSaveable { mutableStateOf(remembered ?: "http://") }
-    var token by remember { mutableStateOf("") }
+    val busy = shell.net is Net.Connecting
+    // Read again after a try, which may have saved another.
+    val remembered = remember(busy) { model.secret.server() }
+    val form = rememberSaveable(saver = ConnectForm.Saver) { ConnectForm(remembered ?: "http://") }
     var remember by rememberSaveable { mutableStateOf(true) }
     var reveal by remember { mutableStateOf(false) }
-    var localError by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var help by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val gate = LocalGate.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val busy = shell.net is Net.Connecting
     // The connection's own failure is the address's, but for a refused token.
-    val error = localError ?: (shell.net as? Net.Disconnected)?.let { net -> net.error?.let { it to !net.refused } }
-    val submit = submit@{
-        val address = server.trim()
-        val secret = token.trim()
-        val problem = checkAddress(address)
-        if ((problem != null && !address.contains("://")) || address == "http://") {
-            localError = "Enter the server’s address, like http://192.168.1.20:3774." to true
-            return@submit
-        }
-        if (problem != null) {
-            localError = problem to true
-            return@submit
-        }
-        if (secret.isEmpty()) {
-            localError = "Paste the session token." to false
-            return@submit
-        }
-        localError = null
-        // The Keystore and the file are slow: off the main thread.
-        val keep = remember
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            if (keep) model.secret.save(address, secret)?.let { core.toast(it) } else model.secret.forget()
-        }
-        token = ""
-        // A session whose token was refused goes on with a new one; another
-        // server starts clean.
+    val error = form.problem ?: (shell.net as? Net.Disconnected)?.takeUnless { form.fresh }
+        ?.let { net -> net.error?.let { it to !net.refused } }
+    if (scanning) {
+        ScanPage(
+            accept = { text -> form.scan(text).also { if (it == null) scanning = false } },
+            close = { scanning = false },
+        )
+        return
+    }
+    // A session whose token was refused goes on with a new one; another
+    // server starts clean.
+    val leaveOther = { address: String ->
         if (shell.host.isNotEmpty() && shell.host != urlHost(address)) model.nav.disconnect()
-        gate.connect(address) { core.connect(address, secret, false) }
+    }
+    // The Keystore and the file are slow: off the main thread.
+    val keepSecret = { keep: Boolean, address: String, secret: String ->
+        if (keep) model.secret.save(address, secret)?.let { core.toast(it) } else model.secret.forget()
+    }
+    val submit = {
+        val keep = remember
+        when (val way = form.submit()) {
+            null -> {}
+            is Way.Link -> {
+                val link = way.pairing
+                leaveOther(link.address())
+                gate.connect(link.address()) {
+                    // It runs to its end even if this screen goes: the code
+                    // serves once.
+                    if (form.start()) scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val secret = core.pair(link)
+                        if (secret != null) keepSecret(keep, link.address(), secret)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { form.ended(link, secret) }
+                    }
+                }
+            }
+            is Way.Token -> {
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) { keepSecret(keep, way.address, way.token) }
+                leaveOther(way.address)
+                gate.connect(way.address) { core.connect(way.address, way.token, false) }
+            }
+        }
     }
     val badServer = error?.second == true
     val badToken = error?.second == false
@@ -204,17 +235,27 @@ fun Connect() {
                 T("Connect to your server", 26f, weight = FontWeight.SemiBold, line = 1.25f, track = -.02f, align = TextAlign.Center)
                 Spacer(height = 8.dp)
                 T(
-                    "The server's address and a session token.",
+                    "Scan the code that Pluto shows on the computer, or type the server's address and a session token.",
                     16f,
                     P.muted2,
                     modifier = Modifier.widthIn(max = ch(30, 16f)),
                     align = TextAlign.Center,
                 )
             }
+            Btn(
+                "Scan QR code",
+                Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                enabled = !busy,
+                height = 56.dp,
+                fontSize = 17f,
+                icon = "scan-qr-code",
+            ) { scanning = true }
             FieldLabel("Server")
             Inbox(
-                server,
-                { server = it; localError = null },
+                form.server,
+                form::typeServer,
+                onPaste = form::take,
+                onWhole = { form.settle() },
                 bad = badServer,
                 mono = true,
                 keyboard = KeyboardOptions(
@@ -236,16 +277,18 @@ fun Connect() {
                         Modifier
                             .height(36.dp)
                             .card(P.chip, shape)
-                            .tap { server = remembered }
+                            .tap { form.typeServer(remembered) }
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) { T(urlHost(remembered), 13f, P.muted2, mono = true, line = 1.2f) }
                 }
             }
             FieldLabel("Token")
-            Inbox(
-                token,
-                { token = it; localError = null },
+            if (form.pairing != null) PairingCode(enabled = !busy) { form.dropLink() } else Inbox(
+                form.token,
+                form::typeToken,
+                onPaste = form::take,
+                onWhole = { form.settle() },
                 bad = badToken,
                 mono = true,
                 hidden = !reveal,
@@ -260,7 +303,7 @@ fun Connect() {
                 FieldButton(if (reveal) "eye-off" else "eye", if (reveal) "Hide token" else "Show token") { reveal = !reveal }
                 FieldButton("clipboard", "Paste token") {
                     val text = clipboard.getText()?.text?.trim().orEmpty()
-                    if (text.isEmpty()) core.toast("Nothing to paste") else token = text
+                    if (text.isEmpty()) core.toast("Nothing to paste") else if (!form.take(text)) form.typeToken(text)
                 }
             }
             Spacer(height = 14.dp)
@@ -281,7 +324,7 @@ fun Connect() {
                 }
                 Toggle(remember, "Remember on this phone") { remember = it }
             }
-            if (error != null) LocalNetworkNotice(server)
+            if (error != null) LocalNetworkNotice(form.server)
             if (error != null) {
                 Row(
                     Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
@@ -347,6 +390,28 @@ fun Connect() {
                 }
             }
         }
+    }
+}
+
+// In place of the token, once a pairing link was scanned or pasted.
+@Composable
+private fun PairingCode(enabled: Boolean, drop: () -> Unit) {
+    val shape = RoundedCornerShape(28.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .card(P.surface, shape)
+            .padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon("qr-code", P.accent)
+        Column(Modifier.weight(1f)) {
+            T("Pairing code", 15f)
+            T("Sent to this server when you connect. It serves once.", 13f, P.muted)
+        }
+        if (enabled) FieldButton("x", "Remove the pairing code", drop)
     }
 }
 

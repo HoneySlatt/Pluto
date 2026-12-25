@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-pub use calls::{Answer, Call, Created, Failure, send};
+pub use calls::{Answer, Call, Created, Failure, Unpaired, pair, send};
 
 use crate::timeline::parse_time;
 

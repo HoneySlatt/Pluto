@@ -5,10 +5,11 @@ use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use eframe::egui::{Key, Vec2};
+use eframe::egui::{self, Key, Vec2};
 
 use super::*;
 use crate::protocol::UNKNOWN_REQUEST;
+use crate::ui::qr_code::tests::{code_of, drawn};
 use crate::ui::settings_parts::testing::{Client, Sent};
 
 const CODE: &str = "PAIRCODE7Q2X";
@@ -726,6 +727,284 @@ fn a_code_leaves_the_memory_when_its_link_expires() {
     assert!(!client.mentions("No pairing links"));
 }
 
+const LAN: &str = "http://192.168.1.4:3773";
+const SCANNED: &str = "Pairing link. Scan to open on another device";
+
+/// The page with a new link, which other devices can use, and its server.
+fn with_a_link_to_scan(size: Vec2) -> (Client, Server) {
+    let mut client = page_of(size, ALL);
+    let server = with_a_new_link(&mut client);
+    client.app().connect.server = LAN.into();
+    client.steps(2);
+    (client, server)
+}
+
+/// What the codes on screen say, as `code_of` writes it.
+fn codes(client: &Client) -> Vec<String> {
+    drawn(&client.harness.ctx, &client.harness.output().shapes)
+}
+
+/// The fake code's link on `address`, as its QR code.
+fn scanned(address: &str) -> [String; 1] {
+    [code_of(&format!("{address}/pair#token={CODE}"))]
+}
+
+#[test]
+fn a_link_is_a_qr_code_only_once_asked() {
+    let (mut client, _server) = with_a_link_to_scan(SIZE);
+    assert!(client.shows("Show QR code") && codes(&client).is_empty());
+    assert!(!client.has_named(SCANNED));
+    client.click("Show QR code");
+    assert_eq!(codes(&client), scanned(LAN));
+    assert!(client.has_named(SCANNED));
+    // Under it, where it leads and until when.
+    let texts = client.texts();
+    let place = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).unwrap().1;
+    let code = client.named(SCANNED).rect();
+    let (address, expiry) = (
+        place(LAN),
+        place("Expires in 4m. Scan it with Pluto on your phone."),
+    );
+    assert!(code.bottom() < address.top() && address.bottom() <= expiry.top());
+    // The code in letters stays masked, and nothing else says it.
+    assert!(!client.mentions(CODE) && client.toasts().is_empty());
+    // Nothing is drawn again for it at rest.
+    assert!(client.rest() > Duration::from_secs(10));
+
+    client.click("Hide QR code");
+    assert!(codes(&client).is_empty() && client.shows("Show QR code"));
+    // The masks of the two are apart.
+    client.click_named("Show the code");
+    assert!(client.mentions(CODE) && codes(&client).is_empty());
+}
+
+#[test]
+fn a_qr_code_is_asked_for_by_keyboard() {
+    let (mut client, _server) = with_a_link_to_scan(SIZE);
+    let reached = client.tabs(8);
+    let expected = [
+        "Show the code",
+        "Copy link",
+        "Copy code only",
+        "Show QR code",
+    ];
+    assert_eq!(reached[4..], expected);
+    client.press(Key::Enter);
+    assert_eq!(codes(&client), scanned(LAN));
+    assert_eq!(client.focused().as_deref(), Some("Hide QR code"));
+    client.press(Key::Space);
+    assert!(codes(&client).is_empty());
+}
+
+#[test]
+fn a_qr_code_goes_with_its_link_and_its_page() {
+    let ended = |payload: Value, kind: &str| json!({"type": kind, "payload": payload});
+    let used = ended(json!({"id": "new"}), "pairingLinkRemoved");
+    // Read again whole, once the server had listed it.
+    let named = ended(link("new", Some("Guest laptop")), "pairingLinkUpserted");
+    for events in [vec![used], vec![named, snapshot()]] {
+        let (mut client, _server) = with_a_link_to_scan(SIZE);
+        client.click("Show QR code");
+        for event in events {
+            assert_eq!(codes(&client), scanned(LAN));
+            client.answer(STREAM, Ok(event));
+        }
+        assert!(codes(&client).is_empty() && !client.shows("Guest laptop"));
+    }
+
+    type Leave = fn(&mut Client);
+    let leaves: [Leave; 3] = [
+        |client| client.open(0),
+        |client| client.app().settings_page = None,
+        |client| {
+            client.app().forget_server();
+            client.app().connect.server = LAN.into();
+        },
+    ];
+    for leave in leaves {
+        let (mut client, _server) = with_a_link_to_scan(SIZE);
+        client.click("Show QR code");
+        assert_eq!(codes(&client), scanned(LAN));
+        leave(&mut client);
+        client.steps(1);
+        assert!(codes(&client).is_empty());
+        client.open(CONNECTIONS_PAGE);
+        client.answer(STREAM, Ok(snapshot()));
+        assert!(codes(&client).is_empty() && !client.shows("Hide QR code"));
+    }
+}
+
+#[test]
+fn a_qr_code_goes_when_its_link_expires() {
+    let mut client = page(ALL);
+    let server = Server::start(&mut client);
+    client.click("Create link");
+    client.click("Create link");
+    server.request();
+    let end = chrono::Utc::now() + chrono::TimeDelta::milliseconds(1_500);
+    let mut body = created();
+    body["expiresAt"] = json!(end.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    server.answer(&mut client, "200 OK", body);
+    client.app().connect.server = LAN.into();
+    client.steps(2);
+    client.click("Show QR code");
+    assert_eq!(codes(&client), scanned(LAN));
+    assert!(client.mentions("Expires in a moment. Scan it"));
+    // The page wakes for it.
+    assert!(client.frame(0.0) < Duration::from_secs(2));
+    std::thread::sleep((end - chrono::Utc::now()).to_std().unwrap_or_default());
+    client.steps(1);
+    assert!(codes(&client).is_empty() && client.app().access.codes.is_empty());
+}
+
+#[test]
+fn a_link_too_long_for_a_phone_is_said_and_not_drawn() {
+    let (mut client, _server) = with_a_link_to_scan(SIZE);
+    let host = |length: usize| format!("https://{}.example.org", "a".repeat(length));
+    for (length, short) in [(60, true), (80, false)] {
+        client.app().connect.server = host(length);
+        client.steps(2);
+        client.click("Show QR code");
+        let said = "This link is too long for a QR code that a phone can read. Copy the link \
+                    instead.";
+        assert_eq!(client.shows(said), !short, "{length}");
+        let expected = if short {
+            scanned(&host(length)).to_vec()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(codes(&client), expected);
+        client.click("Hide QR code");
+        assert!(!client.shows(said));
+    }
+}
+
+/// A phone that sees two would read either.
+#[test]
+fn one_qr_code_shows_at_a_time() {
+    let mut client = page(ALL);
+    let server = with_a_new_link(&mut client);
+    client.click("Create link");
+    client.click("Create link");
+    server.request();
+    let mut other = created();
+    other["id"] = json!("other");
+    other["credential"] = json!("OTHERCODE234");
+    server.answer(&mut client, "200 OK", other);
+    client.app().connect.server = LAN.into();
+    client.steps(2);
+    client.click("Show QR code");
+    let first = codes(&client);
+    client.click("Show QR code");
+    let second = codes(&client);
+    assert!(first.len() == 1 && second.len() == 1 && first != second);
+    client.click("Hide QR code");
+    assert!(codes(&client).is_empty());
+}
+
+/// The client that runs on the server's own machine shares an address that a phone reaches.
+#[test]
+fn a_link_leads_where_another_device_finds_the_server() {
+    let lan = json!({"kind": "lan", "httpBaseUrl": "http://192.168.1.4:3773/"});
+    let tailnet = json!({"kind": "tailnet", "httpBaseUrl": "http://100.100.1.2:3773/"});
+    let later = json!({"kind": "later", "httpBaseUrl": "https://box.example.org/"});
+    let here = json!({"kind": "lan", "httpBaseUrl": "http://127.0.0.1:3773/"});
+    // Plain http over a public network, and what is no address.
+    let refused = json!({"kind": "lan", "httpBaseUrl": "http://8.8.8.8:3773/"});
+    let odd = json!({"kind": "lan", "httpBaseUrl": 7});
+    for (listed, address) in [
+        (json!([tailnet, lan]), Some(LAN)),
+        (json!([here, tailnet]), Some("http://100.100.1.2:3773")),
+        (
+            json!([refused, odd, 7, later]),
+            Some("https://box.example.org"),
+        ),
+        (json!([here, refused, odd]), None),
+        (json!([]), None),
+        // An older server says nothing of it.
+        (Value::Null, None),
+    ] {
+        let mut client = page(ALL);
+        let _server = with_a_new_link(&mut client);
+        client.app().state.config["directEndpoints"] = listed.clone();
+        client.steps(2);
+        assert_eq!(client.shows("Show QR code"), address.is_some(), "{listed}");
+        assert_eq!(client.shows("Copy code"), address.is_none(), "{listed}");
+        let Some(address) = address else {
+            continue;
+        };
+        client.click("Show QR code");
+        assert_eq!(codes(&client), scanned(address));
+        assert!(client.shows(address));
+        let link = format!("{address}/pair#token={CODE}");
+        assert_eq!(client.click("Copy link").as_deref(), Some(link.as_str()));
+    }
+
+    // The address in use comes first, whatever the server lists.
+    let (mut client, _server) = with_a_link_to_scan(SIZE);
+    client.app().state.config["directEndpoints"] = json!([tailnet]);
+    client.steps(2);
+    client.click("Show QR code");
+    assert_eq!(codes(&client), scanned(LAN));
+}
+
+/// A phone would look for the server in vain at the address that the code still says.
+#[test]
+fn a_qr_code_goes_when_the_server_is_elsewhere() {
+    let lan = |address: &str| json!([{"kind": "lan", "httpBaseUrl": address}]);
+    let mut client = page(ALL);
+    let _server = with_a_new_link(&mut client);
+    client.app().state.config["directEndpoints"] = lan("http://192.168.1.4:3773/");
+    client.steps(2);
+    client.click("Show QR code");
+    // Said again, and written another way.
+    for same in ["http://192.168.1.4:3773/", "http://192.168.1.4:3773"] {
+        client.app().state.config["directEndpoints"] = lan(same);
+        client.steps(1);
+        assert_eq!(codes(&client), scanned(LAN));
+    }
+
+    client.app().state.config["directEndpoints"] = lan("http://10.0.0.7:3773/");
+    client.steps(1);
+    assert!(codes(&client).is_empty() && !client.shows(LAN));
+    client.click("Show QR code");
+    assert_eq!(codes(&client), scanned("http://10.0.0.7:3773"));
+
+    client.app().state.config["directEndpoints"] = json!([]);
+    client.steps(1);
+    assert!(codes(&client).is_empty() && !client.shows("Hide QR code"));
+}
+
+/// Scrolled into view as it appears, and left where the user scrolls it.
+#[test]
+fn a_qr_code_is_whole_in_every_window() {
+    let sized = |size: Vec2| {
+        let (mut client, server) = with_a_link_to_scan(size);
+        client.click("Show QR code");
+        (client, server)
+    };
+    for size in [Vec2::new(720.0, 480.0), Vec2::new(1440.0, 900.0)] {
+        let (client, _server) = sized(size);
+        // `drawn` refuses one that is cut.
+        assert_eq!(codes(&client), scanned(LAN), "{size:?}");
+        let side = client.named(SCANNED).rect().width();
+        assert!(side >= 280.0, "{side} at {size:?}");
+    }
+
+    let (mut client, _server) = sized(Vec2::new(720.0, 480.0));
+    let place = client.named(SCANNED).rect();
+    client.click_at(place.center());
+    client.harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 120.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    client.steps(60);
+    let moved = client.named(SCANNED).rect().top() - place.top();
+    assert!(moved > 60.0, "{moved}");
+}
+
 #[test]
 fn a_late_answer_leaves_a_newer_dialog_alone() {
     for (status, body) in [("200 OK", created()), ("500 Oops", json!({}))] {
@@ -793,6 +1072,11 @@ fn the_page_and_its_dialogs_are_drawn_at_every_width() {
         let mut client = page_of(Vec2::new(width, 1100.0), ALL);
         client.picture("access");
         if width < 600.0 {
+            // The buttons are out of so narrow a window: the code is there once it narrows.
+            let (mut client, _server) = with_a_link_to_scan(Vec2::new(720.0, 1100.0));
+            client.click("Show QR code");
+            client.harness.set_size(Vec2::new(width, 1100.0));
+            client.picture("access-qr-code");
             continue;
         }
         let _server = with_a_new_link(&mut client);
@@ -801,6 +1085,13 @@ fn the_page_and_its_dialogs_are_drawn_at_every_width() {
         client.picture("access-link");
         client.click_named("Show the code");
         client.picture("access-link-shown");
+        client.click_named("Hide the code");
+        client.click("Show QR code");
+        client.picture("access-qr-code");
+        client.app().connect.server = format!("https://{}.example.org", "a".repeat(80));
+        client.steps(2);
+        client.click("Show QR code");
+        client.picture("access-qr-code-too-long");
         client.click("Create link");
         client.picture("access-create");
         client.click("Cancel");

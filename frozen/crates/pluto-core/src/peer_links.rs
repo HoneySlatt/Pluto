@@ -290,11 +290,58 @@ pub struct PairingLink {
 /// (`resolveRemotePairingTarget`): the machine's own, the one that T3's site opens for it, or
 /// either of them in one that opens T3's app.
 pub fn pairing_link(text: &str) -> Option<PairingLink> {
-    let mut url = typed_url(text)?;
+    in_link(&opened(text)?)
+}
+
+/// The first link in a text that nobody chose, such as a QR code that a camera met or a message
+/// that was pasted whole: it must be as servers write it, at `/pair`, since other sites have a
+/// `token` in their addresses too. Its code is given alone or not at all.
+pub fn written_pairing_link(text: &str) -> Option<PairingLink> {
+    // T3's codes are letters and digits (`PAIRING_CODE_ALPHABET`): these belong to the text around
+    // the link.
+    let around = |c: char| !c.is_ascii_graphic() || "\"'`()[]{}<>|\\,;:!?#*".contains(c);
+    written_links(text).find(|link| link.origin.is_some() && !link.code.contains(around))
+}
+
+/// Whether there is a pairing code in `text`, even one that `written_pairing_link` does not give:
+/// its link leads nowhere on the web, or other words are stuck to it.
+pub fn holds_pairing_code(text: &str) -> bool {
+    written_links(text).next().is_some()
+}
+
+/// What each word of `text` gives when it is a link to `/pair`, less the marks around it, or when
+/// one starts in it.
+fn written_links(text: &str) -> impl Iterator<Item = PairingLink> {
+    // Several times the longest link that a QR code of the desktop client holds.
+    const LONGEST: usize = 2_048;
+    let words = text.split_whitespace().filter(|word| word.len() <= LONGEST);
+    let starts = words.flat_map(|word| {
+        // An address may start with the bracket of an IPv6 one. A code ends with a letter or a
+        // digit, escaped or not.
+        let word = word
+            .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '[')
+            .trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        let schemes = ["http://", "https://", "t3code://"].into_iter();
+        let inside = schemes.flat_map(move |scheme| word.match_indices(scheme));
+        std::iter::once(word).chain(inside.map(move |(at, _)| &word[at..]))
+    });
+    starts.filter_map(|start| {
+        let url = opened(start)?;
+        matches!(url.path(), "/pair" | "/pair/").then(|| in_link(&url))?
+    })
+}
+
+/// The address `text`, or the one that it asks T3's app to open.
+fn opened(text: &str) -> Option<url::Url> {
+    let url = typed_url(text)?;
     let app = url.scheme() == "t3code" || url.scheme().starts_with("t3code-");
-    if app && let Some(inner) = named(url.query(), "pairingUrl") {
-        url = typed_url(&inner)?;
+    match named(url.query(), "pairingUrl") {
+        Some(inner) if app => typed_url(&inner),
+        _ => Some(url),
     }
+}
+
+fn in_link(url: &url::Url) -> Option<PairingLink> {
     let code = named(url.fragment(), "token").or_else(|| named(url.query(), "token"))?;
     let origin = match named(url.query(), "host") {
         Some(host) => typed_origin(&host),

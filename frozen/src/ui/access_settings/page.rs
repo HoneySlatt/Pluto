@@ -4,21 +4,25 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, CornerRadius, Id, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    Color32, CornerRadius, Id, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    WidgetType,
     text::{LayoutJob, TextFormat},
 };
 use pluto_core::access::{
     ACCESS_READ, ACCESS_WRITE, Call, Client, Link, Listing, counted, pairing_url,
 };
+use pluto_core::peer_links::origin;
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::dialogs::Dialog;
-use super::{AccessSettings, Code, Copied, Session};
+use super::{AccessSettings, Code, Copied, Scan, Session};
 use crate::app::App;
 use crate::protocol::UNKNOWN_REQUEST;
 use crate::theme::{self, Weight, font};
+use crate::ui::qr_code::Symbol;
 use crate::ui::settings_parts::{
-    BUTTON, Button, Look, PAD, Sheet, Tone, hairline, icon_button, told, wrapped,
+    BUTTON, Button, Look, PAD, Sheet, Tone, bring, hairline, icon_button, told, wrapped,
 };
 use crate::ui::widgets;
 
@@ -40,6 +44,8 @@ enum Act {
     /// Shows a link's code, or hides it.
     Show(String),
     Copy(String, Copied),
+    /// Draws a link as a QR code, or hides it.
+    Scan(String),
     Follow,
 }
 
@@ -58,9 +64,18 @@ struct Entry<'a> {
     revoke: Option<Call>,
 }
 
+/// A link of this page's, as its row lets it be shared.
+struct Shared<'a> {
+    row: Id,
+    link: &'a str,
+    code: &'a Code,
+    expiry: &'a str,
+}
+
 struct Page<'a> {
     access: &'a AccessSettings,
     sheet: Sheet,
+    /// Where another device finds the server.
     server: &'a str,
     now: chrono::DateTime<chrono::Utc>,
     connected: bool,
@@ -71,10 +86,16 @@ impl App {
     /// The section, from `top`, and the linked machines after it. Returns where the next one
     /// begins.
     pub(crate) fn access_page(&mut self, ui: &mut Ui, left: f32, top: f32, width: f32) -> f32 {
+        let server = shared_address(&self.connect.server, &self.state.config);
+        // The server may say meanwhile that it is elsewhere: a phone would look for it in vain.
+        for code in self.access.codes.values_mut() {
+            code.scan
+                .take_if(|scan| Some(&scan.address) != leads_to(server).as_ref());
+        }
         let mut page = Page {
             access: &self.access,
             sheet: Sheet::new(left, top, width),
-            server: &self.connect.server,
+            server,
             now: self.now,
             connected: self.connected(),
             acts: Vec::new(),
@@ -100,7 +121,7 @@ impl App {
                 }
             }
             Act::Copy(id, what) => {
-                let server = &self.connect.server;
+                let server = shared_address(&self.connect.server, &self.state.config);
                 if let Some(code) = self.access.codes.get_mut(&id) {
                     let text = match what {
                         Copied::Code => Some(code.text.clone()),
@@ -113,9 +134,47 @@ impl App {
                     }
                 }
             }
+            Act::Scan(id) => {
+                let server = shared_address(&self.connect.server, &self.state.config);
+                let codes = &mut self.access.codes;
+                let asked = codes.get(&id).filter(|code| code.scan.is_none());
+                let link = asked.and_then(|code| pairing_url(server, &code.text));
+                let address = leads_to(server);
+                // One at a time: a phone that sees two would read either.
+                for code in codes.values_mut() {
+                    code.scan = None;
+                }
+                if let (Some(link), Some(address), Some(code)) = (link, address, codes.get_mut(&id))
+                {
+                    let symbol = Symbol::of(&link);
+                    code.scan = Some(Scan { address, symbol });
+                }
+            }
             Act::Follow => self.access.failure = None,
         }
     }
+}
+
+/// What a link to `server` says of where it leads, for another device.
+fn leads_to(server: &str) -> Option<String> {
+    origin(&pairing_url(server, "")?)
+}
+
+/// Where another device finds the server: the address this client uses, or, when that one means
+/// this machine alone, one that the server says it answers at (`directEndpoints` of its `config`),
+/// its local network's first, where a phone that sees this screen most likely is.
+fn shared_address<'a>(server: &'a str, config: &'a Value) -> &'a str {
+    let shareable = |address: &str| pairing_url(address, "").is_some();
+    if shareable(server) {
+        return server;
+    }
+    let listed = config["directEndpoints"].as_array();
+    let listed = listed.into_iter().flatten().filter_map(|endpoint| {
+        let address = endpoint["httpBaseUrl"].as_str()?;
+        shareable(address).then_some((endpoint["kind"] != "lan", address))
+    });
+    let nearest = listed.min_by_key(|(farther, _)| *farther);
+    nearest.map_or(server, |(_, address)| address)
 }
 
 impl Page<'_> {
@@ -285,7 +344,7 @@ impl Page<'_> {
             },
             name: link.label.as_deref().unwrap_or("Pairing link"),
             current: false,
-            about: expiry,
+            about: expiry.clone(),
             scopes: &link.scopes,
             revoke: Some(Call::RevokeLink {
                 id: link.id.clone(),
@@ -298,7 +357,13 @@ impl Page<'_> {
             Some(code) => {
                 hairline(ui, left, right, sheet.y);
                 sheet.y += 12.0;
-                self.share(sheet, ui, id, &link.id, code, [left, right]);
+                let shared = Shared {
+                    row: id,
+                    link: &link.id,
+                    code,
+                    expiry: &expiry,
+                };
+                self.share(sheet, ui, &shared, [left, right]);
                 sheet.y += 12.0;
             }
             None => {
@@ -313,15 +378,8 @@ impl Page<'_> {
     }
 
     /// A new link's address and code, masked until asked.
-    fn share(
-        &mut self,
-        sheet: &mut Sheet,
-        ui: &mut Ui,
-        id: Id,
-        link: &str,
-        code: &Code,
-        [left, right]: [f32; 2],
-    ) {
+    fn share(&mut self, sheet: &mut Sheet, ui: &mut Ui, shared: &Shared, [left, right]: [f32; 2]) {
+        let (id, link, code) = (shared.row, shared.link, shared.code);
         let muted = theme::muted_foreground();
         let shown: &str = if code.shown { &code.text } else { MASK };
         let url = pairing_url(self.server, shown);
@@ -394,7 +452,26 @@ impl Page<'_> {
             }
             at.x += button.width(ui) + 4.0;
         }
+        if url.is_some() {
+            let label = if code.scan.is_some() {
+                "Hide QR code"
+            } else {
+                "Show QR code"
+            };
+            let button = Button::new(label, Look::Outline);
+            if at.x + button.width(ui) > right {
+                at = Pos2::new(left, at.y + BUTTON + 4.0);
+                sheet.y = at.y;
+            }
+            // The same button by both names, which keeps the keyboard.
+            if button.show(ui, at, id.with("scan")).clicked() {
+                self.acts.push(Act::Scan(link.to_owned()));
+            }
+        }
         sheet.y += BUTTON + 8.0;
+        if let Some(scan) = &code.scan {
+            scan_code(sheet, ui, shared, scan, [left, right]);
+        }
         let words = if url.is_some() {
             "Anyone with this link can pair until it expires. It is shown here only until you \
              leave this page."
@@ -533,6 +610,49 @@ impl Page<'_> {
         }
         sheet.y = top + height;
     }
+}
+
+/// A link for a phone to scan, with where it leads and until when.
+fn scan_code(sheet: &mut Sheet, ui: &Ui, shared: &Shared, scan: &Scan, [left, right]: [f32; 2]) {
+    let muted = theme::muted_foreground();
+    let id = shared.row.with("qr-code");
+    let start = Pos2::new(left, sheet.y + 4.0);
+    let Some(symbol) = &scan.symbol else {
+        let words = "This link is too long for a QR code that a phone can read. Copy the link \
+                     instead.";
+        let color = theme::warning_foreground();
+        sheet.y += 4.0 + wrapped(ui, start, words, 12.0, color, right - left) + 12.0;
+        return;
+    };
+    let place = symbol.paint(ui, start, right - left);
+    let response = ui.interact(place, id, Sense::hover());
+    response.widget_info(|| {
+        let name = "Pairing link. Scan to open on another device";
+        WidgetInfo::labeled(WidgetType::Image, true, name)
+    });
+    let mut at = Pos2::new(left, place.bottom() + 8.0);
+    at.y += wrapped(
+        ui,
+        at,
+        &scan.address,
+        12.0,
+        theme::foreground(),
+        right - left,
+    ) + 2.0;
+    let words = format!("{}. Scan it with Pluto on your phone.", shared.expiry);
+    at.y += wrapped(ui, at, &words, 12.0, muted, right - left);
+    // The button that shows it may be the last thing on screen: it scrolls into view as it appears,
+    // and only then.
+    let pass = ui.ctx().cumulative_pass_nr();
+    let last: Option<u64> = ui.data(|data| data.get_temp(id));
+    ui.data_mut(|data| data.insert_temp(id, pass));
+    if last.is_none_or(|last| last + 1 < pass) {
+        bring(
+            ui,
+            Rect::from_min_max(place.min, Pos2::new(place.right(), at.y)),
+        );
+    }
+    sheet.y = at.y + 12.0;
 }
 
 /// What a row says under its name, on as many lines as it needs, then how many permissions it

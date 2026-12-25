@@ -6,7 +6,7 @@ Read from the sources on 2026-12-24: Pluto's `android/` and `frozen/crates/pluto
 
 | Part | Pluto | T3 |
 |---|---|---|
-| Connection | An address and a token, typed | A QR code or a link, several machines and routes |
+| Connection | A QR code scanned or a link pasted (since 2026-12-25, [ADR-0105](../adr/0105-the-phone-scans-the-pairing-code-itself.md)), or an address and a token typed; one machine | A QR code or a link, several machines and routes |
 | Threads | List, search, "needs you" | The same, snooze, groups, search in messages |
 | A thread | Messages, tools, plans, images | The same, pages and MCP apps, mathematics, video, read aloud |
 | Composer | Photos, files, models, modes | The same, sharing from another app, dictation |

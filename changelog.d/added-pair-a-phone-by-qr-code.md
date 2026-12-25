@@ -1,0 +1,1 @@
+- Settings → Connections shows a pairing link as a QR code ("Show QR code"), and the Android app scans it to connect, with no address or token to type. A pairing link pasted in the app, alone or among other words, does the same. The scanner is the app's own and uses no Google service.

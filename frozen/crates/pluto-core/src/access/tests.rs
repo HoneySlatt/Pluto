@@ -534,3 +534,185 @@ fn a_new_link_stays_until_it_is_known_to_have_ended() {
     listing.apply(&empty);
     assert!(!listing.has("a", now));
 }
+
+fn token_answer(token: &str, kind: &str) -> String {
+    let body = json!({"access_token": token, "token_type": kind, "expires_in": 2_592_000,
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "orchestration:read"});
+    http("200 OK", &body.to_string())
+}
+
+#[test]
+fn a_code_is_traded_for_a_token() {
+    let (server, received) = answering(token_answer(TOKEN, "Bearer"));
+    assert_eq!(*pair(&server, CODE).unwrap(), TOKEN);
+    let request = received.join().unwrap();
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /oauth/token HTTP/1.1\r\nHost: 127.0.0.1:"));
+    assert!(head.contains("\r\nContent-Type: application/x-www-form-urlencoded\r\n"));
+    assert!(!head.contains("Authorization") && !head.contains(CODE));
+    let form: Vec<_> = url::form_urlencoded::parse(body.as_bytes()).collect();
+    let form: Vec<_> = form
+        .iter()
+        .map(|(name, value)| (&**name, &**value))
+        .collect();
+    let expected = [
+        (
+            "grant_type",
+            "urn:ietf:params:oauth:grant-type:token-exchange",
+        ),
+        (
+            "subject_token_type",
+            "urn:t3:params:oauth:token-type:environment-bootstrap",
+        ),
+        (
+            "requested_token_type",
+            "urn:ietf:params:oauth:token-type:access_token",
+        ),
+        ("client_label", "Pluto"),
+        ("client_device_type", "mobile"),
+        ("client_os", "Android"),
+        ("subject_token", CODE),
+    ];
+    assert_eq!(form, expected);
+}
+
+#[test]
+fn a_code_that_gives_no_token_says_why() {
+    let gone = r#"{"_tag":"EnvironmentAuthInvalidError","reason":"invalid_credential"}"#;
+    let refused = "The server refused this code: it was already used, or it has expired. Create \
+                   another link.";
+    let unreadable = "The server's answer could not be read.";
+    let failed = |words: &str| Unpaired::Failed(words.to_owned());
+    for (response, expected) in [
+        (
+            http("401 Unauthorized", gone),
+            Unpaired::Refused(refused.into()),
+        ),
+        (
+            http("401 Unauthorized", ""),
+            Unpaired::Refused(refused.into()),
+        ),
+        (
+            http("404 Not Found", ""),
+            failed(crate::protocol::UNKNOWN_REQUEST),
+        ),
+        (
+            http("500 Oops", r#"{"_tag":"EnvironmentInternalError"}"#),
+            failed("The environment failed to answer this request (no reason given)."),
+        ),
+        // Not followed: the code would go elsewhere.
+        (
+            "HTTP/1.1 307 Moved\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n"
+                .into(),
+            failed("The server answered 307."),
+        ),
+        (http("200 OK", "<html>"), failed(unreadable)),
+        (http("200 OK", r#"{"access_token":7}"#), failed(unreadable)),
+        (token_answer("", "Bearer"), failed(unreadable)),
+        // Bound to a key that this client has not.
+        (token_answer(TOKEN, "DPoP"), failed(unreadable)),
+        // Another header in the socket's request.
+        (token_answer("a\r\nX: 1", "Bearer"), failed(unreadable)),
+        (token_answer("a b", "Bearer"), failed(unreadable)),
+        // Cut.
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n{".into(),
+            failed(unreadable),
+        ),
+        (String::new(), failed(unreadable)),
+    ] {
+        let (server, received) = answering(response.clone());
+        assert_eq!(pair(&server, CODE).unwrap_err(), expected, "{response}");
+        received.join().unwrap();
+    }
+}
+
+/// Whatever the server says, and however: its words are shown.
+#[test]
+fn a_refused_code_is_not_repeated() {
+    let quoted = format!("Unknown subject_token {CODE}, try again");
+    let tagged = |tag: &str, key: &str| json!({"_tag": tag, key: quoted}).to_string();
+    let message = json!({"message": quoted}).to_string();
+    let refused = "The pairing code was not accepted.";
+    for (status, body, expected) in [
+        ("400 Bad Request", message.clone(), refused),
+        (
+            "400 Bad Request",
+            tagged("EnvironmentRequestInvalidError", "reason"),
+            refused,
+        ),
+        (
+            "403 Forbidden",
+            tagged("EnvironmentAuthInvalidError", "credentialFailureReason"),
+            refused,
+        ),
+        (
+            "403 Forbidden",
+            tagged("EnvironmentScopeRequiredError", "requiredScope"),
+            refused,
+        ),
+        (
+            "403 Forbidden",
+            tagged("EnvironmentOperationForbiddenError", "reason"),
+            refused,
+        ),
+        ("404 Not Found", message.clone(), refused),
+        ("422 Unprocessable", message.clone(), refused),
+        ("429 Too Many Requests", message.clone(), refused),
+        (
+            "500 Oops",
+            tagged("EnvironmentInternalError", "detail"),
+            refused,
+        ),
+        ("503 Unavailable", message.clone(), refused),
+        // Those whose words are the client's own.
+        (
+            "401 Unauthorized",
+            message.clone(),
+            "The server refused this code: it was already used, or it has expired. Create \
+             another link.",
+        ),
+        (
+            "502 Bad Gateway",
+            format!("<html>{quoted}</html>"),
+            "The server answered 502.",
+        ),
+        (
+            "200 OK",
+            message.clone(),
+            "The server's answer could not be read.",
+        ),
+        (
+            "200 OK",
+            quoted.clone(),
+            "The server's answer could not be read.",
+        ),
+    ] {
+        let (server, received) = answering(http(status, &body));
+        let (Unpaired::Refused(words) | Unpaired::Failed(words)) = pair(&server, CODE).unwrap_err();
+        assert_eq!(words, expected, "{status} {body}");
+        received.join().unwrap();
+    }
+}
+
+#[test]
+fn a_code_crosses_no_public_network_in_clear() {
+    for server in [
+        "http://code.example.org",
+        "http://8.8.8.8:3773",
+        "ftp://10.0.0.2",
+        "",
+    ] {
+        assert!(
+            matches!(pair(server, CODE), Err(Unpaired::Failed(_))),
+            "{server}"
+        );
+    }
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+    let failed = pair(&format!("http://{}", nobody.unwrap()), CODE).unwrap_err();
+    assert_eq!(
+        failed,
+        Unpaired::Failed("The server could not be reached.".into())
+    );
+}

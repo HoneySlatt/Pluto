@@ -97,6 +97,7 @@ pub mod prompt_links;
 pub mod providers;
 pub mod publish;
 pub mod pull_requests;
+mod qr_code;
 pub mod question_answers;
 pub mod queue;
 pub mod quit_hold;

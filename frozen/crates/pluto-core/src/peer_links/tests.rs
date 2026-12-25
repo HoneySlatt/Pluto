@@ -246,6 +246,118 @@ fn a_pairing_link_gives_its_address_and_its_code() {
     assert_eq!(read(&nested), None);
 }
 
+#[test]
+fn a_link_that_nobody_chose_is_as_servers_write_it() {
+    let read = |text: &str| {
+        let link = written_pairing_link(text)?;
+        Some((link.origin.unwrap(), link.code.to_string()))
+    };
+    let inner = "https%3A%2F%2Fstudio.example%3A3773%2Fpair%23token%3DAB%252F12";
+    for link in [
+        "https://studio.example:3773/pair#token=AB%2F12",
+        " https://studio.example:3773/pair#token=AB%2F12\n",
+        "https://app.example/pair?host=https://studio.example:3773#token=AB%2F12",
+        &format!("t3code://pair?pairingUrl={inner}"),
+    ] {
+        let expected = ("https://studio.example:3773".to_owned(), "AB/12".to_owned());
+        assert_eq!(read(link), Some(expected), "{link}");
+    }
+    let long = |length: usize| format!("https://box.example/pair#token={}", "A".repeat(length));
+    assert!(read(&long(2_000)).is_some());
+    for other in [
+        "",
+        "Hello, world",
+        "https://shop.example/",
+        "https://shop.example/account?token=AB12",
+        "https://shop.example/#token=AB12",
+        "https://studio.example/pair/more#token=AB12",
+        "https://studio.example/pair",
+        "https://studio.example/pair#token=",
+        "https:///pair#token=AB12",
+        "https://app.example/pair?host=ftp://studio.example#token=AB12",
+        "ftp://studio.example/pair#token=AB12",
+        "pluto://thread/7",
+        "pluto://pair#token=AB12",
+        &format!("pluto://pair?pairingUrl={inner}"),
+        "t3code://pair?token=AB12",
+        "t3code://pair?pairingUrl=https%3A%2F%2Fshop.example%2F%3Ftoken%3DAB12",
+        "WIFI:S:Home;T:WPA;P:secret;;",
+        &long(4_000),
+        &"A".repeat(4_000),
+    ] {
+        assert_eq!(read(other), None, "{other}");
+    }
+}
+
+/// As people send them, and as T3's server prints them: what stands around a link is none of its
+/// code.
+#[test]
+fn a_link_is_found_among_the_words_around_it() {
+    const LINK: &str = "http://192.168.1.4:3773/pair#token=PAIRCODE7Q2X";
+    const APP: &str =
+        "t3code://pair?pairingUrl=http%3A%2F%2F192.168.1.4%3A3773%2Fpair%23token%3DPAIRCODE7Q2X";
+    let read = |text: &str| {
+        let link = written_pairing_link(text)?;
+        Some((link.origin.unwrap(), link.code.to_string()))
+    };
+    let expected = (
+        "http://192.168.1.4:3773".to_owned(),
+        "PAIRCODE7Q2X".to_owned(),
+    );
+    for text in [
+        "http://192.168.1.4:3773/pair/#token=PAIRCODE7Q2X".to_owned(),
+        format!("Pair here: {LINK}"),
+        format!("{LINK} see you"),
+        format!("Pair here:\n{LINK}\n\nSee you."),
+        format!("Pair here:{LINK}"),
+        format!("{LINK}."),
+        format!("{LINK}/"),
+        format!("({LINK}), then call me"),
+        format!("<{LINK}>"),
+        format!("\u{201c}{LINK}\u{201d}\u{2026}"),
+        format!("**{LINK}**"),
+        format!("[pair]({LINK})"),
+        format!("[{LINK}]({LINK})"),
+        format!("http://{LINK}"),
+        format!("{LINK}{LINK}"),
+        format!("App link:{APP}."),
+        format!(
+            "T3 Code server is ready.\nConnection string: http://192.168.1.4:3773\n\
+             Token: PAIRCODE7Q2X\nPairing URL: {LINK}\nApp link: {APP}\n"
+        ),
+        // However long the message, and whatever comes in it before.
+        format!(
+            "{} https://shop.example/?token=AB12 {LINK}",
+            "word ".repeat(2_000)
+        ),
+        // The first of several.
+        format!("{LINK} or https://studio.example/pair#token=AB12"),
+    ] {
+        assert_eq!(read(&text).as_ref(), Some(&expected), "{text}");
+    }
+    // An address without a scheme starts at its own first letter.
+    for address in ["192.168.1.4:3773", "box.example", "[fd00::2]:3773"] {
+        let expected = (format!("https://{address}"), "PAIRCODE7Q2X".to_owned());
+        let text = format!("(\"{address}/pair#token=PAIRCODE7Q2X\")");
+        assert_eq!(read(&text), Some(expected), "{text}");
+    }
+    // The address in the link of T3's site is still where it leads.
+    let hosted = "(https://app.example/pair?host=http://192.168.1.4:3773#token=PAIRCODE7Q2X)";
+    assert_eq!(read(hosted), Some(expected));
+    // Where the code ends cannot be told: none is better than a wrong one.
+    for stuck in [
+        "%20see%20you",
+        "+see+you",
+        "</a",
+        ":see",
+        "?utm_source=chat",
+        "\u{2026}see",
+        "\\nsee",
+    ] {
+        assert_eq!(read(&format!("{LINK}{stuck}")), None, "{stuck}");
+    }
+}
+
 /// `peerOrigin`: plain http only on this machine and on a Tailscale network, which its shared
 /// range of addresses alone does not tell.
 #[test]

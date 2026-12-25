@@ -7,7 +7,8 @@
 //! what opens over them; `pluto_core::access` reads the lists and makes the calls.
 //!
 //! A link's code is a credential. It is here from the answer that creates the link until the page
-//! closes, the link ends or the server changes, masked until it is asked for, and nowhere else.
+//! closes, the link ends or the server changes, masked until it is asked for, and nowhere else. So
+//! is the QR code that a phone scans, which holds it, drawn only once it is asked for.
 //!
 //! Not ported: T3's cloud (T3 Connect, its relay, tunnels and devices), the sign-in of other apps
 //! through MCP, and the server's own network settings.
@@ -29,6 +30,7 @@ use zeroize::Zeroizing;
 
 use crate::app::{App, Screen};
 use crate::protocol::Action;
+use crate::ui::qr_code::Symbol;
 use crate::ui::settings::CONNECTIONS_PAGE;
 use crate::ui::toasts::{Kind, Toast};
 use dialogs::Dialog;
@@ -67,6 +69,16 @@ struct Code {
     shown: bool,
     /// What was copied last, and when.
     copied: Option<(Copied, f64)>,
+    /// The link for a phone to scan, from the press that asks for it to the one that hides it.
+    scan: Option<Scan>,
+}
+
+/// A link as a QR code.
+struct Scan {
+    /// Where the phone that scans it connects.
+    address: String,
+    /// None when the link is too long for a code that a phone reads.
+    symbol: Option<Symbol>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -302,6 +314,7 @@ impl App {
             text: created.code,
             shown: false,
             copied: None,
+            scan: None,
         };
         self.access.codes.insert(created.link.id.clone(), code);
         self.access
