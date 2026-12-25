@@ -238,6 +238,9 @@ pub struct Thread {
     /// found for the thread's branch.
     pub linked_pull_request: Option<Value>,
     pub branch_pull_request: Option<Value>,
+    /// `ThreadIssueLink`s, kept as sent (`issues::Link`).
+    #[serde(deserialize_with = "readable_or_empty")]
+    pub issues: Vec<Value>,
     /// Server-tracked visited watermark; `None` when the server predates it.
     #[serde(deserialize_with = "present")]
     pub last_visited_at: Option<Option<String>>,

@@ -924,6 +924,7 @@ impl App {
             providers_refreshing: _,
             usage: _,
             prs: _,
+            issues: _,
             files: _,
             content_search: _,
             terminals: _,

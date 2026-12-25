@@ -34,13 +34,14 @@ fn a_frame_where_nothing_changed_reads_no_thread_list() {
         pluto_core::protocol::Connection::fake(crate::repaint(&harness.ctx));
     harness.state_mut().use_connection_for_tests(connection);
     let mut found = std::collections::BTreeMap::<(&str, String), usize>::new();
-    let pages: [(&str, Open); 8] = [
+    let pages: [(&str, Open); 9] = [
         ("a new thread", |app| app.select_thread(None)),
         ("an open thread", |app| app.select_thread(Some("t1".into()))),
         ("a new chat", |app| app.set_chat_mode(true)),
         ("an open chat", |app| app.select_thread(Some("t4".into()))),
         ("usage", |app| app.page = Some(Page::Usage)),
         ("pull requests", |app| app.page = Some(Page::PullRequests)),
+        ("issues", |app| app.page = Some(Page::Issues)),
         ("workflows", |app| app.page = Some(Page::Workflows)),
         ("settings", |app| app.settings_page = Some(0)),
     ];

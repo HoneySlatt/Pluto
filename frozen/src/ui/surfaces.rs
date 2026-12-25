@@ -62,7 +62,7 @@ const SURFACES: [Surface; 9] = [
         hint: "This thread's branch has no pull request yet.",
     },
     Surface {
-        label: "Linked pull requests",
+        label: LINKED,
         icon: "link-2",
         shortcut: "L",
         key: Key::L,
@@ -91,6 +91,11 @@ const SURFACES: [Surface; 9] = [
         hint: "Available once the agent publishes a page.",
     },
 ];
+
+/// The pull requests of a thread, and its issues, when it names some: then the list is called
+/// `LINKED_ITEMS`.
+const LINKED: &str = "Linked pull requests";
+const LINKED_ITEMS: &str = "Linked items";
 
 /// The one that is not there at all where the server or the thread has none.
 const SIDE_CHAT: &str = "Side chat";
@@ -123,14 +128,23 @@ impl App {
                 self.server_browser_enabled() || crate::preview::browser_binary().is_some()
             }
             // `pullRequestsSurfaceAvailable`.
-            "Linked pull requests" => {
+            LINKED => {
                 self.links_pull_requests() && self.linked_pull_request_count() > 0
+                    || self.linked_issue_count() > 0
             }
             "Diff" => self.workspace_is_repo(),
             PULL_REQUEST => self.has_branch_pull_request(),
             "Subagents" => self.subagents_available(),
             "Design" => !self.thread_pages().is_empty(),
             _ => true,
+        }
+    }
+
+    /// What `surface` is called for the open thread.
+    fn surface_label(&self, surface: &Surface) -> &'static str {
+        match surface.label {
+            LINKED if self.linked_issue_count() > 0 => LINKED_ITEMS,
+            label => label,
         }
     }
 
@@ -192,7 +206,7 @@ impl App {
             }
         } else if label == PULL_REQUEST {
             self.open_branch_pull_request();
-        } else if label == "Linked pull requests" {
+        } else if label == LINKED {
             self.show_linked_pull_requests();
         } else if label == "Subagents" {
             self.open_subagents();
@@ -325,7 +339,7 @@ impl App {
                     Pos2::new(row.left() + 36.0, row.top()),
                     Pos2::new(row.right() - 40.0, row.bottom()),
                 ),
-                surface.label,
+                self.surface_label(surface),
                 font(14.0, Weight::Regular),
                 color,
             );
@@ -417,7 +431,11 @@ impl App {
                 }
                 crate::app::PanelTab::Diff => ("Diff".to_owned(), "file-diff", theme::foreground()),
                 crate::app::PanelTab::PullRequests => {
-                    ("Pull requests".to_owned(), "link-2", theme::foreground())
+                    let label = match self.linked_issue_count() {
+                        0 => "Pull requests",
+                        _ => LINKED_ITEMS,
+                    };
+                    (label.to_owned(), "link-2", theme::foreground())
                 }
                 crate::app::PanelTab::PullRequest(opened) => {
                     let standing = self.opened_standing(opened);
@@ -427,6 +445,11 @@ impl App {
                     );
                     said = standing.map(|standing| standing.word());
                     (opened.label(), icon, tint)
+                }
+                crate::app::PanelTab::Issue(opened) => {
+                    let (label, icon, tint, state) = self.issue_tab(opened);
+                    said = state;
+                    (label, icon, tint)
                 }
                 crate::app::PanelTab::Design => {
                     ("Design".to_owned(), "palette", theme::foreground())
@@ -485,11 +508,10 @@ impl App {
                     .rect_filled(glyph, CornerRadius::same(6), theme::muted());
             }
             let hovered = ui.rect_contains_pointer(rect);
-            theme::paint_icon(
+            crate::ui::forge::paint_icon(
                 ui,
                 if hovered { "x" } else { icon },
-                glyph,
-                12.0,
+                Rect::from_center_size(glyph.center(), Vec2::splat(12.0)),
                 if hovered { theme::foreground() } else { tint },
             );
             if let Some(activity) = activity {
@@ -506,6 +528,7 @@ impl App {
                 crate::app::PanelTab::Thread { .. }
                     | crate::app::PanelTab::Subagents
                     | crate::app::PanelTab::PullRequest(_)
+                    | crate::app::PanelTab::Issue(_)
             ) {
                 let name = match said {
                     Some(said) => format!("{label}, {said}"),
@@ -716,7 +739,7 @@ impl App {
                     shortcut: Some(surface.shortcut),
                     disabled: !available,
                     tooltip: (!available).then(|| self.surface_hint(surface)),
-                    ..MenuItem::new(surface.label)
+                    ..MenuItem::new(self.surface_label(surface))
                 })
             })
             .collect();

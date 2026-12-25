@@ -1,0 +1,3 @@
+- Read the issues of your projects on GitHub, GitLab and Forgejo, from the sidebar or the palette: search, sort, and filter by state, involvement, project, label, person and tracker.
+- Open an issue beside the list or beside a thread: its state, labels, people, text and the threads that name it.
+- Link an issue to a thread, or take it off. A thread's issues show above its pull requests. Nothing is written to the tracker, and no agent starts.

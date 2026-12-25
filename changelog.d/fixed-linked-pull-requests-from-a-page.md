@@ -1,0 +1,1 @@
+- "Show linked pull requests" in the palette shows the list when a page or the settings are open.

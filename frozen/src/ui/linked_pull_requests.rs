@@ -6,6 +6,7 @@
 //! are the `thread.pull-request.link`, `.unlink` and `.watch` commands. Only
 //! environments with the `threadPullRequests` capability link (the
 //! single-link `thread.meta.update` mode of older servers is not ported).
+//! The issues that the thread names are above them in the same list (`issues::linked`).
 //!
 //! Not ported: the speed actions (Shift held over a row), the checks and
 //! author tooltips, avatars (initials are shown).
@@ -18,14 +19,16 @@ use crate::app::App;
 use crate::change_request::{ProjectRepository, ResolvedLink, resolve_link_input};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
-use crate::ui::forge::ghost_button;
+use crate::ui::forge::{ago, ghost_button};
+use crate::ui::in_view;
+use crate::ui::issues::counted;
 use crate::ui::settings_parts::show_focus;
 use crate::ui::snooze_dialog::{dialog_button, field};
 use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::thread_pull_requests::{ListLine, list_lines, visible_links};
 use crate::ui::widgets;
 
-const ROW: f32 = 44.0; // py-1, a 20px line and a 16px line
+pub(crate) const ROW: f32 = 44.0; // py-1, a 20px line and a 16px line
 const DIALOG_WIDTH: f32 = 576.0; // max-w-xl
 const DESTRUCTIVE: egui::Color32 = egui::Color32::from_rgb(251, 65, 74);
 
@@ -69,15 +72,6 @@ fn key_of(link: &Value) -> String {
 
 fn is_open(link: &Value) -> bool {
     link["snapshot"].is_null() || link["snapshot"]["state"] == "open"
-}
-
-fn ago(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
-    let time = widgets::relative_time(iso, now);
-    if time == "now" || time.is_empty() {
-        time
-    } else {
-        format!("{time} ago")
-    }
 }
 
 /// Middle-cut `text` to `width` (`MiddleTruncate`).
@@ -126,7 +120,16 @@ impl App {
         });
     }
 
-    /// Opens the Linked pull requests surface.
+    /// Brings the owner to the Linked pull requests surface from wherever they are, off the page
+    /// that is open.
+    pub(crate) fn go_to_linked_pull_requests(&mut self) {
+        self.settings_page = None;
+        self.page = None;
+        self.show_linked_pull_requests();
+    }
+
+    /// Opens the Linked pull requests surface beside the thread, which a page may be over: it stays
+    /// there, since this surface also opens by itself (`proactive_panels`).
     pub(crate) fn show_linked_pull_requests(&mut self) {
         if let Some(panel) = self.panel_mut() {
             panel.show(crate::app::PanelTab::PullRequests, |t| {
@@ -152,7 +155,9 @@ impl App {
         let Some(thread) = self.current_thread() else {
             return;
         };
-        if !self.links_pull_requests() {
+        let issues = self.linked_issues(&thread);
+        let linking = self.links_pull_requests();
+        if !linking && issues.is_empty() {
             centered_message(
                 ui,
                 body,
@@ -161,8 +166,11 @@ impl App {
             );
             return;
         }
-        let links = visible_links(&thread.pull_requests);
-        if links.is_empty() {
+        let links = match linking {
+            true => visible_links(&thread.pull_requests),
+            false => Vec::new(),
+        };
+        if links.is_empty() && issues.is_empty() {
             if empty_state(ui, body) {
                 self.open_link_pull_request_dialog();
             }
@@ -175,16 +183,28 @@ impl App {
             body.min,
             Pos2::new(body.right(), body.bottom() - footer_height),
         );
+        self.linked_issue_keys(ui);
         let mut chosen: Option<(String, Value)> = None;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         child.set_clip_rect(list.intersect(ui.clip_rect()));
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .id_salt("linked-pull-requests")
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 let origin = ui.max_rect().min;
                 let width = list.width() - 12.0;
                 let mut y = origin.y + 6.0;
+                if !issues.is_empty() {
+                    let left = origin.x + 6.0;
+                    let size = Vec2::new(width, f32::INFINITY);
+                    let place = Rect::from_min_size(Pos2::new(left, y), size);
+                    y = self.linked_issue_rows(ui, place, &issues);
+                    if !lines.is_empty() {
+                        let border = Stroke::new(1.0, theme::alpha(theme::border(), 0.6));
+                        ui.painter().hline(place.x_range(), y + 8.5, border);
+                        y = heading(ui, Pos2::new(left, y + 16.0), width, "Pull requests");
+                    }
+                }
                 for line in &lines {
                     let rect =
                         Rect::from_min_size(Pos2::new(origin.x + 6.0, y), Vec2::new(width, ROW));
@@ -198,6 +218,8 @@ impl App {
                     Sense::hover(),
                 );
             });
+        in_view::keep_in_place(ui.ctx(), shown.id);
+        self.linked_issue_menu(ui, &thread.id, &issues);
         // The row menu.
         if let Some((key, state)) = self.linked_prs.menu.take()
             && let Some(link) = links.iter().find(|l| key_of(l) == key)
@@ -272,10 +294,16 @@ impl App {
             .iter()
             .filter_map(|l| l["snapshot"]["syncedAt"].as_str())
             .max();
-        let mut summary = format!("{open} open · {} linked", links.len());
-        if let Some(synced) = synced {
-            summary.push_str(&format!(" · synced {}", ago(synced, self.now)));
+        let mut said = Vec::new();
+        if !links.is_empty() {
+            said.push(format!("{open} open"));
+            said.push(format!("{} linked", links.len()));
         }
+        if !issues.is_empty() {
+            said.push(counted(issues.len() as u64, "issue"));
+        }
+        said.extend(synced.map(|synced| format!("synced {}", ago(synced, self.now))));
+        let summary = said.join(" · ");
         widgets::text_in(
             ui,
             Rect::from_min_max(
@@ -286,6 +314,9 @@ impl App {
             font(11.0, Weight::Regular),
             theme::muted_foreground(),
         );
+        if !linking {
+            return;
+        }
         let label = "Link";
         let width =
             6.0 + 14.0 + 4.0 + widgets::text_width(ui, label, font(12.0, Weight::Medium)) + 6.0;
@@ -562,22 +593,7 @@ impl App {
         }
         if let Some(login) = snapshot["author"]["login"].as_str() {
             let avatar = Rect::from_min_size(Pos2::new(x, line2 + 1.0), Vec2::splat(14.0));
-            ui.painter()
-                .circle_filled(avatar.center(), 7.0, theme::muted());
-            let initial = login
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
-            let initial_width = widgets::text_width(ui, &initial, font(10.0, Weight::Medium));
-            widgets::text(
-                ui,
-                Pos2::new(avatar.center().x - initial_width / 2.0, avatar.top() + 1.0),
-                &initial,
-                font(10.0, Weight::Medium),
-                theme::muted_foreground(),
-                12.0,
-            );
+            initial(ui, avatar, login);
             x = avatar.right() + 4.0;
             let w = widgets::text_in(
                 ui,
@@ -654,27 +670,12 @@ impl App {
                 );
             }
         }
-        // The "…" button over the right end of the second line.
-        let button = Rect::from_min_size(
-            Pos2::new(rect.right() - 4.0 - 20.0, rect.bottom() - 2.0 - 20.0),
-            Vec2::splat(20.0),
-        );
-        if hovered {
-            ui.painter().rect_filled(
-                button.expand2(Vec2::new(6.0, 0.0)),
-                0.0,
-                theme::mix(theme::background(), theme::accent(), 0.6),
-            );
-        }
-        let id = ("linked-pr-more", &key);
-        let tip = "More actions";
-        let more = widgets::icon_button_while(hovered, ui, button, id, "ellipsis", 14.0, tip);
-        show_focus(ui, &more, button, 6);
+        let more = more_button(ui, rect, hovered, ("linked-pr-more", &key));
         if more.clicked() {
+            let under = more.rect.right_bottom() + Vec2::new(0.0, 4.0);
             self.linked_prs.menu = Some((
                 key.clone(),
-                context_menu::State::dropdown(Pos2::new(button.right(), button.bottom() + 4.0))
-                    .aligned_end(),
+                context_menu::State::dropdown(under).aligned_end(),
             ));
         }
         let intent = open_intent(ui, &response)?;
@@ -914,6 +915,54 @@ impl App {
         }
         true
     }
+}
+
+/// What the rows below are, where a thread has both kinds; returns where they start.
+pub(crate) fn heading(ui: &Ui, at: Pos2, width: f32, words: &str) -> f32 {
+    let place = Rect::from_min_size(at, Vec2::new(width, 28.0));
+    let line = Rect::from_min_max(at + Vec2::new(8.0, 4.0), place.max);
+    let medium = font(12.0, Weight::Medium);
+    widgets::text_in(ui, line, words, medium, theme::muted_foreground());
+    place.bottom()
+}
+
+/// Someone, by the first letter of their name.
+pub(crate) fn initial(ui: &Ui, place: Rect, login: &str) {
+    ui.painter()
+        .circle_filled(place.center(), 7.0, theme::muted());
+    let initial = login
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    let small = font(10.0, Weight::Medium);
+    let width = widgets::text_width(ui, &initial, small.clone());
+    let at = Pos2::new(place.center().x - width / 2.0, place.top() + 1.0);
+    widgets::text(ui, at, &initial, small, theme::muted_foreground(), 12.0);
+}
+
+/// The "…" over the right end of the second line of a thread's row, while the row is `hovered`.
+pub(crate) fn more_button(
+    ui: &mut Ui,
+    row: Rect,
+    hovered: bool,
+    id: impl egui::AsIdSalt,
+) -> egui::Response {
+    let button = Rect::from_min_size(
+        Pos2::new(row.right() - 4.0 - 20.0, row.bottom() - 2.0 - 20.0),
+        Vec2::splat(20.0),
+    );
+    if hovered {
+        ui.painter().rect_filled(
+            button.expand2(Vec2::new(6.0, 0.0)),
+            0.0,
+            theme::mix(theme::background(), theme::accent(), 0.6),
+        );
+    }
+    let tip = "More actions";
+    let more = widgets::icon_button_while(hovered, ui, button, id, "ellipsis", 14.0, tip);
+    show_focus(ui, &more, button, 6);
+    more
 }
 
 /// `PullRequestsUnavailableState`'s title and message, centered.

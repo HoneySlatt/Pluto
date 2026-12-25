@@ -836,6 +836,7 @@ mod tests {
         let pages = [
             Page::Usage,
             Page::PullRequests,
+            Page::Issues,
             Page::Design,
             Page::Workflows,
         ];

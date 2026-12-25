@@ -733,6 +733,7 @@ impl App {
         let mut footer = vec![
             ("settings", "Settings"),
             ("git-pull-request-arrow", "Pull requests"),
+            ("circle-dot", "Issues"),
             ("chart-no-axes-column", "Usage"),
             // Pluto: a design session (`crate::ui::design_home`).
             ("palette", "New design"),
@@ -762,6 +763,8 @@ impl App {
                     self.open_usage();
                 } else if *icon == "git-pull-request-arrow" {
                     self.open_pull_requests();
+                } else if *icon == "circle-dot" {
+                    self.open_issues();
                 } else if *icon == "palette" {
                     self.open_design_home();
                 } else if *icon == "workflow" {

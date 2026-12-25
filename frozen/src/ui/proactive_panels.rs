@@ -92,8 +92,10 @@ impl App {
             .open
             .then(|| self.panel().active_tab().cloned())
             .flatten();
-        let reading =
-            |tab: &PanelTab| matches!(tab, PanelTab::PullRequests | PanelTab::PullRequest(_));
+        let reading = |tab: &PanelTab| {
+            use PanelTab::{Issue, PullRequest, PullRequests};
+            matches!(tab, PullRequests | PullRequest(_) | Issue(_))
+        };
         if active.is_some_and(|tab| tab == PanelTab::Diff || reading(&tab))
             || !self.workspace_is_repo()
         {

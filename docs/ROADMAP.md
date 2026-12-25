@@ -135,7 +135,8 @@ out, and Pluto keeps what T3 lacks.
   4. threads: groups and tags, snooze times (done);
   5. repositories: several in one project (3.3);
   6. pasted keys kept out of the conversation (3.14);
-  7. workflows and webhook tasks (done), issues (3.2);
+  7. workflows and webhook tasks (done), issues: reading them and linking them to a thread (done),
+     writing to them (3.2);
   8. dictation (done), answers read aloud, mathematics
      ([ADR-0104](adr/0104-mathematics-are-drawn-through-ratex.md)), several environments with
      their keys in the keyring ([ADR-0099](adr/0099-the-servers-keys-live-in-the-keyring.md)), a

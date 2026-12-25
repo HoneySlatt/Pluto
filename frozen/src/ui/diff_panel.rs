@@ -407,6 +407,11 @@ impl App {
             self.pull_request_surface(ui, body, opened, false);
             return;
         }
+        if let crate::app::PanelTab::Issue(opened) = &active {
+            let body = Rect::from_min_max(Pos2::new(inner.left(), HEADER), inner.max);
+            self.issue_surface(ui, body, opened, false);
+            return;
+        }
         if active == crate::app::PanelTab::Subagents {
             let body = Rect::from_min_max(Pos2::new(inner.left(), HEADER), inner.max);
             self.subagents_surface(ui, body);
