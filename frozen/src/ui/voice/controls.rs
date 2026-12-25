@@ -17,7 +17,7 @@ use crate::ui::widgets;
 
 pub(crate) const COMMAND: &str = "composer.dictation";
 /// Past it, a press is held: its release ends the recording (`HOLD_THRESHOLD_MS`).
-const HELD: Duration = Duration::from_millis(300);
+pub(super) const HELD: Duration = Duration::from_millis(300);
 const PILL: f32 = 32.0;
 const PAD: f32 = 10.0;
 /// A level is a bar of 2, and as much between two.
@@ -30,7 +30,7 @@ const NOTE_WIDTH: f32 = 380.0;
 pub(super) struct Hold {
     key: Key,
     modifiers: Modifiers,
-    since: Instant,
+    pub(super) since: Instant,
 }
 
 /// What of the dictation has a place in one of the two views.

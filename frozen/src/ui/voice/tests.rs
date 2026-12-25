@@ -125,6 +125,19 @@ impl Desk {
                 Modifiers::NONE
             }));
         self.client.steps(2);
+        // Short until `held_long`, however slow the machine.
+        self.pressed_at(Instant::now() + Duration::from_secs(3_600));
+    }
+
+    /// The shortcut has been down long enough for a press that is held.
+    fn held_long(&mut self) {
+        self.pressed_at(Instant::now() - controls::HELD);
+    }
+
+    fn pressed_at(&mut self, since: Instant) {
+        if let Some(hold) = &mut self.app().voice.hold {
+            hold.since = since;
+        }
     }
 
     fn set(&mut self, key: &str, value: Value) {
@@ -319,7 +332,7 @@ fn the_shortcut_is_pressed_or_held() {
     let mut desk = desk();
     desk.hold(true);
     desk.client.wait(heard);
-    std::thread::sleep(Duration::from_millis(310));
+    desk.held_long();
     desk.client.steps(2);
     assert!(heard(desk.app()));
     desk.hold(false);
@@ -345,7 +358,7 @@ fn the_shortcut_follows_its_setting() {
     desk.set("voiceShortcutMode", json!("toggle"));
     desk.hold(true);
     desk.client.wait(heard);
-    std::thread::sleep(Duration::from_millis(310));
+    desk.held_long();
     desk.hold(false);
     desk.client.steps(3);
     assert!(heard(desk.app()), "a release ends nothing");

@@ -226,7 +226,7 @@ fn the_shortcut_is_the_active_threads() {
         // Pressed or held in the other one, it does nothing.
         desk.press_in(other);
         desk.hold(true);
-        std::thread::sleep(Duration::from_millis(310));
+        desk.held_long();
         desk.client.steps(2);
         desk.hold(false);
         assert!(heard(desk.app()), "{thread}");
@@ -252,7 +252,7 @@ fn a_held_shortcut_ends_what_it_started() {
         desk.press_in(thread);
         desk.hold(true);
         desk.client.wait(heard);
-        std::thread::sleep(Duration::from_millis(310));
+        desk.held_long();
         desk.press_in(other);
         assert!(heard(desk.app()), "{thread}");
         desk.hold(false);
