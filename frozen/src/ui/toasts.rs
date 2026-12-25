@@ -137,6 +137,8 @@ pub(crate) struct Toasts {
     next_id: u64,
     /// The time of the last pass, to count timeouts down.
     last_time: Option<f64>,
+    /// Where the cards were drawn last.
+    drawn: Vec<Rect>,
 }
 
 impl Toasts {
@@ -166,6 +168,11 @@ impl Toasts {
 
     pub(crate) fn holds(&self, id: u64) -> bool {
         self.list.iter().any(|(other, _)| *other == id)
+    }
+
+    /// Whether a card, or its orb, is drawn at `pos`: a press there is not for what is below.
+    pub(crate) fn cover(&self, pos: Pos2) -> bool {
+        self.drawn.iter().any(|card| card.expand(6.0).contains(pos))
     }
 
     pub(crate) fn close(&mut self, id: u64) {
@@ -263,6 +270,7 @@ impl Toasts {
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
         let shown = shown_heights(&self.list);
+        self.drawn.clear();
         if shown.is_empty() {
             return None;
         }
@@ -295,6 +303,7 @@ impl Toasts {
                 Pos2::new(right - WIDTH + (WIDTH - width) / 2.0, card_top),
                 Vec2::new(width, height),
             );
+            self.drawn.push(rect);
             painter.add(
                 egui::epaint::Shadow {
                     offset: [0, 10],

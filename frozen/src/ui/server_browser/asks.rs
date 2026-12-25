@@ -520,14 +520,72 @@ fn write_to(offer: &Offer, path: PathBuf) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// A page under this client's control, without a server.
 #[cfg(test)]
-mod tests {
+pub(super) mod testing {
     use std::sync::mpsc::Receiver;
 
+    use eframe::egui;
     use serde_json::{Value, json};
 
-    use super::*;
     use crate::app::PanelTab;
+    use crate::ui::settings_parts::testing::Client;
+
+    /// A page of the server's browser, under this client's control; what is sent to it.
+    pub fn on_a_page() -> (Client, u64, Receiver<String>) {
+        let mut client = Client::new("preview-", egui::vec2(1440.0, 900.0), None);
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2, "projects": [
+            {"id": "p", "title": "App", "workspaceRoot": "/srv/app",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z"}],
+            "threads": [{"id": "a", "projectId": "p", "title": "Fix the build",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z",
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6"}}]}});
+        let app = client.app();
+        app.state.shell(&shell).expect("the shell loads");
+        app.select_thread(Some("a".into()));
+        app.server_browser.epoch = Some("e1".into());
+        let snapshot = json!({"threadId": "a", "tabId": "tab", "runtime": "server",
+            "navStatus": {"_tag": "Success", "url": "http://localhost:5173/", "title": "Vite"}});
+        let id = app
+            .server_browser
+            .upsert(&snapshot, &mut app.preview.next_tab)
+            .expect("a tab");
+        let sent = app.server_browser.overhear(id);
+        let panel = app.panel_mut().expect("the panel");
+        panel.open = true;
+        panel.show(PanelTab::Browser { id }, |_| false);
+        hear(
+            &mut client,
+            id,
+            &json!({"type": "control", "canOperate": true, "controller": "you", "generation": 1}),
+        );
+        sent.try_iter().count();
+        (client, id, sent)
+    }
+
+    pub fn hear(client: &mut Client, id: u64, message: &Value) {
+        let ctx = client.harness.ctx.clone();
+        client.app().server_browser.hear(id, message, &ctx);
+        client.steps(3);
+    }
+
+    pub fn told(sent: &Receiver<String>, kind: &str) -> Vec<Value> {
+        let sent = sent
+            .try_iter()
+            .filter_map(|text| serde_json::from_str(&text).ok());
+        sent.filter(|message: &Value| message["type"] == kind)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use std::sync::mpsc::Receiver;
+
+    use super::testing::{hear, on_a_page, told};
+    use super::*;
     use crate::ui::settings_parts::testing::Client;
 
     fn options(labels: &[&str]) -> Vec<SelectOption> {
@@ -572,52 +630,6 @@ mod tests {
         assert_eq!(starting(&some, Some(3), "pr"), Some(3));
         assert_eq!(starting(&some, Some(0), "x"), None);
         assert_eq!(starting(&[], Some(4), "x"), None);
-    }
-
-    /// A page of the server's browser, under this client's control; what is sent to it.
-    fn on_a_page() -> (Client, u64, Receiver<String>) {
-        let mut client = Client::new("preview-", egui::vec2(1440.0, 900.0), None);
-        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2, "projects": [
-            {"id": "p", "title": "App", "workspaceRoot": "/srv/app",
-                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z"}],
-            "threads": [{"id": "a", "projectId": "p", "title": "Fix the build",
-                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z",
-                "modelSelection": {"instanceId": "codex", "model": "gpt-6"}}]}});
-        let app = client.app();
-        app.state.shell(&shell).expect("the shell loads");
-        app.select_thread(Some("a".into()));
-        app.server_browser.epoch = Some("e1".into());
-        let snapshot = json!({"threadId": "a", "tabId": "tab", "runtime": "server",
-            "navStatus": {"_tag": "Success", "url": "http://localhost:5173/", "title": "Vite"}});
-        let id = app
-            .server_browser
-            .upsert(&snapshot, &mut app.preview.next_tab)
-            .expect("a tab");
-        let sent = app.server_browser.overhear(id);
-        let panel = app.panel_mut().expect("the panel");
-        panel.open = true;
-        panel.show(PanelTab::Browser { id }, |_| false);
-        hear(
-            &mut client,
-            id,
-            &json!({"type": "control", "canOperate": true, "controller": "you", "generation": 1}),
-        );
-        sent.try_iter().count();
-        (client, id, sent)
-    }
-
-    fn hear(client: &mut Client, id: u64, message: &Value) {
-        let ctx = client.harness.ctx.clone();
-        client.app().server_browser.hear(id, message, &ctx);
-        client.steps(3);
-    }
-
-    fn told(sent: &Receiver<String>, kind: &str) -> Vec<Value> {
-        let sent = sent
-            .try_iter()
-            .filter_map(|text| serde_json::from_str(&text).ok());
-        sent.filter(|message: &Value| message["type"] == kind)
-            .collect()
     }
 
     fn list(id: &str) -> Value {
@@ -710,6 +722,98 @@ mod tests {
         );
         client.click("Dismiss all");
         assert_eq!(client.app().toasts.titles(), [""; 0]);
+    }
+
+    fn point(client: &mut Client, pos: Pos2, pressed: Option<(egui::PointerButton, bool)>) {
+        client.harness.event(match pressed {
+            None => Event::PointerMoved(pos),
+            Some((button, pressed)) => Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        });
+        client.steps(1);
+    }
+
+    /// What the pointer did on the page: the action, the button and those down.
+    fn pointer(sent: &Receiver<String>) -> Vec<String> {
+        let told = told(sent, "mouse").into_iter();
+        told.map(|m| format!("{} {} {}", m["action"], m["button"], m["buttons"]).replace('"', ""))
+            .collect()
+    }
+
+    /// A pointer that moves with a button down drags: it selects words, or moves a slider.
+    #[test]
+    fn the_pointer_drags_on_a_page() {
+        use egui::PointerButton::{Primary, Secondary};
+        let (mut client, _, sent) = on_a_page();
+        let at = Pos2::new(1200.0, 500.0);
+        point(&mut client, at, None);
+        point(&mut client, at, None);
+        sent.try_iter().count();
+        point(&mut client, at, Some((Primary, true)));
+        let to = at + Vec2::new(40.0, 0.0);
+        point(&mut client, to, None);
+        point(&mut client, to, Some((Secondary, true)));
+        point(&mut client, to, Some((Primary, false)));
+        point(&mut client, to, Some((Secondary, false)));
+        point(&mut client, at, None);
+        assert_eq!(
+            pointer(&sent),
+            [
+                "down left 1",
+                "move left 1",
+                "down right 3",
+                "up left 2",
+                "up right 0",
+                "move none 0"
+            ]
+        );
+    }
+
+    /// What Pluto draws over a page keeps its own presses.
+    #[test]
+    fn a_press_on_what_covers_a_page_is_not_the_pages() {
+        let (mut client, id, sent) = on_a_page();
+        let done = json!({"type": "download", "id": "d", "fileName": "a.csv", "sizeBytes": 3});
+        hear(&mut client, id, &done);
+        let notice = Pos2::new(1380.0, 122.0);
+        client.click_at(notice);
+        assert_eq!(pointer(&sent), [] as [&str; 0], "a notice");
+        client.app().drop_downloads(id);
+        client.steps(2);
+        client.click_at(notice);
+        assert!(pointer(&sent).contains(&"down left 1".to_owned()));
+        client.click("Release control");
+        let all: Vec<String> = sent.try_iter().collect();
+        let release = json!({"type": "releaseControl"}).to_string();
+        assert!(all.contains(&release), "{all:?}");
+        assert!(!all.iter().any(|m| m.contains("mouse")), "{all:?}");
+        client.app().toggle_palette(crate::ui::palette::View::Root);
+        client.steps(3);
+        sent.try_iter().count();
+        client.click_at(Pos2::new(1300.0, 700.0));
+        client.steps(3);
+        assert_eq!(pointer(&sent), [] as [&str; 0], "the palette");
+        client.click_at(Pos2::new(1300.0, 700.0));
+        assert!(pointer(&sent).contains(&"down left 1".to_owned()));
+    }
+
+    /// A page that one only watches hears no key: Pluto keeps its shortcuts.
+    #[test]
+    fn a_page_without_control_leaves_the_keyboard() {
+        let (mut client, id, _sent) = on_a_page();
+        let at = Pos2::new(1300.0, 700.0);
+        client.click_at(at);
+        let ctx = client.harness.ctx.clone();
+        assert!(client.app().web_page_focused(&ctx));
+        let watching = json!({"type": "control", "canOperate": true, "controller": "agent"});
+        hear(&mut client, id, &watching);
+        assert!(!client.app().web_page_focused(&ctx));
+        client.click_at(at);
+        assert!(!client.app().web_page_focused(&ctx));
     }
 
     /// Behind another tab or another thread, a page is not drawn for nobody.

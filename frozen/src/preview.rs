@@ -75,20 +75,25 @@ pub fn browser_binary() -> Option<PathBuf> {
 /// A pointer event on a page, in CSS pixels.
 #[derive(Clone, Debug)]
 pub enum Pointer {
+    /// `buttons` are those down, by [`button_bit`]: with one, the pointer drags.
     Move {
         x: f32,
         y: f32,
+        buttons: u32,
     },
+    /// `buttons` are those down after it.
     Press {
         x: f32,
         y: f32,
         button: &'static str,
+        buttons: u32,
         clicks: u32,
     },
     Release {
         x: f32,
         y: f32,
         button: &'static str,
+        buttons: u32,
         clicks: u32,
     },
     Wheel {
@@ -97,6 +102,24 @@ pub enum Pointer {
         dx: f32,
         dy: f32,
     },
+}
+
+/// The DOM's bit of a button.
+pub fn button_bit(button: &str) -> u32 {
+    match button {
+        "left" => 1,
+        "right" => 2,
+        "middle" => 4,
+        _ => 0,
+    }
+}
+
+/// The button that a pointer drags with, of those down.
+pub fn held(buttons: u32) -> &'static str {
+    let mut names = ["left", "right", "middle"].into_iter();
+    names
+        .find(|name| buttons & button_bit(name) != 0)
+        .unwrap_or("none")
 }
 
 /// A key on a page: its DOM `key` and `code`, Windows virtual key code and
@@ -1268,24 +1291,26 @@ fn drive(
                         }
                         if let Some(session) = session_of(&pages, tab) {
                             let params = match event {
-                                Pointer::Move { x, y } => {
-                                    json!({"type": "mouseMoved", "x": x, "y": y, "modifiers": modifiers})
+                                Pointer::Move { x, y, buttons } => {
+                                    json!({"type": "mouseMoved", "x": x, "y": y, "button": held(buttons), "buttons": buttons, "modifiers": modifiers})
                                 }
                                 Pointer::Press {
                                     x,
                                     y,
                                     button,
+                                    buttons,
                                     clicks,
                                 } => {
-                                    json!({"type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": clicks, "modifiers": modifiers})
+                                    json!({"type": "mousePressed", "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": clicks, "modifiers": modifiers})
                                 }
                                 Pointer::Release {
                                     x,
                                     y,
                                     button,
+                                    buttons,
                                     clicks,
                                 } => {
-                                    json!({"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": clicks, "modifiers": modifiers})
+                                    json!({"type": "mouseReleased", "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": clicks, "modifiers": modifiers})
                                 }
                                 Pointer::Wheel { x, y, dx, dy } => {
                                     json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy, "modifiers": modifiers})

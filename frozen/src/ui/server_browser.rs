@@ -20,8 +20,10 @@ use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
 mod asks;
+mod dialog;
 
 pub(crate) use asks::{Offer, OpenList};
+pub(crate) use dialog::OpenDialog;
 
 const EVENTS: &str = "preview-events";
 const LIST: &str = "preview-list:";
@@ -400,6 +402,12 @@ impl App {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
+        self.page_control(ui, page, tab);
+        self.page_dialog(ui, page, tab);
+    }
+
+    /// Who controls the page, and the button to take or release it.
+    fn page_control(&mut self, ui: &mut Ui, page: Rect, tab: u64) {
         let control = self.server_browser.control(tab);
         // `previewStreamControlLabel`.
         let (label, can_take, mine) = match &control {
@@ -426,117 +434,41 @@ impl App {
             Pos2::new(page.right() - 8.0 - width, page.bottom() - 8.0 - 28.0),
             Vec2::new(width, 28.0),
         );
-        ui.painter().rect(
-            bar,
-            CornerRadius::same(8),
-            theme::popover(),
-            Stroke::new(1.0, theme::border()),
-            StrokeKind::Inside,
-        );
-        widgets::text_in(
-            ui,
-            Rect::from_min_max(bar.min + Vec2::new(12.0, 0.0), bar.max),
-            label,
-            small.clone(),
-            theme::muted_foreground(),
-        );
-        if show_button {
+        // In a layer of its own, for its presses not to be the page's.
+        let area = egui::Area::new(egui::Id::new(("page-control", tab)))
+            .order(egui::Order::Middle)
+            .fixed_pos(bar.min)
+            .constrain(false)
+            .fade_in(false);
+        area.show(ui.ctx(), |ui| {
+            ui.allocate_rect(bar, Sense::click());
+            ui.painter().rect(
+                bar,
+                CornerRadius::same(8),
+                theme::popover(),
+                Stroke::new(1.0, theme::border()),
+                StrokeKind::Inside,
+            );
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(bar.min + Vec2::new(12.0, 0.0), bar.max),
+                label,
+                small,
+                theme::muted_foreground(),
+            );
+            if !show_button {
+                return;
+            }
             let button = Rect::from_min_size(
                 Pos2::new(bar.right() - 4.0 - button_width, bar.top() + 3.0),
                 Vec2::new(button_width, 22.0),
             );
-            if widgets::outline_button(
-                ui,
-                button,
-                ("server-control", tab),
-                None,
-                button_label,
-                CornerRadius::same(6),
-            )
-            .clicked()
-            {
+            let corners = CornerRadius::same(6);
+            let id = ("server-control", tab);
+            if widgets::outline_button(ui, button, id, None, button_label, corners).clicked() {
                 self.server_browser.take_control(tab, !mine);
             }
-        }
-        // The page's dialog (`alert`, `confirm`, `prompt`).
-        let Some(dialog) = control
-            .as_ref()
-            .map(|c| c["dialog"].clone())
-            .filter(|d| d.is_object())
-        else {
-            return;
-        };
-        let card = Rect::from_center_size(
-            page.center(),
-            Vec2::new(360.0_f32.min(page.width() - 32.0), 140.0),
-        );
-        ui.painter().rect(
-            card,
-            CornerRadius::same(12),
-            theme::popover(),
-            Stroke::new(1.0, theme::border()),
-            StrokeKind::Inside,
-        );
-        ui.interact(card, ui.id().with(("server-dialog", tab)), Sense::click());
-        widgets::text(
-            ui,
-            card.min + Vec2::new(16.0, 14.0),
-            "Browser dialog",
-            font(14.0, Weight::Medium),
-            theme::foreground(),
-            20.0,
-        );
-        widgets::text_in(
-            ui,
-            Rect::from_min_size(
-                card.min + Vec2::new(16.0, 40.0),
-                Vec2::new(card.width() - 32.0, 40.0),
-            ),
-            dialog["message"].as_str().unwrap_or_default(),
-            font(13.0, Weight::Regular),
-            theme::muted_foreground(),
-        );
-        if !mine {
-            widgets::text(
-                ui,
-                Pos2::new(card.left() + 16.0, card.bottom() - 30.0),
-                "Take control to respond.",
-                font(12.0, Weight::Regular),
-                theme::muted_foreground(),
-                16.0,
-            );
-            return;
-        }
-        let accept = Rect::from_min_size(
-            Pos2::new(card.right() - 16.0 - 72.0, card.bottom() - 16.0 - 28.0),
-            Vec2::new(72.0, 28.0),
-        );
-        let dismiss = Rect::from_min_size(
-            Pos2::new(accept.left() - 8.0 - 72.0, accept.top()),
-            Vec2::new(72.0, 28.0),
-        );
-        let prompt = (dialog["type"] == "prompt").then(|| {
-            dialog["defaultValue"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned()
         });
-        if widgets::primary_button(ui, accept, ("server-dialog-accept", tab), "Accept", true)
-            .clicked()
-        {
-            self.server_browser.answer_dialog(tab, true, prompt);
-        } else if widgets::outline_button(
-            ui,
-            dismiss,
-            ("server-dialog-dismiss", tab),
-            None,
-            "Dismiss",
-            CornerRadius::same(8),
-        )
-        .clicked()
-        {
-            self.server_browser.answer_dialog(tab, false, None);
-        }
     }
 }
 

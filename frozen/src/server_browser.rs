@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use zeroize::Zeroizing;
 
-use crate::preview::{KeyStroke, Pointer, TabState};
+use crate::preview::{KeyStroke, Pointer, TabState, held};
 use asks::{Download, FileChooser, Place, SelectMenu};
 
 /// What the stream told about its tab.
@@ -439,12 +439,19 @@ impl ServerBrowser {
         );
     }
 
-    pub fn answer_dialog(&self, id: u64, accept: bool, prompt: Option<String>) {
-        let mut message = json!({"type": "dialog", "accept": accept});
-        if let Some(prompt) = prompt {
-            message["promptText"] = json!(prompt);
-        }
-        self.send(id, message);
+    /// The dialog that the tab's page waits for.
+    pub fn dialog(&self, id: u64) -> Option<Value> {
+        let control = self.state(id)?.control.clone()?;
+        Some(control["dialog"].clone()).filter(Value::is_object)
+    }
+
+    pub fn answer_dialog(&self, id: u64, answer: Value) {
+        self.send(id, answer);
+    }
+
+    /// Whether the page hears the keyboard: this client controls it, and no dialog holds it.
+    pub fn listens(&self, id: u64) -> bool {
+        self.controlling(id) && self.dialog(id).is_none()
     }
 
     pub fn back(&self, id: u64) {
@@ -488,23 +495,25 @@ impl ServerBrowser {
         }
         let modifiers = modifiers_of(bits);
         let message = match event {
-            Pointer::Move { x, y } => {
-                json!({"type": "mouse", "action": "move", "x": x, "y": y, "button": "none", "buttons": 0, "clickCount": 0, "modifiers": modifiers})
+            Pointer::Move { x, y, buttons } => {
+                json!({"type": "mouse", "action": "move", "x": x, "y": y, "button": held(buttons), "buttons": buttons, "clickCount": 0, "modifiers": modifiers})
             }
             Pointer::Press {
                 x,
                 y,
                 button,
+                buttons,
                 clicks,
             } => json!({"type": "mouse", "action": "down", "x": x, "y": y, "button": button,
-                "buttons": buttons(button), "clickCount": clicks, "modifiers": modifiers}),
+                "buttons": buttons, "clickCount": clicks, "modifiers": modifiers}),
             Pointer::Release {
                 x,
                 y,
                 button,
+                buttons,
                 clicks,
             } => json!({"type": "mouse", "action": "up", "x": x, "y": y, "button": button,
-                "buttons": 0, "clickCount": clicks, "modifiers": modifiers}),
+                "buttons": buttons, "clickCount": clicks, "modifiers": modifiers}),
             Pointer::Wheel { x, y, dx, dy } => {
                 json!({"type": "wheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy, "modifiers": modifiers})
             }
@@ -548,15 +557,6 @@ pub fn end_chooser(state: &Mutex<StreamState>, chooser: &str, answered: bool) {
         state.chooser = None;
     } else if let Some(asked) = ours {
         asked.busy = false;
-    }
-}
-
-fn buttons(button: &str) -> u32 {
-    match button {
-        "left" => 1,
-        "right" => 2,
-        "middle" => 4,
-        _ => 0,
     }
 }
 

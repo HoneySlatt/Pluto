@@ -18,7 +18,7 @@ use eframe::egui::{
 };
 
 use crate::app::{App, PanelTab};
-use crate::preview::{KeyStroke, Pointer, Preview};
+use crate::preview::{KeyStroke, Pointer, Preview, button_bit};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
@@ -39,10 +39,10 @@ pub(crate) struct PreviewUi {
     /// The tab drawn this frame and the last one, for pausing hidden pages.
     drawn: Option<u64>,
     shown: Option<u64>,
-    /// The page pointer: its last position, the tab and button pressed and
+    /// The page pointer: its last position, the tab it presses and the buttons down there, and
     /// the last press (time, position, count) for click counts.
     pointer: Option<Pos2>,
-    pressed: Option<(u64, &'static str)>,
+    pressed: Option<(u64, u32)>,
     last_press: Option<(f64, Pos2, u32)>,
     /// When each tab started loading (the progress bar).
     loading_since: HashMap<u64, f64>,
@@ -57,6 +57,7 @@ pub(crate) struct PreviewUi {
     /// The open list of a page of the server's browser, the downloads offered, each after its
     /// toast, from the oldest, and those that were not saved, to be offered again.
     pub(super) list: super::server_browser::OpenList,
+    pub(super) dialog: super::server_browser::OpenDialog,
     pub(super) downloads: Vec<(u64, super::server_browser::Offer)>,
     pub(super) unsaved: Arc<Mutex<Vec<super::server_browser::Offer>>>,
     /// The tabs being opened again on a restarted server, with its refusal once it said no.
@@ -724,8 +725,13 @@ impl App {
         if response.hovered() || response.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
         }
-        if response.clicked() || response.drag_started() {
+        // A page that hears no key does not take them from Pluto either.
+        let listens = !server || self.server_browser.listens(tab);
+        if listens && (response.clicked() || response.drag_started()) {
             response.request_focus();
+        }
+        if !listens {
+            ui.memory_mut(|m| m.surrender_focus(id));
         }
         let focused = ui.memory(|m| m.has_focus(id));
         if focused {
@@ -747,10 +753,15 @@ impl App {
         let local = |pos: Pos2| ((pos.x - area.left()) / zoom, (pos.y - area.top()) / zoom);
         let bar = self.preview.surface.bar;
         let over = std::mem::take(&mut self.preview.over);
+        // Whatever Pluto draws over the page keeps the presses made on it: a menu, a dialog, the
+        // palette, a notice.
+        let (ctx, layer, toasts) = (ui.ctx().clone(), ui.layer_id(), &self.toasts);
         let on_page = |pos: Pos2| {
             let covered = over.iter().chain(&bar).any(|over| over.contains(pos));
-            area.contains(pos) && !covered
+            let top = ctx.layer_id_at(pos).is_none_or(|top| top == layer);
+            area.contains(pos) && !covered && top && !toasts.cover(pos)
         };
+        let reached = response.contains_pointer();
         let local_engine = self.preview.engine.as_ref().filter(|_| !server);
         let browser = &self.server_browser;
         let pointer_to = |event: Pointer, bits: u32| match local_engine {
@@ -765,6 +776,7 @@ impl App {
             Some(engine) => engine.key(tab, stroke),
             None => browser.key(tab, stroke),
         };
+        let bits_now = modifier_bits(ui.input(|i| i.modifiers));
         for event in &events {
             match event {
                 egui::Event::PointerMoved(pos)
@@ -774,7 +786,8 @@ impl App {
                     if self.preview.pointer != Some(*pos) {
                         self.preview.pointer = Some(*pos);
                         let (x, y) = local(*pos);
-                        pointer_to(Pointer::Move { x, y }, 0);
+                        let buttons = self.preview.pressed.map_or(0, |(_, buttons)| buttons);
+                        pointer_to(Pointer::Move { x, y, buttons }, bits_now);
                     }
                 }
                 egui::Event::PointerButton {
@@ -791,7 +804,10 @@ impl App {
                     };
                     let (x, y) = local(*pos);
                     let bits = modifier_bits(*modifiers);
-                    if *pressed && on_page(*pos) {
+                    let bit = button_bit(name);
+                    let down = self.preview.pressed.filter(|(of, _)| *of == tab);
+                    let down = down.map_or(0, |(_, buttons)| buttons);
+                    if *pressed && reached && on_page(*pos) {
                         let clicks = match self.preview.last_press {
                             Some((at, last, count))
                                 if now - at < 0.5 && last.distance(*pos) < 5.0 =>
@@ -801,24 +817,27 @@ impl App {
                             _ => 1,
                         };
                         self.preview.last_press = Some((now, *pos, clicks));
-                        self.preview.pressed = Some((tab, name));
+                        self.preview.pressed = Some((tab, down | bit));
                         pointer_to(
                             Pointer::Press {
                                 x,
                                 y,
                                 button: name,
+                                buttons: down | bit,
                                 clicks,
                             },
                             bits,
                         );
-                    } else if !*pressed && self.preview.pressed == Some((tab, name)) {
+                    } else if !*pressed && down & bit != 0 {
                         let clicks = self.preview.last_press.map_or(1, |(_, _, c)| c);
-                        self.preview.pressed = None;
+                        let left = down & !bit;
+                        self.preview.pressed = (left != 0).then_some((tab, left));
                         pointer_to(
                             Pointer::Release {
                                 x,
                                 y,
                                 button: name,
+                                buttons: left,
                                 clicks,
                             },
                             bits,
