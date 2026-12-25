@@ -3,7 +3,7 @@
 use eframe::egui::{self, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::app::App;
-use crate::model::{History, Project};
+use crate::model::{Detail, History, Project, VisibleItem};
 use crate::theme::{self, Weight, font};
 use crate::timeline::Message;
 use crate::timeline::{self, Row, ToolCalls, WorkEntry};
@@ -2796,25 +2796,31 @@ impl App {
         response
     }
 
-    /// `canForkProjectedAssistantItem`: a completed answer's run, when its
-    /// provider can fork from it (natively, or by handing the whole thread
-    /// over); history without a session record may always fork. Pluto's
-    /// chats branch through their versions instead.
+    /// Where a fork from the answer `message_id` starts, if one can.
     fn forkable_run(&self, message_id: &str) -> Option<(String, String)> {
-        let thread = self.current_thread()?;
-        if self.is_chat_thread(&thread) {
-            return None;
-        }
         let detail = self.current_detail()?;
         let row = detail.visible.iter().find(|row| {
             row.item.kind == "assistant_message" && row.item.str("messageId") == Some(message_id)
         })?;
-        let item = &row.item;
-        if item.status != "completed" {
+        self.fork_point(&detail, row)
+    }
+
+    /// `canForkProjectedAssistantItem`: a completed answer's thread and run,
+    /// when its provider can fork from it (natively, or by handing the whole
+    /// thread over); history without a session record may always fork. Pluto's
+    /// chats branch through their versions instead.
+    pub(crate) fn fork_point(
+        &self,
+        detail: &Detail,
+        answer: &VisibleItem,
+    ) -> Option<(String, String)> {
+        let thread = self.current_thread()?;
+        let item = &answer.item;
+        if item.status != "completed" || self.is_chat_thread(&thread) {
             return None;
         }
         // An inherited answer forks from the thread that holds it.
-        let run = (row.source_thread_id.clone(), item.run_id.clone()?);
+        let run = (answer.source_thread_id.clone(), item.run_id.clone()?);
         let session = item
             .provider_thread_id
             .as_deref()
@@ -2832,7 +2838,7 @@ impl App {
     }
 
     /// `forkThreadFromRun`: the fork opens as "<title> fork".
-    fn fork_from_run(&mut self, (source, run): &(String, String)) {
+    pub(crate) fn fork_from_run(&mut self, (source, run): &(String, String)) {
         let Some(thread) = self.current_thread() else {
             return;
         };

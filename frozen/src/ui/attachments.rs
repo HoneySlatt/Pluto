@@ -1085,8 +1085,13 @@ pub(crate) const PASTED_TEXT_FILE_BYTES: usize = 32 * 1024;
 
 impl App {
     /// A large paste as a text file attachment (`pasted-text.txt`, then
-    /// `-2`…), kept in memory while it is attached.
-    pub(crate) fn attach_pasted_text(&mut self, text: String) -> Result<String, String> {
+    /// `-2`…) read `into` what is being written, kept in memory while it is
+    /// attached.
+    pub(crate) fn attach_pasted_text(
+        &self,
+        text: String,
+        into: &Incoming,
+    ) -> Result<String, String> {
         let taken = |name: &str| {
             self.composer_files
                 .iter()
@@ -1105,7 +1110,7 @@ impl App {
         let bytes: Arc<[u8]> = Arc::from(text.into_bytes());
         let mut file = attachable_file(&name, bytes.len() as u64, FileSource::Pasted(bytes))?;
         file.mime_type = "text/plain;charset=utf-8".into();
-        if let Ok(mut incoming) = self.incoming_images.lock() {
+        if let Ok(mut incoming) = into.lock() {
             incoming.push(Ok(Attached::File(file)));
         }
         Ok(name)
@@ -1148,6 +1153,7 @@ impl App {
             self.say_where_it_went();
         }
         self.take_incoming_elsewhere();
+        self.take_answer_files();
     }
 
     /// Records the uploads that ended, whatever is on screen: not all files are a composer's.
@@ -1189,13 +1195,13 @@ impl App {
         None
     }
 
-    /// The upload of the file `id` ended, whichever composer holds it, or the message that leaves
-    /// with it.
+    /// The upload of the file `id` ended, whichever composer or answer holds it, or the message
+    /// that leaves with it.
     fn finish_upload(&mut self, id: &str, result: Result<String, String>) {
         if self.leaving_file_uploaded(id, &result) {
             return;
         }
-        match self.attached_file(id) {
+        match self.uploading_file(id) {
             Some(file) => {
                 file.upload = Some(result);
                 self.attachment_changed();
@@ -1227,6 +1233,9 @@ impl App {
             self.sent_file_found(id, result);
             return true;
         }
+        if self.answer_images_result(key, result) {
+            return true;
+        }
         let Some(id) = key.strip_prefix(FILE_UPLOAD) else {
             return false;
         };
@@ -1244,7 +1253,7 @@ impl App {
                 return true;
             }
         };
-        let Some(file) = self.attached_file(id) else {
+        let Some(file) = self.uploading_file(id) else {
             // Removed meanwhile.
             self.delete_upload(&attachment);
             return true;
@@ -1282,7 +1291,7 @@ impl App {
             Err(error) => return self.finish_upload(id, Err(error)),
         };
         // It may have been removed meanwhile.
-        let Some(file) = self.attached_file(id) else {
+        let Some(file) = self.uploading_file(id) else {
             return;
         };
         if let FileSource::Sent { url, .. } = &mut file.source {
@@ -1313,19 +1322,24 @@ impl App {
     /// The composer's files as `file` attachments, or why the message has
     /// to wait.
     pub(crate) fn file_attachments(&self) -> Result<Vec<Value>, String> {
-        self.composer_files
-            .iter()
-            .map(|file| match &file.upload {
-                None => Err("Wait for the files to finish uploading.".to_owned()),
-                Some(Err(error)) => Err(format!(
-                    "'{}' could not be uploaded: {error} Remove it and attach it again.",
-                    file.name
-                )),
-                Some(Ok(id)) => Ok(json!({"type": file.kind(), "id": id, "name": file.name,
-                    "mimeType": file.mime_type, "sizeBytes": file.size})),
-            })
-            .collect()
+        file_attachments(&self.composer_files)
     }
+}
+
+/// `files` as `file` attachments, or why what they go with has to wait.
+pub(crate) fn file_attachments(files: &[ComposerFile]) -> Result<Vec<Value>, String> {
+    files
+        .iter()
+        .map(|file| match &file.upload {
+            None => Err("Wait for the files to finish uploading.".to_owned()),
+            Some(Err(error)) => Err(format!(
+                "'{}' could not be uploaded: {error} Remove it and attach it again.",
+                file.name
+            )),
+            Some(Ok(id)) => Ok(json!({"type": file.kind(), "id": id, "name": file.name,
+                "mimeType": file.mime_type, "sizeBytes": file.size})),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1363,10 +1377,9 @@ mod tests {
         let mut harness = crate::app::offline_harness();
         let app = harness.state_mut();
         let text = "pasted".repeat(10_000);
-        assert_eq!(
-            app.attach_pasted_text(text.clone()).unwrap(),
-            "pasted-text.txt"
-        );
+        let into = app.incoming_images.clone();
+        let name = app.attach_pasted_text(text.clone(), &into);
+        assert_eq!(name.as_deref(), Ok("pasted-text.txt"));
         let attached = app.incoming_images.lock().unwrap().pop().unwrap();
         let Ok(Attached::File(file)) = attached else {
             panic!("the paste was not attached as a file");

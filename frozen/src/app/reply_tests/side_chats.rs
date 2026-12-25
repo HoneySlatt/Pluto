@@ -5,9 +5,16 @@ use super::side_by_side::{child, list, unlist};
 use super::*;
 use crate::app::PanelTab;
 
+mod answer_files;
 mod apart;
+mod composer_commands;
+mod composer_widths;
 mod keys;
+mod mentions;
+mod menu_keys;
+mod plan_follow_up;
 mod started;
+mod suggested_prompt;
 mod tab;
 pub(super) mod two_composers;
 mod unfinished;

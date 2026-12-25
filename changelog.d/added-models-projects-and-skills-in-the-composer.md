@@ -1,0 +1,1 @@
+- `@` finds models and projects too, and `:` lists your skills: Tab, or an arrow then Enter, writes one's instructions in the prompt. Enter alone sends what you wrote, as after a lone `$`.

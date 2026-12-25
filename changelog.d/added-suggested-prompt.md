@@ -1,0 +1,1 @@
+- The composer can suggest your next prompt after a turn. It is off at first: each suggestion is one more request on your plan.

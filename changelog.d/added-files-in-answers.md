@@ -1,0 +1,1 @@
+- Attach images and files to your answer to an agent's question.

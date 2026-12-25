@@ -2900,6 +2900,8 @@ impl App {
             self.content_search.receive(&key, result);
         } else if key == "providers-refresh" {
             self.providers_refreshing = false;
+        } else if key.starts_with(crate::ui::command_menu::workspace_catalog::ANSWER) {
+            self.workspace_catalog_answered(&key, &result);
         } else if key == crate::ui::session_restart::REFRESH {
             self.restart_refreshed(result);
         } else if key == "sidebar-terminal-metadata" {

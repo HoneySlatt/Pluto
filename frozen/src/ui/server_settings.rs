@@ -97,13 +97,13 @@ const SWITCHES: [Switch; 8] = [
         description: "On a Mac, clone new worktrees from a checkout cached in the server's home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.",
         capability: Some("fastWorktreeCheckout"),
     },
-    // This client does not show the suggestions, but an agent makes them all the same.
+    // Off at first, unlike upstream: what it costs is said before it is paid.
     Switch {
         place: Place::TextGeneration,
         id: "prompt-suggestions",
         key: "promptSuggestionsEnabled",
         title: "Suggest next prompt",
-        description: "Predict your next message after a turn, for providers that support it. T3 Code's own clients show it in the empty composer; Pluto does not yet. Each is an extra cached request on your plan. Open threads may need a restart to pick up a change.",
+        description: "Show a predicted next message in the empty composer after a turn, for providers that support it. Tab uses it. The agent makes one after every turn, in every thread: each is an extra cached request on your plan. Open threads may need a restart to pick up a change.",
         capability: None,
     },
     Switch {
@@ -486,8 +486,10 @@ impl App {
     }
 
     /// After each frame. Another page is shown, or none: what is typed in the last one's fields
-    /// goes, and so do the rules that waited there.
+    /// goes, and so do the rules that waited there. What the suggestions' setting turned on or off
+    /// follows it.
     pub(crate) fn settle_server_settings(&mut self) {
+        self.follow_suggestions();
         if self.unsaved_settings.page != self.settings_page {
             self.unsaved_settings.page = self.settings_page;
             self.unsaved_settings.deletions.clear();

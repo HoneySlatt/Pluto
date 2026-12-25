@@ -2,12 +2,13 @@
 //! request until the request ends (`usePendingUserInputAnswers` in
 //! `questionAttachments.ts`). The composer always holds the prompt: an answer
 //! only borrows its field while it is drawn, so that neither is taken for the
-//! other. Unlike upstream, the answers are saved with the drafts.
+//! other. Unlike upstream, the answers are saved with the drafts. What is
+//! attached to them is in `attached.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::model::Detail;
@@ -15,6 +16,8 @@ use crate::requests::{self, DraftAnswer, PendingUserInput, Question};
 use crate::ui::composer::Mode;
 use crate::ui::drafts::ComposerDraft;
 use crate::ui::toasts::{Kind, Toast};
+
+mod attached;
 
 /// A request's answers so far.
 #[derive(Default, Serialize, Deserialize)]
@@ -26,6 +29,11 @@ struct Answers {
     drafts: BTreeMap<String, DraftAnswer>,
     /// Texts an option took the place of, with their question, in order.
     set_aside: Vec<(String, String)>,
+    /// The images and files attached, and those an option took the place of.
+    #[serde(skip)]
+    attached: attached::Files,
+    #[serde(skip)]
+    attached_aside: attached::Files,
     /// They left for the server, which has not refused them.
     #[serde(skip)]
     sent: bool,
@@ -43,21 +51,48 @@ impl Answers {
         self.index == 0 && self.drafts.is_empty() && self.set_aside.is_empty()
     }
 
-    /// What the next run finds: nothing the agent has, and the doubt over
-    /// what is still on its way.
-    fn saved(&self) -> Self {
+    /// What the next run finds, if anything: nothing the agent has, and the
+    /// doubt over what is still on its way.
+    fn saved(&self, encoded: &mut HashMap<String, String>) -> Option<Value> {
         let mut saved = Self {
             set_aside: self.set_aside.clone(),
             ..Self::default()
         };
+        let mut files = vec![(ATTACHED_ASIDE, &self.attached_aside)];
         if !self.taken {
             saved.index = self.index;
             saved.drafts = self.drafts.clone();
             saved.unconfirmed = self.unconfirmed || self.sent;
+            files.push((ATTACHED, &self.attached));
         }
-        saved
+        let files = files.into_iter();
+        let files =
+            files.filter_map(|(key, held)| Some((key, attached::saved_files(held, encoded)?)));
+        let files: Vec<_> = files.collect();
+        if saved.is_empty() && files.is_empty() {
+            return None;
+        }
+        let mut entry = json!(saved);
+        for (key, held) in files {
+            entry[key] = held;
+        }
+        Some(entry)
+    }
+
+    fn read(entry: &Value) -> Option<Self> {
+        let answers = Self::deserialize(entry).ok()?;
+        Some(Self {
+            attached: attached::read_files(&entry[ATTACHED]),
+            attached_aside: attached::read_files(&entry[ATTACHED_ASIDE]),
+            ..answers
+        })
     }
 }
+
+/// Where the drafts file keeps an answer's attachments, beside the fields of
+/// [`Answers`].
+const ATTACHED: &str = "attachments";
+const ATTACHED_ASIDE: &str = "attachmentsAside";
 
 #[derive(Default)]
 pub(crate) struct Questions {
@@ -65,6 +100,13 @@ pub(crate) struct Questions {
     pub(crate) shown: Option<(String, String)>,
     /// By thread, then request.
     answers: BTreeMap<String, BTreeMap<String, Answers>>,
+    /// What is still being read for them.
+    reading: Vec<attached::Reading>,
+    /// Those that wait for their images to be stored, by that request's key.
+    leaving: HashMap<String, attached::Leaving>,
+    /// The attached images as they are saved, by id, so that a write does not
+    /// encode them again.
+    encoded: HashMap<String, String>,
     /// Bumped by every change to save.
     pub(crate) revision: u64,
 }
@@ -75,7 +117,7 @@ impl Questions {
         let mut questions = Self::default();
         for (thread, requests) in saved.as_object().into_iter().flatten() {
             for (request, entry) in requests.as_object().into_iter().flatten() {
-                if let Ok(answers) = Answers::deserialize(entry) {
+                if let Some(answers) = Answers::read(entry) {
                     let kept = questions.answers.entry(thread.clone()).or_default();
                     kept.insert(request.clone(), answers);
                 }
@@ -84,19 +126,24 @@ impl Questions {
         questions
     }
 
-    pub(crate) fn saved(&self) -> Value {
+    pub(crate) fn saved(&mut self) -> Value {
         let mut saved = serde_json::Map::new();
+        let mut images = HashSet::new();
         for (thread, requests) in &self.answers {
-            let kept: serde_json::Map<String, Value> = requests
-                .iter()
-                .map(|(request, answers)| (request, answers.saved()))
-                .filter(|(_, answers)| !answers.is_empty())
-                .map(|(request, answers)| (request.clone(), serde_json::json!(answers)))
-                .collect();
+            let mut kept = serde_json::Map::new();
+            for (request, answers) in requests {
+                if let Some(entry) = answers.saved(&mut self.encoded) {
+                    kept.insert(request.clone(), entry);
+                }
+                let held = answers.attached.values();
+                let held = held.chain(answers.attached_aside.values());
+                images.extend(held.flat_map(|held| held.images.iter().map(|image| &image.id)));
+            }
             if !kept.is_empty() {
                 saved.insert(thread.clone(), Value::Object(kept));
             }
         }
+        self.encoded.retain(|id, _| images.contains(id));
         Value::Object(saved)
     }
 
@@ -107,10 +154,15 @@ impl Questions {
 
     /// The shown request's answers, to change.
     fn change(&mut self) -> &mut Answers {
-        self.revision += 1;
         let (thread, request) = self.shown.clone().unwrap_or_default();
-        let requests = self.answers.entry(thread).or_default();
-        requests.entry(request).or_default()
+        self.of(&thread, &request)
+    }
+
+    /// The answers to `request` in `thread`, to change.
+    fn of(&mut self, thread: &str, request: &str) -> &mut Answers {
+        self.revision += 1;
+        let requests = self.answers.entry(thread.to_owned()).or_default();
+        requests.entry(request.to_owned()).or_default()
     }
 
     fn of_request(&mut self, request: &str) -> impl Iterator<Item = &mut Answers> {
@@ -145,6 +197,13 @@ impl Questions {
     pub(crate) fn hide(&mut self) {
         self.shown = None;
     }
+}
+
+/// What gave the composer up to a question (`App::lend_field`): the prompt, and
+/// how many images and files the answer had then.
+pub(crate) struct Lent {
+    prompt: ComposerDraft,
+    held: usize,
 }
 
 /// The draft a question opens with.
@@ -216,7 +275,14 @@ impl App {
     fn answers_to(&self, questions: &[Question]) -> Option<serde_json::Map<String, Value>> {
         let drafts = questions
             .iter()
-            .map(|question| (question.id.clone(), self.question_draft(question)))
+            .map(|question| {
+                let (images, files) = self.answer_files(question);
+                let draft = DraftAnswer {
+                    attachments: images + files,
+                    ..self.question_draft(question)
+                };
+                (question.id.clone(), draft)
+            })
             .collect();
         requests::build_answers(questions, &drafts)
     }
@@ -227,45 +293,67 @@ impl App {
         question.is_some_and(|question| self.answers_to(std::slice::from_ref(question)).is_some())
     }
 
-    /// Picks or unpicks an option. Text typed for the question gives way, and
-    /// waits for the request's end to return to the composer.
+    /// Picks or unpicks an option. Text typed for the question gives way with
+    /// what is attached to it, and waits for the request's end to return to the
+    /// composer. What is attached after a pick goes with it.
     pub(crate) fn pick_answer(&mut self, question: &Question, value: &str) {
         let mut draft = self.question_draft(question);
+        let was_picked = !draft.selected.is_empty();
         let typed = std::mem::take(&mut draft.custom);
-        if !typed.trim().is_empty() && question.initial_answer.as_ref() != Some(&typed) {
-            let typed = (question.id.clone(), typed.trim().to_owned());
-            self.drafts.questions.change().set_aside.push(typed);
-            self.toasts.add(
-                Toast::new(Kind::Info, "Your typed text was set aside").description(
-                    if self.in_panel() {
-                        "It will be back in this thread's composer once the question is answered."
-                    } else {
-                        "It will be back in the composer once the question is answered."
-                    },
-                ),
-            );
-        }
         requests::toggle_option(question, &mut draft, value);
+        let picked = !draft.selected.is_empty();
         self.keep_question_draft(question, draft);
+        let words = !typed.trim().is_empty() && question.initial_answer.as_ref() != Some(&typed);
+        let answers = self.drafts.questions.change();
+        if words {
+            let typed = (question.id.clone(), typed.trim().to_owned());
+            answers.set_aside.push(typed);
+        }
+        let files = answers.settle_files(&question.id, was_picked, picked);
+        let (title, they) = match (words, files) {
+            (true, false) => ("Your typed text was set aside", "It"),
+            (true, true) => ("Your typed text and files were set aside", "They"),
+            (false, true) => ("Your files were set aside", "They"),
+            (false, false) => return,
+        };
+        let composer = if self.in_panel() {
+            "this thread's composer"
+        } else {
+            "the composer"
+        };
+        let back = format!("{they} will be back in {composer} once the question is answered.");
+        self.toasts
+            .add(Toast::new(Kind::Info, title).description(back));
     }
 
-    /// Gives the composer's field to the active question's text, to draw and
-    /// edit it there; gives the prompt, which waits for `take_field_back`.
-    pub(crate) fn lend_field(&mut self, mode: &Mode) -> Option<ComposerDraft> {
+    /// Gives the composer's field to the active question's text and files, to
+    /// draw and edit them there; gives the prompt, which waits for
+    /// `take_field_back`.
+    pub(crate) fn lend_field(&mut self, mode: &Mode) -> Option<Lent> {
         let question = self.active_question(mode)?;
         let text = self.question_draft(question).custom;
+        let files = self.drafts.questions.lend_files(&question.id);
+        let held = files.images.len() + files.files.len();
         let prompt = self.take_composer();
-        self.composer = text;
-        Some(prompt)
+        self.put_composer(ComposerDraft { text, ..files });
+        Some(Lent { prompt, held })
     }
 
-    pub(crate) fn take_field_back(&mut self, mode: &Mode, prompt: Option<ComposerDraft>) {
-        let (Some(prompt), Some(question)) = (prompt, self.active_question(mode)) else {
+    pub(crate) fn take_field_back(&mut self, mode: &Mode, lent: Option<Lent>) {
+        let (Some(lent), Some(question)) = (lent, self.active_question(mode)) else {
             return;
         };
-        let text = std::mem::take(&mut self.composer);
-        self.put_composer(prompt);
-        self.type_question(question, text);
+        let answer = self.take_composer();
+        self.put_composer(lent.prompt);
+        let files = ComposerDraft {
+            images: answer.images,
+            files: answer.files,
+            ..ComposerDraft::default()
+        };
+        self.drafts
+            .questions
+            .put_files(&question.id, files, lent.held);
+        self.type_question(question, answer.text);
     }
 
     /// `text` is what the field now holds for `question`.
@@ -274,9 +362,12 @@ impl App {
         if draft.custom == text {
             return;
         }
+        let was_picked = !draft.selected.is_empty();
         requests::type_answer(question, &mut draft, text);
+        let answers = self.drafts.questions.change();
+        answers.settle_files(&question.id, was_picked, !draft.selected.is_empty());
         // Text set aside, then brought back by an undo, is the answer again.
-        let set_aside = &mut self.drafts.questions.change().set_aside;
+        let set_aside = &mut answers.set_aside;
         let again = set_aside
             .iter()
             .rposition(|(id, text)| *id == question.id && *text == draft.custom.trim());
@@ -317,10 +408,9 @@ impl App {
             return;
         };
         let mut command = crate::model::command("runtime-request.respond", thread_id);
-        command["requestId"] = serde_json::json!(input.request_id);
+        command["requestId"] = json!(input.request_id);
         command["answers"] = Value::Object(answers);
-        self.drafts.questions.change().sent = true;
-        self.dispatch_reply(command, &input.request_id);
+        self.send_answers(command, input);
     }
 
     pub(crate) fn previous_question(&mut self) {
@@ -333,7 +423,7 @@ impl App {
     }
 
     /// Forgets the replies to the requests of `detail` that ended, here or in
-    /// another client. Text that was typed and never sent returns to the
+    /// another client. What was typed and attached and never sent returns to the
     /// composer, after the prompt (`carryDisplacedCustomAnswerIntoPrompt`).
     pub(crate) fn forget_ended_requests(&mut self, detail: &Detail) {
         self.responding.retain(|id| {
@@ -341,12 +431,13 @@ impl App {
             !requests.any(|request| request.id == *id && request.status != "pending")
         });
         let thread = self.draft_scope(detail.id());
-        let Some(requests) = self.drafts.questions.answers.get_mut(&thread) else {
-            return;
-        };
         let pending = |id: &String| {
             let mut requests = detail.runtime_requests.iter();
             requests.any(|request| request.id == *id && request.status == "pending")
+        };
+        self.drafts.questions.readings_ended(&thread, pending);
+        let Some(requests) = self.drafts.questions.answers.get_mut(&thread) else {
+            return;
         };
         // Whether an answer on its way arrived is known with its receipt.
         let on_its_way = |id: &String| self.reply_commands.values().any(|sent| sent == id);
@@ -359,16 +450,29 @@ impl App {
             return;
         }
         let mut texts = Vec::new();
+        // Their images and files.
+        let mut returned = ComposerDraft::default();
         let (mut unsent, mut unconfirmed) = (false, false);
+        // What the notices are about: words, files.
+        let (mut words, mut attached) = (false, false);
         for answers in ended.iter().filter_map(|id| requests.remove(id)) {
             texts.extend(answers.set_aside.into_iter().map(|(_, text)| text));
+            for files in answers.attached_aside.into_values() {
+                returned.take_back(files);
+            }
             if !answers.sent {
                 let typed = answers.drafts.into_values().map(|draft| draft.custom);
                 let before = texts.len();
                 texts.extend(typed.filter(|text| !text.trim().is_empty()));
-                let returned = texts.len() > before;
-                unsent |= returned && !answers.unconfirmed;
-                unconfirmed |= returned && answers.unconfirmed;
+                let typed = texts.len() > before;
+                let files = !answers.attached.is_empty();
+                for files in answers.attached.into_values() {
+                    returned.take_back(files);
+                }
+                words |= typed;
+                attached |= files;
+                unsent |= (typed || files) && !answers.unconfirmed;
+                unconfirmed |= (typed || files) && answers.unconfirmed;
             }
         }
         if requests.is_empty() {
@@ -378,26 +482,32 @@ impl App {
         if !texts.is_empty() {
             self.add_to_draft(texts.join("\n\n"));
         }
+        if !returned.is_empty() {
+            self.return_to_composer(&self.composer_key(false), returned);
+        }
+        let what = match (words, attached) {
+            (true, true) => "typed and attached",
+            (false, true) => "attached",
+            _ => "typed",
+        };
+        let composer = if self.in_panel() {
+            "that thread's composer"
+        } else {
+            "the composer"
+        };
         if unsent {
             self.toasts.add(
                 Toast::new(Kind::Info, "The question ended before your answer was sent")
-                    .description(if self.in_panel() {
-                        "What you typed is in that thread's composer."
-                    } else {
-                        "What you typed is in the composer."
-                    }),
+                    .description(format!("What you {what} is in {composer}.")),
             );
         }
         if unconfirmed {
             self.toasts.add(
                 Toast::new(Kind::Warning, "Your answer may have reached the agent").description(
-                    if self.in_panel() {
-                        "The question ended without a receipt for it. What you typed is in that \
-                         thread's composer: check the thread before sending it again."
-                    } else {
-                        "The question ended without a receipt for it. What you typed is in the \
-                         composer: check the thread before sending it again."
-                    },
+                    format!(
+                        "The question ended without a receipt for it. What you {what} is in \
+                         {composer}: check the thread before sending it again."
+                    ),
                 ),
             );
         }
@@ -414,7 +524,7 @@ mod tests {
         let saved = json!({"server\nt": {"r": {"index": 1,
             "drafts": {"q": {"selected": ["A"], "custom": ""}, "n": {"selected": [], "custom": "x"}},
             "setAside": [["q", "typed"]]}}});
-        let questions = Questions::read(&saved);
+        let mut questions = Questions::read(&saved);
         assert_eq!(questions.saved(), saved);
         // An answer on its way when the program stopped may not have arrived.
         assert!(!questions.answers["server\nt"]["r"].sent);
@@ -422,13 +532,45 @@ mod tests {
         // Nothing given is nothing to save, and a malformed entry takes no
         // other with it.
         let odd = json!({"server\nt": {"r": {"index": "x"}, "s": {}, "u": {"index": 2}}, "v": 3});
-        let read = Questions::read(&odd);
+        let mut read = Questions::read(&odd);
         assert_eq!(
             read.saved(),
             json!({"server\nt": {"u": {"index": 2, "drafts": {}, "setAside": []}}})
         );
         for absent in [json!(null), json!([]), json!("x")] {
             assert_eq!(Questions::read(&absent).saved(), json!({}));
+        }
+    }
+
+    #[test]
+    fn attachments_are_saved_with_their_answer() {
+        let held = |id: &str| {
+            json!({"q": {"prompt": "", "images": [], "contexts": [], "files": [
+                {"id": id, "name": "a.txt", "mimeType": "text/plain", "size": 3,
+                    "attachmentId": format!("up-{id}")}]}})
+        };
+        let entry = |files: Value| {
+            let mut entry = json!({"index": 0, "drafts": {}, "setAside": []});
+            for (key, held) in files.as_object().expect("files") {
+                entry[key] = held.clone();
+            }
+            json!({"server\nt": {"r": entry}})
+        };
+        let saved = entry(json!({"attachments": held("1"), "attachmentsAside": held("2")}));
+        let mut questions = Questions::read(&saved);
+        assert_eq!(questions.saved(), saved);
+        // The agent has the answer: only what an option took the place of is left.
+        let requests = questions.answers.get_mut("server\nt").expect("the thread");
+        requests.get_mut("r").expect("the request").taken = true;
+        assert_eq!(
+            questions.saved(),
+            entry(json!({"attachmentsAside": held("2")}))
+        );
+
+        // What cannot be read is left out, and takes nothing with it.
+        for odd in [json!("x"), json!({"q": 3}), json!({"q": {"files": [{}]}})] {
+            let mut read = Questions::read(&entry(json!({"attachments": odd})));
+            assert_eq!(read.saved(), json!({}));
         }
     }
 }

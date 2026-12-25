@@ -1007,6 +1007,9 @@ impl App {
     /// Saves the composer's text into the queued message (`queued-run.edit`)
     /// and brings the thread's draft back.
     pub(crate) fn save_queued_edit(&mut self, ctx: &egui::Context) {
+        if self.waits_for_skill_text(false) {
+            return;
+        }
         let Some(edit) = self.queue.editing.as_ref() else {
             return;
         };

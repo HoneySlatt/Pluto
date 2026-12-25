@@ -1,0 +1,1 @@
+- In the composer's menu, a click on a row picks it, Shift+Enter starts a new line instead of sending, Tab keeps the keyboard in the prompt, and the caret stays after what the menu writes in the middle of a text.

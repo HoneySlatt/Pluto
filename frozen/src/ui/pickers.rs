@@ -85,6 +85,16 @@ pub(crate) fn is_ollama_companion(providers: &[Value], provider: &Value) -> bool
             })
 }
 
+/// Whether `provider` is offered in chats, or else in code projects: an Ollama
+/// instance runs the first, its companion the others.
+pub(crate) fn is_offered(providers: &[Value], provider: &Value, chats: bool) -> bool {
+    if chats {
+        !is_ollama_companion(providers, provider)
+    } else {
+        !CHAT_ONLY_DRIVERS.contains(&provider["driver"].as_str().unwrap_or(""))
+    }
+}
+
 /// A space's remembered models: one per provider, and the provider last picked.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -441,10 +451,7 @@ impl App {
             self.providers()
                 .iter()
                 .filter(|p| p["enabled"] != false && !is_retired(p))
-                .filter(|p| {
-                    chats || !CHAT_ONLY_DRIVERS.contains(&p["driver"].as_str().unwrap_or(""))
-                })
-                .filter(|p| !chats || !is_ollama_companion(self.providers(), p))
+                .filter(|p| is_offered(self.providers(), p, chats))
                 .cloned()
                 .collect(),
         );
@@ -455,7 +462,7 @@ impl App {
             .iter()
             .map(|p| {
                 let id = p["instanceId"].as_str().unwrap_or_default().to_owned();
-                let models = self.picker_models(&id, p);
+                let models = self.picker_models(p);
                 (id, models)
             })
             .collect();
@@ -1092,38 +1099,32 @@ impl App {
 
 impl App {
     /// `getAppModelOptionsForInstance`: the instance's models without the
-    /// ones hidden in Settings → Providers (custom models always show), in
-    /// the saved order, then the server's (`sortModelsForProviderInstance`).
-    fn picker_models(&self, instance_id: &str, provider: &Value) -> Vec<Value> {
-        let prefs = &self.client_settings["providerModelPreferences"][instance_id];
-        let list = |key: &str| -> Vec<String> {
-            prefs[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        };
-        let hidden = list("hiddenModels");
-        let order = list("modelOrder");
-        let mut models: Vec<Value> = provider["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| {
-                m["isCustom"] == true
-                    || !hidden
-                        .iter()
-                        .any(|h| m["slug"].as_str() == Some(h.as_str()))
-            })
-            .cloned()
-            .collect();
+    /// ones hidden in Settings → Providers (custom models always show).
+    pub(crate) fn shown_models<'a>(
+        &'a self,
+        provider: &'a Value,
+    ) -> impl Iterator<Item = &'a Value> {
+        let hidden = self.model_preference(provider, "hiddenModels");
+        let models = provider["models"].as_array().into_iter().flatten();
+        models.filter(move |m| m["isCustom"] == true || !hidden.contains(&m["slug"]))
+    }
+
+    /// What Settings → Providers keeps for `provider` under `key`: slugs.
+    fn model_preference(&self, provider: &Value, key: &str) -> &[Value] {
+        let instance = provider["instanceId"].as_str().unwrap_or_default();
+        let kept = &self.client_settings["providerModelPreferences"][instance][key];
+        kept.as_array().map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// The models of `provider` that show, in the saved order, then the
+    /// server's (`sortModelsForProviderInstance`).
+    fn picker_models(&self, provider: &Value) -> Vec<Value> {
+        let order = self.model_preference(provider, "modelOrder");
+        let mut models: Vec<Value> = self.shown_models(provider).cloned().collect();
         // A stable sort keeps the server order among unranked models.
         models.sort_by_key(|m| {
-            m["slug"]
-                .as_str()
-                .and_then(|slug| order.iter().position(|o| o == slug))
-                .unwrap_or(usize::MAX)
+            let place = order.iter().position(|slug| *slug == m["slug"]);
+            place.unwrap_or(usize::MAX)
         });
         models
     }

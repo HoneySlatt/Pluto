@@ -1,0 +1,1 @@
+- `/clear` starts a fresh session in the same thread with your next message; the earlier messages stay on screen. `/fork`, `/usage-limits` and `/compact` are in the `/` menu where they can run.

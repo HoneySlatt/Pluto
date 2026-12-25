@@ -1,0 +1,1 @@
+- The composer asks the server for the skills and commands of the folder it works in: with the server's next version they were missing from its menu.

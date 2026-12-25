@@ -958,7 +958,8 @@ impl App {
         let Some(thread) = self.current_thread() else {
             return;
         };
-        if self.send_aside() {
+        // As any message (`App::send_message`).
+        if self.waits_for_skill_text(false) || self.send_aside() || self.send_command(false) {
             return;
         }
         let draft_text = self.composer.trim().to_owned();

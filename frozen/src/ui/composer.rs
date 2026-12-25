@@ -15,6 +15,13 @@ use crate::theme::{self, Weight, font};
 use crate::ui::requests_panel::OVERLAP;
 use crate::ui::{cite, widgets};
 
+mod commands;
+pub(crate) mod fresh_session;
+mod suggestion;
+
+pub(crate) use fresh_session::FreshSessions;
+pub(crate) use suggestion::PromptSuggestions;
+
 pub(crate) const MIN_TEXT_HEIGHT: f32 = 70.0;
 /// An icon-only picker: padding, 16px icon, 4px gap, chevron, padding.
 const ICON_PICKER: f32 = 11.0 + 16.0 + 4.0 + 14.0 + 9.0;
@@ -90,6 +97,56 @@ pub(crate) fn placeholder_galley(ui: &Ui, text: &str, wrap: f32) -> std::sync::A
     let color = theme::alpha(theme::muted_foreground(), 0.75);
     let line = theme::composer_line();
     widgets::galley(ui, text, theme::composer_font(), color, line, wrap)
+}
+
+/// Takes the presses of `key` in this frame, unless Shift was held: `consume_key` alone takes both,
+/// and Shift+Enter is a new line, whatever Enter does.
+pub(crate) fn takes_unshifted(ui: &Ui, key: Key) -> bool {
+    ui.input_mut(|input| {
+        let shifted = input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. }
+                if *pressed == key && modifiers.shift)
+        });
+        !shifted && input.consume_key(Modifiers::NONE, key)
+    })
+}
+
+/// Puts the caret of the field `editor` after all of `prompt`, which was just written there.
+pub(crate) fn caret_at_end(ctx: &egui::Context, editor: egui::Id, prompt: &str) {
+    let end = cite::collapse(prompt).display.chars().count();
+    let mut state = egui::TextEdit::load_state(ctx, editor).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(end),
+        )));
+    state.store(ctx, editor);
+}
+
+/// What `images` thumbnails and `files` chips take above a composer's text, `width` wide.
+fn strip_height(images: usize, files: usize, width: f32) -> f32 {
+    let thumbnails = images_block_height(images, width - 34.0);
+    // Pluto: file chips follow the images.
+    let (_, chips) = crate::ui::attachments::file_grid(files, width - 34.0);
+    if thumbnails == 0.0 && chips.y == 0.0 {
+        return 0.0;
+    }
+    let gap = if thumbnails > 0.0 && chips.y > 0.0 {
+        8.0
+    } else {
+        0.0
+    };
+    thumbnails + gap + chips.y + 12.0
+}
+
+/// The rows of `images` thumbnails within `width`.
+fn images_block_height(images: usize, width: f32) -> f32 {
+    if images == 0 {
+        return 0.0;
+    }
+    let per_row = (((width + 8.0) / 72.0).floor() as usize).max(1);
+    let rows = images.div_ceil(per_row) as f32;
+    rows * 64.0 + (rows - 1.0) * 8.0
 }
 
 /// Width of a labelled picker (`picker`).
@@ -288,38 +345,27 @@ impl App {
         {
             height = height.max(placeholder_galley(ui, reason, width - 34.0).size().y);
         }
+        if let Some(suggestion) = self.offered_suggestion(mode) {
+            height = height.max(suggestion::height(ui, &suggestion, width - 34.0));
+        }
         height.clamp(MIN_TEXT_HEIGHT, MAX_TEXT_HEIGHT)
     }
 
     /// The attached images' row above the prompt (`mb-3 flex flex-wrap
     /// gap-2` of 64px thumbnails), wrapping to the editor width.
     pub(crate) fn image_strip_height(&self, width: f32) -> f32 {
-        let images = self.images_block_height(width - 34.0);
-        // Pluto: file chips follow the images.
-        let (_, files) = crate::ui::attachments::file_grid(self.composer_files.len(), width - 34.0);
-        if images == 0.0 && files.y == 0.0 {
-            return 0.0;
-        }
-        let gap = if images > 0.0 && files.y > 0.0 {
-            8.0
-        } else {
-            0.0
-        };
-        images + gap + files.y + 12.0
-    }
-
-    /// The image thumbnails' rows within `width`.
-    fn images_block_height(&self, width: f32) -> f32 {
-        if self.composer_images.is_empty() {
-            return 0.0;
-        }
-        let per_row = (((width + 8.0) / 72.0).floor() as usize).max(1);
-        let rows = self.composer_images.len().div_ceil(per_row) as f32;
-        rows * 64.0 + (rows - 1.0) * 8.0
+        strip_height(self.composer_images.len(), self.composer_files.len(), width)
     }
 
     fn surface_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
-        let strip = self.image_strip_height(width);
+        let strip = match (mode, self.active_question(mode)) {
+            (_, Some(question)) => {
+                let (images, files) = self.answer_files(question);
+                strip_height(images, files, width)
+            }
+            (Mode::Question(_), None) => 0.0,
+            _ => self.image_strip_height(width),
+        };
         // The prompt-length alert takes a line under the editor.
         let alert = if self.prompt_length_error.is_some() {
             20.0
@@ -329,7 +375,7 @@ impl App {
         let text = self.composer_text_height(ui, width, mode);
         match mode {
             Mode::Normal | Mode::Plan(_) => 17.0 + strip + text + alert + 10.0 + 28.0 + 19.0,
-            Mode::Question(_) => 17.0 + text + 16.0 + 28.0 + 17.0,
+            Mode::Question(_) => 17.0 + strip + text + 16.0 + 28.0 + 17.0,
             Mode::Approval(..) => 17.0 + 32.0 + 17.0,
         }
     }
@@ -411,6 +457,10 @@ impl App {
         // request has the composer it sends nothing, then or later.
         let comment_sent = std::mem::take(&mut self.cite.send);
 
+        if !draft {
+            self.settle_fresh_session();
+            self.wants_suggestion();
+        }
         // Attached banners sit behind the surface's top edge, the queue's
         // behind the mode's banner.
         self.check_queued_edit(ui.ctx());
@@ -514,20 +564,7 @@ impl App {
         );
 
         self.take_incoming_images();
-        // Answers to agent questions take no attachments here.
         let normal = matches!(mode, Mode::Normal | Mode::Plan(_));
-        let strip_height = if normal {
-            self.image_strip_height(width)
-        } else {
-            0.0
-        };
-        if strip_height > 0.0 {
-            self.composer_image_strip(ui, surface.min + Vec2::new(17.0, 17.0), width - 34.0);
-        }
-        let text_rect = Rect::from_min_size(
-            surface.min + Vec2::new(17.0, 17.0 + strip_height),
-            Vec2::new(width - 34.0, text_height),
-        );
         // `ChatComposer`'s placeholder, by state.
         let question = self.active_question(mode);
         let choice_only = question.is_some_and(|q| !q.allow_custom_answer);
@@ -537,8 +574,29 @@ impl App {
             Mode::Question(input) if question.is_some() => Some(&input.request_id),
             _ => None,
         };
-        let locked = choice_only || asked.is_some_and(|id| self.responding.contains(id));
+        let answering = asked.is_some_and(|id| self.responding.contains(id));
+        let locked = choice_only || answering;
         let waiting = self.lend_field(mode);
+        // What is attached to the prompt, or to the answer that has its place.
+        let strip_height = if normal || waiting.is_some() {
+            self.image_strip_height(width)
+        } else {
+            0.0
+        };
+        if strip_height > 0.0 {
+            let at = surface.min + Vec2::new(17.0, 17.0);
+            if answering {
+                let strip = Rect::from_min_size(at, Vec2::new(width - 34.0, strip_height));
+                let disabled = egui::UiBuilder::new().max_rect(strip).disabled();
+                self.composer_image_strip(&mut ui.new_child(disabled), at, width - 34.0);
+            } else {
+                self.composer_image_strip(ui, at, width - 34.0);
+            }
+        }
+        let text_rect = Rect::from_min_size(
+            surface.min + Vec2::new(17.0, 17.0 + strip_height),
+            Vec2::new(width - 34.0, text_height),
+        );
         // The selected provider is gone from the catalog.
         let provider_unavailable =
             !self.providers().is_empty() && self.composer_provider(draft).is_none();
@@ -557,6 +615,10 @@ impl App {
                 "Choose a project above to start a thread"
             }
             Mode::Normal | Mode::Plan(_) if let Some(reason) = &blocked => reason.as_str(),
+            // The plan's buttons are gone with its session (below): nothing is built from here.
+            Mode::Plan(_) if self.fresh_session_armed() => {
+                "Write a message to start a fresh session without this plan"
+            }
             Mode::Plan(_) => "Add feedback to refine the plan, or leave this blank to implement it",
             Mode::Normal if provider_unavailable => {
                 "Enable a provider in Settings to send a message"
@@ -568,8 +630,11 @@ impl App {
             Mode::Normal if never_ran => "Ask for changes, send follow-ups, or attach images",
             Mode::Normal => "Ask anything, @tag files/folders, $use skills, or / for commands",
         };
+        let suggestion = self.offered_suggestion(mode);
         // Attached images count as context, which hides the placeholder.
-        if (self.composer.is_empty()
+        if let Some(suggestion) = &suggestion {
+            suggestion::paint(ui, text_rect, suggestion);
+        } else if (self.composer.is_empty()
             && self.composer_images.is_empty()
             && self.composer_files.is_empty())
             || matches!(mode, Mode::Approval(..))
@@ -620,6 +685,9 @@ impl App {
             self.refresh_skill_metas(draft);
             self.command_menu_keys(ui, editor_id, draft);
         }
+        if let Some(suggestion) = suggestion.as_ref().filter(|_| focused) {
+            self.suggestion_keys(ui, editor_id, suggestion);
+        }
         // The Enter that chose this thread, or closed a dialog, sends nothing while it is held. The
         // keys are the active thread's: the other one leaves them to it.
         if self.pane_has_keys() {
@@ -644,8 +712,7 @@ impl App {
             (false, true, _) => Some(SendIntent::AndNewThread),
             _ => None,
         };
-        let submit = (focused
-            && ui.input_mut(|i| !modifier && i.consume_key(Modifiers::NONE, Key::Enter)))
+        let submit = (focused && !modifier && takes_unshifted(ui, Key::Enter))
             || alt_enter
             || mod_enter
             || (comment_sent && normal);
@@ -661,8 +728,9 @@ impl App {
         let chips: Vec<cite::Chip> = collapsed.tokens.iter().map(|(c, _)| c.clone()).collect();
         let mut display = collapsed.display.clone();
         // A large paste goes as a file (`pastedTextDisposition`), unless
-        // Ctrl+Shift+V asked to keep it inline.
-        if normal && focused {
+        // Ctrl+Shift+V asked to keep it inline, or nothing can be attached.
+        let attaches = normal || asked.is_some();
+        if focused && attaches && self.no_files_here(mode).is_none() {
             let pastes: Vec<String> = ui.input(|i| {
                 let plain = i.modifiers.shift;
                 i.events
@@ -686,7 +754,8 @@ impl App {
                         .retain(|e| !matches!(e, egui::Event::Paste(t) if *t == text))
                 });
                 let bytes = text.len() as u64;
-                match self.attach_pasted_text(text) {
+                let into = self.attach_here(mode);
+                match self.attach_pasted_text(text, &into) {
                     Ok(name) => self.toasts.add(
                         crate::ui::toasts::Toast::new(
                             crate::ui::toasts::Kind::Info,
@@ -737,11 +806,15 @@ impl App {
                 self.composer_chips(ui, &output.galley, output.galley_pos, &collapsed);
             });
         self.take_field_back(mode, waiting);
+        // One taken or put away just now is no longer offered.
+        if let Some(suggestion) = self.offered_suggestion(mode) {
+            self.suggestion_hint(ui, editor_id, text_rect, &suggestion);
+        }
 
         // An image paste: egui only pastes text, and drops a paste the text
         // clipboard cannot serve, but still reports the V key's release.
-        let pasted = normal
-            && focused
+        let pasted = focused
+            && attaches
             && ui.input(|i| {
                 i.events.iter().any(|event| {
                     matches!(event, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. }
@@ -749,7 +822,8 @@ impl App {
                 })
             });
         if pasted {
-            crate::ui::attachments::paste_clipboard_image(&self.incoming_images, ui.ctx());
+            let into = self.attach_here(mode);
+            crate::ui::attachments::paste_clipboard_image(&into, ui.ctx());
         }
         // Image files dropped on the composer. Where they fell is not always known: they are then for
         // the active thread.
@@ -759,8 +833,9 @@ impl App {
             Some(at) => surface.contains(at) && self.reaches_pane(at),
             None => self.pane_has_keys(),
         };
-        if normal && !dropped.is_empty() && over {
-            crate::ui::attachments::add_dropped_files(&self.incoming_images, ui.ctx(), dropped);
+        if attaches && !dropped.is_empty() && over {
+            let into = self.attach_here(mode);
+            crate::ui::attachments::add_dropped_files(&into, ui.ctx(), dropped);
         }
 
         if normal {
@@ -802,9 +877,9 @@ impl App {
             Mode::Question(input) => {
                 self.question_actions(ui, right, bar_top, input, &thread_id, submit)
             }
-            // A plan's own buttons would send what cannot leave, or take what is spoken for an
-            // answer to the plan.
-            Mode::Plan(plan) if blocked.is_none() && !spoken => {
+            // A plan's own buttons would send what cannot leave, take what is spoken for an
+            // answer to the plan, or answer it in the session that `/clear` leaves.
+            Mode::Plan(plan) if blocked.is_none() && !spoken && !self.fresh_session_armed() => {
                 self.plan_actions(ui, right, bar_top, plan, submit)
             }
             _ => self.send_actions(ui, right, bar_top, draft, submit, dictated),
@@ -828,19 +903,28 @@ impl App {
             Pos2::new(actions_left - 8.0 - 28.0, bar_top),
             Vec2::splat(28.0),
         );
-        if widgets::icon_button(
-            ui,
-            attach,
-            "attach",
-            "paperclip",
-            16.0,
-            theme::muted_foreground(),
-            "Attach files",
-        )
-        .clicked()
-            && normal
+        // A question that only its options answer takes no file.
+        let refusal = self.no_files_here(mode);
+        let tip = refusal.unwrap_or("Attach files");
+        if attaches
+            && !choice_only
+            && widgets::icon_button(
+                ui,
+                attach,
+                "attach",
+                "paperclip",
+                16.0,
+                theme::muted_foreground(),
+                tip,
+            )
+            .clicked()
         {
-            crate::ui::attachments::pick_files(&self.incoming_images, ui.ctx());
+            if let Some(refusal) = refusal {
+                self.notify(crate::ui::toasts::Kind::Error, refusal);
+            } else {
+                let into = self.attach_here(mode);
+                crate::ui::attachments::pick_files(&into, ui.ctx());
+            }
         }
 
         let mut x = surface.left() + 7.0;
@@ -1025,6 +1109,7 @@ impl App {
                     Sense::click(),
                 )
                 .on_hover_text(format!("Preview {}", image.name));
+            widgets::name_button(&cell_response, &format!("Preview {}", image.name));
             if cell_response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ZoomIn);
             }
@@ -1057,6 +1142,7 @@ impl App {
                     Sense::click(),
                 )
                 .on_hover_text(format!("Remove {}", image.name));
+            widgets::name_button(&response, &format!("Remove {}", image.name));
             let fill = if response.hovered() { 0.8 } else { 0.65 };
             ui.painter().rect(
                 close,
@@ -1072,7 +1158,7 @@ impl App {
         }
         // Pluto: file chips under the images.
         let files_top = origin.y
-            + self.images_block_height(width)
+            + images_block_height(self.composer_images.len(), width)
             + if self.composer_images.is_empty() {
                 0.0
             } else {
@@ -1308,9 +1394,11 @@ impl App {
         let can_send = (has_content || resume) && status.is_none();
         // `compactBeforeSendTokens`: a stale Claude session offers to compact
         // first; the chip turns that off for the next send.
+        // A fresh session has no history to compact, and steers nothing.
+        let fresh = !draft && self.fresh_session_armed();
         let compact = self
             .resume_compaction_tokens()
-            .filter(|_| !resume && !editing && !draft);
+            .filter(|_| !resume && !editing && !draft && !fresh);
         let keep_full = self
             .current_thread()
             .is_some_and(|t| self.keep_full_history.contains(&t.id));
@@ -1350,8 +1438,9 @@ impl App {
         } else {
             "queue"
         };
-        let queuing =
-            running && !editing && (follow_up == "queue") != ui.input(|i| i.modifiers.command);
+        let queuing = running
+            && !editing
+            && (fresh || (follow_up == "queue") != ui.input(|i| i.modifiers.command));
         let (icon, label) = if resume {
             ("play-fill", "Resume thread")
         } else if editing {
@@ -1374,7 +1463,7 @@ impl App {
                 "Summarize {} tokens of history, then send",
                 crate::ui::context_meter::format_tokens(tokens)
             )
-        } else if running && !editing {
+        } else if running && !editing && !fresh {
             let shortcut = crate::ui::shortcuts::effective_shortcut_label(
                 &self.state.config["keybindings"],
                 "composer.sendAlternate",
@@ -2168,14 +2257,7 @@ impl App {
         ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         self.composer = step.prompt;
         self.prompt_recall = step.position.map(|position| (thread.id.clone(), position));
-        let end = cite::collapse(&self.composer).display.chars().count();
-        let mut state = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(end),
-            )));
-        state.store(ui.ctx(), editor_id);
+        caret_at_end(ui.ctx(), editor_id, &self.composer);
     }
 
     /// `resolveComposerDispatchMode`: during a turn the follow-up behavior
@@ -2205,7 +2287,7 @@ impl App {
             );
             return;
         }
-        if self.send_aside() {
+        if self.waits_for_skill_text(draft) || self.send_aside() || self.send_command(draft) {
             return;
         }
         self.typing_guard.idle();
@@ -2337,14 +2419,21 @@ impl App {
             };
             // A stale Claude session compacts first; the message queues
             // behind the `/compact` run, since steering into it is refused.
-            let compact = self.resume_compaction_tokens().is_some()
+            // A fresh one has nothing to compact, and never joins a turn.
+            let fresh = self.fresh_session_armed();
+            let compact = !fresh
+                && self.resume_compaction_tokens().is_some()
                 && !self.keep_full_history.remove(&thread.id)
                 && text.to_lowercase() != "/compact";
             let mut command = message_dispatch(
                 &thread.id,
                 &text,
                 &model,
-                if compact { "queue" } else { mode },
+                if compact || fresh && mode == "steer" {
+                    "queue"
+                } else {
+                    mode
+                },
             );
             command["titleSeed"] = json!(title);
             crate::ui::composer_context::apply(&mut command, &text, &contexts, inline);
@@ -2352,13 +2441,17 @@ impl App {
             if compact {
                 before.push(message_dispatch(&thread.id, "/compact", &model, "auto"));
             }
-            TurnSend {
+            let mut send = TurnSend {
                 thread_id: thread.id.clone(),
                 before,
                 message: command,
                 launch: false,
                 uploads,
+            };
+            if fresh {
+                self.send_fresh(&mut send);
             }
+            send
         };
         let mut send = send;
         send.set_attachments(json!(files));
@@ -2660,6 +2753,9 @@ impl App {
     /// Returns whether a message waiting on it came back to its composer.
     pub(crate) fn turn_command_done(&mut self, command_id: &str, ok: bool) -> bool {
         self.resume_queue_after(command_id, ok);
+        if ok {
+            self.fresh_session_started(command_id);
+        }
         let Some(send) = self.turn_sends.remove(&format!("after:{command_id}")) else {
             return false;
         };

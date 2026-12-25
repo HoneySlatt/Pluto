@@ -7,11 +7,19 @@
 //! "/" at the start of a line lists `/model`, `/side` and `/btw` (a side chat,
 //! where one can be had), `/plan` and `/default` (plan mode on), the
 //! provider's commands (at the prompt's start) and its skills;
-//! "@" searches the workspace's files and folders (`projects.searchEntries`)
-//! and inserts a file link; "$" lists the provider's skills. Arrows move the
-//! highlight, Enter or Tab picks, Escape closes. "#" lists the
-//! project's pull requests and inserts a reference to one. Not ported:
-//! `/usage-limits` and the exact-number pull request lookup.
+//! "@" lists the threads, the models (`models.rs`) and the projects
+//! (`projects.rs`) that have the words typed, then the workspace's files and
+//! folders (`projects.searchEntries`): it inserts a reference to a thread, a
+//! model's name, the link of a folder or a file. "$" lists the provider's
+//! skills and names one; ":" lists them too and writes one's instructions
+//! (`skill_text.rs`). Arrows move the
+//! highlight, Enter or Tab picks, Escape closes; Shift+Enter is a new line, as
+//! without a menu. Unlike upstream, Enter picks after ":", or after a "$"
+//! alone, only once an arrow moved the highlight: a French sentence often ends
+//! with the one, and a price with the other. "#" lists the
+//! project's pull requests and inserts a reference to one. `/fork`, `/clear`,
+//! `/usage-limits` and `/compact` are listed where they can run
+//! (`composer/commands.rs`). Not ported: the exact-number pull request lookup.
 use eframe::egui::{self, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::{Value, json};
 
@@ -19,12 +27,20 @@ use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::{cite, widgets};
 
+mod models;
+mod projects;
+mod skill_text;
+pub(crate) mod workspace_catalog;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TriggerKind {
     Path,
     PullRequest,
     Slash,
+    /// `$`: a skill's name.
     Skill,
+    /// `:`: a skill's instructions.
+    SkillText,
 }
 
 /// An active trigger: its kind, query and character range in the
@@ -35,6 +51,16 @@ pub(crate) struct Trigger {
     pub query: String,
     pub start: usize,
     pub end: usize,
+}
+
+/// Whether what is written may as well be the end of a message, a sentence's `:` or a price's `$`:
+/// Enter then sends it, unless an arrow chose in the menu.
+fn arrow_chooses(trigger: &Trigger) -> bool {
+    match trigger.kind {
+        TriggerKind::SkillText => true,
+        TriggerKind::Skill => trigger.query.is_empty(),
+        _ => false,
+    }
 }
 
 fn is_space(c: char) -> bool {
@@ -103,9 +129,14 @@ pub(crate) fn detect_trigger(text: &str, cursor: usize) -> Option<Trigger> {
             end: cursor,
         });
     }
-    let first = token.chars().next()?;
+    let mut rest = token.chars();
+    let first = rest.next()?;
+    // `COLON_SKILL_TRIGGER_PATTERN`: ":" alone or before a letter, a digit, `_` or `-`.
+    let named = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
     let kind = if is_currency(first) {
         TriggerKind::Skill
+    } else if first == ':' && rest.next().is_none_or(named) {
+        TriggerKind::SkillText
     } else if first == '@' {
         TriggerKind::Path
     } else {
@@ -333,6 +364,12 @@ pub(crate) enum ItemKind {
     Thread {
         thread_id: String,
     },
+    Model {
+        /// The agent that runs it, and the driver behind.
+        instance: String,
+        driver: String,
+        model: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,6 +387,8 @@ pub(crate) struct MenuState {
     dismissed: Option<String>,
     /// The trigger and items shown last frame, for the keys of this one.
     shown: Option<(Trigger, Vec<Item>, bool)>,
+    /// Where it was drawn.
+    place: Option<Rect>,
     /// What the skill chips' names were built from.
     skills_key: Option<(String, usize, Option<String>, Option<String>)>,
     /// Those names, while another thread's are the ones in use (`cite::skill_meta`).
@@ -357,16 +396,29 @@ pub(crate) struct MenuState {
     /// `pullRequests.list` answers by (project, text query).
     pr_lists: std::collections::HashMap<String, Result<Value, String>>,
     pr_requested: std::collections::HashSet<String>,
+    /// What `/clear` asked, by thread.
+    pub(crate) fresh: crate::ui::composer::FreshSessions,
+    /// What the agents suggest to ask next, by thread.
+    pub(crate) suggestions: crate::ui::composer::PromptSuggestions,
+    /// The skills whose instructions are read for a composer.
+    skill_texts: skill_text::SkillTexts,
+    /// The folders whose skills and commands the server was asked for.
+    asked: workspace_catalog::Asked,
 }
 
 impl MenuState {
     /// Exchanges the menu of the thread being drawn with that of another. The pull requests stay,
-    /// for both: they are kept by project, and are answered outside a thread's drawing.
+    /// for both: they are kept by project, and are answered outside a thread's drawing. So does
+    /// what is kept by thread.
     pub(crate) fn trade(&mut self, other: &mut Self) {
         std::mem::swap(self, other);
         std::mem::swap(&mut self.pr_lists, &mut other.pr_lists);
         std::mem::swap(&mut self.pr_requested, &mut other.pr_requested);
         std::mem::swap(&mut self.skills, &mut other.skills);
+        std::mem::swap(&mut self.fresh, &mut other.fresh);
+        std::mem::swap(&mut self.suggestions, &mut other.suggestions);
+        std::mem::swap(&mut self.skill_texts, &mut other.skill_texts);
+        std::mem::swap(&mut self.asked, &mut other.asked);
         cite::trade_skill_metas(&mut other.skills);
     }
 }
@@ -580,12 +632,16 @@ impl App {
         (items, false)
     }
 
-    /// A `pullRequests.list` answer for the `#` menu; `false` for other keys.
+    /// A `pullRequests.list` answer for the `#` menu, a skill's instructions for `:`, or an agent's
+    /// suggestion for the empty composer; `false` for other keys.
     pub(crate) fn command_menu_result(
         &mut self,
         key: &str,
         result: &Result<Value, String>,
     ) -> bool {
+        if self.prompt_suggestion_result(key, result) || self.skill_text_result(key, result) {
+            return true;
+        }
         let Some(list_key) = key.strip_prefix("composer-prs:") else {
             return false;
         };
@@ -599,14 +655,16 @@ impl App {
     fn menu_empty_text(&self, trigger: &Trigger, loading: bool, draft: bool) -> String {
         if loading {
             return match trigger.kind {
-                TriggerKind::Skill => "Searching workspace skills...",
+                TriggerKind::Skill | TriggerKind::SkillText => "Searching workspace skills...",
                 TriggerKind::PullRequest => "Finding pull request...",
                 _ => "Searching workspace files...",
             }
             .to_owned();
         }
         match trigger.kind {
-            TriggerKind::Skill => "No skills found. Try / to browse provider commands.".into(),
+            TriggerKind::Skill | TriggerKind::SkillText => {
+                "No skills found. Try / to browse provider commands.".into()
+            }
             TriggerKind::Path => "No matching files or folders.".into(),
             TriggerKind::Slash => "No matching command.".into(),
             TriggerKind::PullRequest => {
@@ -674,7 +732,7 @@ impl App {
                     .filter(|t| t.title.to_lowercase().contains(&lower))
                     .collect();
                 threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                let thread_items: Vec<Item> = threads
+                let mut items: Vec<Item> = threads
                     .into_iter()
                     .take(5)
                     .map(|t| Item {
@@ -690,37 +748,37 @@ impl App {
                         },
                     })
                     .collect();
+                items.extend(self.model_items(query, draft));
+                items.extend(self.project_items(query));
                 let Some(cwd) = self.workspace_cwd().filter(|_| !query.is_empty()) else {
-                    return (thread_items, false);
+                    return (items, false);
                 };
-                match self.composer_path_search(&cwd, query) {
-                    None => (thread_items, true),
-                    Some(Err(_)) => (thread_items, false),
-                    Some(Ok(entries)) => (
-                        thread_items
-                            .into_iter()
-                            .chain(entries.into_iter().map(|(path, directory)| {
-                                let (folder, name) = path
-                                    .rsplit_once('/')
-                                    .map_or(("", path.as_str()), |(f, n)| (f, n));
-                                Item {
-                                    id: format!("path:{directory}:{path}"),
-                                    label: name.to_owned(),
-                                    description: folder.to_owned(),
-                                    kind: ItemKind::Path {
-                                        path: path.clone(),
-                                        directory,
-                                    },
-                                }
-                            }))
-                            .collect(),
-                        false,
-                    ),
-                }
+                let found = match self.composer_path_search(&cwd, query) {
+                    None => return (items, true),
+                    Some(found) => found.unwrap_or_default(),
+                };
+                items.extend(found.into_iter().map(|(path, directory)| {
+                    let (folder, name) = path
+                        .rsplit_once('/')
+                        .map_or(("", path.as_str()), |(f, n)| (f, n));
+                    Item {
+                        id: format!("path:{directory}:{path}"),
+                        label: name.to_owned(),
+                        description: folder.to_owned(),
+                        kind: ItemKind::Path {
+                            path: path.clone(),
+                            directory,
+                        },
+                    }
+                }));
+                (items, false)
             }
             TriggerKind::Slash => (self.slash_items(trigger, draft), false),
-            TriggerKind::Skill => {
-                let skills = invocable_skills(&self.provider_list(draft, "skills"));
+            TriggerKind::Skill | TriggerKind::SkillText => {
+                let mut skills = invocable_skills(&self.provider_list(draft, "skills"));
+                if trigger.kind == TriggerKind::SkillText {
+                    skills.retain(skill_text::has_file);
+                }
                 let query = normalize_query(&trigger.query, is_currency);
                 let mut ranked: Vec<(i64, String, Value)> = skills
                     .into_iter()
@@ -790,6 +848,36 @@ impl App {
                 description: "Switch this thread back to normal build mode".into(),
             });
         }
+        // `isTriggerAtPromptStart`: nothing but blanks before it.
+        let mut before = self.composer.chars().take(trigger.start);
+        let at_start = before.all(char::is_whitespace);
+        let fresh = at_start && !draft && self.fresh_session_offered();
+        for (command, does, offered) in [
+            (
+                "fork",
+                "Fork from the last response",
+                at_start && !draft && self.fork_offered(),
+            ),
+            (
+                "clear",
+                "Start a fresh session; earlier messages stay visible",
+                fresh,
+            ),
+            (
+                "usage-limits",
+                "Show this provider's usage limits",
+                at_start && self.limits_offered(draft),
+            ),
+        ] {
+            if offered {
+                items.push(Item {
+                    id: format!("slash:{command}"),
+                    kind: ItemKind::Builtin(command),
+                    label: format!("/{command}"),
+                    description: does.into(),
+                });
+            }
+        }
         let skills = if self.client_setting("showSkillsInSlashMenu") == false {
             Vec::new()
         } else {
@@ -799,14 +887,22 @@ impl App {
             .iter()
             .map(|s| s["name"].as_str().unwrap_or_default().trim().to_lowercase())
             .collect();
-        if trigger.start == 0 {
+        if at_start {
+            let compact = self.compact_offered(trigger, draft);
             for command in self.provider_list(draft, "slashCommands") {
                 let name = command["name"].as_str().unwrap_or_default().to_owned();
                 if name.is_empty() || skill_names.contains(&name.trim().to_lowercase()) {
                     continue;
                 }
-                // `/compact` and `/usage-limits` need state this client lacks.
-                if name == "compact" || name == "usage-limits" {
+                // The client's own take the place of the agent's: its `/clear` would clear a
+                // session that the server still takes for the thread's.
+                let hidden = match &*name {
+                    "compact" => !compact,
+                    "clear" => fresh,
+                    "fork" | "usage-limits" => true,
+                    _ => false,
+                };
+                if hidden {
                     continue;
                 }
                 let description = command["description"]
@@ -853,9 +949,10 @@ impl App {
                         command_score(command, &item.description, &query)?,
                         format!("1\0{command}"),
                     ),
-                    ItemKind::Path { .. } | ItemKind::PullRequest(_) | ItemKind::Thread { .. } => {
-                        return None;
-                    }
+                    ItemKind::Path { .. }
+                    | ItemKind::PullRequest(_)
+                    | ItemKind::Thread { .. }
+                    | ItemKind::Model { .. } => return None,
                 };
                 Some((score, tie, item))
             })
@@ -887,44 +984,67 @@ impl App {
             return None;
         }
         self.command_menu.dismissed = None;
-        let (items, loading) = self.menu_items(&trigger, draft);
+        let (items, mut loading) = self.menu_items(&trigger, draft);
+        if matches!(trigger.kind, TriggerKind::Skill | TriggerKind::SkillText) {
+            loading |= self.looks_for_skills(draft);
+        }
         Some((trigger, items, loading))
     }
 
-    /// The highlighted item (`resolveComposerMenuActiveItemId`).
+    /// The highlighted item, which Enter picks (`resolveComposerMenuActiveItemId`): the first one
+    /// until an arrow or the pointer moves. Where [`arrow_chooses`], none until an arrow does, for
+    /// Enter then sends what is written.
     fn active_item<'a>(&self, trigger: &Trigger, items: &'a [Item]) -> Option<&'a Item> {
         let key = search_key(trigger);
-        self.command_menu
-            .highlighted
-            .as_ref()
+        let highlighted = self.command_menu.highlighted.as_ref();
+        let chosen = highlighted
             .filter(|(k, _)| *k == key)
-            .and_then(|(_, id)| items.iter().find(|i| i.id == *id))
-            .or(items.first())
+            .and_then(|(_, id)| items.iter().find(|i| i.id == *id));
+        if arrow_chooses(trigger) {
+            chosen
+        } else {
+            chosen.or(items.first())
+        }
     }
 
-    /// Before the editor: the menu's keys. Returns whether it took Enter.
-    pub(crate) fn command_menu_keys(
-        &mut self,
-        ui: &mut Ui,
-        editor_id: egui::Id,
-        draft: bool,
-    ) -> bool {
+    /// A click on the menu would take the keyboard off the prompt, and the menu with it, in the
+    /// frame of its release, before the row knows of it.
+    fn keep_keyboard_from_menu(&self, ui: &Ui, editor_id: egui::Id) {
+        // The release has no origin any more.
+        let pressed = ui.input(|i| {
+            let pointer = &i.pointer;
+            let released = pointer.any_released().then(|| pointer.interact_pos());
+            pointer.press_origin().or(released.flatten())
+        });
+        let place = self
+            .command_menu
+            .place
+            .filter(|_| self.command_menu.shown.is_some());
+        if place
+            .zip(pressed)
+            .is_some_and(|(place, at)| place.contains(at))
+        {
+            ui.memory_mut(|m| m.request_focus(editor_id));
+        }
+    }
+
+    /// Before the editor: the menu's keys.
+    pub(crate) fn command_menu_keys(&mut self, ui: &mut Ui, editor_id: egui::Id, draft: bool) {
         let Some((trigger, items, _)) = self.command_menu.shown.clone() else {
-            return false;
+            return;
         };
         if !ui.memory(|m| m.has_focus(editor_id)) {
-            return false;
+            return;
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.command_menu.dismissed = Some(search_key(&trigger));
             self.command_menu.shown = None;
-            return false;
+            return;
         }
-        if items.is_empty() {
-            return false;
-        }
+        // With Shift they are the editor's (`composerCommandKey.ts`).
+        let pressed = |key| crate::ui::composer::takes_unshifted(ui, key);
         for (key, step) in [(Key::ArrowDown, 1isize), (Key::ArrowUp, -1)] {
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+            if !items.is_empty() && pressed(key) {
                 let current = self
                     .active_item(&trigger, &items)
                     .and_then(|a| items.iter().position(|i| i.id == a.id));
@@ -938,14 +1058,23 @@ impl App {
                     Some((search_key(&trigger), items[index as usize].id.clone()));
             }
         }
-        let pick = ui.input_mut(|i| {
-            i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab)
-        });
-        if pick && let Some(item) = self.active_item(&trigger, &items).cloned() {
+        let active = self.active_item(&trigger, &items);
+        let picked = if let Some(item) = active
+            && pressed(Key::Enter)
+        {
+            Some(item)
+        } else if let Some(item) = active.or(items.first())
+            && pressed(Key::Tab)
+        {
+            // Tab would give the keyboard to the next control too.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            Some(item)
+        } else {
+            None
+        };
+        if let Some(item) = picked.cloned() {
             self.pick_command_item(ui.ctx(), editor_id, &trigger, &item, draft);
-            return true;
         }
-        false
     }
 
     /// `onSelectComposerItem`: the trigger replaced by the item's text, or
@@ -958,10 +1087,17 @@ impl App {
         item: &Item,
         draft: bool,
     ) {
+        let mut run = None;
         let replacement = match &item.kind {
             ItemKind::Path { path, .. } => format!("{} ", file_link(path)),
             ItemKind::ProviderCommand(name) => format!("/{name} "),
+            ItemKind::Skill { name, .. } if trigger.kind == TriggerKind::SkillText => {
+                return self.read_skill_text(ctx, trigger, name, draft);
+            }
             ItemKind::Skill { name, .. } => format!("${name} "),
+            ItemKind::Model {
+                instance, model, ..
+            } => format!("{} ", models::model_mention(instance, model)),
             ItemKind::PullRequest(entry) => {
                 // `buildPullRequestReferenceContext` as an inline reference.
                 let record = crate::ui::composer_context::pull_request_record(entry);
@@ -1014,6 +1150,7 @@ impl App {
             ItemKind::Builtin(command) => {
                 match *command {
                     "model" => self.open_menu = Some("model-picker".into()),
+                    "clear" | "fork" | "usage-limits" => run = Some(*command),
                     mode => {
                         let key = self.composer_key(draft);
                         self.composer_interaction.insert(key, mode.into());
@@ -1022,27 +1159,24 @@ impl App {
                 String::new()
             }
         };
-        let collapsed = cite::collapse(&self.composer);
-        let chars: Vec<char> = collapsed.display.chars().collect();
-        let mut end = trigger.end.min(chars.len());
-        // `extendReplacementRangeForTrailingSpace`.
-        if replacement.ends_with(' ') && chars.get(end) == Some(&' ') {
-            end += 1;
+        let (before, after) = replaced(&self.composer, trigger, &replacement);
+        self.write_around_caret(ctx, editor_id, before, &after);
+        // Once it left the composer: a fork opens another thread.
+        if let Some(command) = run {
+            self.run_slash_command(command, draft);
         }
-        let display: String = chars[..trigger.start]
-            .iter()
-            .chain(replacement.chars().collect::<Vec<_>>().iter())
-            .chain(chars[end..].iter())
-            .collect();
-        self.composer = cite::expand(&display, &collapsed.tokens);
-        let caret = trigger.start + replacement.chars().count();
-        let mut state = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(caret),
-            )));
-        state.store(ctx, editor_id);
+    }
+
+    /// The prompt becomes `before`, the caret, then `after`; nothing is highlighted any more.
+    fn write_around_caret(
+        &mut self,
+        ctx: &egui::Context,
+        editor_id: egui::Id,
+        before: String,
+        after: &str,
+    ) {
+        crate::ui::composer::caret_at_end(ctx, editor_id, &before);
+        self.composer = before + after;
         self.command_menu.highlighted = None;
         self.command_menu.shown = None;
     }
@@ -1056,7 +1190,18 @@ impl App {
         editor_id: egui::Id,
         draft: bool,
     ) {
+        self.settle_skill_text(ui.ctx(), editor_id, draft);
+        self.keep_keyboard_from_menu(ui, editor_id);
         let current = self.current_menu(ui, editor_id, draft);
+        self.follow_workspace_catalog(draft, current.is_some());
+        // What an arrow chose goes with its menu: another word that is searched alike, as each `:`
+        // that ends a sentence, chooses anew.
+        let place = |menu: &Trigger| (menu.kind, menu.start);
+        if current.as_ref().map(|(t, ..)| place(t))
+            != self.command_menu.shown.as_ref().map(|(t, ..)| place(t))
+        {
+            self.command_menu.highlighted = None;
+        }
         if current.as_ref().map(|(t, i, l)| (t, i, l))
             != self.command_menu.shown.as_ref().map(|(t, i, l)| (t, i, l))
         {
@@ -1080,6 +1225,7 @@ impl App {
             ),
             Pos2::new(surface.right() - 22.0, surface.top() + OVERLAP),
         );
+        self.command_menu.place = Some(rect);
         let empty_text = self.menu_empty_text(&trigger, loading, draft);
         let active = self.active_item(&trigger, &items).map(|i| i.id.clone());
         let mut picked = None;
@@ -1121,7 +1267,11 @@ impl App {
                                 ui.id().with(("command-item", &item.id)),
                                 Sense::click(),
                             );
-                            if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                            // Where Enter would send, only an arrow says what it takes.
+                            if !arrow_chooses(&trigger)
+                                && response.hovered()
+                                && ui.input(|i| i.pointer.delta() != Vec2::ZERO)
+                            {
                                 hovered = Some(item.id.clone());
                             }
                             if response.clicked() {
@@ -1159,6 +1309,23 @@ impl App {
             ui.memory_mut(|m| m.request_focus(editor_id));
         }
     }
+}
+
+/// `prompt` with `text` in the place of `trigger`: what is up to its end, and what follows.
+fn replaced(prompt: &str, trigger: &Trigger, text: &str) -> (String, String) {
+    let collapsed = cite::collapse(prompt);
+    let chars: Vec<char> = collapsed.display.chars().collect();
+    let mut end = trigger.end.min(chars.len());
+    let start = trigger.start.min(end);
+    // `extendReplacementRangeForTrailingSpace`.
+    if text.ends_with(' ') && chars.get(end) == Some(&' ') {
+        end += 1;
+    }
+    let written = |chars: &[char]| {
+        let display: String = chars.iter().collect();
+        cite::expand(&display, &collapsed.tokens)
+    };
+    (written(&chars[..start]) + text, written(&chars[end..]))
 }
 
 /// `scoreSlashCommandItem` for a built-in or provider command.
@@ -1303,6 +1470,18 @@ fn command_row(ui: &Ui, row: Rect, item: &Item, trigger: TriggerKind) {
         );
         x += 16.0 + 8.0;
     }
+    if let ItemKind::Model { driver, .. } = &item.kind {
+        let neutral = ("bot", theme::muted_foreground());
+        let (icon, color) = crate::ui::pickers::provider_icon(driver).unwrap_or(neutral);
+        theme::paint_icon(
+            ui,
+            icon,
+            Rect::from_min_size(Pos2::new(x, row.center().y - 8.0), Vec2::splat(16.0)),
+            16.0,
+            color,
+        );
+        x += 16.0 + 8.0;
+    }
     if let ItemKind::Path { path, directory } = &item.kind {
         let (icon, color) = if *directory {
             ("folder", theme::muted_foreground())
@@ -1320,10 +1499,10 @@ fn command_row(ui: &Ui, row: Rect, item: &Item, trigger: TriggerKind) {
     }
     let mut right = row.right() - 8.0;
     if let ItemKind::Skill { source, .. } = &item.kind {
-        let label = if trigger == TriggerKind::Skill {
-            format!("{source} Skill")
-        } else {
+        let label = if trigger == TriggerKind::Slash {
             (*source).to_owned()
+        } else {
+            format!("{source} Skill")
         };
         let badge_font = font(12.0, Weight::Medium);
         let width = widgets::text_width(ui, &label, badge_font.clone()) + 6.0 + 12.0 + 4.0;

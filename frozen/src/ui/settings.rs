@@ -159,8 +159,10 @@ pub(crate) fn default_server_setting(key: &str) -> Value {
             "followChangeRequestTemplates": true,
         }),
         "workflowSkippedRunsKept" => json!(500),
-        "keepAwakeWhileAgentsWork" | "promptSuggestionsEnabled" => json!(true),
-        "sidebarAutoSettleKeepPullRequests"
+        "keepAwakeWhileAgentsWork" => json!(true),
+        // Pluto's server has the suggested prompt off, where T3's has it on (its `PLUTO.md`).
+        "promptSuggestionsEnabled"
+        | "sidebarAutoSettleKeepPullRequests"
         | "autoResumeLimitedThreads"
         | "snoozeLimitedThreads"
         | "fastWorktreeCheckout"

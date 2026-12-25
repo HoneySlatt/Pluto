@@ -9,7 +9,7 @@ use super::*;
 pub(super) const TURNS: [(&str, &str); 2] = [("s", "a"), ("a", "s")];
 
 /// The thread `a` and its side chat `s`, their rows and their content with these fields.
-fn two_with(row: Value, fields: fn(&str) -> Value) -> Desk {
+pub(super) fn two_with(row: Value, fields: fn(&str) -> Value) -> Desk {
     let mut desk = desk();
     list(&mut desk, merge(super::super::row("a"), row.clone()));
     list(&mut desk, merge(used("s", "a"), row));
@@ -89,7 +89,7 @@ pub(super) fn write(desk: &mut Desk, text: &str) {
 }
 
 /// The round button of a composer: it sends, or stops when there is nothing to send.
-fn press_button(desk: &mut Desk, thread: &str) {
+pub(super) fn press_button(desk: &mut Desk, thread: &str) {
     let at = box_of(desk, thread).right_bottom() - egui::vec2(33.0, 33.0);
     desk.click_at(at);
 }
@@ -211,7 +211,7 @@ fn a_turn_is_steered_queued_and_stopped_in_its_own_thread() {
 }
 
 /// Both have a plan that waits for the user.
-fn in_plan_mode() -> Desk {
+pub(super) fn in_plan_mode() -> Desk {
     let row = json!({"interactionMode": "plan", "latestRunId": "r1", "status": "completed"});
     let mut desk = two_with(row, |thread| {
         json!({"runs": [{"id": "r1", "threadId": thread, "ordinal": 1, "status": "completed",

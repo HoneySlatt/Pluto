@@ -259,6 +259,16 @@ fn each_action_writes_one_setting() {
             json!({"promptSuggestionsEnabled": false}),
         ),
         (
+            "prompt-suggestions",
+            Toggle(true),
+            json!({"promptSuggestionsEnabled": true}),
+        ),
+        (
+            "prompt-suggestions",
+            Reset,
+            json!({"promptSuggestionsEnabled": false}),
+        ),
+        (
             "remove-agent-credits-on-merge",
             Toggle(true),
             json!({"removeAgentCreditsOnMerge": true}),
@@ -325,6 +335,31 @@ fn each_action_writes_one_setting() {
     // Another page's row is not this module's.
     assert!(!act(&mut client, "automatic-pull", &Toggle(true)));
     assert_eq!(patches(&mut client), []);
+}
+
+/// The suggested prompt costs a request after each turn: off is how it starts, so a server that has
+/// it on shows it as changed, and the row says what it takes.
+#[test]
+fn suggestions_start_off_and_say_their_cost() {
+    for on in [false, true] {
+        let mut told = settings();
+        told["promptSuggestionsEnabled"] = json!(on);
+        let client = client(told);
+        let rows = client.harness.state().server_rows(Place::TextGeneration);
+        let row = rows.iter().find(|row| row.id == "prompt-suggestions");
+        let row = row.expect("the server has it");
+        assert!(matches!(row.control, Control::Switch(shown) if shown == on));
+        assert_eq!(row.reset, on);
+        assert!(
+            row.description
+                .contains("extra cached request on your plan")
+        );
+    }
+    let mut older = settings();
+    let known = older.as_object_mut().expect("settings");
+    known.remove("promptSuggestionsEnabled");
+    let shown = ids(&client(older), Place::TextGeneration);
+    assert_eq!(shown, ["thread-title-instructions"]);
 }
 
 #[test]

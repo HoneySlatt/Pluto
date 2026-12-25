@@ -13,9 +13,9 @@
 //! background work left running (Stop), and a local checkout whose branch
 //! changed since the thread ran there (Restore branch, once the composer
 //! holds a draft), a project being cloned (Cancel; failed or cancelled,
-//! Remove project and Retry), and the thread's move to another machine
-//! (`thread_handoff`). Not ported yet: the usage-limits command and feedback
-//! notices.
+//! Remove project and Retry), the thread's move to another machine
+//! (`thread_handoff`), and the fresh session that the next message starts
+//! (`composer/fresh_session.rs`). Not ported yet: the feedback notices.
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use pluto_core::version::server_behind;
@@ -24,6 +24,7 @@ use serde_json::json;
 use crate::app::App;
 use crate::model::Thread;
 use crate::theme::{self, Weight, font};
+use crate::ui::composer::fresh_session;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::widgets;
 
@@ -106,7 +107,7 @@ pub(crate) struct Notice {
     pub(super) tooltip: Option<String>,
     pub(super) actions: Vec<(String, NoticeAction)>,
     pub(super) dismissable: bool,
-    dismiss_label: &'static str,
+    pub(super) dismiss_label: &'static str,
 }
 
 impl Notice {
@@ -571,6 +572,7 @@ impl App {
                 notices.push(notice);
             }
         }
+        notices.extend(self.fresh_session_notice().filter(|_| !draft));
         notices.retain(|n| !self.dismissed_notices.contains(&n.id));
         notices.sort_by_key(Notice::rank);
         notices
@@ -735,6 +737,7 @@ impl App {
                     Sense::click(),
                 )
                 .on_hover_text(notice.dismiss_label);
+            widgets::name_button(&response, notice.dismiss_label);
             if response.hovered() {
                 painter.rect_filled(close, CornerRadius::same(6), theme::accent());
             }
@@ -841,7 +844,10 @@ impl App {
                 }
             }
         }
-        if dismissed {
+        if dismissed && notice.id == fresh_session::NOTICE {
+            // Taken back for now: the next `/clear` says so again.
+            self.keep_session();
+        } else if dismissed {
             self.dismissed_notices.insert(notice.id.clone());
             if notice.id.starts_with("server-version:") {
                 crate::app::save_ui_state(self);

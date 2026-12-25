@@ -65,6 +65,8 @@ impl Desk {
         desk.load();
         desk.open("b", json!({}));
         desk.open("a", json!({}));
+        // The server looked for the agents' skills in the project's folder.
+        desk.app().workspace_catalogs_answered();
         desk.sent();
         desk
     }
@@ -228,9 +230,14 @@ impl Desk {
         self.key(egui::Key::Enter, NONE);
     }
 
-    /// What left since the last call.
+    /// What left since the last call. Not the favicons' requests: what is known of those is the
+    /// whole process's, and so depends on the tests that ran before.
     fn sent(&mut self) -> Vec<Action> {
-        self.actions.try_iter().collect()
+        let favicon = |action: &Action| matches!(action, Action::Request { key, .. } if key.starts_with("favicon:"));
+        self.actions
+            .try_iter()
+            .filter(|action| !favicon(action))
+            .collect()
     }
 
     fn commands(&mut self) -> Vec<Value> {

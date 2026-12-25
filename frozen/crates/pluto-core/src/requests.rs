@@ -399,6 +399,10 @@ pub fn derive(detail: &Detail) -> Pending {
 pub struct DraftAnswer {
     pub selected: Vec<String>,
     pub custom: String,
+    /// How many images and files go with it (`attachmentCount`). Whoever holds them keeps the
+    /// count: it is not saved with the answer.
+    #[serde(skip)]
+    pub attachments: usize,
 }
 
 /// `seedUserInputDraftAnswers`: the drafts a request opens with, one per
@@ -446,15 +450,20 @@ pub fn resolve_answer(question: &Question, draft: Option<&DraftAnswer>) -> Optio
                 .collect()
         })
         .unwrap_or_default();
+    // Attachments answer by themselves where words could; a server that takes them takes the empty
+    // text that comes with them.
+    let attached = question.allow_custom_answer && draft.is_some_and(|draft| draft.attachments > 0);
     // Empty text left only where the question takes its text as written.
-    let left_empty = custom.map(|custom| json!(custom));
+    let left_empty = custom
+        .or(attached.then_some(""))
+        .map(|custom| json!(custom));
     if !question.multi_select {
         return selected.first().map(|v| json!(v)).or(left_empty);
     }
     if selected.is_empty() {
         // Checking nothing answers "none of these", where the server takes it
         // and no choice is required.
-        if !question.takes_empty_choice || question.selections_required() {
+        if question.selections_required() || !(question.takes_empty_choice || attached) {
             return None;
         }
         return left_empty.or_else(|| (question.required != Some(true)).then(|| json!([])));
@@ -591,6 +600,35 @@ mod tests {
         DraftAnswer {
             selected: selected.iter().map(|value| (*value).into()).collect(),
             custom: custom.into(),
+            attachments: 0,
+        }
+    }
+
+    /// `resolvePendingUserInputAnswer` with an `attachmentCount`.
+    #[test]
+    fn attachments_answer_where_words_could() {
+        let with = |selected: &[&str], custom: &str| DraftAnswer {
+            attachments: 1,
+            ..draft(selected, custom)
+        };
+        let choice = question(json!({"required": true}));
+        assert_eq!(answers(&choice, with(&[], " ")), Some(json!({"q": ""})));
+        assert_eq!(
+            answers(&choice, with(&[], "see")),
+            Some(json!({"q": "see"}))
+        );
+        assert_eq!(answers(&choice, with(&["A"], "")), Some(json!({"q": "A"})));
+        // Whatever the server takes for an empty choice.
+        let several = question(json!({"multiSelect": true}));
+        assert_eq!(answers(&several, with(&[], "")), Some(json!({"q": ""})));
+        // Not in place of what must be picked, nor where only options answer.
+        for fields in [
+            json!({"multiSelect": true, "minSelections": 1, "required": true}),
+            json!({"allowCustomAnswer": false}),
+            json!({"allowCustomAnswer": false, "multiSelect": true}),
+        ] {
+            let asked = question(fields);
+            assert_eq!(answers(&asked, with(&[], "")), None, "{asked:?}");
         }
     }
 
