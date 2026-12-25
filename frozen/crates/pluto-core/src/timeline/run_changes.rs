@@ -259,7 +259,7 @@ fn path_segments(path: &str) -> Option<(String, Vec<&str>)> {
 }
 
 /// `relativeFolderPath`: the way from one folder to another; `None` when they share no root.
-fn relative_folder(from: &str, to: &str) -> Option<String> {
+pub(crate) fn relative_folder(from: &str, to: &str) -> Option<String> {
     let (root, from) = path_segments(from)?;
     let (to_root, to) = path_segments(to)?;
     if root != to_root {

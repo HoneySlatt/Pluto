@@ -349,6 +349,12 @@ impl App {
         }
         y = self.project_card(ui, (left, width), y, Some("Actions"), &rows, &mut actions) + 24.0;
 
+        // An older server has neither, and most projects have no command of their own.
+        for section in [App::repositories_section, App::worktree_layout_section] {
+            let bottom = section(self, ui, &project, (left, width), y);
+            y = if bottom > y { bottom + 24.0 } else { y };
+        }
+
         // Danger.
         let danger = vec![Row {
             id: "remove-project".into(),

@@ -1920,6 +1920,9 @@ fn a_step_at_rest_is_not_redrawn() {
         View::ThreadFolder,
     ];
     let mut clients: Vec<Client> = views.into_iter().map(Client::at).collect();
+    let mut client = Client::new();
+    client.app().choose_project_folder("demo");
+    clients.push(client);
     clients.push(cloning("https://git.example.com/team/tool.git", &["src"]));
     for leaves in [false, true] {
         let mut client = Client::new();
@@ -2061,6 +2064,12 @@ fn every_step_is_drawn_at_every_width() {
         client.app().choose_thread_folder("lost", true);
         client.harness.run_steps(3);
         save(&mut client, "choose-folder");
+
+        let mut client = open();
+        client.app().choose_project_folder("demo");
+        client.harness.run_steps(3);
+        client.list("/w/", "/w", &["api", "demo", "web"]);
+        save(&mut client, "project-folder");
 
         let mut client = open();
         client.app().open_project_settings("demo");

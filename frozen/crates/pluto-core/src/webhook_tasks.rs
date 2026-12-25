@@ -16,6 +16,7 @@ pub use deliveries::{Deliveries, Delivery, Summary, Tone, deliveries_input, deli
 pub use filters::{Filter, MAX_FILTERS, OPS, Op, Test};
 
 use crate::protocol::socket_url;
+use crate::server_settings::policy_denial;
 
 /// Which server offers filters and keys against repeats: it has had them since before it said so
 /// of one-time schedules. An older one drops them without a word, and would run every request.
@@ -221,16 +222,9 @@ impl Address {
     }
 }
 
-/// Why the organization that manages the server refuses these tasks (`managedCapabilityDenial`),
-/// from its configuration.
+/// Why the organization that manages the server refuses these tasks, from its configuration.
 pub fn denied(config: &Value) -> Option<String> {
-    let policy = &config["managedPolicy"];
-    (policy["limits"]["webhookTasks"] == false).then(|| {
-        let name = policy["organization"].as_str().map(str::trim);
-        let name = name.filter(|name| !name.is_empty());
-        let name = name.unwrap_or("Your organization");
-        format!("{name}'s policy does not allow webhook tasks.")
-    })
+    policy_denial(config, "webhookTasks", "webhook tasks")
 }
 
 /// A key that says which requests are the same (`dedupe`), each a template of the request's parts.

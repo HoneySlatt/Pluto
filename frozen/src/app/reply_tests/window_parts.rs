@@ -254,7 +254,7 @@ fn f6_stays_in_what_is_over_the_window() {
                     thread: "a".into(),
                     checkpoint: "c".into(),
                     scope: "s".into(),
-                    folder: crate::ui::rewind::TaskFolder::Known(Ok(Value::Null)),
+                    folder: crate::ui::rewind::TaskFolder::Known(Ok(None)),
                     prompt: "".into(),
                 };
                 app.rewind = Some(rewind);
@@ -504,7 +504,7 @@ fn the_keys_of_a_thread_leave_it_alone_while_it_is_hidden() {
                 thread: "a".into(),
                 checkpoint: "c".into(),
                 scope: "s".into(),
-                folder: crate::ui::rewind::TaskFolder::Known(Ok(Value::Null)),
+                folder: crate::ui::rewind::TaskFolder::Known(Ok(None)),
                 prompt: "".into(),
             });
         }),

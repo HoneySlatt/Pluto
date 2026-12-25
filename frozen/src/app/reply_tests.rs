@@ -521,7 +521,7 @@ fn a_digit_typed_anywhere_else_answers_nobody() {
                     thread: "a".into(),
                     checkpoint: "c".into(),
                     scope: "s".into(),
-                    folder: crate::ui::rewind::TaskFolder::Known(Ok(Value::Null)),
+                    folder: crate::ui::rewind::TaskFolder::Known(Ok(None)),
                     prompt: "".into(),
                 });
             }

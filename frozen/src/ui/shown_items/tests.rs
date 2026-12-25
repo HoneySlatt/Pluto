@@ -227,11 +227,11 @@ fn the_details_keep_only_what_differs_from_the_default() {
         json!([]),
         json!({"branch": "no", "lineage": null, "weather": false}),
     ] {
-        assert_eq!(shown(&kept), [true; 6], "{kept}");
+        assert_eq!(shown(&kept), [true; 7], "{kept}");
     }
     let kept = with_detail(&Value::Null, "branch", false);
     assert_eq!(kept, json!({"branch": false}));
-    assert_eq!(shown(&kept), [true, false, true, true, true, true]);
+    assert_eq!(shown(&kept), [true, false, true, true, true, true, true]);
     assert_eq!(with_detail(&kept, "branch", true), json!({}));
     // What Pluto's card does not have, or does not know, is kept.
     let more = json!({"usage": true, "weather": [1], "lineage": false});
@@ -240,10 +240,15 @@ fn the_details_keep_only_what_differs_from_the_default() {
     assert_eq!(with_detail(&more, "branch", false), wanted);
     // The workspace was split from the environment.
     let split = json!({"environment": false});
-    assert_eq!(shown(&split), [false, true, true, true, true, true]);
+    assert_eq!(shown(&split), [false, true, true, true, true, true, true]);
     let back = with_detail(&split, "workspace", true);
     assert_eq!(back, json!({"environment": false, "workspace": true}));
     assert_eq!(with_detail(&back, "workspace", false), split);
+    // And the repositories from the Git actions.
+    let split = json!({"gitActions": false});
+    assert_eq!(shown(&split), [true, true, false, true, true, true, true]);
+    let back = with_detail(&split, "repositories", true);
+    assert_eq!(back, json!({"gitActions": false, "repositories": true}));
 }
 
 fn page() -> Client {
@@ -284,9 +289,9 @@ fn the_menu_stays_open_and_says_how_many_show() {
         "Escape closed the menu alone"
     );
 
-    client.click("6 of 6 on");
+    client.click("7 of 7 on");
     client.click("Automations");
-    assert!(client.shows("5 of 6 on"));
+    assert!(client.shows("6 of 7 on"));
     let settings = &client.app().client_settings;
     assert_eq!(settings[DETAILS], json!({"automations": false}));
     assert_eq!(settings[ROW_LAYOUT], json!({}));
@@ -350,7 +355,7 @@ fn the_choices_are_kept_with_the_settings() {
     client.app().client_settings = crate::ui::settings::load_client_settings(Some(&path));
     client.app().client_settings_path = Some(path.clone());
     client.steps(2);
-    assert!(client.shows("7 of 8 on") && client.shows("5 of 6 on"));
+    assert!(client.shows("7 of 8 on") && client.shows("6 of 7 on"));
     client.app().toggle_shown(DETAILS, "lineage");
     client.app().toggle_shown(ROW_LAYOUT, "agents");
     let wanted = client.app().client_settings.clone();
@@ -459,15 +464,15 @@ fn the_details_card_has_only_what_is_chosen() {
 /// An emptied card leads to where it is filled again.
 #[test]
 fn an_empty_details_card_leads_to_its_choices() {
-    let none = json!({"workspace": false, "branch": false, "servers": false, "automations": false,
-        "lineage": false, "sideChats": false});
+    let none = json!({"workspace": false, "branch": false, "repositories": false,
+        "servers": false, "automations": false, "lineage": false, "sideChats": false});
     let mut client = card(none);
     assert!(client.shows("Choose what to show") && !client.shows("Lineage"));
     client.picture("details-card-empty");
     client.click("Choose what to show");
     client.steps(4);
     assert_eq!(client.app().settings_page, Some(APPEARANCE_PAGE));
-    assert!(client.shows("0 of 6 on") && client.app().open_menu.is_none());
+    assert!(client.shows("0 of 7 on") && client.app().open_menu.is_none());
 }
 
 /// The pictures, for whoever wants to look at them; and no two controls have one id.

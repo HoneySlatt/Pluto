@@ -298,7 +298,7 @@ fn peer_links() -> Value {
 }
 
 /// What the server says of itself to those who ask, by the start of the key of the question.
-fn answers() -> [(&'static str, Value); 13] {
+fn answers() -> [(&'static str, Value); 16] {
     let authenticated = json!({"status": "authenticated",
         "account": {"_tag": "Some", "value": "firstname.lastname@research.example.org"}});
     let tool = |kind: &str, label: &str, more: Value| {
@@ -400,6 +400,30 @@ fn answers() -> [(&'static str, Value); 13] {
             diagnostics_settings::tests::history(),
         ),
         ("diagnostics:traces", diagnostics_settings::tests::traces()),
+        (
+            "folders:list:",
+            json!({"folders": [
+            {"path": "/fixture/overlong/api", "name": "api", "state": "git"},
+            {"path": "/fixture/an/overlong/path/of/folders/that/say/where/the/library/is",
+                "name": "a-library-with-an-overlong-name-of-its-own", "state": "missing"},
+            {"path": "/fixture/overlong/demo/notes", "name": "notes", "state": "plain"},
+            {"path": "/fixture/overlong/demo/docs", "name": "docs", "state": "git",
+                "discovered": true}]}),
+        ),
+        (
+            "folders:scan:",
+            json!({"workspaceRoot": "/fixture/overlong/demo", "isGitRepository": true,
+            "codeWorkspaceFile": "/fixture/overlong/demo/demo.code-workspace", "folders": [
+                {"path": "/fixture/overlong/web", "name": "web", "source": "code-workspace",
+                    "isGitRepository": true}]}),
+        ),
+        (
+            "worktree-layout:",
+            json!({"commands": [
+            {"kind": "create", "approved": false,
+                "command": "./scripts/new-worktree.sh --from overlong \\\n  --with everything"},
+            {"kind": "remove", "approved": true, "command": "./scripts/remove-worktree.sh"}]}),
+        ),
     ]
 }
 

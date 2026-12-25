@@ -137,6 +137,8 @@ fn slow_threshold(method: &str) -> Option<Duration> {
                 | "server.updateServer"
                 // It sends the thread's code to the other machine before it answers.
                 | "threadHandoff.start"
+                // It checks a whole repository out before it answers.
+                | "workspace.addTaskFolderRepository"
         ) {
             120
         } else {

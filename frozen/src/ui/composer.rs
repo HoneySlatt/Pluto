@@ -573,9 +573,14 @@ impl App {
             prompt,
         );
 
-        // Checkout strip, tucked 16px under the surface (`-mt-4`); only for a
+        // Checkout strip, tucked 16px under the surface (`-mt-4`); only where there is a
         // repository (`shouldShowComposerContextStrip`, one environment).
-        if self.workspace_is_repo() {
+        if draft {
+            self.follow_draft_folders();
+        } else {
+            self.follow_own_task_folder();
+        }
+        if self.offers_workspaces() {
             let strip = Rect::from_min_max(
                 Pos2::new(surface.left() + 22.0, surface.bottom() - 16.0),
                 Pos2::new(surface.right() - 22.0, surface.bottom() + 32.0),
@@ -1497,6 +1502,7 @@ impl App {
         } else {
             let blocked = blocked.as_deref();
             blocked
+                .or_else(|| self.waited_layout().filter(|_| draft))
                 .or_else(|| self.worktree_send_block())
                 .or_else(|| self.clone_send_block())
         };
@@ -2049,6 +2055,16 @@ impl App {
         };
         let left = rect.left() + 4.0;
         let label_font = font(12.0, Weight::Regular);
+        // In the place of the controls: they are for the next message, not the one on its way.
+        if let Some(words) = self.waited_layout().filter(|_| draft) {
+            let line = Rect::from_min_max(
+                Pos2::new(left + 8.0, rect.top() + 4.0),
+                Pos2::new(rect.right() - 8.0, rect.top() + 28.0),
+            );
+            let id = ui.id().with("composer-waits");
+            crate::ui::settings_parts::told(ui, line, id, words, label_font, muted, None);
+            return;
+        }
         theme::paint_icon(
             ui,
             icon,
@@ -2090,7 +2106,24 @@ impl App {
             }
             self.workspace_menu(ui, control, worktree, in_worktree);
         }
-        self.branch_control(ui, rect.top(), rect.right() - 8.0, draft);
+        let right = rect.right() - 8.0;
+        // Its branch can be changed there: never that of a repository around it.
+        let is_repo = self.own_folder_is_repo();
+        if worktree {
+            let end = if is_repo {
+                self.branch_control_left(ui, right, draft)
+            } else {
+                right
+            };
+            let from = left + 28.0 + width + 14.0 + 4.0;
+            let from = self.repositories_control(ui, rect.top(), (from, end - 4.0));
+            if !is_repo {
+                self.plain_base_told(ui, rect.top(), (from + 8.0, right));
+            }
+        }
+        if is_repo {
+            self.branch_control(ui, rect.top(), right, draft);
+        }
     }
 
     fn workspace_menu(&mut self, ui: &mut Ui, anchor: Rect, worktree: bool, in_worktree: bool) {
@@ -2428,7 +2461,7 @@ impl App {
         }
     }
 
-    fn send_message(&mut self, draft: bool, mode: &str) {
+    pub(crate) fn send_message(&mut self, draft: bool, mode: &str) {
         let text = self.composer.trim().to_owned();
         if text.is_empty() && self.nothing_attached(None) {
             return;
@@ -2528,6 +2561,17 @@ impl App {
                 self.send_fanout(&project, &models, &text, &title, &contexts, inline, files);
                 return;
             }
+            // New worktree mode branches off the picked base.
+            let new_worktree = match self.worktree_strategy() {
+                Ok(strategy) => strategy,
+                Err(why) => {
+                    self.notify(crate::ui::toasts::Kind::Warning, why);
+                    return;
+                }
+            };
+            if new_worktree.is_some() && self.waits_for_layout(&project.id) {
+                return;
+            }
             // Pluto: the chat space keeps the last chat model as its default,
             // so Chat mode has its own default model. One taken by fallback is no choice.
             if self.is_chats(&project)
@@ -2557,21 +2601,11 @@ impl App {
                 &contexts,
                 inline,
             );
-            // New worktree mode branches off the picked base; an existing
-            // worktree or a switched branch is the thread's workspace.
+            // Without a new one, an existing worktree or a switched branch is the
+            // thread's workspace.
             let workspace = self.draft_workspace().cloned().unwrap_or_default();
-            if self.draft_env_mode() == "worktree" && self.workspace_is_repo() {
-                let Some(branch) = self.draft_worktree_base() else {
-                    self.notify(
-                        crate::ui::toasts::Kind::Warning,
-                        "Select a base branch before sending in New worktree mode.",
-                    );
-                    return;
-                };
-                input["workspaceStrategy"] = json!({"type": "worktree", "baseRef": branch});
-                if self.draft_start_from_origin() {
-                    input["workspaceStrategy"]["startFromOrigin"] = json!(true);
-                }
+            if let Some(strategy) = new_worktree {
+                input["workspaceStrategy"] = strategy;
             } else if let Some(path) = workspace.worktree {
                 input["workspaceStrategy"] =
                     json!({"type": "existing_worktree", "worktreePath": path});
@@ -2705,10 +2739,11 @@ impl App {
         files: Vec<Value>,
     ) {
         use crate::ui::toasts::{Kind, Toast};
-        let Some(branch) = self
-            .draft_worktree_base()
-            .filter(|_| self.workspace_is_repo())
-        else {
+        if let Some(why) = self.repositories_block(true) {
+            self.notify(Kind::Warning, why);
+            return;
+        }
+        let Ok(Some(strategy)) = self.worktree_strategy() else {
             self.toasts.add(
                 Toast::new(Kind::Warning, "Choose models and a base branch").description(
                     "Multiple models need a new thread in a Git project. Each gets its own worktree.",
@@ -2732,10 +2767,12 @@ impl App {
                 return;
             }
         }
+        if self.waits_for_layout(&project.id) {
+            return;
+        }
         let runtime = self.composer_runtime_mode(true);
         let interaction = self.composer_interaction_mode(true);
         let uploads = crate::ui::attachments::upload_payload(&self.composer_images);
-        let from_origin = self.draft_start_from_origin();
         let composer = self.composer_key(true);
         let mut held = Some(self.take_composer());
         for selection in models {
@@ -2759,10 +2796,7 @@ impl App {
                 contexts,
                 inline,
             );
-            input["workspaceStrategy"] = json!({"type": "worktree", "baseRef": branch});
-            if from_origin {
-                input["workspaceStrategy"]["startFromOrigin"] = json!(true);
-            }
+            input["workspaceStrategy"] = strategy.clone();
             let mut send = TurnSend {
                 thread_id: thread_id.clone(),
                 before: Vec::new(),
@@ -2861,6 +2895,7 @@ impl App {
             self.dispatch(command);
         } else if send.launch {
             let key = format!("launch:{}", send.thread_id);
+            self.worktree_layout.launched(&send);
             self.send_request(key, "orchestration.launchThread", send.message);
         } else {
             self.dispatch(send.message);
@@ -2894,6 +2929,7 @@ impl App {
             return true;
         }
         if let Some(thread) = key.strip_prefix("launch:") {
+            let project = self.worktree_layout.answered(thread);
             match result {
                 Ok(_) => {
                     self.sent_done(key);
@@ -2903,7 +2939,14 @@ impl App {
                 }
                 Err(error) => {
                     let failure = crate::app::not_done("Could not start the thread", error);
-                    self.refused_send(key, thread, &failure);
+                    let unapproved = pluto_core::worktree_layout::refused(error);
+                    match project.filter(|_| unapproved) {
+                        Some(project) => {
+                            let given_back = self.unsend(key, thread);
+                            self.offer_layout_review(&project, &failure, given_back);
+                        }
+                        None => self.refused_send(key, thread, &failure),
+                    }
                 }
             }
             return true;
@@ -2944,18 +2987,22 @@ impl App {
         self.toasts.add(toast);
     }
 
-    /// A message that did not go: a new thread that will not exist leaves
-    /// for the draft, and the text comes back to its composer.
+    /// A message that did not go comes back to its composer, and says why.
     fn refused_send(&mut self, key: &str, thread: &str, error: &str) {
-        let given_back = if key.starts_with("launch:") {
-            if self.selected.as_deref() == Some(thread) {
-                self.select_thread(None);
-            }
-            self.give_back_launch(key, thread)
-        } else {
-            self.give_back(key)
-        };
+        let given_back = self.unsend(key, thread);
         self.refused(error.to_owned(), given_back);
+    }
+
+    /// A message that did not go: a new thread that will not exist leaves
+    /// for the draft, and the text comes back to its composer. Whether it held one.
+    fn unsend(&mut self, key: &str, thread: &str) -> bool {
+        if !key.starts_with("launch:") {
+            return self.give_back(key);
+        }
+        if self.selected.as_deref() == Some(thread) {
+            self.select_thread(None);
+        }
+        self.give_back_launch(key, thread)
     }
 
     /// A command a message waited on was received: the message goes on, or

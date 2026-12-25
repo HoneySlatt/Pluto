@@ -38,6 +38,7 @@ pub mod projects;
 pub mod protocol;
 pub mod provider_setup;
 pub mod pull_requests;
+pub mod repositories;
 pub mod requests;
 pub mod secret_requests;
 pub mod server_link;
@@ -58,6 +59,7 @@ pub mod voice;
 pub mod wake;
 pub mod webhook_tasks;
 pub mod workflows;
+pub mod worktree_layout;
 pub mod worktree_setup;
 
 /// Asks the client's interface to redraw, now or after a delay; the

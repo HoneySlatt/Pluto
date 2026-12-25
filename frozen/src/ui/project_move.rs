@@ -124,7 +124,7 @@ impl App {
             "" => FAILED,
             error => error,
         });
-        let mut waited = self.thread_folder_moved(number, refusal);
+        let mut waited = self.folder_step_ended(number, refusal);
         if let Some(dialog) = &mut self.projects.moving
             && dialog.pending == Some(number)
         {

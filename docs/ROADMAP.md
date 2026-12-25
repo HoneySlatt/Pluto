@@ -133,7 +133,7 @@ out, and Pluto keeps what T3 lacks.
      ([ADR-0089](adr/0089-the-pull-request-in-the-right-panel.md)): reading it, acting on it, its code
      (done);
   4. threads: groups and tags, snooze times (done);
-  5. repositories: several in one project (3.3);
+  5. repositories: several in one project (done);
   6. pasted keys kept out of the conversation (done);
   7. workflows and webhook tasks (done), issues: reading them, linking them to a thread and writing
      to them (done);

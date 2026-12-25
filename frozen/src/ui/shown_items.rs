@@ -70,9 +70,10 @@ const DEFAULT_LAYOUT: [(&str, &[&str]); 4] = [
 ];
 
 /// `THREAD_DETAILS_ITEMS`, those that Pluto's card has. All show by default.
-const DETAIL_ITEMS: [(&str, &str); 6] = [
+const DETAIL_ITEMS: [(&str, &str); 7] = [
     ("workspace", "Local checkout or worktree"),
     ("branch", "Branch"),
+    ("repositories", "Repositories"),
     ("servers", "Servers"),
     ("automations", "Automations"),
     ("lineage", "Lineage"),
@@ -247,9 +248,14 @@ fn detail_shows(kept: &Value, id: &str) -> bool {
         .unwrap_or_else(|| detail_default(kept, id))
 }
 
-/// The workspace was part of the environment, and starts as that one was set.
+/// `SPLIT_FROM`: an item that was part of another one starts as that one was set.
 fn detail_default(kept: &Value, id: &str) -> bool {
-    id != "workspace" || kept["environment"].as_bool().unwrap_or(true)
+    let whole = match id {
+        "workspace" => "environment",
+        "repositories" => "gitActions",
+        _ => return true,
+    };
+    kept[whole].as_bool().unwrap_or(true)
 }
 
 /// `setThreadDetailsItem`; `kept` itself when it cannot hold a choice.

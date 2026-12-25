@@ -6,12 +6,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{Rect, Ui};
-use serde_json::{Value, json};
+use pluto_core::repositories::{self, GitRepository};
+use serde_json::Value;
 
 use super::DiffScope;
 use super::answer_file::Search;
 use crate::app::App;
-use crate::model::{Detail, State, Thread};
+use crate::model::Thread;
 use crate::timeline::{Repository, RunChanges};
 use crate::ui::context_menu::{self, Item};
 use crate::ui::file_menu::workspace_path;
@@ -52,38 +53,15 @@ impl SectionRepository {
     }
 }
 
-/// `ThreadGitRepository`: a repository whose branch and working tree the panel can read.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct GitRepository {
-    path: String,
-    pub(super) name: String,
-    /// Its folder on the server's disk: the tracked one, or the thread's worktree of it.
-    pub(super) cwd: String,
-}
-
-impl GitRepository {
-    fn read(value: &Value, path: &str, cwd: &str) -> Option<Self> {
-        let text = |key: &str| value[key].as_str().filter(|text| !text.is_empty());
-        let cwd = text(cwd)?;
-        let folder = cwd.rsplit(['/', '\\']).find(|name| !name.is_empty());
-        Some(Self {
-            path: text(path)?.to_owned(),
-            name: text("name")
-                .or(text("label"))
-                .or(folder)
-                .unwrap_or(cwd)
-                .to_owned(),
-            cwd: cwd.to_owned(),
-        })
-    }
-
-    /// The id and the title of a scope's review comments, in this repository.
-    pub(super) fn review_section(&self, (id, title): (String, String)) -> (String, String) {
-        (
-            format!("{id}:{}", self.path),
-            format!("{title} ({})", self.name),
-        )
-    }
+/// The id and the title of a scope's review comments, in `repository`.
+pub(super) fn review_section(
+    repository: &GitRepository,
+    (id, title): (String, String),
+) -> (String, String) {
+    (
+        format!("{id}:{}", repository.path),
+        format!("{title} ({})", repository.name),
+    )
 }
 
 /// Where the paths of the drawn files start.
@@ -200,85 +178,14 @@ impl Section {
     }
 }
 
-/// `threadChangedRepositories`: the last one changed first, then by name.
-pub(super) fn changed_repositories(detail: &Detail) -> Vec<GitRepository> {
-    let mut changed: Vec<(u64, GitRepository)> = detail
-        .checkpoint_scopes
-        .iter()
-        .filter_map(|scope| {
-            let repository = GitRepository::read(scope, "repositoryPath", "cwd")?;
-            let last = detail
-                .checkpoints
-                .iter()
-                .filter(|c| c.run_id.is_some() && scope["id"] == c.scope_id.as_str())
-                .map(|c| c.ordinal_within_scope + 1)
-                .max();
-            Some((last.unwrap_or(0), repository))
-        })
-        .collect();
-    changed.sort_by(|(left_last, left), (right_last, right)| {
-        right_last
-            .cmp(left_last)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-            .then_with(|| left.path.cmp(&right.path))
-    });
-    changed
-        .into_iter()
-        .map(|(_, repository)| repository)
-        .collect()
-}
-
-/// `threadGitRepositories`: the changed ones first, each where the thread reaches it now, for a
-/// checkpoint keeps the folder it was taken in, which a moved thread has left.
-pub(super) fn git_repositories(
-    changed: Vec<GitRepository>,
-    reached: Option<&Vec<GitRepository>>,
-) -> Vec<GitRepository> {
-    let reached = reached.map_or(&[][..], Vec::as_slice);
-    let at = |path: &str| reached.iter().find(|repository| repository.path == path);
-    let mut all: Vec<GitRepository> = changed
-        .into_iter()
-        .map(|repository| at(&repository.path).cloned().unwrap_or(repository))
-        .collect();
-    for repository in reached {
-        if !all.iter().any(|listed| listed.path == repository.path) {
-            all.push(repository.clone());
-        }
-    }
-    all
-}
-
-/// What lists the repositories a thread reaches besides those it changed; `None` when its project
-/// tracks no folder.
-pub(super) fn folders_request(state: &State, thread: &Thread) -> Option<(&'static str, Value)> {
-    let project = state.project(&thread.project_id)?;
-    let tracked = project.tracked_folders.as_ref()?;
-    (!tracked.is_empty()).then(|| match &thread.worktree_path {
-        Some(worktree) => ("workspace.taskFolder", json!({"worktreePath": worktree})),
-        None => (
-            "workspace.listFolders",
-            json!({"projectId": thread.project_id}),
-        ),
-    })
-}
-
-/// The repositories of a `workspace.taskFolder` or a `workspace.listFolders` answer.
-pub(super) fn listed_repositories(value: &Value, thread_cwd: &str) -> Vec<GitRepository> {
-    let entries = |list: &Value| list.as_array().cloned().unwrap_or_default();
-    if value["taskFolder"].is_object() {
-        return entries(&value["taskFolder"]["repositories"])
-            .iter()
-            .filter_map(|r| GitRepository::read(r, "repositoryPath", "worktreePath"))
-            .collect();
-    }
-    entries(&value["folders"])
-        .iter()
-        .filter(|folder| folder["state"] == "git" && folder["path"] != thread_cwd)
-        .filter_map(|folder| GitRepository::read(folder, "path", "path"))
-        .collect()
-}
-
 impl App {
+    /// What lists the repositories a thread reaches besides those it changed; `None` when its
+    /// project has no other folder.
+    pub(super) fn folders_request(&self, thread: &Thread) -> Option<(&'static str, Value)> {
+        let project = self.state.project(&thread.project_id)?;
+        repositories::folders_request(project, thread)
+    }
+
     /// `threadFolderName`.
     fn thread_folder_name(&self, thread: &Thread) -> String {
         self.state
@@ -291,7 +198,7 @@ impl App {
     /// Asks for the repositories a project tracks besides those the thread changed, once per
     /// thread and again after its files change: work done outside a turn only shows there.
     fn list_folders(&mut self, thread: &Thread) {
-        let Some((method, payload)) = folders_request(&self.state, thread) else {
+        let Some((method, payload)) = self.folders_request(thread) else {
             self.diff_repositories.listing = None;
             return;
         };
@@ -335,7 +242,7 @@ impl App {
         let listing = &mut self.diff_repositories.listing;
         if let Some(listing) = listing.as_mut().filter(|listing| listing.key == key) {
             listing.repositories = Some(match result {
-                Ok(value) => listed_repositories(value, &listing.thread_folder),
+                Ok(value) => repositories::listed(value, &listing.thread_folder),
                 Err(_) => Vec::new(),
             });
         }
@@ -344,7 +251,18 @@ impl App {
 
     /// Whether the thread reaches repositories besides its own folder.
     pub(in crate::ui) fn tracks_repositories(&self, thread: &Thread) -> bool {
-        folders_request(&self.state, thread).is_some()
+        self.folders_request(thread).is_some()
+    }
+
+    /// `diffAvailable` where the open thread's folder is no repository: it reaches some, or changed
+    /// some that its project no longer has.
+    pub(in crate::ui) fn reaches_repositories(&self) -> bool {
+        let thread = self.current_thread();
+        thread.is_some_and(|thread| self.tracks_repositories(&thread))
+            || self.current_detail().is_some_and(|detail| {
+                let mut scopes = detail.checkpoint_scopes.iter();
+                scopes.any(|scope| scope["repositoryPath"].is_string())
+            })
     }
 
     /// The panel that opens by itself on a turn's changes: its Git scopes read a folder that the
@@ -391,10 +309,10 @@ impl App {
         let changed = self
             .current_detail()
             .as_deref()
-            .map(changed_repositories)
+            .map(repositories::changed)
             .unwrap_or_default();
         let listing = self.diff_repositories.listing.as_ref();
-        let all = git_repositories(changed, listing.and_then(|l| l.repositories.as_ref()));
+        let all = repositories::reached(changed, listing.and_then(|l| l.repositories.as_ref()));
         let folder = match self.diff_repositories.git.get(&thread.id) {
             Some(path) => match all.iter().find(|repository| repository.path == *path) {
                 Some(repository) => Some(GitFolder::Repository(repository.clone())),
@@ -568,52 +486,4 @@ impl App {
 pub(super) struct RepositoryMenu {
     pub(super) label: String,
     items: Vec<Item>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn repository(path: &str, name: &str, cwd: &str) -> GitRepository {
-        GitRepository {
-            path: path.into(),
-            name: name.into(),
-            cwd: cwd.into(),
-        }
-    }
-
-    #[test]
-    fn a_task_folder_gives_each_repository_its_worktree() {
-        let answer = json!({"taskFolder": {"repositories": [
-            {"repositoryPath": "/work/lib", "worktreePath": "/trees/x/lib", "name": "lib"},
-            {"repositoryPath": "/work/broken", "name": "broken"}, null]}});
-        let listed = listed_repositories(&answer, "/trees/x/shop");
-        assert_eq!(listed, [repository("/work/lib", "lib", "/trees/x/lib")]);
-        // The changed ones come first, where the thread reaches them now.
-        let changed = vec![
-            repository("/work/old", "old", "/work/old"),
-            repository("/work/lib", "lib", "/work/lib"),
-        ];
-        assert_eq!(
-            git_repositories(changed, Some(&listed)),
-            [
-                repository("/work/old", "old", "/work/old"),
-                repository("/work/lib", "lib", "/trees/x/lib")
-            ]
-        );
-    }
-
-    #[test]
-    fn what_cannot_be_read_lists_nothing() {
-        for answer in [
-            Value::Null,
-            json!({"taskFolder": null}),
-            json!({"taskFolder": {}}),
-            json!({"folders": "none"}),
-            json!({"folders": [{"path": "", "state": "git"}, {"state": "git"}, 7]}),
-        ] {
-            assert!(listed_repositories(&answer, "/p").is_empty(), "{answer}");
-        }
-        assert!(git_repositories(Vec::new(), None).is_empty());
-    }
 }

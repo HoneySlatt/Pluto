@@ -5,17 +5,26 @@
 //! optional message) and the confirmation before acting on the default
 //! branch. Actions run as `git.runStackedAction` streams whose progress
 //! events drive a loading toast, settled with the server's result toast
-//! and its follow-up action. "Publish repository" (a repository without a
-//! remote) is not ported.
+//! and its follow-up action. "Publish repository", for one without a remote,
+//! is in `publish`.
+//!
+//! Each of them keeps the folder, the thread and the branch it opened on
+//! (`Place`, `Branch`): what is in sight may be another thread by the time it
+//! is answered.
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use eframe::egui::{
-    self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Color32, CornerRadius, Galley, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use pluto_core::forge::Terms;
+use pluto_core::undrawn::named;
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
+use crate::ui::settings_parts::told;
 use crate::ui::toasts::{self, Kind, Toast};
 use crate::ui::widgets;
 
@@ -390,18 +399,74 @@ pub(crate) fn default_branch_copy(
     )
 }
 
+/// A folder that Git acts on (`GitActionsTarget`): a thread's own, or a repository beside it.
+///
+/// It is taken when a dialog, a menu or a toast opens, and goes with it: another thread may be in
+/// sight by the time it is answered.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Place {
+    /// Where it is on the server's disk.
+    pub cwd: String,
+    /// As the thread's details name it.
+    pub name: String,
+    /// The thread that shows it: a pull request opened from it is linked to that one. None for a
+    /// draft.
+    pub thread: Option<String>,
+    /// The folder that the thread works in. Its branch is the thread's.
+    pub own: bool,
+}
+
+/// The branch checked out where something was asked, as it was then.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Branch {
+    name: String,
+    is_default: bool,
+}
+
+impl Branch {
+    /// None on a detached HEAD.
+    fn of(status: &Value) -> Option<Self> {
+        Some(Self {
+            name: status["refName"].as_str()?.to_owned(),
+            is_default: status["isDefaultRef"] == true,
+        })
+    }
+}
+
 /// A request to run, as the dialogs and toasts carry it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Run {
-    pub action: String,
-    pub message: Option<String>,
-    pub files: Option<Vec<String>>,
-    pub feature_branch: bool,
-    pub skip_default_prompt: bool,
+    place: Place,
+    action: String,
+    /// The one that a question or a toast named: the action fails once the folder is on another.
+    branch: Option<Branch>,
+    message: Option<String>,
+    /// Those left out of a commit.
+    excluded: BTreeSet<String>,
+    /// Those in it, when some are left out.
+    files: Option<Vec<String>>,
+    feature_branch: bool,
+    skip_default_prompt: bool,
+}
+
+impl Run {
+    fn new(place: Place, action: &str) -> Self {
+        Self {
+            place,
+            action: action.to_owned(),
+            branch: None,
+            message: None,
+            excluded: BTreeSet::new(),
+            files: None,
+            feature_branch: false,
+            skip_default_prompt: false,
+        }
+    }
 }
 
 /// A running stacked action and what its toast shows.
-pub(crate) struct Running {
+struct Running {
+    run: Run,
     key: String,
     action_id: String,
     toast: u64,
@@ -412,46 +477,184 @@ pub(crate) struct Running {
     output: Option<String>,
 }
 
-pub(crate) struct CommitDialog {
+struct CommitDialog {
+    place: Place,
+    branch: Option<Branch>,
+    /// What is known of the folder, kept while nothing newer is.
+    status: Value,
     message: String,
-    excluded: std::collections::BTreeSet<String>,
+    excluded: BTreeSet<String>,
     editing: bool,
 }
 
-pub(crate) struct PendingDefault {
+struct PendingDefault {
     run: Run,
-    branch: String,
+    branch: Branch,
     includes_commit: bool,
+    terms: Terms,
 }
 
 #[derive(Default)]
 pub(crate) struct GitActions {
     running: Option<Running>,
-    pulling: Option<u64>,
-    menu: Option<context_menu::State>,
+    /// The pull's toast, and what it pulls.
+    pulling: Option<(u64, Place)>,
+    /// The header's menu, and the folder it was opened on.
+    menu: Option<(context_menu::State, Place)>,
     commit: Option<CommitDialog>,
     pending_default: Option<PendingDefault>,
+    /// The message and the files left out of the commits that failed, by folder: the next one
+    /// there starts with them.
+    unmade: BTreeMap<String, (String, BTreeSet<String>)>,
 }
 
 const PULL_REQUEST: &str = "git-pull";
+/// Of an action whose end nobody will tell.
+const LOST: &str = "The connection dropped. The action may still have run: check the repository before trying again.";
+
+impl GitActions {
+    /// A dialog of these is open: the keys and the presses are its own.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.commit.is_some() || self.pending_default.is_some()
+    }
+
+    /// The folder that a dialog acts on.
+    pub(crate) fn dialog_place(&self) -> Option<&Place> {
+        let commit = self.commit.as_ref().map(|dialog| &dialog.place);
+        let pending = self.pending_default.as_ref();
+        commit.or_else(|| pending.map(|pending| &pending.run.place))
+    }
+
+    /// Keeps what was written for a commit that was not made.
+    fn keep_unmade(&mut self, run: Run) {
+        let message = run.message.unwrap_or_default();
+        if !message.is_empty() || !run.excluded.is_empty() {
+            self.unmade.insert(run.place.cwd, (message, run.excluded));
+        }
+    }
+}
 
 impl App {
-    /// The open workspace's status, when it is a repository.
-    fn git_status(&self) -> Option<&Value> {
-        let cwd = self.workspace_cwd()?;
-        self.vcs
-            .as_ref()
-            .filter(|(c, status)| *c == cwd && status["isRepo"] == true)
-            .map(|(_, status)| status)
+    /// The connection dropped: what Git was doing goes on without a word, and is not asked again.
+    pub(crate) fn git_connection_lost(&mut self) {
+        // Whether the folder is a repository now, its status will say.
+        self.vcs_init = None;
+        let running = self.git.running.take();
+        let running = running.map(|running| {
+            let place = running.run.place.clone();
+            self.git.keep_unmade(running.run);
+            (running.toast, place)
+        });
+        for (toast, place) in running.into_iter().chain(self.git.pulling.take()) {
+            let settled = Toast::new(Kind::Error, "Action interrupted");
+            let words = self.about_place(&place, LOST.into());
+            self.toasts.update(toast, settled.description(words));
+        }
+    }
+
+    /// Another server: a dialog's answer is not for its folders.
+    pub(crate) fn forget_git(&mut self) {
+        self.git_connection_lost();
+        self.git = GitActions::default();
+        self.publish = None;
+    }
+
+    /// The folder that the open thread or draft works in.
+    pub(crate) fn own_place(&self) -> Option<Place> {
+        let thread = self.current_thread();
+        let project = match &thread {
+            Some(thread) => self.state.project(&thread.project_id).cloned(),
+            None => self.draft_project(),
+        };
+        Some(Place {
+            cwd: self.workspace_cwd()?,
+            name: project.map(|project| project.title).unwrap_or_default(),
+            thread: thread.map(|thread| thread.id.clone()),
+            own: true,
+        })
+    }
+
+    /// What tells `place` from the folder in sight; none when it is that one.
+    pub(crate) fn place_told_apart(&self, place: &Place) -> Option<String> {
+        if !place.own {
+            return Some(place.name.clone());
+        }
+        if self.workspace_cwd().as_deref() == Some(place.cwd.as_str()) {
+            return None;
+        }
+        let thread = place
+            .thread
+            .as_deref()
+            .and_then(|id| self.listed_thread(id));
+        Some(named(thread.map_or(&place.name, |thread| &thread.title)))
+    }
+
+    /// `text`, with the folder it is about when it is not the one in sight.
+    fn about_place(&self, place: &Place, text: String) -> String {
+        match self.place_told_apart(place) {
+            Some(name) => format!("{name} · {text}"),
+            None => text,
+        }
+    }
+
+    /// Why nothing can be done in `place` now.
+    pub(crate) fn git_refusal(&self, place: &Place) -> Option<&'static str> {
+        if !self.connected() {
+            // It would run by itself once the server is back, whatever happened meanwhile.
+            return Some("Not connected to the server.");
+        }
+        if self.git_busy() {
+            return Some("Git action in progress.");
+        }
+        let thread = place.thread.as_deref().filter(|_| place.own)?;
+        match self.thread_cwd(thread) {
+            Some(cwd) if cwd == place.cwd => None,
+            Some(_) => Some("This thread works in another folder now."),
+            None => Some("This thread is not in the list any more."),
+        }
+    }
+
+    /// Why what was asked on `branch` in `place` cannot be done there now.
+    fn git_branch_refusal(&self, place: &Place, branch: Option<&Branch>) -> Option<String> {
+        if let Some(why) = self.git_refusal(place) {
+            return Some(why.to_owned());
+        }
+        let now = Branch::of(self.git_status(place)?);
+        let name = |branch: Option<&Branch>| branch.map(|branch| branch.name.clone());
+        let [asked, now] = [name(branch), name(now.as_ref())];
+        if asked == now {
+            return None;
+        }
+        let words = |name: Option<String>| name.unwrap_or_else(|| "a detached HEAD".into());
+        let (asked, now) = (words(asked), words(now));
+        Some(format!(
+            "This folder was on {asked}, and is on {now} now. Close this and ask again."
+        ))
+    }
+
+    /// The status of `place`, when it is a repository for Git to act on.
+    fn git_status(&self, place: &Place) -> Option<&Value> {
+        let mut status = self.repository_status(&place.cwd);
+        if place.own {
+            // Whose repository a task folder is in has to be known first.
+            let task_folder = self.task_folder_at(&place.cwd)?;
+            if task_folder.is_some_and(|folder| folder.shares_project) {
+                return None;
+            }
+            // The folder in sight is followed apart.
+            let in_sight = self.vcs.as_ref().filter(|(of, _)| *of == place.cwd);
+            status = status.or(in_sight.map(|(_, status)| status));
+        }
+        status.filter(|status| status["isRepo"] == true)
     }
 
     fn git_busy(&self) -> bool {
         self.git.running.is_some() || self.git.pulling.is_some()
     }
 
-    /// The header's quick action, label and icon.
-    pub(crate) fn git_quick_action(&self) -> (QuickAction, &'static str) {
-        let status = self.git_status();
+    /// The action that the status of `place` suggests, and its icon.
+    pub(crate) fn git_quick_action(&self, place: &Place) -> (QuickAction, &'static str) {
+        let status = self.git_status(place);
         let is_default = status.is_some_and(|s| s["isDefaultRef"] == true);
         let has_remote = status.is_some_and(|s| s["hasPrimaryRemote"] == true);
         let action = resolve_quick_action(status, self.git_busy(), is_default, has_remote);
@@ -460,42 +663,45 @@ impl App {
     }
 
     /// `runQuickAction`.
-    pub(crate) fn run_quick_git_action(&mut self) {
-        let (action, _) = self.git_quick_action();
+    pub(crate) fn run_quick_git_action(&mut self, place: Place) {
+        let (action, _) = self.git_quick_action(&place);
         match action.kind {
-            QuickKind::OpenPr => self.open_existing_pr(),
-            QuickKind::OpenPublish => self.open_publish_dialog(),
-            QuickKind::RunPull => self.git_pull(),
+            QuickKind::OpenPr => self.open_existing_pr(&place),
+            QuickKind::OpenPublish => self.open_publish_dialog(place),
+            QuickKind::RunPull => self.git_pull(place),
             QuickKind::ShowHint(hint) => {
+                let hint = self.about_place(&place, hint);
                 self.toasts
                     .add(Toast::new(Kind::Info, action.label).description(hint));
             }
-            QuickKind::RunAction(name) => self.run_git_action(Run {
-                action: name.into(),
-                ..Default::default()
-            }),
+            QuickKind::RunAction(name) => self.run_git_action(Run::new(place, name)),
         }
     }
 
-    pub(crate) fn toggle_git_menu(&mut self, at: Pos2) {
+    /// Opens or closes the header's menu, of what can be done in `place`.
+    pub(crate) fn toggle_git_menu(&mut self, at: Pos2, place: Place) {
         self.git.menu = match self.git.menu {
             Some(_) => None,
-            None => Some(context_menu::State::dropdown(at).aligned_end()),
+            None => Some((context_menu::State::dropdown(at).aligned_end(), place)),
         };
     }
 
-    /// The address of the pull request that git's status gives the branch.
-    pub(crate) fn git_pull_request_url(&self) -> Option<String> {
-        let url = self.git_status()?["pr"]["url"].as_str();
+    /// The address of the pull request that git's status gives the branch of `place`.
+    pub(crate) fn git_pull_request_url(&self, place: &Place) -> Option<String> {
+        let url = self.git_status(place)?["pr"]["url"].as_str();
         url.map(str::to_owned)
     }
 
-    fn open_existing_pr(&mut self) {
+    fn open_existing_pr(&mut self, place: &Place) {
         let open = self
-            .git_status()
+            .git_status(place)
             .is_some_and(|status| status["pr"]["state"] == "open");
-        match self.git_pull_request_url().filter(|_| open) {
-            Some(url) => self.open_pull_request_at(&url, false),
+        match self.git_pull_request_url(place).filter(|_| open) {
+            Some(url) => {
+                // The panel opens where the thread's details are.
+                self.open_menu = None;
+                self.open_pull_request_at(&url, false);
+            }
             None => {
                 self.toasts
                     .add(Toast::new(Kind::Error, "No open pull request found."));
@@ -503,28 +709,30 @@ impl App {
         }
     }
 
-    fn git_pull(&mut self) {
-        let Some(cwd) = self.workspace_cwd() else {
-            return;
-        };
-        let toast = self.toasts.add(Toast::new(Kind::Loading, "Pulling..."));
-        self.git.pulling = Some(toast);
-        self.send_request(PULL_REQUEST.into(), "vcs.pull", json!({ "cwd": cwd }));
+    fn git_pull(&mut self, place: Place) {
+        let mut toast = Toast::new(Kind::Loading, "Pulling...");
+        toast.description = self.place_told_apart(&place);
+        let toast = self.toasts.add(toast);
+        let payload = json!({"cwd": place.cwd});
+        self.git.pulling = Some((toast, place));
+        self.send_request(PULL_REQUEST.into(), "vcs.pull", payload);
     }
 
     /// `runGitActionWithToast`: asks first on the default branch, then
     /// streams the action under a loading toast.
-    pub(crate) fn run_git_action(&mut self, run: Run) {
-        let Some(cwd) = self.workspace_cwd() else {
+    pub(crate) fn run_git_action(&mut self, mut run: Run) {
+        if let Some(why) = self.git_refusal(&run.place) {
+            let words = self.about_place(&run.place, why.to_owned());
+            let refused = Toast::new(Kind::Error, "Action failed");
+            self.toasts.add(refused.description(words));
+            self.git.keep_unmade(run);
             return;
-        };
-        let status = self.git_status().cloned();
-        let branch = status
-            .as_ref()
-            .and_then(|s| s["refName"].as_str())
-            .map(str::to_owned);
+        }
+        let status = self.git_status(&run.place).cloned();
+        // The branch that the question named, when there was one, whatever the folder is on now.
+        let branch = (run.branch.clone()).or_else(|| status.as_ref().and_then(Branch::of));
         let is_default =
-            !run.feature_branch && status.as_ref().is_some_and(|s| s["isDefaultRef"] == true);
+            !run.feature_branch && branch.as_ref().is_some_and(|branch| branch.is_default);
         let has_changes = status
             .as_ref()
             .is_some_and(|s| s["hasWorkingTreeChanges"] == true);
@@ -543,10 +751,12 @@ impl App {
             && needs_confirm
             && let Some(branch) = branch
         {
+            run.branch = Some(branch.clone());
             self.git.pending_default = Some(PendingDefault {
                 run,
                 branch,
                 includes_commit,
+                terms: terminology(status.as_ref()),
             });
             return;
         }
@@ -572,7 +782,11 @@ impl App {
             .add(Toast::new(Kind::Loading, title.clone()).description("Waiting for Git..."));
         let action_id = uuid::Uuid::new_v4().to_string();
         let key = format!("git-action:{action_id}");
-        let mut payload = json!({"actionId": action_id, "cwd": cwd, "action": run.action});
+        let mut payload =
+            json!({"actionId": action_id, "cwd": run.place.cwd, "action": run.action});
+        if let Some(branch) = &run.branch {
+            payload["expectedBranch"] = json!(branch.name);
+        }
         if let Some(message) = run
             .message
             .as_deref()
@@ -588,10 +802,12 @@ impl App {
             payload["filePaths"] = json!(files);
         }
         // A pull request it opens is linked to the thread it ran beside.
-        if let Some(thread) = &self.selected {
+        if let Some(thread) = &run.place.thread {
             payload["threadId"] = json!(thread);
         }
+        run.branch = branch;
         self.git.running = Some(Running {
+            run,
             key: key.clone(),
             action_id,
             toast,
@@ -602,20 +818,22 @@ impl App {
             output: None,
         });
         self.send(crate::protocol::Action::Stream {
-            key,
+            key: key.clone(),
             method: "git.runStackedAction",
             payload,
         });
+        // The streams open come back with a lost connection: this one would commit or push again.
+        self.streams.retain(|(open, ..)| *open != key);
     }
 
     /// Stream values, results and failures of git requests; `false` for
     /// other keys.
     pub(crate) fn git_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
         if key == PULL_REQUEST {
-            let Some(toast) = self.git.pulling.take() else {
+            let Some((toast, place)) = self.git.pulling.take() else {
                 return true;
             };
-            let settled = match result {
+            let mut settled = match result {
                 Ok(value) => {
                     let pulled = value["status"] == "pulled";
                     let reference = value["refName"].as_str().unwrap_or("HEAD");
@@ -638,6 +856,8 @@ impl App {
                 }
                 Err(error) => Toast::new(Kind::Error, "Pull failed").description(error.clone()),
             };
+            settled.description =
+                (settled.description).map(|words| self.about_place(&place, words));
             self.toasts.update(toast, settled);
             return true;
         }
@@ -653,12 +873,7 @@ impl App {
             .map_or(0.0, |ctx| ctx.input(|i| i.time));
         let event = match result {
             Err(error) => {
-                let toast = running.toast;
-                self.git.running = None;
-                self.toasts.update(
-                    toast,
-                    Toast::new(Kind::Error, "Action failed").description(error.clone()),
-                );
+                self.git_action_failed(error);
                 return true;
             }
             Ok(event) => event,
@@ -697,25 +912,27 @@ impl App {
                 running.output = None;
             }
             Some("action_finished") => {
-                let toast = running.toast;
-                self.git.running = None;
-                self.finish_git_action(toast, &event["result"]);
+                self.finish_git_action(&event["result"]);
                 return true;
             }
             Some("action_failed") => {
-                let toast = running.toast;
-                self.git.running = None;
-                self.toasts.update(
-                    toast,
-                    Toast::new(Kind::Error, "Action failed")
-                        .description(event["message"].as_str().unwrap_or("An error occurred.")),
-                );
+                let reason = event["message"].as_str();
+                self.git_action_failed(reason.unwrap_or("An error occurred."));
                 return true;
             }
             _ => {}
         }
         self.refresh_git_toast(now);
         true
+    }
+
+    fn git_action_failed(&mut self, reason: &str) {
+        if let Some(running) = self.git.running.take() {
+            let words = self.about_place(&running.run.place, reason.to_owned());
+            let failed = Toast::new(Kind::Error, "Action failed").description(words);
+            self.toasts.update(running.toast, failed);
+            self.git.keep_unmade(running.run);
+        }
     }
 
     /// The loading toast's title and its last hook line or elapsed time.
@@ -734,34 +951,58 @@ impl App {
             })
         });
         let mut toast = Toast::new(Kind::Loading, running.title.clone());
-        toast.description = description;
+        toast.description = description.map(|words| self.about_place(&running.run.place, words));
         self.toasts.update(running.toast, toast);
     }
 
     /// The server's result toast and its follow-up; a new feature branch
-    /// becomes the thread's branch (`syncThreadBranchAfterGitAction`).
-    fn finish_git_action(&mut self, toast: u64, result: &Value) {
-        if result["branch"]["status"] == "created"
-            && let (Some(name), Some(thread)) =
-                (result["branch"]["name"].as_str(), self.selected.clone())
+    /// becomes the thread's branch (`syncThreadBranchAfterGitAction`), but one
+    /// of another repository, or of a folder that the thread left, is not.
+    fn finish_git_action(&mut self, result: &Value) {
+        let Some(Running { toast, run, .. }) = self.git.running.take() else {
+            return;
+        };
+        let Run { place, branch, .. } = run;
+        let made = (result["branch"]["status"] == "created")
+            .then(|| result["branch"]["name"].as_str())
+            .flatten();
+        let thread = place.thread.as_deref().filter(|_| place.own);
+        if let (Some(name), Some(thread)) = (made, thread)
+            && self.thread_cwd(thread).as_ref() == Some(&place.cwd)
         {
-            let mut command = crate::model::command("thread.metadata.update", &thread);
+            let mut command = crate::model::command("thread.metadata.update", thread);
             command["branch"] = json!(name);
             self.dispatch(command);
         }
+        let branch = match made {
+            Some(name) => Some(Branch {
+                name: name.to_owned(),
+                is_default: false,
+            }),
+            None => branch,
+        };
         let notice = &result["toast"];
         let mut settled = Toast::new(
             Kind::Success,
             notice["title"].as_str().unwrap_or("Done").to_owned(),
         );
-        settled.description = notice["description"].as_str().map(str::to_owned);
+        settled.description = match notice["description"].as_str() {
+            Some(words) => Some(self.about_place(&place, words.to_owned())),
+            None => self.place_told_apart(&place),
+        };
         settled.timeout = Some(10.0);
         let cta = &notice["cta"];
         settled.action = match cta["kind"].as_str() {
+            // The thread's details show the next action of a repository beside its folder.
+            Some("run_action") if !place.own => None,
             Some("run_action") => cta["action"]["kind"].as_str().map(|action| {
+                let next = Run {
+                    branch,
+                    ..Run::new(place, action)
+                };
                 (
                     cta["label"].as_str().unwrap_or("Continue").to_owned(),
-                    toasts::Action::GitAction(action.to_owned()),
+                    toasts::Action::GitAction(Box::new(next)),
                 )
             }),
             Some("open_pr") => cta["url"].as_str().map(|url| {
@@ -784,24 +1025,19 @@ impl App {
         }
     }
 
-    /// The menu (`MenuPopup align="end"`): Commit, Push and the change
-    /// request, the disabled ones dimmed.
-    pub(crate) fn git_menu(&mut self, ui: &mut Ui) {
-        let Some(state) = self.git.menu.take() else {
-            return;
-        };
-        let status = self.git_status().cloned();
-        let has_remote = status
-            .as_ref()
-            .is_some_and(|s| s["hasPrimaryRemote"] == true);
+    /// The other actions on `place`: Commit, Push and the change request, those that cannot run
+    /// with their reason, then what is wrong with its branch.
+    pub(crate) fn git_items(&self, place: &Place) -> Vec<Item> {
+        let status = self.git_status(place);
+        let has_remote = status.is_some_and(|s| s["hasPrimaryRemote"] == true);
         let busy = self.git_busy();
-        let entries = build_menu_items(status.as_ref(), busy, has_remote);
+        let entries = build_menu_items(status, busy, has_remote);
         let mut items: Vec<Item> = entries
             .iter()
             .map(|entry| {
                 let mut item = Item::new(entry.id, entry.label.clone()).icon(entry.icon);
                 item.disabled = entry.disabled;
-                item.tooltip = menu_disabled_reason(entry, status.as_ref(), busy, has_remote);
+                item.tooltip = menu_disabled_reason(entry, status, busy, has_remote);
                 item
             })
             .collect();
@@ -817,7 +1053,7 @@ impl App {
             item.disabled = true;
             item
         };
-        if let Some(status) = &status {
+        if let Some(status) = status {
             let count = |key: &str| status[key].as_u64().unwrap_or(0);
             if status["refName"].is_null() {
                 items.push(note(
@@ -831,28 +1067,48 @@ impl App {
                 items.push(note("behind", "Behind upstream. Pull/rebase first."));
             }
         }
+        items
+    }
+
+    /// The header's menu (`MenuPopup align="end"`) of those of the thread's folder.
+    pub(crate) fn git_menu(&mut self, ui: &mut Ui) {
+        let Some((state, place)) = self.git.menu.take() else {
+            return;
+        };
+        // It hangs from the header of the thread that it was opened on.
+        if self.own_place().as_ref() != Some(&place) {
+            return;
+        }
         let mut open = Some(state);
-        let clicked = context_menu::show(ui, &mut open, &items);
-        self.git.menu = open;
-        let open_pr = status.as_ref().is_some_and(|s| s["pr"]["state"] == "open");
-        match clicked.as_deref() {
-            Some("commit") => {
+        let clicked = context_menu::show(ui, &mut open, &self.git_items(&place));
+        self.git.menu = open.map(|state| (state, place.clone()));
+        if let Some(id) = clicked {
+            self.run_git_item(&id, place);
+        }
+    }
+
+    /// Runs one of `git_items`.
+    pub(crate) fn run_git_item(&mut self, id: &str, place: Place) {
+        let status = self.git_status(&place);
+        let open_pr = status.is_some_and(|s| s["pr"]["state"] == "open");
+        match id {
+            "commit" => {
+                let status = status.cloned().unwrap_or_default();
+                let unmade = self.git.unmade.remove(&place.cwd);
+                let (message, excluded) = unmade.unwrap_or_default();
                 self.git.commit = Some(CommitDialog {
-                    message: String::new(),
-                    excluded: Default::default(),
+                    place,
+                    branch: Branch::of(&status),
+                    status,
+                    message,
+                    excluded,
                     editing: false,
                 });
             }
-            Some("push") => self.run_git_action(Run {
-                action: "push".into(),
-                ..Default::default()
-            }),
-            Some("pr") if open_pr => self.open_existing_pr(),
-            Some("pr") => self.run_git_action(Run {
-                action: "create_pr".into(),
-                ..Default::default()
-            }),
-            Some("publish") => self.open_publish_dialog(),
+            "push" => self.run_git_action(Run::new(place, "push")),
+            "pr" if open_pr => self.open_existing_pr(&place),
+            "pr" => self.run_git_action(Run::new(place, "create_pr")),
+            "publish" => self.open_publish_dialog(place),
             _ => {}
         }
     }
@@ -867,8 +1123,12 @@ impl App {
         let Some(mut dialog) = self.git.commit.take() else {
             return;
         };
-        let status = self.git_status().cloned().unwrap_or(Value::Null);
-        let files: Vec<(String, u64, u64)> = status["workingTree"]["files"]
+        if let Some(status) = self.git_status(&dialog.place) {
+            dialog.status = status.clone();
+        }
+        let refusal = self.git_branch_refusal(&dialog.place, dialog.branch.as_ref());
+        let apart = self.place_told_apart(&dialog.place);
+        let files: Vec<(String, u64, u64)> = dialog.status["workingTree"]["files"]
             .as_array()
             .into_iter()
             .flatten()
@@ -886,6 +1146,7 @@ impl App {
             .collect();
         let all_selected = dialog.excluded.is_empty();
         let none_selected = selected.is_empty();
+        let ready = !none_selected && refusal.is_none();
         let mut outcome = None;
         let mut cancelled = false;
         let mut open_file = None;
@@ -897,12 +1158,7 @@ impl App {
                 ui.painter()
                     .rect_filled(backdrop, 0.0, Color32::from_black_alpha(170));
                 let width = 512.0;
-                let list_height = if files.is_empty() {
-                    20.0
-                } else {
-                    176.0 + 8.0 + 20.0
-                };
-                let summary_height = 12.0 + 20.0 + 4.0 + 24.0 + 4.0 + list_height + 12.0;
+                let folder_height = if apart.is_some() { 24.0 } else { 0.0 };
                 let description = widgets::galley(
                     ui,
                     "Review and confirm your commit. Leave the message blank to auto-generate one.",
@@ -912,21 +1168,35 @@ impl App {
                     width - 48.0,
                 );
                 let description_height = description.size().y;
-                let height = 24.0
+                let refusal = refusal_told(ui, refusal.as_deref(), width - 48.0);
+                let refusal_height = refusal.as_ref().map_or(0.0, |told| told.size().y + 8.0);
+                let around_files = 12.0 + folder_height + 20.0 + 4.0 + 24.0 + 4.0 + 12.0;
+                let around_summary = 24.0
                     + 20.0
                     + 8.0
                     + description_height
                     + 12.0
                     + 4.0
-                    + summary_height
                     + 16.0
                     + 20.0
                     + 4.0
                     + 64.0
+                    + refusal_height
                     + 4.0
                     + 16.0
                     + 28.0
                     + 16.0;
+                // The files scroll: in a low window they give up their height, down to one line,
+                // before the buttons go out of it.
+                let room = screen.height() - 8.0 - around_summary - around_files - 28.0;
+                let list_height = room.clamp(28.0 + 8.0, 176.0);
+                let files_height = if files.is_empty() {
+                    20.0
+                } else {
+                    list_height + 8.0 + 20.0
+                };
+                let summary_height = around_files + files_height;
+                let height = around_summary + summary_height;
                 let popup = Rect::from_center_size(backdrop.center(), Vec2::new(width, height));
                 let popup_response =
                     ui.interact(popup, egui::Id::new("git-commit-popup"), Sense::click());
@@ -960,6 +1230,24 @@ impl App {
                 let cx = card.left() + 12.0;
                 let cw = card.width() - 24.0;
                 let mut cy = card.top() + 12.0;
+                let branch_x =
+                    cx + widgets::text_width(ui, "Branch", font(14.0, Weight::Regular)) + 8.0;
+                if let Some(name) = &apart {
+                    let place = &dialog.place;
+                    let regular = font(14.0, Weight::Regular);
+                    let muted = theme::muted_foreground();
+                    // Its own folder is told by the thread that works there.
+                    let label = if place.own { "Thread" } else { "Folder" };
+                    widgets::text(ui, Pos2::new(cx, cy), label, regular, muted, 20.0);
+                    let line = Rect::from_min_max(
+                        Pos2::new(branch_x, cy),
+                        Pos2::new(card.right() - 12.0, cy + 20.0),
+                    );
+                    let (medium, bright) = (font(14.0, Weight::Medium), theme::foreground());
+                    let id = ui.id().with("commit-folder");
+                    told(ui, line, id, name, medium, bright, Some(&place.cwd));
+                    cy += folder_height;
+                }
                 widgets::text(
                     ui,
                     Pos2::new(cx, cy),
@@ -968,17 +1256,15 @@ impl App {
                     theme::muted_foreground(),
                     20.0,
                 );
-                let branch_x =
-                    cx + widgets::text_width(ui, "Branch", font(14.0, Weight::Regular)) + 8.0;
                 widgets::text(
                     ui,
                     Pos2::new(branch_x, cy),
-                    status["refName"].as_str().unwrap_or("(detached HEAD)"),
+                    (dialog.branch.as_ref()).map_or("(detached HEAD)", |branch| &branch.name),
                     font(14.0, Weight::Medium),
                     theme::foreground(),
                     20.0,
                 );
-                if status["isDefaultRef"] == true {
+                if (dialog.branch.as_ref()).is_some_and(|branch| branch.is_default) {
                     let label = "Default branch";
                     let w = widgets::text_width(ui, label, font(14.0, Weight::Regular));
                     widgets::text(
@@ -1069,7 +1355,7 @@ impl App {
                         20.0,
                     );
                 } else {
-                    let list = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(cw, 176.0));
+                    let list = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(cw, list_height));
                     ui.painter().rect(
                         list,
                         CornerRadius::same(8),
@@ -1081,6 +1367,7 @@ impl App {
                     egui::ScrollArea::vertical()
                         .id_salt("commit-files")
                         .auto_shrink([false, false])
+                        .min_scrolled_height(0.0)
                         .show(&mut child, |ui| {
                             for (path, insertions, deletions) in &files {
                                 let excluded = dialog.excluded.contains(path);
@@ -1176,7 +1463,7 @@ impl App {
                                 }
                             }
                         });
-                    cy += 176.0 + 8.0;
+                    cy += list_height + 8.0;
                     let mono = theme::mono(13.0);
                     let added: u64 = selected.iter().map(|(_, i, _)| i).sum();
                     let removed: u64 = selected.iter().map(|(_, _, d)| d).sum();
@@ -1237,6 +1524,10 @@ impl App {
                         .desired_width(field.width() - 20.0)
                         .desired_rows(2),
                 );
+                if let Some(told) = refusal {
+                    let at = Pos2::new(left, field.bottom() + 8.0);
+                    ui.painter().galley(at, told, theme::warning_foreground());
+                }
                 // Footer: Cancel, Commit on new branch, Commit.
                 let footer_y = popup.bottom() - 16.0 - 28.0;
                 let mut right = popup.right() - 24.0;
@@ -1246,14 +1537,7 @@ impl App {
                     Pos2::new(right - commit_width, footer_y),
                     Vec2::new(commit_width, 28.0),
                 );
-                if dialog_button(
-                    ui,
-                    commit_rect,
-                    "commit-run",
-                    "Commit",
-                    true,
-                    !none_selected,
-                ) {
+                if dialog_button(ui, commit_rect, "commit-run", "Commit", true, ready) {
                     outcome = Some(false);
                 }
                 right = commit_rect.left() - 8.0;
@@ -1264,14 +1548,7 @@ impl App {
                     Pos2::new(right - branch_width, footer_y),
                     Vec2::new(branch_width, 28.0),
                 );
-                if dialog_button(
-                    ui,
-                    branch_rect,
-                    "commit-branch",
-                    branch_label,
-                    false,
-                    !none_selected,
-                ) {
+                if dialog_button(ui, branch_rect, "commit-branch", branch_label, false, ready) {
                     outcome = Some(true);
                 }
                 right = branch_rect.left() - 8.0;
@@ -1289,20 +1566,23 @@ impl App {
                 }
             });
         if let Some(path) = open_file
-            && let (Some(cwd), Some(editor)) = (self.workspace_cwd(), self.preferred_editor())
+            && let Some(editor) = self.preferred_editor()
         {
-            self.open_in_editor(&format!("{}/{path}", cwd.trim_end_matches('/')), editor);
+            let folder = dialog.place.cwd.trim_end_matches('/');
+            self.open_in_editor(&format!("{folder}/{path}"), editor);
         }
         match outcome {
             Some(feature_branch) => {
                 let message = dialog.message.trim().to_owned();
                 self.run_git_action(Run {
-                    action: "commit".into(),
+                    branch: dialog.branch,
                     message: (!message.is_empty()).then_some(message),
                     files: (!all_selected)
                         .then(|| selected.iter().map(|(p, ..)| p.clone()).collect()),
+                    excluded: dialog.excluded,
                     feature_branch,
                     skip_default_prompt: feature_branch,
+                    ..Run::new(dialog.place, "commit")
                 });
             }
             None if cancelled => {}
@@ -1314,13 +1594,16 @@ impl App {
         let Some(pending) = self.git.pending_default.take() else {
             return;
         };
-        let t = terminology(self.git_status());
         let (title, description, continue_label) = default_branch_copy(
             &pending.run.action,
-            &pending.branch,
+            &pending.branch.name,
             pending.includes_commit,
-            t,
+            pending.terms,
         );
+        let place = &pending.run.place;
+        let description = self.about_place(place, description);
+        let refusal = self.git_branch_refusal(place, Some(&pending.branch));
+        let ready = refusal.is_none();
         let mut decision: Option<Option<bool>> = None;
         egui::Area::new(egui::Id::new("git-default-branch-dialog"))
             .order(egui::Order::Foreground)
@@ -1346,8 +1629,10 @@ impl App {
                     20.0,
                     width - 48.0,
                 );
-                let height =
-                    24.0 + heading.size().y + 8.0 + body.size().y + 24.0 + 16.0 + 28.0 + 16.0;
+                let refusal = refusal_told(ui, refusal.as_deref(), width - 48.0);
+                let refusal_height = refusal.as_ref().map_or(0.0, |told| told.size().y + 8.0);
+                let text_height = heading.size().y + 8.0 + body.size().y + refusal_height;
+                let height = 24.0 + text_height + 24.0 + 16.0 + 28.0 + 16.0;
                 let popup = Rect::from_center_size(backdrop.center(), Vec2::new(width, height));
                 let popup_response =
                     ui.interact(popup, egui::Id::new("git-default-popup"), Sense::click());
@@ -1364,6 +1649,11 @@ impl App {
                     body,
                     theme::muted_foreground(),
                 );
+                if let Some(told) = refusal {
+                    let y = popup.top() + 24.0 + text_height - told.size().y;
+                    let at = Pos2::new(popup.left() + 24.0, y);
+                    ui.painter().galley(at, told, theme::warning_foreground());
+                }
                 let footer_y = popup.bottom() - 16.0 - 28.0;
                 let feature_label = "Check out feature branch & continue";
                 let feature_width =
@@ -1378,7 +1668,7 @@ impl App {
                     "default-feature",
                     feature_label,
                     true,
-                    true,
+                    ready,
                 ) {
                     decision = Some(Some(true));
                 }
@@ -1394,7 +1684,7 @@ impl App {
                     "default-continue",
                     &continue_label,
                     false,
-                    true,
+                    ready,
                 ) {
                     decision = Some(Some(false));
                 }
@@ -1420,6 +1710,12 @@ impl App {
             }),
         }
     }
+}
+
+/// Why the buttons of a dialog are off, laid out for a column `width` wide.
+fn refusal_told(ui: &Ui, refusal: Option<&str>, width: f32) -> Option<Arc<Galley>> {
+    let (small, color) = (font(12.0, Weight::Regular), theme::warning_foreground());
+    refusal.map(|words| widgets::galley(ui, words, small, color, 16.0, width))
 }
 
 /// `DialogPopup`: rounded-2xl, the popover surface, a soft shadow.

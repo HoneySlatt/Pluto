@@ -630,7 +630,9 @@ impl App {
             "composer.workspace" if self.selected.is_none() => {
                 self.toggle_menu("composer-workspace")
             }
-            "composer.branch" => self.toggle_menu(crate::ui::branch_picker::MENU),
+            "composer.branch" if self.own_folder_is_repo() => {
+                self.toggle_menu(crate::ui::branch_picker::MENU)
+            }
             "composer.previousWorktree" if self.selected.is_none() => {
                 let current = self.draft_workspace().and_then(|w| w.worktree.clone());
                 let Some((branch, path)) = self.draft_project().and_then(|project| {

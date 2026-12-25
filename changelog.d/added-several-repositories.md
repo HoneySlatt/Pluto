@@ -1,0 +1,4 @@
+- A project can hold several Git repositories. Settings → Project → Repositories lists them, adds a folder and removes one; removing deletes no file.
+- Choose which repositories a new worktree takes; the project remembers the choice.
+- A thread's details list its repositories, each with its branch, its changes and its pull request. Open one to commit, push, pull or publish it, or to initialize Git where there is none.
+- A project's own worktree commands run only once you approved their exact text, shown to its end.

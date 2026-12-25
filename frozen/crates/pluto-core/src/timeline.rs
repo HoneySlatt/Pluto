@@ -27,6 +27,7 @@ mod visibility;
 
 use visibility::{Answering, turn_ended};
 
+pub(crate) use run_changes::relative_folder;
 pub use run_changes::{
     FolderChanges, Repository, RunChanges, changes_of_run, repository_file_path, repository_scope,
 };

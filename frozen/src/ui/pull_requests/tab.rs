@@ -136,7 +136,7 @@ impl App {
             .and_then(url)
             .or_else(|| thread.linked_pull_request.as_ref().and_then(url))
             .or_else(|| thread.branch_pull_request.as_ref().and_then(url))
-            .or_else(|| self.git_pull_request_url())
+            .or_else(|| self.git_pull_request_url(&self.own_place()?))
     }
 
     /// Whether the open thread's branch has a pull request that this server reads.

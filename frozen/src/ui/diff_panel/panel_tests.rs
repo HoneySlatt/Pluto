@@ -146,8 +146,10 @@ impl Client {
                 });
             }
         }
+        // The thread's header asks for its task folder too, for itself.
         let (asked, others) = std::mem::take(&mut self.sent)
             .into_iter()
+            .filter(|sent| !sent.key.starts_with("thread-repositories:"))
             .partition(|sent| sent.method == method);
         self.sent = others;
         let asked: Vec<Sent> = asked;
@@ -1153,6 +1155,26 @@ fn repositories() -> Value {
             scope("tools", "/fixture/demo/tools", "tools")],
         "checkpoints": [checkpoint("c", "s", 1), checkpoint("d", "lib", 2),
             checkpoint("e", "api", 1), checkpoint("f", "tools", 1)]})
+}
+
+#[test]
+fn a_plain_folder_offers_the_diff_when_the_thread_reaches_repositories() {
+    let tracked = json!({"trackedFolders": [{"path": "/work/lib", "name": "lib"}]});
+    for (project, detail, offered) in [
+        (json!({}), json!({}), false),
+        (tracked, json!({}), true),
+        (json!({}), repositories(), true),
+    ] {
+        let mut client = Client::of(project, detail);
+        client.app().vcs = Some((CWD.into(), json!({"isRepo": false})));
+        let panel = client.app().panel_mut().expect("a thread is open");
+        panel.tabs.clear();
+        client.steps(3);
+        assert!(client.shows("Open a surface"), "{:?}", client.texts());
+        client.click("Diff");
+        let opened = client.app().panel().active_tab() == Some(&PanelTab::Diff);
+        assert_eq!(opened, offered);
+    }
 }
 
 #[test]

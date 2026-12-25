@@ -126,6 +126,41 @@ pub fn parts(text: &str) -> Vec<(Cow<'_, str>, bool)> {
     parts
 }
 
+/// `parts` of a command that someone reads to approve it: several empty lines in a row, which would
+/// push what follows them out of sight, are named too.
+pub fn command_parts(text: &str) -> Vec<(Cow<'_, str>, bool)> {
+    let mut shown = Vec::new();
+    // Where the text not yet in a part starts.
+    let mut rest = 0;
+    let (mut count, mut from, mut to) = (0, 0, 0);
+    let mut start = 0;
+    for line in text.split('\n').map(Some).chain([None]) {
+        if let Some(line) = line.filter(|line| line.chars().all(blank)) {
+            if count == 0 {
+                from = start;
+            }
+            count += 1;
+            to = start + line.len();
+        } else {
+            if count > 1 {
+                shown.extend(parts(&text[rest..from]));
+                shown.push((Cow::Owned(format!("{count} empty lines")), true));
+                rest = to;
+            }
+            count = 0;
+        }
+        start += line.map_or(0, |line| line.len() + 1);
+    }
+    shown.extend(parts(&text[rest..]));
+    shown
+}
+
+/// Whether `c` leaves its place empty on the screen, and has no name there.
+fn blank(c: char) -> bool {
+    // The braille cell without a dot is no space to Unicode.
+    c == '\u{2800}' || c.is_whitespace() && !undrawn(c)
+}
+
 /// `text` with those names in it, for what is drawn in one colour.
 pub fn named(text: &str) -> String {
     parts(text).into_iter().map(|(part, _)| part).collect()
@@ -135,14 +170,37 @@ pub fn named(text: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The parts, a run of names between brackets.
-    fn read(text: &str) -> String {
-        let parts = parts(text).into_iter();
-        let shown = parts.map(|(part, named)| match named {
+    /// `parts` in one text, a run of names between brackets.
+    fn bracketed(parts: Vec<(Cow<str>, bool)>) -> String {
+        let shown = parts.into_iter().map(|(part, named)| match named {
             true => format!("[{part}]"),
             false => part.into_owned(),
         });
         shown.collect()
+    }
+
+    fn read(text: &str) -> String {
+        bracketed(parts(text))
+    }
+
+    #[test]
+    fn empty_lines_in_a_row_are_named_in_a_command() {
+        for (text, shown) in [
+            ("a\n\n\n\nb", "a\n[3 empty lines]\nb"),
+            // Whatever leaves a line empty.
+            ("a\n \t\n\u{A0}\n\u{2800}\nb\n", "a\n[3 empty lines]\nb\n"),
+            ("\n\na\n\n\n", "[2 empty lines]\na\n[3 empty lines]"),
+            ("\n", "[2 empty lines]"),
+            // What a name stands for is not empty.
+            ("a\n\r\n\u{200B}\nb", "a\n[\\r]\n[U+200B]\nb"),
+            ("é\n\n\n\u{202E}b", "é\n[2 empty lines]\n[U+202E]b"),
+            // One alone parts two blocks, as in any script.
+            ("a\n\nb\n\nc\n", "a\n\nb\n\nc\n"),
+            ("a", "a"),
+            ("", ""),
+        ] {
+            assert_eq!(bracketed(command_parts(text)), shown, "{text:?}");
+        }
     }
 
     #[test]

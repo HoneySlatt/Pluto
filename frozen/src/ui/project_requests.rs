@@ -42,6 +42,12 @@ pub(crate) enum Asked {
     Move(Place),
     /// A thread without a project that becomes one.
     Promotion { thread: String, title: String },
+    /// A folder that goes into a project, or out of it.
+    Folder {
+        project: String,
+        path: String,
+        added: bool,
+    },
     /// Whether the open thread's folder is there.
     ThreadFolder,
     /// What stands at a path whose listing, by its key, failed or has nothing.
@@ -135,6 +141,9 @@ impl App {
                         .description(error.clone()),
                 });
             }
+            Asked::Folder { project, added, .. } => {
+                self.folders_changed(number, &project, added, result);
+            }
             Asked::ThreadFolder => self.thread_folder_checked(number, result),
             Asked::Listing { key, listing } => {
                 let standing = result.as_ref().ok().and_then(projects::standing);
@@ -156,6 +165,21 @@ impl App {
         self.projects.waiting.values().any(
             |asked| matches!(asked, Asked::Promotion { thread: waiting, .. } if waiting == thread),
         )
+    }
+
+    /// The folder that goes into `project` or out of it now, by its path, and whether it goes in.
+    pub(crate) fn folder_changing(&self, project: &str) -> Option<(&str, bool)> {
+        self.projects
+            .waiting
+            .values()
+            .find_map(|asked| match asked {
+                Asked::Folder {
+                    project: changed,
+                    path,
+                    added,
+                } if changed == project => Some((path.as_str(), *added)),
+                _ => None,
+            })
     }
 
     pub(crate) fn projects_connection_lost(&mut self) {

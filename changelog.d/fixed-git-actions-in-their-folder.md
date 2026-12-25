@@ -1,0 +1,3 @@
+- A commit or a push confirmed after switching threads runs in the folder of the thread it was asked for, never in the one now in sight.
+- A commit or a push is no longer sent again after a lost connection: it says that it was interrupted, and keeps the message and the files. A publication cut off says that its result is not known.
+- A thread in a plain folder no longer offers to commit in a repository around it.

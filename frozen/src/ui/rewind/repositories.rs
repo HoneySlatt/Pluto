@@ -7,6 +7,7 @@
 //! one can have no snapshot from before the turns undone: it keeps its changes then.
 use std::collections::BTreeSet;
 
+use pluto_core::repositories::TaskFolder;
 use serde_json::Value;
 
 use super::targets::holds_files;
@@ -50,15 +51,19 @@ pub(super) fn has_repositories(detail: &Detail) -> bool {
 }
 
 impl Restore {
-    /// Of a thread that works in a worktree, back to `checkpoint`. `folder` is its task folder, as
-    /// `workspace.taskFolder` gives it, or `null`.
-    pub(super) fn of(detail: &Detail, checkpoint: &Checkpoint, folder: &Value) -> Self {
+    /// Of a thread that works in a worktree, back to `checkpoint`. `folder` is its task folder, if
+    /// it has one.
+    pub(super) fn of(
+        detail: &Detail,
+        checkpoint: &Checkpoint,
+        folder: Option<&TaskFolder>,
+    ) -> Self {
         if checkpoint.conversation_only == Some(true) {
             return Self::default();
         }
         let turn = checkpoint.app_run_ordinal.unwrap_or(0);
         let mut restore = Self::default();
-        if folder.is_object() {
+        if folder.is_some() {
             for scope in &detail.checkpoint_scopes {
                 let id = scope["id"].as_str().unwrap_or_default();
                 if repository_scope(detail, id).is_some() {
@@ -72,7 +77,7 @@ impl Restore {
         restore.offers = if holds_files(checkpoint) {
             Some(Restores::Files)
         } else if checkpoint.status == "missing"
-            && folder["projectIsWorktree"] == false
+            && folder.is_some_and(|folder| folder.shares_project)
             && !restore.back.is_empty()
         {
             Some(Restores::Repositories)
@@ -175,6 +180,11 @@ mod tests {
         .unwrap()
     }
 
+    /// Of a thread whose task folder the server describes as `folder`.
+    fn restore_in(detail: &Detail, checkpoint: &Checkpoint, folder: &Value) -> Restore {
+        Restore::of(detail, checkpoint, TaskFolder::read(folder).as_ref())
+    }
+
     fn named(repositories: &[Undone]) -> Vec<(&str, usize)> {
         let named = repositories.iter();
         named.map(|r| (r.name.as_str(), r.files)).collect()
@@ -223,14 +233,14 @@ mod tests {
             checkpoint("api", 3, Some(3), "ready"),
         ]);
         let linked = json!({"projectIsWorktree": false});
-        let restore = Restore::of(&detail, &target("missing"), &linked);
+        let restore = restore_in(&detail, &target("missing"), &linked);
         assert_eq!(restore.offers, Some(Restores::Repositories));
         // A file that two turns changed counts once.
         assert_eq!(named(&restore.back), [("web", 3)]);
         assert_eq!(named(&restore.kept), [("api", 2)]);
 
         // The project's folder has its own snapshot: everything goes back.
-        let restore = Restore::of(
+        let restore = restore_in(
             &detail,
             &target("ready"),
             &json!({"projectIsWorktree": true}),
@@ -239,8 +249,8 @@ mod tests {
         assert_eq!(named(&restore.back), [("web", 3)]);
         // A repository of its own whose snapshot is missing restores nothing.
         let own = json!({"projectIsWorktree": true});
-        assert_eq!(Restore::of(&detail, &target("missing"), &own).offers, None);
-        assert_eq!(Restore::of(&detail, &target("error"), &linked).offers, None);
+        assert_eq!(restore_in(&detail, &target("missing"), &own).offers, None);
+        assert_eq!(restore_in(&detail, &target("error"), &linked).offers, None);
     }
 
     /// The turns that an earlier rewind undid are no longer in the conversation.
@@ -253,7 +263,7 @@ mod tests {
             checkpoint("api", 3, Some(3), "stale"),
         ]);
         let linked = json!({"projectIsWorktree": false});
-        let restore = Restore::of(&detail, &target("missing"), &linked);
+        let restore = restore_in(&detail, &target("missing"), &linked);
         assert_eq!(named(&restore.back), [("web", 2)]);
         assert_eq!(named(&restore.kept), []);
     }
@@ -267,9 +277,9 @@ mod tests {
         ]);
         assert!(has_repositories(&detail));
         for folder in [Value::Null, json!("none"), json!([])] {
-            let restore = Restore::of(&detail, &target("missing"), &folder);
+            let restore = restore_in(&detail, &target("missing"), &folder);
             assert_eq!(restore, Restore::default(), "{folder}");
-            let restore = Restore::of(&detail, &target("ready"), &folder);
+            let restore = restore_in(&detail, &target("ready"), &folder);
             assert_eq!(restore.offers, Some(Restores::Files));
             assert!(restore.back.is_empty() && restore.kept.is_empty());
         }
@@ -286,7 +296,7 @@ mod tests {
                     "deletions": 1}, "files": [{"path": "a"}]}]}))
         .unwrap();
         let folder = json!({"projectIsWorktree": "yes"});
-        let restore = Restore::of(&detail, &target("missing"), &folder);
+        let restore = restore_in(&detail, &target("missing"), &folder);
         assert_eq!(restore.offers, None);
         assert_eq!(
             restore.kept,
@@ -298,7 +308,7 @@ mod tests {
         );
         let nothing = Detail::default();
         assert!(!has_repositories(&nothing));
-        let restore = Restore::of(&nothing, &target("missing"), &json!({}));
+        let restore = restore_in(&nothing, &target("missing"), &json!({}));
         assert_eq!(restore, Restore::default());
     }
 }

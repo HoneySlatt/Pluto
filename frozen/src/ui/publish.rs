@@ -9,7 +9,9 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Strok
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::protocol::NO_RECEIPT;
 use crate::theme::{self, Weight, font};
+use crate::ui::git_actions::Place;
 use crate::ui::providers::add_instance::{
     Kind, dialog_button_enabled, step_strip_with, text_input,
 };
@@ -18,7 +20,7 @@ use crate::ui::widgets;
 
 const WIDTH: f32 = 576.0; // max-w-xl
 const STEPS: [&str; 3] = ["Provider", "Repository", "Summary"];
-const REQUEST: &str = "publish-repository";
+const REQUEST: &str = "publish-repository:";
 const SUCCESS: Color32 = Color32::from_rgb(0, 188, 125); // --success
 
 /// `PUBLISH_PROVIDER_OPTIONS`: kind, label, host, path placeholder, mark.
@@ -40,8 +42,8 @@ const PROVIDERS: [(&str, &str, &str, &str, &str); 3] = [
     ),
 ];
 
-#[derive(Default)]
 pub(crate) struct PublishDialog {
+    place: Place,
     step: usize,
     selected: Option<&'static str>,
     repository: Option<String>,
@@ -49,9 +51,42 @@ pub(crate) struct PublishDialog {
     remote: String,
     https: bool,
     advanced: bool,
-    pending: bool,
-    error: Option<String>,
+    /// The publication on its way, by its request's key. Only its answer counts.
+    asked: Option<String>,
+    failure: Option<Failure>,
     result: Option<Value>,
+}
+
+impl PublishDialog {
+    fn pending(&self) -> bool {
+        self.asked.is_some()
+    }
+}
+
+/// Why the repository is not known to be published.
+struct Failure {
+    title: &'static str,
+    reason: String,
+}
+
+impl Failure {
+    fn refused(reason: &str) -> Self {
+        Self {
+            title: "Publish failed",
+            reason: reason.to_owned(),
+        }
+    }
+
+    /// For `why`, nobody will tell what came of it.
+    fn unknown(why: &str) -> Self {
+        Self {
+            title: "Publish interrupted",
+            reason: format!(
+                "{why}. It is not known whether it was published: check the repository before \
+                 trying again."
+            ),
+        }
+    }
 }
 
 /// `getPublishProviderReadiness`: whether the host can publish, else why not.
@@ -100,32 +135,55 @@ fn valid_repository(path: &str) -> bool {
 }
 
 impl App {
-    pub(crate) fn open_publish_dialog(&mut self) {
+    /// For the repository at `place`.
+    pub(crate) fn open_publish_dialog(&mut self, place: Place) {
         if self.discovery.result.is_none() && !self.discovery.pending {
             self.request_discovery();
         }
         self.publish = Some(PublishDialog {
+            place,
+            step: 0,
+            selected: None,
+            repository: None,
+            public: false,
             remote: "origin".into(),
-            ..Default::default()
+            https: false,
+            advanced: false,
+            asked: None,
+            failure: None,
+            result: None,
         });
     }
 
     /// The publish's answer: the summary step, or the error under the form.
     pub(crate) fn publish_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
-        if key != REQUEST {
+        if !key.starts_with(REQUEST) {
             return false;
         }
-        if let Some(dialog) = &mut self.publish {
-            dialog.pending = false;
+        let waits = |dialog: &&mut PublishDialog| dialog.asked.as_deref() == Some(key);
+        if let Some(dialog) = self.publish.as_mut().filter(waits) {
+            dialog.asked = None;
             match result {
                 Ok(value) => {
                     dialog.result = Some(value.clone());
                     dialog.step = 2;
                 }
-                Err(error) => dialog.error = Some(error.clone()),
+                Err(error) if error == NO_RECEIPT => {
+                    dialog.failure = Some(Failure::unknown("The server did not answer in time"));
+                }
+                Err(error) => dialog.failure = Some(Failure::refused(error)),
             }
         }
         true
+    }
+
+    /// The connection dropped, and the answer with it.
+    pub(crate) fn publish_connection_lost(&mut self) {
+        if let Some(dialog) = &mut self.publish
+            && dialog.asked.take().is_some()
+        {
+            dialog.failure = Some(Failure::unknown("The connection dropped"));
+        }
     }
 
     /// The wizard over `screen`.
@@ -171,7 +229,7 @@ impl App {
         } else {
             provider.2.to_owned()
         };
-        let can_submit = ready && !dialog.pending && valid_repository(&repository);
+        let can_submit = ready && !dialog.pending() && valid_repository(&repository);
         let summaries = [
             Some(provider.1.to_owned()),
             dialog
@@ -195,12 +253,12 @@ impl App {
                 if dialog.advanced {
                     height += 12.0 + 16.0 + 6.0 + 32.0;
                 }
-                if dialog.pending {
+                if dialog.pending() {
                     height += 20.0 + 34.0;
-                } else if let Some(error) = &dialog.error {
+                } else if let Some(failure) = &dialog.failure {
                     let lines = widgets::galley(
                         ui,
-                        error,
+                        &failure.reason,
                         font(12.0, Weight::Regular),
                         Color32::WHITE,
                         16.0,
@@ -216,6 +274,7 @@ impl App {
         };
         let height = 137.0 + 20.0 + panel_height + 20.0 + 16.0 + 32.0 + 17.0;
         let d = Rect::from_center_size(screen.center(), Vec2::new(WIDTH, height));
+        let apart = self.place_told_apart(&dialog.place);
         let mut close = false;
         let mut submit = false;
         let mut open_url = None;
@@ -259,13 +318,19 @@ impl App {
                 }
                 let left = d.left() + 25.0;
                 let right = d.right() - 25.0;
-                widgets::text(
+                let title = match &apart {
+                    Some(name) => format!("Publish {name}"),
+                    None => "Publish repository".to_owned(),
+                };
+                widgets::text_in(
                     ui,
-                    Pos2::new(left, d.top() + 25.0),
-                    "Publish repository",
+                    Rect::from_min_max(
+                        Pos2::new(left, d.top() + 25.0),
+                        Pos2::new(right - 24.0, d.top() + 45.0),
+                    ),
+                    &title,
                     font(20.0, Weight::SemiBold),
                     theme::foreground(),
-                    20.0,
                 );
                 widgets::text(
                     ui,
@@ -353,19 +418,19 @@ impl App {
                         close |= button(ui, "Cancel", Kind::Outline, true);
                     }
                     _ => {
-                        let label = if dialog.pending {
+                        let label = if dialog.pending() {
                             "Publishing..."
                         } else {
                             "Publish"
                         };
                         submit |= button(ui, label, Kind::Primary, can_submit);
-                        if button(ui, "Back", Kind::Outline, !dialog.pending) {
+                        if button(ui, "Back", Kind::Outline, !dialog.pending()) {
                             dialog.step = 0;
                         }
                     }
                 }
             });
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !dialog.pending {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !dialog.pending() {
             close = true;
         }
         if open_settings {
@@ -377,17 +442,19 @@ impl App {
         if let Some(url) = open_url {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
-        if submit
-            && can_submit
-            && let Some(cwd) = self.workspace_cwd()
-        {
-            dialog.error = None;
-            dialog.pending = true;
+        let submit = submit && can_submit;
+        let refusal = submit.then(|| self.git_refusal(&dialog.place)).flatten();
+        if let Some(why) = refusal {
+            dialog.failure = Some(Failure::refused(why));
+        } else if submit {
+            let key = format!("{REQUEST}{}", uuid::Uuid::new_v4());
+            dialog.failure = None;
+            dialog.asked = Some(key.clone());
             self.send_request(
-                REQUEST.into(),
+                key,
                 "sourceControl.publishRepository",
                 json!({
-                    "cwd": cwd,
+                    "cwd": dialog.place.cwd,
                     "provider": provider_kind,
                     "repository": repository.trim(),
                     "visibility": if dialog.public { "public" } else { "private" },
@@ -623,7 +690,7 @@ fn repository_step(
     let mut text = repository.to_owned();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
     let response = child.add_enabled(
-        !dialog.pending,
+        !dialog.pending(),
         egui::TextEdit::singleline(&mut text)
             .id(egui::Id::new("publish-repository-path"))
             .frame(egui::Frame::NONE)
@@ -695,7 +762,7 @@ fn repository_step(
             theme::muted_foreground(),
             16.0,
         );
-        if response.clicked() && !dialog.pending {
+        if response.clicked() && !dialog.pending() {
             dialog.public = public;
         }
     }
@@ -771,7 +838,7 @@ fn repository_step(
                     theme::muted_foreground()
                 },
             );
-            if response.clicked() && !dialog.pending {
+            if response.clicked() && !dialog.pending() {
                 dialog.https = https;
             }
             x = rect.right() + 4.0;
@@ -781,7 +848,7 @@ fn repository_step(
     let box_rect = |height: f32| {
         Rect::from_min_size(Pos2::new(left, y + 20.0), Vec2::new(right - left, height))
     };
-    if dialog.pending {
+    if dialog.pending() {
         let rect = box_rect(34.0);
         ui.painter()
             .rect_filled(rect, CornerRadius::same(8), theme::overlay(0.035));
@@ -797,10 +864,10 @@ fn repository_step(
             font(12.0, Weight::Regular),
             theme::muted_foreground(),
         );
-    } else if let Some(error) = &dialog.error {
+    } else if let Some(failure) = &dialog.failure {
         let galley = widgets::galley(
             ui,
-            error,
+            &failure.reason,
             font(12.0, Weight::Regular),
             theme::alpha(theme::error_foreground(), 0.9),
             16.0,
@@ -817,7 +884,7 @@ fn repository_step(
         widgets::text(
             ui,
             Pos2::new(rect.left() + 13.0, rect.top() + 9.0),
-            "Publish failed",
+            failure.title,
             font(12.0, Weight::Medium),
             theme::error_foreground(),
             16.0,

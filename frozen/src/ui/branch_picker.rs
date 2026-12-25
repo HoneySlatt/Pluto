@@ -43,6 +43,8 @@ pub(crate) struct DraftWorkspace {
     pub(crate) branch: Option<String>,
     pub(crate) worktree: Option<String>,
     pub(crate) from_origin: Option<bool>,
+    /// The repositories chosen for its new worktree, by their paths (`ui/new_worktree.rs`).
+    pub(crate) repositories: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -215,6 +217,11 @@ fn trigger_label(
     value.to_owned()
 }
 
+/// The branch control's width around a label `text` wide: an icon on each side of it.
+fn control_width(text: f32) -> f32 {
+    7.0 + 12.0 + 2.0 + text + 2.0 + 12.0 + 7.0
+}
+
 /// `resolvePreviousWorktreeSeed`: the latest unarchived thread worktree of
 /// the project other than `current`.
 pub(crate) fn previous_worktree(
@@ -248,7 +255,7 @@ impl App {
             .filter(|w| w.project == project.id)
     }
 
-    fn draft_workspace_mut(&mut self) -> Option<&mut DraftWorkspace> {
+    pub(crate) fn draft_workspace_mut(&mut self) -> Option<&mut DraftWorkspace> {
         let project = self.draft_project()?.id;
         if self
             .draft_workspace
@@ -459,12 +466,7 @@ impl App {
         })
     }
 
-    /// The branch control at the strip's right end (`ComposerControl xs`):
-    /// its rect ends at `right`.
-    pub(crate) fn branch_control(&mut self, ui: &mut Ui, top: f32, right: f32, draft: bool) {
-        let Some(context) = self.branch_context(draft) else {
-            return;
-        };
+    fn branch_label(&mut self, context: &Context, draft: bool) -> String {
         let remote = context.value.as_deref().and_then(|value| {
             let listing = self.ref_listing(&context.cwd, "");
             listing
@@ -474,16 +476,35 @@ impl App {
                 .map(|r| r["isRemote"] == true)
         });
         let from_origin = draft && self.draft_start_from_origin();
-        let label = trigger_label(
+        trigger_label(
             context.value.as_deref(),
             context.selecting_base,
             remote,
             from_origin,
-        );
+        )
+    }
+
+    /// Where the branch control starts when it ends at `right`: what stands before it stops there.
+    pub(crate) fn branch_control_left(&mut self, ui: &Ui, right: f32, draft: bool) -> f32 {
+        let Some(context) = self.branch_context(draft) else {
+            return right;
+        };
+        let label = self.branch_label(&context, draft);
+        right - control_width(widgets::text_width(ui, &label, font(12.0, Weight::Regular)))
+    }
+
+    /// The branch control at the strip's right end (`ComposerControl xs`):
+    /// its rect ends at `right`.
+    pub(crate) fn branch_control(&mut self, ui: &mut Ui, top: f32, right: f32, draft: bool) {
+        let Some(context) = self.branch_context(draft) else {
+            return;
+        };
+        let from_origin = draft && self.draft_start_from_origin();
+        let label = self.branch_label(&context, draft);
         let label_font = font(12.0, Weight::Regular);
         let color = theme::alpha(theme::muted_foreground(), 0.7);
         let width = widgets::text_width(ui, &label, label_font.clone());
-        let start = right - 7.0 - 12.0 - 2.0 - width - 2.0 - 12.0 - 7.0;
+        let start = right - control_width(width);
         let control = Rect::from_min_max(Pos2::new(start, top + 4.0), Pos2::new(right, top + 28.0));
         let loading = self.ref_listing(&context.cwd, "").loading;
         let enabled = !loading && self.branch_picker.action.is_none();

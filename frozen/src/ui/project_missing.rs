@@ -77,7 +77,8 @@ impl App {
     pub(crate) fn composer_block(&self, draft: bool) -> Option<&str> {
         let keys = self.keys_block();
         let place = keys.or_else(|| self.move_send_block().or_else(|| self.folder_block()));
-        place.or_else(|| self.composer_retired(draft))
+        let place = place.or_else(|| self.composer_retired(draft));
+        place.or_else(|| self.repositories_block(draft))
     }
 
     /// Draws the card at the top of `body`; `false` when there is nothing to say.

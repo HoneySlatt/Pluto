@@ -568,21 +568,10 @@ impl View {
         if !response.has_focus() {
             return;
         }
-        hold_arrows(ui, id);
         show_focus(ui, &response, place, 3);
         let page = (place.height() - LINE).max(LINE);
-        let moves = [
-            (Key::ArrowUp, -SCROLL_STEP),
-            (Key::ArrowDown, SCROLL_STEP),
-            (Key::PageUp, -page),
-            (Key::PageDown, page),
-            (Key::Home, f32::NEG_INFINITY),
-            (Key::End, f32::INFINITY),
-        ];
-        for (key, by) in moves {
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
-                self.scroll_to(self.offset + by);
-            }
+        if let Some(offset) = scrolled_by_keys(ui, id, self.offset, page, self.room) {
+            self.scroll_to(offset);
         }
     }
 
@@ -652,6 +641,27 @@ impl View {
         }
         changed
     }
+}
+
+/// Where the keys pressed take the text `id`, which has the keyboard and is scrolled by `offset` out
+/// of `room`: they do as in a page that scrolls, a `page` at a time for some. None without one.
+pub(crate) fn scrolled_by_keys(ui: &Ui, id: Id, offset: f32, page: f32, room: f32) -> Option<f32> {
+    hold_arrows(ui, id);
+    let moves = [
+        (Key::ArrowUp, -SCROLL_STEP),
+        (Key::ArrowDown, SCROLL_STEP),
+        (Key::PageUp, -page),
+        (Key::PageDown, page),
+        (Key::Home, f32::NEG_INFINITY),
+        (Key::End, f32::INFINITY),
+    ];
+    let mut to = None;
+    for (key, by) in moves {
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+            to = Some((to.unwrap_or(offset) + by).clamp(0.0, room));
+        }
+    }
+    to
 }
 
 /// The arrows act on `id`, which has the keyboard, rather than leave it.

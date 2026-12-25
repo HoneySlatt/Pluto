@@ -47,6 +47,8 @@ pub enum View {
     CloneInto,
     /// The folder where a thread goes, a mode of its own.
     ThreadFolder,
+    /// A folder that goes into a project beside its own, a mode of its own.
+    ProjectFolder,
     /// The file picker, a mode of its own: Esc closes it.
     Files,
     /// Project content search, also a mode of its own.
@@ -96,7 +98,8 @@ impl PaletteState {
 
     /// Whether the view shown came from another one of the palette.
     fn in_submenu(&self) -> bool {
-        !self.stack.is_empty() && !self.in_mode() && self.view() != View::ThreadFolder
+        let alone = matches!(self.view(), View::ThreadFolder | View::ProjectFolder);
+        !self.stack.is_empty() && !self.in_mode() && !alone
     }
 }
 
@@ -714,7 +717,7 @@ impl App {
                 empty = Some(source.hint().to_owned());
                 Vec::new()
             }
-            View::Browse | View::CloneInto | View::ThreadFolder => {
+            View::Browse | View::CloneInto | View::ThreadFolder | View::ProjectFolder => {
                 let label = match view {
                     View::CloneInto => "Select where to clone",
                     _ => "Directories",
@@ -906,7 +909,7 @@ impl App {
         // Keyboard navigation.
         let folders = matches!(
             self.palette.view(),
-            View::Browse | View::CloneInto | View::ThreadFolder
+            View::Browse | View::CloneInto | View::ThreadFolder | View::ProjectFolder
         );
         let shown = (
             self.palette.stack.len(),

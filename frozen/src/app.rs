@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Pos2, Rect};
+use pluto_core::repositories;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -276,6 +277,12 @@ pub struct App {
     pub(crate) deleted_threads: crate::ui::deleted_threads::DeletedThreads,
     /// Adding projects and moving threads between them (`ui/project_requests.rs`).
     pub(crate) projects: crate::ui::project_requests::ProjectRequests,
+    /// The folders of each project beside its own (`ui/project_folders.rs`).
+    pub(crate) folders: crate::ui::project_folders::ProjectFolders,
+    /// The commands that make a project's worktrees, and their approval (`ui/worktree_layout.rs`).
+    pub(crate) worktree_layout: crate::ui::worktree_layout::WorktreeLayout,
+    /// What each project's new worktrees were last made of (`ui/new_worktree.rs`).
+    pub(crate) new_worktrees: crate::ui::new_worktree::NewWorktrees,
     /// Settings → Connections: who may use the server (`ui/access_settings.rs`).
     pub(crate) access: crate::ui::access_settings::AccessSettings,
     /// Settings → Connections: the linked machines (`ui/links_settings.rs`).
@@ -362,6 +369,7 @@ pub struct App {
     /// `subscribeDiscoveredLocalServers`: the latest server list.
     pub(crate) discovered_servers: Vec<Value>,
     pub(crate) local_servers: crate::ui::thread_servers::LocalServers,
+    pub(crate) thread_repositories: crate::ui::thread_repositories::ThreadRepositories,
     /// Whether `subscribeTerminalMetadata` runs.
     pub(crate) terminal_metadata_open: bool,
     /// The text menu (Electron's context menu) and the link under it.
@@ -966,6 +974,11 @@ impl App {
                 &read_ui_state(options.client_settings_path.as_deref())["seenThreads"],
             ),
             projects: Default::default(),
+            folders: Default::default(),
+            worktree_layout: Default::default(),
+            new_worktrees: crate::ui::new_worktree::NewWorktrees::from_saved(
+                &read_ui_state(options.client_settings_path.as_deref())["newWorktrees"],
+            ),
             access: Default::default(),
             links: Default::default(),
             handoffs: Default::default(),
@@ -1018,6 +1031,7 @@ impl App {
             discovered_servers: Vec::new(),
             terminal_metadata_open: false,
             local_servers: Default::default(),
+            thread_repositories: Default::default(),
             text_menu: None,
             pending_copy: false,
             cite: Default::default(),
@@ -1361,6 +1375,8 @@ impl App {
             self.tools_connection_lost();
             self.organize_connection_lost();
             self.projects_connection_lost();
+            self.folders.connection_lost();
+            self.layout_connection_lost();
             self.diagnostics.connection_lost();
             self.text_generators_lost();
             self.server_settings_lost();
@@ -1371,6 +1387,9 @@ impl App {
             self.moves_connection_lost();
             self.command_outputs_lost();
             self.local_servers_lost();
+            self.thread_repositories_lost();
+            self.git_connection_lost();
+            self.publish_connection_lost();
             self.work_locally_lost();
             self.session_restarts_lost();
             self.deleted_threads.connection_lost();
@@ -1701,31 +1720,9 @@ impl App {
     }
 
     fn vcs_event(&mut self, cwd: String, value: &Value) {
-        let mut status = match self.vcs.take() {
-            Some((old, status)) if old == cwd => status,
-            _ => Value::Object(Default::default()),
-        };
-        let mut merge = |part: &Value| {
-            if let (Some(target), Some(source)) = (status.as_object_mut(), part.as_object()) {
-                for (key, value) in source {
-                    target.insert(key.clone(), value.clone());
-                }
-            }
-        };
-        match value["_tag"].as_str() {
-            Some("snapshot") => {
-                merge(&value["local"]);
-                merge(&value["remote"]);
-                status["remoteKnown"] = Value::Bool(!value["remote"].is_null());
-            }
-            Some("localUpdated") => merge(&value["local"]),
-            Some("remoteUpdated") => {
-                merge(&value["remote"]);
-                status["remoteKnown"] = Value::Bool(!value["remote"].is_null());
-            }
-            _ => {}
-        }
-        self.vcs = Some((cwd, status));
+        let known = self.vcs.take().filter(|(old, _)| *old == cwd);
+        let status = known.map_or(Value::Null, |(_, status)| status);
+        self.vcs = Some((cwd, repositories::status_after(status, value)));
     }
 
     /// Shows `id` in the main view, or a new thread's draft. Asked by the panel's thread while it is
@@ -2188,6 +2185,13 @@ impl App {
             .map(|p| p.workspace_root.clone())
     }
 
+    /// Where the thread `id` works, while it is listed or open.
+    pub(crate) fn thread_cwd(&self, id: &str) -> Option<String> {
+        let open = || self.current_thread().filter(|thread| thread.id == id);
+        let thread = self.listed_thread(id).cloned().or_else(open)?;
+        self.cwd_of(&thread)
+    }
+
     /// Whether the thread being drawn works in the folder that the panel's files and the
     /// terminals are of: always, but for one in the panel with a folder of its own.
     pub(crate) fn shares_main_folder(&self) -> bool {
@@ -2260,6 +2264,8 @@ impl App {
         self.terminal_metadata.clear();
         self.terminal_metadata_open = false;
         self.forget_local_servers();
+        self.forget_thread_repositories();
+        self.forget_git();
         self.server_browser.leave();
         self.leave_pages();
         self.server_previews_listed.clear();
@@ -2274,6 +2280,8 @@ impl App {
         self.organize = Default::default();
         self.deleted_threads.forget_server();
         self.forget_projects();
+        self.folders.forget_server();
+        self.worktree_layout.forget_server();
         self.add_instance = None;
         // Its question was about that server.
         self.confirm = None;
@@ -2308,12 +2316,7 @@ impl App {
         self.tick_git_toast(ui.ctx());
         let open = self.selected.clone();
         match self.toasts.show(ui, rect, open.as_deref()) {
-            Some(crate::ui::toasts::Action::GitAction(action)) => {
-                self.run_git_action(crate::ui::git_actions::Run {
-                    action,
-                    ..Default::default()
-                });
-            }
+            Some(crate::ui::toasts::Action::GitAction(run)) => self.run_git_action(*run),
             Some(crate::ui::toasts::Action::OpenUrl(url)) => {
                 self.open_pull_request_at(&url, false);
             }
@@ -2340,6 +2343,9 @@ impl App {
             }
             Some(crate::ui::toasts::Action::Clone { project, action }) => {
                 self.clone_action(&project, action);
+            }
+            Some(crate::ui::toasts::Action::ReviewLayout(project)) => {
+                self.review_refused_layout(&project);
             }
             Some(crate::ui::toasts::Action::ReplaceDraft(prompt)) => {
                 self.replace_draft(prompt);
@@ -2421,6 +2427,9 @@ impl eframe::App for App {
             }
             self.link.ping();
         }
+        if back {
+            self.folders.window_back();
+        }
         self.next_turn(ui.ctx());
         self.watch_side_chat_start(ui.ctx());
         self.poll_events();
@@ -2462,9 +2471,11 @@ impl eframe::App for App {
         self.watch_links();
         self.watch_move();
         self.watch_recent_threads(ui.ctx());
-        // The dialogs about other machines take their keys before the rest of the window.
-        let over_window = self.links.dialog_open() || self.handoffs.dialog_open();
+        // These dialogs take their keys before the rest of the window.
+        let over_window =
+            self.links.dialog_open() || self.handoffs.dialog_open() || self.layout_dialog_open();
         if self.screen == Screen::Main {
+            self.layout_dialog(ui, rect);
             self.links_dialog(ui, rect);
             self.handoff_dialog(ui, rect);
         }
@@ -2609,10 +2620,11 @@ impl eframe::App for App {
             self.follow_areas(ui, rect);
         }
         self.announce(ui.ctx());
-        // On every screen: what no longer shows a command's output or the local servers no longer
-        // asks for them.
+        // On every screen: what no longer shows a command's output, the local servers or the state
+        // of a thread's repositories no longer asks for them.
         self.command_outputs_end_frame();
         self.discovered_servers_end_frame();
+        self.thread_repositories_end_frame();
         crate::ui::question_previews::end_frame(ui.ctx());
         self.settle_keyboard(ui.ctx());
         self.settle_provider_page(ui.ctx());
@@ -2834,6 +2846,7 @@ impl App {
         if self.thread_find_result(&key, &result)
             || self.command_output_result(&key, &result)
             || self.local_servers_result(&key, &result)
+            || self.thread_repositories_result(&key, &result)
             || self.turn_item_result(&key, &result)
             || self.work_locally_result(&key, &result)
             || self.turn_send_result(&key, &result)
@@ -2869,6 +2882,8 @@ impl App {
             || self.organize_settings_result(&key, &result)
             || self.access_result(&key, &result)
             || self.links_result(&key, &result)
+            || self.folders_result(&key, &result)
+            || self.layout_result(&key, &result)
             || self.move_result(&key, &result)
             || self.diagnostics_result(&key, &result)
             || self.text_generators_result(&key, &result)
@@ -3080,11 +3095,9 @@ impl App {
             .is_none_or(|(_, status)| status["isRepo"] != false)
     }
 
-    pub(crate) fn initialize_git(&mut self) {
-        let Some(cwd) = self.workspace_cwd() else {
-            return;
-        };
-        if self.vcs_init.is_some() {
+    /// Makes a repository of the folder `cwd`, one at a time.
+    pub(crate) fn initialize_git(&mut self, cwd: String) {
+        if self.vcs_init.is_some() || !self.connected() {
             return;
         }
         self.vcs_init = Some(cwd.clone());
@@ -3177,6 +3190,7 @@ fn ui_state(app: &App) -> Option<(std::path::PathBuf, String)> {
         "pullRequestWords": app.prs.unsent(),
         "pullRequestMergeMethod": app.prs.merge_method(),
         "issueFilters": app.issues.filters(),
+        "newWorktrees": app.new_worktrees.saved(),
         "issueWords": app.issues.unsent(),
         // Only these are kept across runs: the server version, the permissions, and the model of
         // few languages that the person keeps for dictation.

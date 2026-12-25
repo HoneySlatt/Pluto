@@ -132,7 +132,7 @@ impl App {
                 self.links_pull_requests() && self.linked_pull_request_count() > 0
                     || self.linked_issue_count() > 0
             }
-            "Diff" => self.workspace_is_repo(),
+            "Diff" => self.workspace_is_repo() || self.reaches_repositories(),
             PULL_REQUEST => self.has_branch_pull_request(),
             "Subagents" => self.subagents_available(),
             "Design" => !self.thread_pages().is_empty(),

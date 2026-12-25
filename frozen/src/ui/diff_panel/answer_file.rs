@@ -5,11 +5,9 @@
 //! A path that leads to a file as it is written wins. When several repositories hold it, the one
 //! the thread changed last is taken, as the likeliest the answer speaks of, and a notice names the
 //! others.
+use pluto_core::repositories::{self, GitRepository};
 use serde_json::{Value, json};
 
-use super::repositories::{
-    GitRepository, changed_repositories, folders_request, git_repositories, listed_repositories,
-};
 use crate::app::{App, Page};
 use crate::ui::toasts::Kind;
 
@@ -97,9 +95,9 @@ impl App {
             self.open_markdown_file(path);
             return;
         };
-        let changed = self.current_detail().as_deref().map(changed_repositories);
+        let changed = self.current_detail().as_deref().map(repositories::changed);
         let repositories = changed.unwrap_or_default();
-        let folders = folders_request(&self.state, &thread);
+        let folders = self.folders_request(&thread);
         if folders.is_none() && repositories.is_empty() {
             self.open_markdown_file(path);
             return;
@@ -157,8 +155,8 @@ impl App {
         let answer = result.as_ref().ok();
         if let Some(number) = key.strip_prefix(FOLDERS) {
             // An older server lists none: those the thread changed are left.
-            let reached = answer.map(|value| listed_repositories(value, &search.root));
-            search.repositories = git_repositories(search.repositories, reached.as_ref());
+            let reached = answer.map(|value| repositories::listed(value, &search.root));
+            search.repositories = repositories::reached(search.repositories, reached.as_ref());
             search.key = format!("{HOLDER}{number}");
             self.ask_who_holds(search);
         } else {

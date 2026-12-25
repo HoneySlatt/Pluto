@@ -68,8 +68,8 @@ pub(crate) enum Rewind {
 pub(crate) enum TaskFolder {
     /// The key of the question on its way.
     Asked(String),
-    /// `workspace.taskFolder`'s answer, `null` for any other folder, or why it did not come.
-    Known(Result<Value, String>),
+    /// The task folder, none for any other folder, or why the answer did not come.
+    Known(Result<Option<pluto_core::repositories::TaskFolder>, String>),
 }
 
 /// What became of a rewind.
@@ -244,7 +244,7 @@ impl App {
         let detail = self.current_detail();
         let changed = detail.is_some_and(|detail| repositories::has_repositories(&detail));
         let Some(worktree) = worktree.filter(|_| changed) else {
-            return TaskFolder::Known(Ok(Value::Null));
+            return TaskFolder::Known(Ok(None));
         };
         let key = format!("{FOLDER}{}", uuid::Uuid::new_v4());
         let payload = json!({"worktreePath": worktree});
@@ -261,7 +261,9 @@ impl App {
         if let Some(Rewind::Confirm { folder, .. }) = &mut self.rewind
             && matches!(folder, TaskFolder::Asked(asked) if asked == key)
         {
-            let answer = result.as_ref().map(|value| value["taskFolder"].clone());
+            let answer = result
+                .as_ref()
+                .map(pluto_core::repositories::TaskFolder::of);
             *folder = TaskFolder::Known(answer.map_err(Clone::clone));
         }
         key.starts_with(FOLDER)
@@ -295,7 +297,7 @@ impl App {
             };
             let mut checkpoints = detail.checkpoints.iter().filter(|_| isolated);
             let target = checkpoints.find(|c| c.id == *checkpoint && c.scope_id == *scope)?;
-            Some(Restore::of(&detail, target, folder))
+            Some(Restore::of(&detail, target, folder.as_ref()))
         });
         Some(Found::Known(restore.unwrap_or_default()))
     }
@@ -693,7 +695,7 @@ mod tests {
                 thread: "a".into(),
                 checkpoint: "c1".into(),
                 scope: "s".into(),
-                folder: TaskFolder::Known(Ok(Value::Null)),
+                folder: TaskFolder::Known(Ok(None)),
                 prompt: "Fix the bug".into(),
             });
             // egui measures a new area for a frame before it draws it.

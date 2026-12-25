@@ -1,6 +1,7 @@
 //! Main workspace: header (`ChatHeader.tsx`), the messages timeline
 //! (`MessagesTimeline.tsx`) and the empty/draft hero (`DraftHeroHeadline.tsx`).
 use eframe::egui::{self, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
+use pluto_core::repositories;
 
 use crate::app::App;
 use crate::model::{Detail, History, Project, VisibleItem};
@@ -163,7 +164,7 @@ impl App {
             // Hero + composer, vertically centered as one group.
             // Centered as one group; without the checkout strip it is 32px
             // shorter.
-            let strip = if self.workspace_is_repo() { 0.0 } else { 16.0 };
+            let strip = if self.offers_workspaces() { 0.0 } else { 16.0 };
             let composer_top = (body.center().y - 98.0 + strip).round();
             crate::ui::backdrop::paint_sky(
                 ui.painter(),
@@ -225,9 +226,15 @@ impl App {
         };
         let gap = if compact { 8.0 } else { 12.0 };
         if project.is_some() {
-            if !self.workspace_is_repo() {
+            self.follow_own_task_folder();
+            let own = self.own_place().filter(|_| self.own_folder_is_repo());
+            let holds = project.as_ref().is_some_and(repositories::has_folders);
+            let cwd = self.workspace_cwd();
+            let plain = cwd.filter(|cwd| self.task_folder_at(cwd) == Some(None));
+            // A plain folder that holds repositories is not asked to become one itself.
+            if let Some(cwd) = plain.filter(|_| !self.workspace_is_repo() && !holds) {
                 // Not a repository: a lone "Initialize Git" button.
-                let label = if self.vcs_init.is_some() {
+                let label = if self.vcs_init.as_ref() == Some(&cwd) {
                     "Initializing..."
                 } else {
                     "Initialize Git"
@@ -247,19 +254,19 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.initialize_git();
+                    self.initialize_git(cwd);
                 }
                 right = rect_button.left() - gap;
-            } else {
+            } else if let Some(place) = own {
                 // `GitActionsControl`: the suggested action and the menu.
-                let (action, icon) = self.git_quick_action();
+                let (action, icon) = self.git_quick_action(&place);
                 let split =
                     self.split_button(ui, right, &action.label, Some(icon), "git-action", compact);
                 if split.main {
-                    self.run_quick_git_action();
-                }
-                if split.menu {
-                    self.toggle_git_menu(split.chevron.right_bottom() + Vec2::new(0.0, 4.0));
+                    self.run_quick_git_action(place);
+                } else if split.menu {
+                    let at = split.chevron.right_bottom() + Vec2::new(0.0, 4.0);
+                    self.toggle_git_menu(at, place);
                 }
                 right = split.left - gap;
             }

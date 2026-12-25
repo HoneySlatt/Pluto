@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 use crate::theme::{self, Weight, font};
+use crate::ui::git_actions::Run;
 use crate::ui::widgets;
 
 const WIDTH: f32 = 360.0; // max-w-90
@@ -40,7 +41,7 @@ pub(crate) enum Kind {
 #[allow(clippy::enum_variant_names)] // `GitAction` names what it runs.
 pub(crate) enum Action {
     /// Runs a stacked git action (`GitRunStackedActionToastCta.run_action`).
-    GitAction(String),
+    GitAction(Box<Run>),
     OpenUrl(String),
     /// Opens a thread (`ThreadNotificationCoordinator`'s "Open thread").
     OpenThread(String),
@@ -55,6 +56,8 @@ pub(crate) enum Action {
     },
     /// Opens a new thread in a project (a clone's "Open project").
     OpenProject(String),
+    /// Shows the worktree commands of a project to have them approved.
+    ReviewLayout(String),
     /// A linked prompt replaces the composer's draft.
     ReplaceDraft(String),
     /// Copies a text of the user's that has no other place left.

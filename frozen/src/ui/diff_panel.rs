@@ -824,7 +824,9 @@ impl App {
         };
         let section = match &folder {
             // T3 names no repository: two of them may hold the same path.
-            GitFolder::Repository(repository) if !turn_scope => repository.review_section(section),
+            GitFolder::Repository(repository) if !turn_scope => {
+                repositories::review_section(repository, section)
+            }
             _ => section,
         };
         let shown = match key.as_ref().map(|k| (k, self.diffs.get(k))) {

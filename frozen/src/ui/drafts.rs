@@ -192,6 +192,8 @@ pub(crate) struct DraftSession {
     pub(crate) env_mode: Option<String>,
     pub(crate) branch: Option<String>,
     pub(crate) worktree: Option<String>,
+    /// Those chosen for its new worktree, by their paths.
+    pub(crate) repositories: Option<Vec<String>>,
 }
 
 impl DraftSession {
@@ -202,17 +204,23 @@ impl DraftSession {
             "envMode": self.env_mode,
             "branch": self.branch,
             "worktreePath": self.worktree,
+            "worktreeRepositories": self.repositories,
         })
     }
 
     fn read(entry: &Value) -> Self {
         let text = |key: &str| entry[key].as_str().map(str::to_owned);
+        let paths = entry["worktreeRepositories"].as_array();
         DraftSession {
             project_id: text("projectId"),
             created_at: text("createdAt").unwrap_or_default(),
             env_mode: text("envMode"),
             branch: text("branch"),
             worktree: text("worktreePath"),
+            repositories: paths.map(|paths| {
+                let paths = paths.iter().filter_map(Value::as_str);
+                paths.map(str::to_owned).collect()
+            }),
         }
     }
 }
@@ -505,6 +513,7 @@ impl App {
                 .unwrap_or_else(crate::model::now_iso),
             env_mode: self.draft_env_mode.as_ref().map(|(_, mode)| mode.clone()),
             branch: workspace.as_ref().and_then(|w| w.branch.clone()),
+            repositories: workspace.as_ref().and_then(|w| w.repositories.clone()),
             worktree: workspace.and_then(|w| w.worktree),
         }
     }
@@ -575,12 +584,14 @@ impl App {
             .zip(session.project_id.clone())
             .map(|(mode, project)| (project, mode));
         self.draft_workspace = session.project_id.clone().and_then(|project| {
-            (session.branch.is_some() || session.worktree.is_some()).then(|| {
+            let picked = session.branch.is_some() || session.worktree.is_some();
+            (picked || session.repositories.is_some()).then(|| {
                 crate::ui::branch_picker::DraftWorkspace {
                     project,
                     branch: session.branch.clone(),
                     worktree: session.worktree.clone(),
                     from_origin: None,
+                    repositories: session.repositories.clone(),
                 }
             })
         });
@@ -1430,8 +1441,17 @@ mod tests {
             env_mode: Some("worktree".into()),
             branch: Some("main".into()),
             worktree: None,
+            repositories: Some(vec!["/w/api".into(), "/w/web app".into()]),
         };
         assert_eq!(DraftSession::read(&session.entry()), session);
+        // None chosen is a choice too, and no choice is none.
+        for repositories in [Some(Vec::new()), None] {
+            let session = DraftSession {
+                repositories,
+                ..session.clone()
+            };
+            assert_eq!(DraftSession::read(&session.entry()), session);
+        }
     }
 
     #[test]

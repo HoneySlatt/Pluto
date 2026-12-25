@@ -7,11 +7,14 @@
 
 use pluto_core::clone_address::{CloneAddress, misses_repository};
 use pluto_core::projects::{self, Place};
+use pluto_core::repositories::{self, Named};
+use pluto_core::undrawn::named;
 use serde_json::{Value, json};
 use zeroize::Zeroize;
 
 use super::{Action, Browse, Icon, Item, PaletteState, View};
 use crate::app::App;
+use crate::model::Project;
 use crate::theme;
 use crate::ui::project_requests::{Asked, Here, UNREADABLE};
 use crate::ui::settings::SOURCE_CONTROL_PAGE;
@@ -44,6 +47,8 @@ pub(super) struct Adding {
     cloning: Option<Cloning>,
     /// The thread whose folder is chosen, and whether its whole project's is.
     moving: Option<(String, bool)>,
+    /// The project that the folder chosen goes into.
+    into: Option<String>,
     /// The request that the step waits for.
     pending: Option<u64>,
     /// Why the server refused the folder.
@@ -235,6 +240,27 @@ impl App {
         self.palette.adding.moving = Some((thread.to_owned(), whole_project));
     }
 
+    /// Opens the step that chooses a folder for `project` to have beside its own. It starts where
+    /// the project's folder is: a repository next to it is the common case.
+    pub(crate) fn choose_project_folder(&mut self, project: &str) {
+        let Some(root) = self.state.project(project).map(|p| &p.workspace_root) else {
+            return;
+        };
+        let own = projects::as_folder(root);
+        let start = projects::parent_of(&own).unwrap_or(&own).to_owned();
+        self.browse.clear();
+        self.palette = PaletteState::default();
+        self.palette.open = true;
+        self.palette.enter(View::ProjectFolder, start);
+        self.palette.adding.into = Some(project.to_owned());
+    }
+
+    /// The project that the step on screen adds a folder to, while it is there.
+    fn folder_goes_into(&self) -> Option<&Project> {
+        let project = self.palette.adding.into.as_deref();
+        project.and_then(|id| self.state.project(id))
+    }
+
     /// The ways to add a project that this server has.
     pub(super) fn project_sources(&self) -> Vec<Item> {
         let item = |icon, title, about: &str, action| {
@@ -294,7 +320,11 @@ impl App {
             "" => self.base_folder(),
             typed => typed.to_owned(),
         };
-        let path = projects::resolve_path(&typed, self.workspace_cwd().as_deref())?;
+        let current = match self.folder_goes_into() {
+            Some(project) => Some(project.workspace_root.clone()),
+            None => self.workspace_cwd(),
+        };
+        let path = projects::resolve_path(&typed, current.as_deref())?;
         Ok(Walk::from(&typed, path))
     }
 
@@ -494,6 +524,18 @@ impl App {
                     notes: self.thread_folder_notes(&chosen),
                 }
             }
+            View::ProjectFolder => {
+                let chosen = self.chosen_folder();
+                Step {
+                    placeholder: "/path/to/repository",
+                    submit: if busy { "Adding\u{2026}" } else { "Add folder" },
+                    ready: added(&chosen).is_some()
+                        && self
+                            .folder_goes_into()
+                            .is_some_and(|project| self.folder_changing(&project.id).is_none()),
+                    notes: self.project_folder_notes(&chosen),
+                }
+            }
             _ => return None,
         };
         step.ready &= !busy;
@@ -572,6 +614,31 @@ impl App {
         notes
     }
 
+    fn project_folder_notes(&self, chosen: &Chosen) -> Vec<Note> {
+        let Some(project) = self.folder_goes_into() else {
+            return vec![note(Tone::Warning, "This project was removed.")];
+        };
+        let project = named(&project.title);
+        let about = "Track a repository or folder anywhere on this project's machine.";
+        let mut notes = vec![
+            note(Tone::Strong, format!("Add folder to {project}")),
+            note(Tone::Plain, about),
+        ];
+        match chosen {
+            Chosen::Missing(_) => notes.push(note(Tone::Plain, "This folder does not exist.")),
+            Chosen::Unlisted => notes.push(note(Tone::Plain, CHECKING)),
+            Chosen::Folder(path) if added(chosen).is_none() => {
+                let words = format!("{path} cannot be added: choose a folder in it.");
+                notes.push(note(Tone::Plain, words));
+            }
+            _ => {}
+        }
+        notes.extend(unusable(chosen));
+        let refusal = self.palette.adding.error.as_deref();
+        notes.extend(refusal.map(|error| note(Tone::Error, error)));
+        notes
+    }
+
     /// The button of the step on screen, or Enter.
     pub(super) fn submit_project_step(&mut self) {
         let view = self.palette.view();
@@ -596,6 +663,7 @@ impl App {
             }
             View::CloneInto => self.submit_clone(),
             View::ThreadFolder => self.submit_thread_folder(),
+            View::ProjectFolder => self.submit_project_folder(),
             _ => None,
         };
         if pending.is_some() {
@@ -655,6 +723,13 @@ impl App {
         };
         self.palette.adding.error = None;
         Some(self.move_thread(&thread, place))
+    }
+
+    fn submit_project_folder(&mut self) -> Option<u64> {
+        let folder = added(&self.chosen_folder())?;
+        let project = self.folder_goes_into()?.id.clone();
+        self.palette.adding.error = None;
+        self.change_folders(&project, &folder, true)
     }
 
     pub(in crate::ui) fn repository_found(
@@ -753,12 +828,9 @@ impl App {
         self.start_draft(Some(id.to_owned()));
     }
 
-    /// The end of a move that the folder's step waited for; `false` when it waited for none.
-    pub(in crate::ui) fn thread_folder_moved(
-        &mut self,
-        number: u64,
-        refusal: Option<&str>,
-    ) -> bool {
+    /// The end of what a folder's step waited for, a thread's move or a project's change; `false`
+    /// when it waited for none.
+    pub(in crate::ui) fn folder_step_ended(&mut self, number: u64, refusal: Option<&str>) -> bool {
         if !self.palette.waited(number) {
             return false;
         }
@@ -768,6 +840,17 @@ impl App {
         }
         true
     }
+}
+
+/// The folder to add to a project (`resolveTrackedFolderInput`). The server takes a whole path: one
+/// that it could not list goes only if it was typed whole.
+fn added(chosen: &Chosen) -> Option<Named> {
+    let path = match chosen {
+        Chosen::Folder(path) => path,
+        Chosen::Unread(path) if path.starts_with('/') => path,
+        _ => return None,
+    };
+    repositories::to_add(path)
 }
 
 /// Why nothing sure can be done with the path typed.

@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::clone_address::{CloneAddress, without_logins};
+use crate::repositories::Named;
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -36,12 +37,24 @@ pub fn archive(project_id: &str, archived: bool) -> Value {
     update(project_id, "archived", archived)
 }
 
-fn update(project_id: &str, field: &str, on: bool) -> Value {
+/// `project.update` that adds `folder` to the project. It goes alone, never with the list that
+/// this client knows: another client may have changed it.
+pub fn track_folder(project_id: &str, folder: &Named) -> Value {
+    let folder = json!({"path": folder.path, "name": folder.name});
+    update(project_id, "trackFolders", json!([folder]))
+}
+
+/// `project.update` that takes the folder `path` out of the project. Its files stay.
+pub fn untrack_folder(project_id: &str, path: &str) -> Value {
+    update(project_id, "untrackFolders", json!([path]))
+}
+
+fn update(project_id: &str, field: &str, value: impl Into<Value>) -> Value {
     json!({
         "type": "project.update",
         "commandId": new_id(),
         "projectId": project_id,
-        field: on,
+        field: value.into(),
     })
 }
 
@@ -321,6 +334,20 @@ mod tests {
         assert_eq!(
             without_ids(archive("p", false), &["commandId"]),
             json!({"type": "project.update", "projectId": "p", "archived": false})
+        );
+        let folder = Named {
+            path: "/work/shared lib".into(),
+            name: "shared lib".into(),
+        };
+        assert_eq!(
+            without_ids(track_folder("p", &folder), &["commandId"]),
+            json!({"type": "project.update", "projectId": "p",
+                "trackFolders": [{"path": "/work/shared lib", "name": "shared lib"}]})
+        );
+        assert_eq!(
+            without_ids(untrack_folder("p", "/work/shared lib"), &["commandId"]),
+            json!({"type": "project.update", "projectId": "p",
+                "untrackFolders": ["/work/shared lib"]})
         );
         let address = CloneAddress::typed("https://u:tok@example.com/a/b.git");
         let mut clone = start_clone(&address.expect("an address"), "~/src/b");

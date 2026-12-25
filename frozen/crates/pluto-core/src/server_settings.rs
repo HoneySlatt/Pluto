@@ -9,6 +9,18 @@ pub const ON_RETURN: &str = "onReturn";
 pub const BEFORE_CACHE_EXPIRES: &str = "beforeCacheExpires";
 pub const NEVER: &str = "off";
 
+/// `managedCapabilityDenial`: why the organization that manages the server refuses `capability`,
+/// which `named` says in words; `None` when it does not.
+pub fn policy_denial(config: &Value, capability: &str, named: &str) -> Option<String> {
+    let policy = &config["managedPolicy"];
+    (policy["limits"][capability] == false).then(|| {
+        let name = policy["organization"].as_str().map(str::trim);
+        let name = name.filter(|name| !name.is_empty());
+        let name = name.unwrap_or("Your organization");
+        format!("{name}'s policy does not allow {named}.")
+    })
+}
+
 /// `globalIdleCompaction`: when idle threads are compacted; none from a server that has no such
 /// setting. A mode of a later server comes back by its name.
 pub fn idle_compaction(settings: &Value) -> Option<String> {

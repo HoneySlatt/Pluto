@@ -10,8 +10,9 @@
 //! linked machine has no thread here: its row says where it runs and how it
 //! goes.
 //!
-//! The thread's local servers (`thread_servers.rs`), then the automations bound
-//! to it (`ThreadAutomationsPanel.tsx`) come first: each scheduled task's
+//! The thread's repositories (`thread_repositories.rs`), its local servers
+//! (`thread_servers.rs`), then the automations bound to it
+//! (`ThreadAutomationsPanel.tsx`) come first: each scheduled task's
 //! schedule and next run, Edit (Settings), Run now and its pause switch.
 //!
 //! Settings → Appearance chooses which of these the card has (`ui::shown_items`). One that is
@@ -41,6 +42,7 @@ use crate::model::{Detail, Subagent, Thread};
 use crate::theme::{self, Weight, font};
 use crate::ui::settings_parts::show_focus;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
+use crate::ui::thread_repositories::Pick as RepositoryPick;
 use crate::ui::thread_servers::Pick as ServerPick;
 use crate::ui::widgets;
 
@@ -434,6 +436,7 @@ enum Pick {
     Merge(String),
     More(&'static str),
     TogglePrevious,
+    Repository(RepositoryPick),
     Server(ServerPick),
     ChooseItems,
 }
@@ -449,6 +452,7 @@ impl App {
     pub(crate) fn thread_details_card(&mut self, ui: &mut Ui, anchor: Rect) {
         if self.open_menu.as_deref() != Some(MENU) {
             self.thread_details.servers = None;
+            self.thread_repositories.close();
             return;
         }
         let (Some(thread), Some(detail)) = (self.current_thread(), self.current_detail()) else {
@@ -522,6 +526,11 @@ impl App {
                 Some(Err(error)) => (Vec::new(), Some(error.clone())),
                 None => (Vec::new(), None),
             };
+        let repositories = if self.detail_shows("repositories") {
+            self.thread_repositories(ui, &thread, &detail)
+        } else {
+            None
+        };
         let servers = if self.detail_shows("servers") {
             self.thread_servers(&thread.id, self.thread_details.servers)
         } else {
@@ -537,7 +546,8 @@ impl App {
         };
         // Where the thread runs, and its branch.
         let workspace = self.detail_shows("workspace");
-        let branch = (thread.branch.clone()).filter(|_| self.detail_shows("branch"));
+        let branch = (thread.branch.clone())
+            .filter(|_| self.detail_shows("branch") && self.own_folder_is_repo());
         let first_rows = usize::from(workspace) + usize::from(branch.is_some());
         let mut height = if first_rows > 0 {
             8.0 + first_rows as f32 * ROW + 10.0
@@ -546,10 +556,14 @@ impl App {
         };
         // So that an emptied card can be filled again.
         let relatives = lineage || !side_chats.is_empty();
-        let empty = first_rows == 0 && servers.is_none() && !automations_shown && !relatives;
+        let own = first_rows > 0 || repositories.is_some() || servers.is_some();
+        let empty = !own && !automations_shown && !relatives;
         if empty {
             height = 8.0 + ROW + 8.0;
         }
+        height += repositories
+            .as_ref()
+            .map_or(0.0, |section| section.height());
         height += servers.as_ref().map_or(0.0, |servers| servers.height());
         if automations_shown {
             height += 1.0 + 8.0 + 32.0 + 4.0 + automations.len() as f32 * AUTOMATION_ROW + 10.0;
@@ -681,6 +695,12 @@ impl App {
                                 section_rule(ui, clip, y);
                             }
                         };
+                        if let Some(repositories) = &repositories {
+                            rule(ui, y);
+                            let picked = repositories.show(ui, left, width, y);
+                            pick = picked.map(Pick::Repository).or(pick.take());
+                            y += repositories.height();
+                        }
                         if let Some(servers) = &servers {
                             rule(ui, y);
                             let picked = servers.show(ui, left, width, y).map(Pick::Server);
@@ -841,8 +861,11 @@ impl App {
                         );
                     });
             });
-        if widgets::pressed_outside(ui, &area.response, anchor)
-            || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        // A dialog opened from a repository is over the card: it takes the presses and the keys.
+        let under = self.git.dialog_open() || self.publish.is_some();
+        if !under
+            && (widgets::pressed_outside(ui, &area.response, anchor)
+                || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
         {
             open = None;
         }
@@ -908,6 +931,7 @@ impl App {
             Some(Pick::TogglePrevious) => {
                 self.thread_details.previous_open = !self.thread_details.previous_open;
             }
+            Some(Pick::Repository(pick)) => self.repositories_picked(ui.ctx(), &thread, pick),
             Some(Pick::Server(ServerPick::Open(server, intent))) => {
                 // The panel opens where the card is.
                 if intent == OpenIntent::Primary {

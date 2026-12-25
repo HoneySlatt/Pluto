@@ -13,6 +13,8 @@ use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::diagnostics_settings::DIAGNOSTICS_PAGE;
 use crate::ui::links_settings::LINKS_TARGET;
+use crate::ui::project_folders::REPOSITORIES_TARGET;
+use crate::ui::projects_page::PROJECT_PAGE;
 use crate::ui::providers::TEXT_GENERATORS;
 use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::settings::{
@@ -21,6 +23,7 @@ use crate::ui::settings::{
 use crate::ui::source_control::FETCH_TARGET;
 use crate::ui::tools_settings::{AGENTS_TARGET, TOOLS_PAGE};
 use crate::ui::widgets;
+use crate::ui::worktree_layout::LAYOUT_TARGET;
 
 const PULSE: f64 = 0.65;
 
@@ -175,6 +178,8 @@ impl App {
     pub(crate) fn search_settings(&self, query: &str) -> Vec<Found> {
         let mut found = search(query, self.auto_settlement_available());
         let known = crate::ui::keybindings::known_commands(&self.state.config["keybindings"]);
+        let place = self.settings_project_ref();
+        let place = place.filter(|project| !self.is_scratch(project) && !self.is_chats(project));
         found.retain(|found| match found.target.as_str() {
             id if id.starts_with("keybinding-") => {
                 known.contains(&id.trim_start_matches("keybinding-"))
@@ -184,6 +189,8 @@ impl App {
             crate::ui::fallback_model::ROW => self.has_fallback_model() && !self.is_project_scope(),
             AGENTS_TARGET => self.shows_agent_servers(),
             LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
+            REPOSITORIES_TARGET => place.is_some_and(|project| self.lists_folders(project)),
+            LAYOUT_TARGET => place.is_some_and(|project| self.shows_layout(project)),
             crate::ui::server_browser::profile::ROW => self.server_browser_enabled(),
             id if SERVER.iter().any(|item| item.id == id) => {
                 self.shows_server_row(id) || self.shows_workflow_row(id)
@@ -486,6 +493,18 @@ pub(super) const GENERAL_PAGE: usize = 0;
 /// The text generators, and the rows of `server_settings.rs`: `search_settings` offers those that
 /// this server has.
 const SERVER: &[Item] = &[
+    setting(
+        REPOSITORIES_TARGET,
+        "Repositories",
+        PROJECT_PAGE,
+        "tracked folders multi repo workspace code-workspace rescan add folder",
+    ),
+    setting(
+        LAYOUT_TARGET,
+        "Worktree layout",
+        PROJECT_PAGE,
+        "approve revoke approval create remove commands scripts t3.json",
+    ),
     setting(
         TEXT_GENERATORS,
         "Text generators",
