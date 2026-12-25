@@ -593,6 +593,51 @@ fn a_page_with_the_keyboard_is_a_field_to_the_shortcuts() {
     assert!(client.shows("Find in page"));
 }
 
+/// The window's shortcuts wait while a page has the keyboard: the key is the page's.
+#[test]
+fn a_page_with_the_keyboard_gets_the_keys_of_shortcuts() {
+    let (mut client, browser) = browsing();
+    let bound = json!({"command": "sidebar.toggle", "shortcut": {"key": "b", "modKey": true}});
+    client.app().state.config["keybindings"] = json!([bound]);
+    let open = client.app().sidebar_open;
+    press(&mut client, Key::B, Some(Key::B), CTRL);
+    assert_eq!(client.app().sidebar_open, open, "the sidebar stays");
+    let keys = browser.keys();
+    let told: Vec<_> = keys.iter().map(|k| (k.key.as_str(), k.pressed)).collect();
+    assert_eq!(told, [("b", true), ("b", false)]);
+    let zoom = client.harness.ctx.zoom_factor();
+    press(&mut client, Key::Minus, Some(Key::Minus), CTRL);
+    client.steps(2);
+    assert_eq!(client.harness.ctx.zoom_factor(), zoom, "the window's size");
+    assert_eq!(browser.keys().len(), 2);
+
+    // Shift+Escape gives the keyboard back: the shortcut is Pluto's again.
+    press(&mut client, Key::Escape, None, Modifiers::SHIFT);
+    press(&mut client, Key::B, Some(Key::B), CTRL);
+    assert_ne!(client.app().sidebar_open, open);
+    assert!(browser.keys().is_empty());
+}
+
+/// A page that loses the keyboard while a key is down hears it go up.
+#[test]
+fn a_key_does_not_stay_down_on_a_page_left() {
+    let (mut client, browser) = browsing();
+    client.harness.event(egui::Event::Key {
+        key: Key::W,
+        physical_key: Some(Key::W),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    client.steps(2);
+    assert_eq!(browser.keys().len(), 1);
+    client.app().panel_mut().expect("the panel").open = false;
+    client.steps(3);
+    let keys = browser.keys();
+    let told: Vec<_> = keys.iter().map(|k| (k.key.as_str(), k.pressed)).collect();
+    assert_eq!(told, [("w", false)]);
+}
+
 #[test]
 fn a_page_that_reloads_is_searched_again() {
     let (mut client, browser) = browsing();

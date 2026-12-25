@@ -262,7 +262,8 @@ impl App {
         let terminal_focus = self.terminal_focused();
         let focused = ui.memory(|m| m.focused().is_some()) && !terminal_focus;
         // A line of the sidebar or a button that has the keyboard writes nothing.
-        let editable = ui.ctx().text_edit_focused() || self.web_page_focused(ui.ctx());
+        let page_focus = self.web_page_focused(ui.ctx());
+        let editable = ui.ctx().text_edit_focused() || page_focus;
         let active = self.in_active_pane(|app| {
             let menu = app.open_menu.as_deref();
             let field = app.cite.editor_id;
@@ -309,6 +310,10 @@ impl App {
             ) else {
                 continue;
             };
+            // The page that has the keyboard may use the key: it keeps all but the browser's own.
+            if page_focus && !command.starts_with("preview.") {
+                continue;
+            }
             let handled = match command.as_str() {
                 // In the open project filter, the key is the highlighted project's.
                 "thread.pin" if self.pin_highlighted_project() => true,

@@ -159,6 +159,8 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   clicks in one shows its address before it opens in their browser (`ui/page_links.rs`). `frozen/src/server_browser.rs` shows
   the server's own browser tabs, streamed as JPEG frames over a second WebSocket
   (`/api/preview-stream/ws`). The files of the same names in `frozen/src/ui/` are their views.
+- **Keys on a page.** Each key goes to a page pressed and let go (`ui/preview/keys.rs`). While a
+  page has the keyboard, only the browser's own shortcuts run; Shift+Escape gives it back.
 - **Theme.** `frozen/src/theme.rs` holds Pluto's palette, one constant: the client has no light
   theme. Fonts and icons are in `assets/`; their licenses in [`NOTICE.md`](../NOTICE.md).
   `frozen/src/ui/motion.rs` asks the desktop once, at start, whether its animations are off (GTK's

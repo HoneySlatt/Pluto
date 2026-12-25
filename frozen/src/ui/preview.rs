@@ -178,6 +178,10 @@ impl App {
     /// page that lost the keyboard.
     pub(crate) fn preview_end_frame(&mut self, ctx: &egui::Context) {
         let focused = self.web_page_focused(ctx);
+        // Ctrl with +, - or 0 is the page's too: egui would change the window's size after it.
+        if ctx.options(|options| options.zoom_with_keyboard) == focused {
+            ctx.options_mut(|options| options.zoom_with_keyboard = !focused);
+        }
         let away = !focused || !ctx.input(|i| i.focused);
         if away && let Some(tab) = self.preview.held_on.take() {
             for stroke in keys::let_go(&mut self.preview.held) {
