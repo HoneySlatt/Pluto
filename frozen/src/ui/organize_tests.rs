@@ -853,7 +853,9 @@ fn a_snooze_option_moves_to_a_day_and_back() {
         2,
         "in the field, and in what it gives"
     );
-    client.click("Friday");
+    // The option's field: on most days, what it gives says "Friday" too.
+    let field = client.places("Friday")[0];
+    client.button_at(field, PointerButton::Primary, Modifiers::NONE);
     client.click("In");
     let (_, patch) = client.patch();
     assert_eq!(
