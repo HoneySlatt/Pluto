@@ -10,8 +10,9 @@ pub(crate) use pluto_core::commands::{launch_input, message_dispatch};
 
 use crate::app::App;
 use crate::model::{ModelSelection, RETIRED_DRIVERS, is_retired};
-use crate::requests::{PendingApproval, PendingUserInput};
+use crate::requests::{PendingApproval, PendingUserInput, Question};
 use crate::theme::{self, Weight, font};
+use crate::ui::composer_fold::LINE;
 use crate::ui::requests_panel::OVERLAP;
 use crate::ui::{cite, widgets};
 
@@ -23,6 +24,8 @@ pub(crate) use fresh_session::FreshSessions;
 pub(crate) use suggestion::PromptSuggestions;
 
 pub(crate) const MIN_TEXT_HEIGHT: f32 = 70.0;
+/// One line of it.
+const TEXT_LINE: f32 = 22.75;
 /// An icon-only picker: padding, 16px icon, 4px gap, chevron, padding.
 const ICON_PICKER: f32 = 11.0 + 16.0 + 4.0 + 14.0 + 9.0;
 /// The icon-only Build/Plan toggle.
@@ -55,11 +58,12 @@ pub fn runtime_label(mode: &str) -> (&'static str, &'static str) {
 
 /// What the composer is waiting on, in upstream priority order.
 /// How a send goes (`ComposerSubmissionIntent`): in the background, or
-/// followed by a new thread.
+/// followed by a new thread or by the next one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SendIntent {
     Background,
     AndNewThread,
+    AndNextThread,
 }
 
 #[derive(Clone)]
@@ -351,20 +355,40 @@ impl App {
         height.clamp(MIN_TEXT_HEIGHT, MAX_TEXT_HEIGHT)
     }
 
+    /// Whether no image and no file is attached to what has the field: the prompt, or the answer to
+    /// `question`.
+    pub(crate) fn nothing_attached(&self, question: Option<&Question>) -> bool {
+        self.composer_images.is_empty()
+            && self.composer_files.is_empty()
+            && self.files_being_read(question).is_empty()
+    }
+
     /// The attached images' row above the prompt (`mb-3 flex flex-wrap
     /// gap-2` of 64px thumbnails), wrapping to the editor width.
-    pub(crate) fn image_strip_height(&self, width: f32) -> f32 {
-        strip_height(self.composer_images.len(), self.composer_files.len(), width)
+    /// They are those of the answer to `question` while it has the field, else the prompt's.
+    pub(crate) fn image_strip_height(&self, width: f32, question: Option<&Question>) -> f32 {
+        let read = self.files_being_read(question).len();
+        let files = self.composer_files.len() + read;
+        strip_height(self.composer_images.len(), files, width)
     }
 
     fn surface_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
+        // A draft's never folds.
+        let fold = self.selected.is_some() && matches!(mode, Mode::Normal);
+        let given_back = self.timeline_view.fold.given_back;
+        self.open_surface_height(ui, width, mode) - if fold { given_back } else { 0.0 }
+    }
+
+    /// Its height when it is not folded (`composer_fold.rs`).
+    pub(crate) fn open_surface_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
         let strip = match (mode, self.active_question(mode)) {
             (_, Some(question)) => {
                 let (images, files) = self.answer_files(question);
-                strip_height(images, files, width)
+                let read = self.files_being_read(Some(question)).len();
+                strip_height(images, files + read, width)
             }
             (Mode::Question(_), None) => 0.0,
-            _ => self.image_strip_height(width),
+            _ => self.image_strip_height(width, None),
         };
         // The prompt-length alert takes a line under the editor.
         let alert = if self.prompt_length_error.is_some() {
@@ -394,7 +418,8 @@ impl App {
         } else {
             lower + queue
         };
-        let notices = Self::notices_height(&self.composer_notices(self.selected.is_none()));
+        let notices =
+            Self::notices_height(ui, width, &self.composer_notices(self.selected.is_none()));
         if below > 0.0 && notices > 0.0 {
             below + notices
         } else if notices > 0.0 {
@@ -430,11 +455,12 @@ impl App {
             }
     }
 
-    /// Height the composer overlay covers above the window bottom, banner included.
-    pub(crate) fn composer_overlay(&self, ui: &Ui, body: Rect, width: f32, mode: &Mode) -> f32 {
+    /// Height the composer overlay covers above the window bottom, banner included: that of the
+    /// composer when it is not folded.
+    pub(crate) fn composer_overlay(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
         let attached = self.attached(ui, width, mode);
         // Measured: the list keeps 26px more than the composer overlay (pt-2 + clearance).
-        body.bottom() - self.composer_layout_top(ui, body, width, mode) + attached + 26.0
+        20.0 + 32.0 + self.open_surface_height(ui, width, mode) + attached + 26.0
     }
 
     pub(crate) fn composer(
@@ -446,9 +472,16 @@ impl App {
         mode: &Mode,
     ) {
         let height = self.surface_height(ui, width, mode);
+        // Folded, it is one line with its button.
+        let fold = if draft {
+            0.0
+        } else {
+            self.timeline_view.fold.shown
+        };
+        let folded_to = |open: f32, line: f32| egui::lerp(open..=line, fold);
         let text_height = match mode {
             Mode::Approval(..) => 32.0,
-            _ => self.composer_text_height(ui, width, mode),
+            _ => folded_to(self.composer_text_height(ui, width, mode), TEXT_LINE),
         };
         let surface = Rect::from_min_size(top_left, Vec2::new(width, height));
         self.composer_rect = Some(surface);
@@ -579,7 +612,7 @@ impl App {
         let waiting = self.lend_field(mode);
         // What is attached to the prompt, or to the answer that has its place.
         let strip_height = if normal || waiting.is_some() {
-            self.image_strip_height(width)
+            self.image_strip_height(width, question)
         } else {
             0.0
         };
@@ -588,14 +621,16 @@ impl App {
             if answering {
                 let strip = Rect::from_min_size(at, Vec2::new(width - 34.0, strip_height));
                 let disabled = egui::UiBuilder::new().max_rect(strip).disabled();
-                self.composer_image_strip(&mut ui.new_child(disabled), at, width - 34.0);
+                self.composer_image_strip(&mut ui.new_child(disabled), at, width - 34.0, question);
             } else {
-                self.composer_image_strip(ui, at, width - 34.0);
+                self.composer_image_strip(ui, at, width - 34.0, question);
             }
         }
+        let text_top = folded_to(17.0 + strip_height, (LINE - TEXT_LINE) / 2.0);
+        let buttons = folded_to(0.0, self.timeline_view.fold.buttons + 8.0);
         let text_rect = Rect::from_min_size(
-            surface.min + Vec2::new(17.0, 17.0 + strip_height),
-            Vec2::new(width - 34.0, text_height),
+            surface.min + Vec2::new(17.0, text_top),
+            Vec2::new(width - 34.0 - buttons, text_height),
         );
         // The selected provider is gone from the catalog.
         let provider_unavailable =
@@ -634,15 +669,19 @@ impl App {
         // Attached images count as context, which hides the placeholder.
         if let Some(suggestion) = &suggestion {
             suggestion::paint(ui, text_rect, suggestion);
-        } else if (self.composer.is_empty()
-            && self.composer_images.is_empty()
-            && self.composer_files.is_empty())
+        } else if (self.composer.is_empty() && self.nothing_attached(question))
             || matches!(mode, Mode::Approval(..))
         {
-            // Painted here so it shares the editor's 22.75px line box.
-            let galley = placeholder_galley(ui, placeholder, text_rect.width());
-            ui.painter()
-                .galley(text_rect.min, galley, theme::muted_foreground());
+            let color = theme::muted_foreground();
+            if fold > 0.0 {
+                let line =
+                    Rect::from_min_size(text_rect.min, Vec2::new(text_rect.width(), TEXT_LINE));
+                widgets::text_in(ui, line, placeholder, theme::composer_font(), color);
+            } else {
+                // Painted here so it shares the editor's 22.75px line box.
+                let galley = placeholder_galley(ui, placeholder, text_rect.width());
+                ui.painter().galley(text_rect.min, galley, color);
+            }
         }
         if matches!(mode, Mode::Approval(..)) {
             self.composer_focus.follow(ui, None);
@@ -696,12 +735,16 @@ impl App {
             let keys = egui::Id::new(("composer-keys", self.in_panel()));
             widgets::fresh_answers(ui.ctx(), keys, opened);
         }
+        // `composer.sendAndNextThread` (Mod+Enter on a thread at rest). The next thread is the main
+        // view's: a side chat's message only goes.
+        let next = focused
+            && normal
+            && !draft
+            && !self.in_panel()
+            && !self.running()
+            && self.send_and_next_pressed(ui);
         // Ctrl or Cmd+Enter sends the other way during a turn.
-        // `composerRequiresModifier`: the Send shortcut setting decides
-        // whether a plain Enter sends or starts a new line.
-        let shortcut = self.client_setting("sendShortcut");
-        let modifier = shortcut == "mod-enter"
-            || (shortcut == "mod-enter-multiline" && self.composer.contains('\n'));
+        let modifier = self.sends_with_modifier();
         // `composer.sendBackground` (Mod+Enter, Mod+Alt+Enter on a draft)
         // and `composer.sendAndNewThread` (Mod+Alt+Enter on a thread).
         let alt_enter = focused
@@ -710,11 +753,12 @@ impl App {
         self.send_intent = match (draft, alt_enter, mod_enter) {
             (true, true, _) | (true, _, true) => Some(SendIntent::Background),
             (false, true, _) => Some(SendIntent::AndNewThread),
-            _ => None,
+            _ => next.then_some(SendIntent::AndNextThread),
         };
         let submit = (focused && !modifier && takes_unshifted(ui, Key::Enter))
             || alt_enter
             || mod_enter
+            || next
             || (comment_sent && normal);
         if focused && normal && self.composer_images.is_empty() && self.composer_files.is_empty() {
             self.recall_prompt(ui, editor_id, text_rect.width());
@@ -834,8 +878,12 @@ impl App {
             None => self.pane_has_keys(),
         };
         if attaches && !dropped.is_empty() && over {
-            let into = self.attach_here(mode);
-            crate::ui::attachments::add_dropped_files(&into, ui.ctx(), dropped);
+            if let Some(refusal) = self.no_files_here(mode) {
+                self.notify(crate::ui::toasts::Kind::Error, refusal);
+            } else {
+                let into = self.attach_here(mode);
+                crate::ui::attachments::add_dropped_files(&into, ui.ctx(), dropped);
+            }
         }
 
         if normal {
@@ -870,6 +918,7 @@ impl App {
             } else {
                 10.0
             };
+        let bar_top = folded_to(bar_top, surface.top() + (LINE - 28.0) / 2.0);
         let right = surface.right() - 17.0;
         let dictated = self.dictated_send(draft, mode);
         let spoken = dictated.is_some() || normal && self.dictating_here(draft);
@@ -884,6 +933,14 @@ impl App {
             }
             _ => self.send_actions(ui, right, bar_top, draft, submit, dictated),
         };
+        self.timeline_view.fold.buttons = right - actions_left;
+        let line = surface.with_max_x(actions_left - 4.0);
+        self.open_used_composer(ui, line, editor_id, focused);
+        if fold >= 1.0 {
+            return;
+        }
+        let opacity = ui.opacity();
+        ui.set_opacity(opacity * (1.0 - fold));
         // The context window meter sits between the attach button and the actions.
         let meter = Rect::from_min_size(
             Pos2::new(actions_left - 8.0 - 28.0, bar_top),
@@ -1084,11 +1141,19 @@ impl App {
         if let Some(rect) = traits_rect {
             self.traits_menu(ui, rect, draft);
         }
+        ui.set_opacity(opacity);
     }
 
     /// The attached images: 64px thumbnails (`h-16 w-16 rounded-lg border
     /// border-border/80 bg-background`) with their remove button.
-    pub(crate) fn composer_image_strip(&mut self, ui: &mut Ui, origin: Pos2, width: f32) {
+    /// `question` is the one whose answer has the field, if any.
+    pub(crate) fn composer_image_strip(
+        &mut self,
+        ui: &mut Ui,
+        origin: Pos2,
+        width: f32,
+        question: Option<&Question>,
+    ) {
         let per_row = (((width + 8.0) / 72.0).floor() as usize).max(1);
         let mut remove = None;
         let mut preview = None;
@@ -1164,7 +1229,7 @@ impl App {
             } else {
                 8.0
             };
-        self.composer_file_chips(ui, Pos2::new(origin.x, files_top), width);
+        self.composer_file_chips(ui, Pos2::new(origin.x, files_top), width, question);
         if let Some(index) = remove {
             self.composer_images.remove(index);
         } else if let Some(index) = preview {
@@ -1186,62 +1251,86 @@ impl App {
     }
 
     /// Pluto: the attached files as chips, each with its upload state and
-    /// a remove button.
-    fn composer_file_chips(&mut self, ui: &mut Ui, origin: Pos2, width: f32) {
+    /// a remove button, then those still being read.
+    fn composer_file_chips(
+        &mut self,
+        ui: &mut Ui,
+        origin: Pos2,
+        width: f32,
+        question: Option<&Question>,
+    ) {
         use crate::ui::attachments::{
-            FILE_CHIP, file_grid, file_kind, format_size, paint_file_chip,
+            FILE_CHIP, file_grid, file_kind, format_size, paint_file_chip, paint_sent_image,
         };
-        let (per_row, _) = file_grid(self.composer_files.len(), width);
-        let mut remove = None;
-        for (index, file) in self.composer_files.iter().enumerate() {
-            let chip = Rect::from_min_size(
-                origin
-                    + Vec2::new(
-                        (index % per_row) as f32 * (FILE_CHIP.x + 8.0),
-                        (index / per_row) as f32 * (FILE_CHIP.y + 8.0),
-                    ),
-                FILE_CHIP,
+        let being_read = self.files_being_read(question);
+        let attached = self.composer_files.len();
+        let (per_row, _) = file_grid(attached + being_read.len(), width);
+        let place = |index: usize| {
+            let across = (index % per_row) as f32 * (FILE_CHIP.x + 8.0);
+            let down = (index / per_row) as f32 * (FILE_CHIP.y + 8.0);
+            Rect::from_min_size(origin + Vec2::new(across, down), FILE_CHIP)
+        };
+        let removed = |ui: &mut Ui, chip: Rect, id: &str, name: &str| {
+            let close = Rect::from_min_size(
+                Pos2::new(chip.right() - 4.0 - 22.0, chip.top() + 4.0),
+                Vec2::splat(22.0),
             );
+            widgets::icon_button(
+                ui,
+                close,
+                ("composer-file-remove", id),
+                "x",
+                14.0,
+                theme::muted_foreground(),
+                &format!("Remove {name}"),
+            )
+            .clicked()
+        };
+        let mut remove = None;
+        let mut retry = None;
+        for (index, file) in self.composer_files.iter().enumerate() {
+            let chip = place(index);
             let (detail, color) = match &file.upload {
                 None => ("Uploading…".to_owned(), theme::muted_foreground()),
-                Some(Err(_)) => ("Upload failed".to_owned(), theme::error_foreground()),
+                Some(Err(_)) => (
+                    "Upload failed · Retry".to_owned(),
+                    theme::error_foreground(),
+                ),
                 Some(Ok(_)) => (
                     format!("{} · {}", file_kind(&file.name), format_size(file.size)),
                     theme::muted_foreground(),
                 ),
             };
-            paint_file_chip(ui, chip, &file.name, &detail, color);
+            let icon = paint_file_chip(ui, chip, &file.name, &detail, color);
+            paint_sent_image(ui, icon, file);
             if let Some(Err(error)) = &file.upload {
-                ui.interact(
-                    chip,
-                    ui.id().with(("composer-file", &file.id)),
-                    Sense::hover(),
-                )
-                .on_hover_text(error);
+                let id = ui.id().with(("composer-file", &file.id));
+                let response = ui.interact(chip, id, Sense::click()).on_hover_text(error);
+                let label = format!("Upload {} again", file.name);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label)
+                });
+                crate::ui::settings_parts::show_focus(ui, &response, chip, 12);
+                if response.clicked() {
+                    retry = Some(file.id.clone());
+                }
             }
-            let close = Rect::from_min_size(
-                Pos2::new(chip.right() - 4.0 - 22.0, chip.top() + 4.0),
-                Vec2::splat(22.0),
-            );
-            if widgets::icon_button(
-                ui,
-                close,
-                ("composer-file-remove", &file.id),
-                "x",
-                14.0,
-                theme::muted_foreground(),
-                &format!("Remove {}", file.name),
-            )
-            .clicked()
-            {
+            if removed(ui, chip, &file.id, &file.name) {
                 remove = Some(index);
             }
         }
-        if let Some(index) = remove {
-            let file = self.composer_files.remove(index);
-            if let Some(Ok(attachment)) = file.upload {
-                self.delete_upload(&attachment);
+        // A disk may never answer: the message can then leave without them.
+        for (index, (id, name)) in being_read.iter().enumerate() {
+            let chip = place(attached + index);
+            paint_file_chip(ui, chip, name, "Reading…", theme::muted_foreground());
+            if removed(ui, chip, id, name) {
+                self.take_back_file(question, ui.ctx(), id);
             }
+        }
+        if let Some(index) = remove {
+            self.remove_file(index);
+        } else if let Some(id) = retry {
+            self.retry_upload(&id);
         }
     }
 
@@ -1353,8 +1442,7 @@ impl App {
             self.queued_edit_sendable()
         } else {
             !self.composer.trim().is_empty()
-                || !self.composer_images.is_empty()
-                || !self.composer_files.is_empty()
+                || !self.nothing_attached(None)
                 || self.dictating_here(draft)
         };
         let running = !draft && self.running();
@@ -2114,12 +2202,26 @@ impl App {
     }
 
     pub(crate) fn composer_model_selection(&self, draft: bool) -> ModelSelection {
-        if let Some(selection) = self.composer_selection.get(&self.composer_key(draft)) {
+        if let Some(selection) = self.picked_model(draft) {
             return selection.clone();
         }
         if !draft && let Some(thread) = self.current_thread() {
             return thread.model_selection.clone();
         }
+        match self.draft_default_model(draft) {
+            Some(default) => self.default_or_fallback(default),
+            // Without a default, the last model picked (`applyStickyState`).
+            None => self.sticky_model(draft).unwrap_or_default(),
+        }
+    }
+
+    /// The model picked in this composer.
+    pub(crate) fn picked_model(&self, draft: bool) -> Option<&ModelSelection> {
+        self.composer_selection.get(&self.composer_key(draft))
+    }
+
+    /// The model a draft starts on by itself, unless the last one picked decides.
+    pub(crate) fn draft_default_model(&self, draft: bool) -> Option<ModelSelection> {
         // A draft starts on its project's default model.
         let settings = match self.draft_project().filter(|_| draft) {
             Some(project) => self.project_default_model(&project),
@@ -2129,11 +2231,10 @@ impl App {
             && !selection.model.is_empty()
             && self.retired_agent(&selection.instance_id).is_none()
         {
-            return selection;
+            return Some(selection);
         }
-        // Without a default, the last model picked (`applyStickyState`).
-        if let Some(selection) = self.sticky_model(draft) {
-            return selection;
+        if self.sticky_model(draft).is_some() {
+            return None;
         }
         for provider in self.providers() {
             if provider["status"] != "ready" || is_retired(provider) {
@@ -2148,14 +2249,14 @@ impl App {
                 .find(|m| m["isDefault"] == true)
                 .or(models.first())
             {
-                return ModelSelection {
+                return Some(ModelSelection {
                     instance_id: provider["instanceId"].as_str().unwrap_or_default().into(),
                     model: model["slug"].as_str().unwrap_or_default().into(),
                     options: None,
-                };
+                });
             }
         }
-        ModelSelection::default()
+        None
     }
 
     /// The server reads context records (`capabilities.inlineMessageContext`).
@@ -2260,6 +2361,14 @@ impl App {
         caret_at_end(ui.ctx(), editor_id, &self.composer);
     }
 
+    /// `composerRequiresModifier`: the Send shortcut setting decides whether a plain Enter sends or
+    /// starts a new line.
+    pub(crate) fn sends_with_modifier(&self) -> bool {
+        let shortcut = self.client_setting("sendShortcut");
+        shortcut == "mod-enter"
+            || (shortcut == "mod-enter-multiline" && self.composer.contains('\n'))
+    }
+
     /// `resolveComposerDispatchMode`: during a turn the follow-up behavior
     /// decides between queueing and steering; Ctrl or Cmd flips it.
     fn submit_message(&mut self, draft: bool, alternate: bool) {
@@ -2275,7 +2384,7 @@ impl App {
 
     fn send_message(&mut self, draft: bool, mode: &str) {
         let text = self.composer.trim().to_owned();
-        if text.is_empty() && self.composer_images.is_empty() && self.composer_files.is_empty() {
+        if text.is_empty() && self.nothing_attached(None) {
             return;
         }
         if self.composer_owner != self.composer_key(draft) {
@@ -2287,6 +2396,7 @@ impl App {
             );
             return;
         }
+        self.name_copies();
         if self.waits_for_skill_text(draft) || self.send_aside() || self.send_command(draft) {
             return;
         }
@@ -2355,8 +2465,10 @@ impl App {
                 return;
             }
             // Pluto: the chat space keeps the last chat model as its default,
-            // so Chat mode has its own default model.
-            if self.is_chats(&project) && project.default_model_selection.as_ref() != Some(&chosen)
+            // so Chat mode has its own default model. One taken by fallback is no choice.
+            if self.is_chats(&project)
+                && project.default_model_selection.as_ref() != Some(&chosen)
+                && !self.starts_on_fallback()
             {
                 self.dispatch(json!({
                     "type": "project.update",
@@ -2473,7 +2585,14 @@ impl App {
         {
             self.acknowledge_woke(&thread.id, &woke);
         }
+        // The next thread is the one after this one now: a turn that starts moves it in the list.
+        let next = (self.send_intent == Some(SendIntent::AndNextThread))
+            .then(|| self.next_after(&thread_id, &[], false))
+            .flatten();
         self.start_turn(send);
+        if !draft {
+            self.timeline_view.sent();
+        }
         self.chat_mode.research = false;
         self.chat_mode.image = false;
         match (draft, self.send_intent.take()) {
@@ -2497,7 +2616,11 @@ impl App {
                 let project = self.current_thread().map(|t| t.project_id.clone());
                 self.start_draft(project);
             }
-            (false, _) => {}
+            (false, _) => {
+                if let Some(next) = next {
+                    self.go_to(next);
+                }
+            }
         }
     }
 

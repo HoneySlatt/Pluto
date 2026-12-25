@@ -8,11 +8,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::model::{Detail, Subagent, Thread};
 pub(crate) use crate::ui::lifecycle::active as working;
 use crate::ui::lifecycle::plain_detail;
+use crate::ui::subagents::card::running_on;
 use crate::ui::thread_details::{Stop, stop_of_agent};
 
 /// What a thread, or one under it, is doing that its tab and its row show.
@@ -150,6 +151,9 @@ pub(crate) struct Member {
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,
     pub detail: Option<String>,
+    pub model: Option<String>,
+    /// `workflowMemberModelSelection`: its effort and its speed.
+    pub options: Option<Value>,
 }
 
 impl Member {
@@ -289,6 +293,13 @@ fn member(agent: &Value, at: usize, coordinator: &'static str) -> Member {
         started_at,
         ended_at,
         detail: result.and_then(|text| compact(&text)),
+        model: text("model"),
+        options: text("model").map(|_| {
+            let effort = text("effort").map(|effort| json!({"id": "effort", "value": effort}));
+            let speed = text("speed");
+            let speed = speed.map(|speed| json!({"id": "fastMode", "value": speed == "fast"}));
+            effort.into_iter().chain(speed).collect()
+        }),
     }
 }
 
@@ -310,6 +321,8 @@ pub(crate) struct Row {
     /// The instance and the model it runs on, and its provider's driver.
     pub instance: String,
     pub model: Option<String>,
+    /// The options of that model, when they are known.
+    pub options: Option<Value>,
     pub driver: String,
     /// Its branch, when it is not the thread's.
     pub branch: Option<String>,
@@ -778,13 +791,13 @@ fn describe(
     let own = agent.is_none_or(|agent| agent.origin == "app_owned");
     let selection = shell.map(|shell| &shell.model_selection);
     let selection = selection.filter(|s| own && !s.model.is_empty());
-    let recorded = agent.and_then(|agent| agent.model.clone());
+    let recorded = agent.and_then(|agent| agent.model.as_deref());
+    let recorded = recorded.filter(|_| selection.is_none());
     let fallback = shell.map(|shell| shell.provider_instance_id.clone());
-    let instance = selection
-        .map(|selection| selection.instance_id.clone())
-        .or_else(|| agent.map(|agent| agent.provider_instance_id.clone()))
-        .or(fallback)
-        .unwrap_or_default();
+    let instance = agent.map(|agent| agent.provider_instance_id.clone());
+    let instance = instance.or(fallback).unwrap_or_default();
+    let chosen = selection.or_else(|| agent.and_then(|agent| agent.model_selection.as_ref()));
+    let runs = running_on(&instance, recorded, chosen);
     let stop = stop_target(detail, agent, shell, &standing);
     let row = Row {
         key: format!("thread:{}", thread.unwrap_or_default()),
@@ -797,11 +810,9 @@ fn describe(
             .filter(|activity| *activity != Activity::Running),
         children: 0,
         stop,
-        instance,
-        model: selection
-            .map(|selection| selection.model.clone())
-            .or(recorded)
-            .filter(|model| !model.trim().is_empty()),
+        instance: runs.instance_id,
+        model: Some(runs.model).filter(|model| !model.is_empty()),
+        options: runs.options,
         driver: agent.map(|agent| agent.driver.clone()).unwrap_or_default(),
         branch: shell
             .and_then(|shell| shell.branch.clone())

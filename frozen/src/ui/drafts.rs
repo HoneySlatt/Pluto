@@ -13,8 +13,9 @@
 //! project, start and workspace, and the sidebar lists it (`draft_rows`).
 //!
 //! Not ported: files whose upload had not finished when the app closed
-//! (dropped; upstream keeps a reattach row), and the drafts' model and
-//! mode picks (kept for the run only).
+//! (dropped, but for the copy of a sent file, which the server has; upstream
+//! keeps a reattach row), and the drafts' model and mode picks (kept for the
+//! run only).
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -32,6 +33,9 @@ use crate::ui::worktree_setup::Resent;
 
 /// The pause in typing before the drafts are written.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+
+/// Why a file of a message that was sent did not come back with the last run's draft.
+const NOT_COPIED: &str = "Pluto closed before it was copied.";
 
 /// What a composer holds.
 #[derive(Clone, Default)]
@@ -51,6 +55,19 @@ impl ComposerDraft {
             && self.images.is_empty()
             && self.files.is_empty()
             && self.contexts.is_empty()
+    }
+
+    /// Takes in what was read for it.
+    pub(crate) fn attach(&mut self, read: Attached) {
+        match read {
+            Attached::Image(image) => self.images.push(image),
+            Attached::File(file) => self.files.push(file),
+            Attached::Folder(path) => attachments::add_folder_link(&mut self.text, &path),
+        }
+    }
+
+    pub(crate) fn attached(&self) -> usize {
+        self.images.len() + self.files.len()
     }
 
     /// Takes in a message that did not go: in place of an empty draft, else after its text, its
@@ -255,18 +272,24 @@ pub(crate) fn draft_entry(
     contexts: &[Value],
     encoded: &mut HashMap<String, String>,
 ) -> Value {
-    // A file goes once uploaded: one still uploading cannot come back.
+    // A file goes once uploaded: one still uploading cannot come back, unless the server has it.
     let files: Vec<Value> = files
         .iter()
         .filter_map(|file| {
-            let id = file.upload.as_ref()?.as_ref().ok()?;
-            Some(json!({
+            let id = file.upload.as_ref().and_then(|upload| upload.as_ref().ok());
+            let copy = file.source.saved_copy();
+            let mut entry = json!({
                 "id": file.id,
                 "name": file.name,
                 "mimeType": file.mime_type,
                 "size": file.size,
                 "attachmentId": id,
-            }))
+            });
+            let is_copy = copy.is_object();
+            if is_copy {
+                entry["copyOf"] = copy;
+            }
+            (id.is_some() || is_copy).then_some(entry)
         })
         .collect();
     json!({
@@ -311,13 +334,18 @@ pub(crate) fn read_draft(entry: &Value) -> ComposerDraft {
         .into_iter()
         .flatten()
         .filter_map(|file| {
+            let copy = FileSource::read_copy(&file["copyOf"]);
+            let upload = match file["attachmentId"].as_str() {
+                Some(id) => Ok(id.to_owned()),
+                None => Err(copy.as_ref().map(|_| NOT_COPIED.to_owned())?),
+            };
             Some(ComposerFile {
                 id: file["id"].as_str()?.to_owned(),
                 name: file["name"].as_str().unwrap_or("file").to_owned(),
                 mime_type: file["mimeType"].as_str().unwrap_or_default().to_owned(),
                 size: file["size"].as_u64().unwrap_or(0),
-                source: FileSource::Disk(std::path::PathBuf::new()),
-                upload: Some(Ok(file["attachmentId"].as_str()?.to_owned())),
+                source: copy.unwrap_or(FileSource::Disk(std::path::PathBuf::new())),
+                upload: Some(upload),
             })
         })
         .collect();
@@ -445,7 +473,7 @@ impl App {
         self.cite.comment = draft.comment;
     }
 
-    fn composer_is_empty(&self) -> bool {
+    pub(crate) fn composer_is_empty(&self) -> bool {
         self.composer.trim().is_empty()
             && self.composer_images.is_empty()
             && self.composer_files.is_empty()
@@ -786,7 +814,7 @@ impl App {
         self.drafts.revision += 1;
     }
 
-    fn take_back(&mut self, draft: ComposerDraft) {
+    pub(crate) fn take_back(&mut self, draft: ComposerDraft) {
         if let Some(edit) = self.queue.editing.as_mut() {
             // A queued message holds the composer: the thread's own draft waits in the edit,
             // and the composer takes it back when the edit ends.
@@ -834,10 +862,35 @@ impl App {
         if unfinished.unwrap_or_else(|| self.drafts.incoming.contains_key(&scope)) {
             return true;
         }
-        let open = self.open_drafts().find(|(key, _)| *key == thread);
-        let stored = || self.drafts.stored.get(&scope).map(OpenDraft::from);
-        let draft = open.map(|(_, draft)| draft).or_else(stored);
+        let draft = self.draft_of(thread);
         draft.is_some_and(|draft| draft.is_written())
+    }
+
+    /// The draft of `composer`, on screen or not.
+    fn draft_of(&self, composer: &str) -> Option<OpenDraft<'_>> {
+        let open = self.open_drafts().find(|(key, _)| *key == composer);
+        let stored = || self.drafts.stored.get(&self.draft_scope(composer));
+        open.map(|(_, draft)| draft)
+            .or_else(|| stored().map(OpenDraft::from))
+    }
+
+    /// How many attachments the draft of `composer` holds.
+    pub(crate) fn attachments_held(&self, composer: &str) -> usize {
+        let draft = self.draft_of(composer);
+        draft.map_or(0, |draft| draft.images.len() + draft.files.len())
+    }
+
+    /// The composer whose draft holds the attached file `id`.
+    pub(crate) fn composer_of_file(&self, id: &str) -> Option<String> {
+        let holds = |files: &[ComposerFile]| files.iter().any(|file| file.id == id);
+        let mut open = self.open_drafts();
+        if let Some((key, _)) = open.find(|(_, draft)| holds(draft.files)) {
+            return Some(key.to_owned());
+        }
+        let server = self.draft_scope("");
+        let mut stored = self.drafts.stored.iter();
+        let found = stored.find(|(_, draft)| holds(&draft.files));
+        found.and_then(|(scope, _)| scope.strip_prefix(&server).map(str::to_owned))
     }
 
     /// Empties `thread`'s composer: the thread goes, and its draft with it.
@@ -950,16 +1003,13 @@ impl App {
         for (composer, attached) in arrived {
             let scope = self.draft_scope(&composer);
             let draft = self.drafts.stored.get(&scope);
-            let held = draft.map_or(0, |draft| draft.images.len() + draft.files.len());
+            let held = draft.map_or(0, ComposerDraft::attached);
             let accepted = self.on_behalf_of(Some(composer), |app| app.accept(attached, held));
             let Some(attached) = accepted else {
                 continue;
             };
-            let draft = self.drafts.stored.entry(scope).or_default();
-            match attached {
-                Attached::Image(image) => draft.images.push(image),
-                Attached::File(file) => draft.files.push(file),
-            }
+            let stored = &mut self.drafts.stored;
+            stored.entry(scope).or_default().attach(attached);
             self.attachment_changed();
         }
     }
@@ -1208,7 +1258,7 @@ mod tests {
         app.rewind = Some(crate::ui::rewind::Rewind::Pending {
             command: "c".into(),
             thread: "a".into(),
-            text: "Fix the bug".into(),
+            prompt: "Fix the bug".into(),
         });
         app.begin_queued_edit(&ctx, "a", &queued("queued text"));
         app.rewind_done("c", None);

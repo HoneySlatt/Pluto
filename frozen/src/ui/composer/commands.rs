@@ -26,9 +26,7 @@ impl App {
 
     /// Whether the composer holds words alone (`draftHasNonPromptContent`).
     fn holds_only_text(&self) -> bool {
-        self.composer_images.is_empty()
-            && self.composer_files.is_empty()
-            && self.composer_contexts.is_empty()
+        self.nothing_attached(None) && self.composer_contexts.is_empty()
     }
 
     /// `latestForkTargetAtom`: the last completed answer's thread and run, where a fork can start

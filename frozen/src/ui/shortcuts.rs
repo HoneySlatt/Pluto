@@ -119,6 +119,59 @@ fn when_matches(node: &Value, context: &[(&str, bool)]) -> bool {
     }
 }
 
+/// What sends the message, then opens the next thread.
+const SEND_AND_NEXT: &str = "composer.sendAndNextThread";
+
+/// `resolveShortcutForComposerModifier`: where Mod+Enter is what sends, the binding that has it
+/// asks for Shift too.
+fn gives_way(binding: &Value, context: &[(&str, bool)]) -> bool {
+    let shortcut = &binding["shortcut"];
+    let others = ["metaKey", "ctrlKey", "altKey", "shiftKey"];
+    context.contains(&("composerRequiresModifier", true))
+        && binding["command"] == SEND_AND_NEXT
+        && shortcut["key"] == "enter"
+        && shortcut["modKey"] == true
+        && others.iter().all(|key| shortcut[key] != true)
+}
+
+/// Whether a key is a shortcut of the recent threads, and then whether it goes backwards.
+pub(crate) fn recent_direction(
+    bindings: &Value,
+    key: Key,
+    physical: Option<Key>,
+    modifiers: Modifiers,
+) -> Option<bool> {
+    let keys = event_keys(key, physical, modifiers);
+    bindings.as_array()?.iter().rev().find_map(|binding| {
+        let backwards = match binding["command"].as_str()? {
+            "thread.recent.next" => false,
+            "thread.recent.previous" => true,
+            _ => return None,
+        };
+        let shortcut = &binding["shortcut"];
+        let pressed = keys.iter().any(|key| shortcut["key"] == key.as_str())
+            && modifiers_match(shortcut, modifiers);
+        pressed.then_some(backwards)
+    })
+}
+
+/// The keys that went down since the last frame.
+fn presses(ui: &Ui) -> Vec<(Key, Option<Key>, Modifiers)> {
+    ui.input(|i| {
+        let pressed = i.events.iter().filter_map(|event| match event {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            } => Some((*key, *physical_key, *modifiers)),
+            _ => None,
+        });
+        pressed.collect()
+    })
+}
+
 /// `resolveShortcutCommand`: the last binding whose condition holds and
 /// whose shortcut matches the press, by any of its `keys`.
 fn resolve(
@@ -128,6 +181,10 @@ fn resolve(
     context: &[(&str, bool)],
 ) -> Option<String> {
     bindings.as_array()?.iter().rev().find_map(|binding| {
+        let mut modifiers = modifiers;
+        if gives_way(binding, context) {
+            modifiers.shift = !modifiers.shift;
+        }
         (when_matches(&binding["whenAst"], context)
             && keys
                 .iter()
@@ -198,21 +255,7 @@ fn of_the_active_thread(command: &str) -> bool {
 impl App {
     /// Runs the command bound to a key pressed this frame, consuming it.
     pub(crate) fn run_shortcuts(&mut self, ui: &Ui) {
-        let presses: Vec<(Key, Option<Key>, Modifiers)> = ui.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        physical_key,
-                        pressed: true,
-                        repeat: false,
-                        modifiers,
-                    } => Some((*key, *physical_key, *modifiers)),
-                    _ => None,
-                })
-                .collect()
-        });
+        let presses = presses(ui);
         if presses.is_empty() {
             return;
         }
@@ -294,6 +337,12 @@ impl App {
                 }
                 command if of_the_active_thread(command) => {
                     let run = self.in_active_pane(|app| match command {
+                        // The first press shows the level, the next ones change it.
+                        "composer.increaseEffort" | "composer.decreaseEffort"
+                            if app.unfold_composer(ui.ctx()) =>
+                        {
+                            true
+                        }
                         "thread.steerQueuedMessage" => app.steer_next_queued(),
                         "thread.editQueuedMessage" => app.edit_latest_queued(ui.ctx()),
                         "composer.dictation" => app.dictation_shortcut(key, modifiers),
@@ -301,12 +350,32 @@ impl App {
                     });
                     run.unwrap_or(false)
                 }
+                "thread.recent.next" => self.switch_recent(ui.ctx(), false, modifiers),
+                "thread.recent.previous" => self.switch_recent(ui.ctx(), true, modifiers),
                 _ => self.run_command(&command),
             };
             if handled {
                 ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
             }
         }
+    }
+
+    /// Whether the key that sends the message of the open thread, then opens the next one, was
+    /// pressed in its composer. It is read here, where the message is, and by no other.
+    pub(crate) fn send_and_next_pressed(&self, ui: &Ui) -> bool {
+        let context = [
+            ("composerFocus", true),
+            ("editableFocus", true),
+            ("isDesktop", true),
+            ("composerRequiresModifier", self.sends_with_modifier()),
+        ];
+        let bindings = &self.state.config["keybindings"];
+        presses(ui).into_iter().any(|(key, physical, modifiers)| {
+            let keys = event_keys(key, physical, modifiers);
+            let command = resolve(bindings, &keys, modifiers, &context);
+            command.as_deref() == Some(SEND_AND_NEXT)
+                && ui.input_mut(|i| i.consume_key(modifiers, key))
+        })
     }
 
     /// Whether `command` acts on the open thread, its composer, its menus or its panels while a
@@ -329,6 +398,7 @@ impl App {
                 | "navigation.back"
                 | "navigation.forward"
         ) || command.starts_with("thread.jump.")
+            || command.starts_with("thread.recent.")
             || command.starts_with("usage.");
         self.page.is_some() && !anywhere
     }

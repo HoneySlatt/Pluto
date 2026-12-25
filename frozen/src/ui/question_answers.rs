@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::model::Detail;
 use crate::requests::{self, DraftAnswer, PendingUserInput, Question};
+use crate::ui::attachments;
 use crate::ui::composer::Mode;
 use crate::ui::drafts::ComposerDraft;
 use crate::ui::toasts::{Kind, Toast};
@@ -310,12 +311,18 @@ impl App {
             answers.set_aside.push(typed);
         }
         let files = answers.settle_files(&question.id, was_picked, picked);
-        let (title, they) = match (words, files) {
-            (true, false) => ("Your typed text was set aside", "It"),
-            (true, true) => ("Your typed text and files were set aside", "They"),
-            (false, true) => ("Your files were set aside", "They"),
-            (false, false) => return,
-        };
+        let questions = &mut self.drafts.questions;
+        let files = questions.settle_readings(&question.id, was_picked, picked) || files;
+        match (words, files) {
+            (true, false) => self.say_set_aside("Your typed text was set aside", "It"),
+            (true, true) => self.say_set_aside("Your typed text and files were set aside", "They"),
+            (false, true) => self.say_set_aside("Your files were set aside", "They"),
+            (false, false) => {}
+        }
+    }
+
+    /// What was set aside waits for the request's end.
+    fn say_set_aside(&mut self, title: &str, they: &str) {
         let composer = if self.in_panel() {
             "this thread's composer"
         } else {
@@ -323,7 +330,7 @@ impl App {
         };
         let back = format!("{they} will be back in {composer} once the question is answered.");
         self.toasts
-            .add(Toast::new(Kind::Info, title).description(back));
+            .add_once(Toast::new(Kind::Info, title).description(back));
     }
 
     /// Gives the composer's field to the active question's text and files, to
@@ -365,7 +372,8 @@ impl App {
         let was_picked = !draft.selected.is_empty();
         requests::type_answer(question, &mut draft, text);
         let answers = self.drafts.questions.change();
-        answers.settle_files(&question.id, was_picked, !draft.selected.is_empty());
+        let picked = !draft.selected.is_empty();
+        answers.settle_files(&question.id, was_picked, picked);
         // Text set aside, then brought back by an undo, is the answer again.
         let set_aside = &mut answers.set_aside;
         let again = set_aside
@@ -375,6 +383,10 @@ impl App {
             set_aside.remove(index);
         }
         self.keep_question_draft(question, draft);
+        if was_picked && !picked {
+            let questions = &mut self.drafts.questions;
+            questions.settle_readings(&question.id, was_picked, picked);
+        }
     }
 
     /// Something joined the prompt from elsewhere: while a request has the
@@ -435,7 +447,9 @@ impl App {
             let mut requests = detail.runtime_requests.iter();
             requests.any(|request| request.id == *id && request.status == "pending")
         };
-        self.drafts.questions.readings_ended(&thread, pending);
+        for queue in self.drafts.questions.readings_ended(&thread, pending) {
+            attachments::join(&self.incoming_images, queue);
+        }
         let Some(requests) = self.drafts.questions.answers.get_mut(&thread) else {
             return;
         };

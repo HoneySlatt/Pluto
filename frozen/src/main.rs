@@ -14,7 +14,9 @@ fn main() -> eframe::Result<()> {
     let mut options = pluto::app::Options {
         server: None,
         token: None,
-        client_settings_path: config_home.map(|d| d.join("pluto").join("client-settings.json")),
+        client_settings_path: config_home
+            .as_ref()
+            .map(|d| d.join("pluto").join("client-settings.json")),
         block_turn_starts: false,
     };
     while let Some(arg) = args.next() {
@@ -61,6 +63,7 @@ fn main() -> eframe::Result<()> {
         },
         Box::new(move |cc| {
             let mut app = pluto::app::App::new(cc, options);
+            pluto::ui::motion::follow_desktop(&cc.egui_ctx, config_home);
             app.queue_links(links);
             Ok(Box::new(app))
         }),

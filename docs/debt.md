@@ -30,6 +30,12 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 
 ## The clients and the tools
 
+- Tests that measure time fail now and then on a loaded machine, and pass when run again:
+  `pluto-fake-model`'s `many_pieces_take_the_paced_time_without_drift` took 660 ms for a paced
+  500 ms (15 % allowed) on GitHub's macOS machine on 2026-12-25, on a commit of documents alone;
+  in the client, `ui::voice`'s `the_shortcut_is_the_active_threads` and `side_by_side`'s
+  `two_answers_that_grow_together_take_turns` failed once each under many builds. Their bounds
+  are not loosened: each needs a clock of its own, or a measure that a slow machine cannot bend.
 - The egui client and the Android app keep ADR-0022's rule for an answer's images and icons (any
   URL from the hosts of the turn's searches, fetches and MCP tools), where
   [ADR-0072](adr/0072-privacy-secrets-and-the-sandbox.md) now loads by itself only an exact URL
@@ -63,6 +69,18 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 
 ## The egui client and the Android app
 
+- What the composer's files leave open: a HEIC picture is not converted, and a WebP or an animated
+  image over 2,000 pixels a side goes whole when it is under 10 MiB, as in T3; a picture that cannot
+  be drawn is attached as a file when dropped or chosen, but refused when pasted; a read that never
+  ends (a lost mount) can be taken back but not stopped, its thread stays until the disk answers,
+  which is why at most 16 files are read at once for a window. The time and the memory of making a
+  picture smaller were not measured. A subagent's row shows the `**` of its Markdown. At 360 pixels
+  of width the title bar, a toast and the settings are cut.
+- Files added to an answer: a question of a side chat that is deleted leaves its files being read
+  and uploaded to the end; `/side` alone opens an empty side chat while a file is still read; the
+  notice that an answer waits for a file names neither the file nor the question it is on. A slow
+  file dropped on a queued message being edited shows nothing until it is read or the edit ends.
+  The bound of 100 waiting files is for one queue, and picking an option starts a new one.
 - Fuzzing ([ADR-0048](adr/0048-fuzzing-with-cargo-fuzz-replayed-as-tests.md)) leaves out what needs
   more than text to call: mermaid's renderer (`md_mermaid::render`, five seconds a diagram),
   syntect's highlighting, the preview's screencast frames (`preview::decode_frame`, from the

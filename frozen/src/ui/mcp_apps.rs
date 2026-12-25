@@ -459,7 +459,7 @@ impl App {
     }
 
     /// `receive`: one message the app posted.
-    fn receive_mcp_message(&mut self, entry: &McpAppEntry, data: Value) {
+    pub(crate) fn receive_mcp_message(&mut self, entry: &McpAppEntry, data: Value) {
         if data["jsonrpc"] != "2.0" {
             return;
         }

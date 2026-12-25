@@ -126,7 +126,7 @@ fn includes(name: &str, query: &str) -> bool {
 
 /// `MiddleTruncate`: the name's start and end around an ellipsis when it
 /// does not fit `max`.
-fn middle_truncate(ui: &Ui, text: &str, font: egui::FontId, max: f32) -> String {
+pub(crate) fn middle_truncate(ui: &Ui, text: &str, font: egui::FontId, max: f32) -> String {
     if widgets::text_width(ui, text, font.clone()) <= max {
         return text.to_owned();
     }

@@ -6,7 +6,7 @@
 
 const CLAUDE_ULTRATHINK_PREFIX: &str = "Ultrathink:\n";
 /// Sent in place of an empty prompt when a message is attachments only.
-const ATTACHMENT_ONLY_BOOTSTRAP_PROMPT: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+pub(crate) const ATTACHMENT_ONLY_BOOTSTRAP_PROMPT: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
 const PLAN_IMPLEMENTATION_PROMPT_PREFIX: &str = "PLEASE IMPLEMENT THIS PLAN:\n";
 const LEGACY_CONTEXT_TAGS: [&str; 3] =
     ["terminal_context", "element_context", "preview_annotation"];
@@ -251,9 +251,31 @@ pub(crate) fn replace_context_references(
     result
 }
 
+/// Takes out of `prompt` the chips of the contexts whose id `gone` says yes to, each with a space
+/// beside it.
+pub(crate) fn drop_references(prompt: &mut String, gone: impl Fn(&str) -> bool) {
+    for (mut start, mut end) in context_references(prompt).into_iter().rev() {
+        let id = prompt[start..end - 1].rsplit('/').next();
+        if !id.is_some_and(&gone) {
+            continue;
+        }
+        if prompt[end..].starts_with(' ') {
+            end += 1;
+        } else if prompt[..start].ends_with(' ') {
+            start -= 1;
+        }
+        prompt.replace_range(start..end, "");
+    }
+}
+
 /// `recallableComposerPrompt`: a sent message reduced to the text the user
 /// typed, without send-time appends or context chips.
 pub fn recallable_prompt(message_text: &str) -> String {
+    recallable_with(message_text, |_| false)
+}
+
+/// The same with the chips of the contexts that `kept` knows by id (`keptContextIds`).
+pub(crate) fn recallable_with(message_text: &str, kept: impl Fn(&str) -> bool) -> String {
     let mut prompt = message_text.trim().to_owned();
     if let Some(rest) = prompt.strip_prefix(CLAUDE_ULTRATHINK_PREFIX) {
         prompt = rest.to_owned();
@@ -296,14 +318,7 @@ pub fn recallable_prompt(message_text: &str) -> String {
             kept
         };
     }
-    for (mut start, mut end) in context_references(&prompt).into_iter().rev() {
-        if prompt[end..].starts_with(' ') {
-            end += 1;
-        } else if prompt[..start].ends_with(' ') {
-            start -= 1;
-        }
-        prompt.replace_range(start..end, "");
-    }
+    drop_references(&mut prompt, |id| !kept(id));
     let trimmed = prompt.trim();
     if trimmed == ATTACHMENT_ONLY_BOOTSTRAP_PROMPT
         || trimmed.starts_with(PLAN_IMPLEMENTATION_PROMPT_PREFIX)

@@ -1,0 +1,2 @@
+- "Collapse composer on scroll" works.
+- The text you are reading stays in place when an answer grows or an image above it loads.

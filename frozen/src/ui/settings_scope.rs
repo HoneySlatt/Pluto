@@ -75,6 +75,7 @@ pub(crate) fn built_in_project_default(key: &str) -> Option<&'static str> {
 pub(crate) fn row_server_keys(id: &str) -> &'static [&'static str] {
     match id {
         "default-model" => &["defaultModelSelection"],
+        crate::ui::fallback_model::ROW => &[crate::ui::fallback_model::KEY],
         "default-permissions" => &["defaultRuntimeMode"],
         "default-workspace" => &["defaultThreadEnvMode"],
         "worktree-submodules" => &["worktreeSubmodules"],

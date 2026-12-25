@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::model::{ModelSelection, is_retired};
 use crate::theme::{self, Weight, font};
+use crate::ui::fallback_model::is_same;
 use crate::ui::settings_parts::{bring, show_focus};
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
@@ -125,7 +126,7 @@ impl App {
 
     /// `setStickyModelSelection`: the pick becomes the model new drafts
     /// start on; a model-only pick keeps the provider's last options.
-    fn remember_model(&mut self, draft: bool, selection: &ModelSelection) {
+    pub(crate) fn remember_model(&mut self, draft: bool, selection: &ModelSelection) {
         if selection.instance_id.is_empty() || selection.model.is_empty() {
             return;
         }
@@ -174,7 +175,7 @@ impl App {
     pub(crate) fn traits_menu(&mut self, ui: &mut Ui, anchor: Rect, draft: bool) {
         let selection = self.composer_model_selection(draft);
         if let Some(next) = self.traits_menu_popup(ui, anchor, "traits-picker", &selection, true) {
-            self.set_selection(draft, next);
+            self.set_options(draft, next);
         }
     }
 
@@ -310,7 +311,7 @@ impl App {
         let selection = self.composer_model_selection(draft);
         let model = self.model_entry(&selection);
         if let Some(next) = model.and_then(|model| reasoning_step(&model, &selection, up)) {
-            self.set_selection(draft, next);
+            self.set_options(draft, next);
         }
     }
 
@@ -374,9 +375,8 @@ impl App {
             .get(&key)
             .cloned()
             .unwrap_or_else(|| vec![current.clone()]);
-        let same = |a: &ModelSelection| a.instance_id == pick.instance_id && a.model == pick.model;
-        if models.iter().any(same) {
-            models.retain(|m| !same(m));
+        if models.iter().any(|model| is_same(model, &pick)) {
+            models.retain(|model| !is_same(model, &pick));
         } else {
             models.push(pick);
         }
@@ -384,7 +384,10 @@ impl App {
             self.fanout.insert(key, models);
         } else {
             self.fanout.remove(&key);
-            if let Some(last) = models.pop() {
+            // Back on the fallback alone, the draft is as it started.
+            if let Some(last) = models.pop()
+                && !(self.starts_on_fallback() && is_same(&last, current))
+            {
                 self.set_selection(true, last);
             }
         }

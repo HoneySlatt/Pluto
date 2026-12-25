@@ -3,12 +3,12 @@
 //! `deriveRevertTurnCountByUserMessageId`): a user message that started a
 //! turn rewinds the thread to before it (`checkpoint.rollback`), keeping the
 //! workspace's changes or, where the server restores files, undoing them
-//! too. Its prompt returns to the composer once the server took the
-//! rollback, and the thread later says what became of it.
+//! too. What it said and its files return to the composer once the server took
+//! the rollback (`rewind/prompt.rs`), and the thread later says what became of
+//! it.
 //!
-//! Not ported: the message's attachments returning to the composer, and
-//! "Revert repositories too", for a task folder whose project folder has no
-//! snapshot.
+//! Not ported: "Revert repositories too", for a task folder whose project
+//! folder has no snapshot.
 
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -22,7 +22,10 @@ use crate::timeline::Message;
 use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
+mod prompt;
 mod targets;
+
+pub(crate) use prompt::Prompt;
 
 /// Why "Revert files too" is out of reach (`restores_files`); T3 leaves it unsaid.
 const FILES_STAY: &str = "The files stay as they are: they can go back only in a worktree of the \
@@ -34,12 +37,12 @@ pub(crate) enum Rewind {
         thread: String,
         checkpoint: String,
         scope: String,
-        text: String,
+        prompt: Prompt,
     },
     Pending {
         command: String,
         thread: String,
-        text: String,
+        prompt: Prompt,
     },
     /// The server took it and writes the outcome on the thread, which it names by the command.
     Settling { command: String, thread: String },
@@ -56,21 +59,21 @@ impl Rewind {
 
     /// The server answered, or never will: the thread says what became of it. Gives the prompt
     /// back.
-    fn settle(&mut self) -> Option<String> {
+    fn settle(&mut self) -> Option<Prompt> {
         let Rewind::Pending {
             command,
             thread,
-            text,
+            prompt,
         } = self
         else {
             return None;
         };
-        let text = std::mem::take(text);
+        let prompt = std::mem::take(prompt);
         *self = Rewind::Settling {
             command: std::mem::take(command),
             thread: std::mem::take(thread),
         };
-        Some(text)
+        Some(prompt)
     }
 }
 
@@ -147,7 +150,7 @@ impl App {
             thread: thread.id.clone(),
             checkpoint,
             scope,
-            text: message.text.clone(),
+            prompt: message.into(),
         });
     }
 
@@ -164,7 +167,7 @@ impl App {
         ) else {
             return false;
         };
-        let Some(text) = rewind.settle() else {
+        let Some(prompt) = rewind.settle() else {
             return false;
         };
         let thread = rewind.thread().to_owned();
@@ -172,32 +175,20 @@ impl App {
             self.forget_rewind_of(&thread);
             return false;
         }
-        self.return_rewound_prompt(&thread, text)
-    }
-
-    /// Whether there was a prompt to return.
-    fn return_rewound_prompt(&mut self, thread: &str, text: String) -> bool {
-        if text.trim().is_empty() {
-            return false;
-        }
-        let prompt = crate::ui::drafts::ComposerDraft {
-            text,
-            ..Default::default()
-        };
-        self.return_to_composer(thread, prompt);
-        true
+        self.return_rewound_prompt(&thread, prompt)
     }
 
     /// The connection dropped: no receipt will come for the rewinds on their way. Each prompt
-    /// returns, and the thread tells whether the server took it. Gives their threads.
+    /// returns, its files to be asked for again, and the thread tells whether the server took it.
+    /// Gives their threads.
     pub(crate) fn rewinds_lost(&mut self) -> Vec<String> {
         let rewinds = self.rewind.iter_mut().chain(&mut self.other_rewinds);
         let lost: Vec<_> = rewinds
             .filter_map(|rewind| Some((rewind.settle()?, rewind.thread().to_owned())))
             .collect();
         lost.into_iter()
-            .map(|(text, thread)| {
-                self.return_rewound_prompt(&thread, text);
+            .map(|(prompt, thread)| {
+                self.return_prompt_offline(&thread, prompt);
                 thread
             })
             .collect()
@@ -433,7 +424,7 @@ impl App {
             thread,
             checkpoint,
             scope,
-            text,
+            prompt,
         }) = self.rewind.take()
         else {
             return;
@@ -441,6 +432,13 @@ impl App {
         let Some(restore_files) = decision else {
             return;
         };
+        if !self.has_room_for(&thread, &prompt) {
+            self.notify(
+                Kind::Warning,
+                "Make room for this message's attachments in the composer before rewinding.",
+            );
+            return;
+        }
         let command_id = uuid::Uuid::new_v4().to_string();
         self.dispatch(json!({
             "type": "checkpoint.rollback",
@@ -453,7 +451,7 @@ impl App {
         self.rewind = Some(Rewind::Pending {
             command: command_id,
             thread,
-            text,
+            prompt,
         });
     }
 }
@@ -540,7 +538,7 @@ mod tests {
         app.rewind = Some(Rewind::Pending {
             command: "cmd".into(),
             thread: "a".into(),
-            text: "Fix the bug".into(),
+            prompt: "Fix the bug".into(),
         });
         app.rewind_done("cmd", None);
         assert_eq!(app.composer, "Draft\n\nFix the bug");
@@ -615,7 +613,7 @@ mod tests {
                 thread: "a".into(),
                 checkpoint: "c1".into(),
                 scope: "s".into(),
-                text: "Fix the bug".into(),
+                prompt: "Fix the bug".into(),
             });
             // egui measures a new area for a frame before it draws it.
             harness.run_steps(2);
@@ -643,7 +641,7 @@ mod tests {
             app.rewind = Some(Rewind::Pending {
                 command: "cmd".into(),
                 thread: "a".into(),
-                text: String::new(),
+                prompt: "".into(),
             });
             app.rewind_done("cmd", None);
             let mut thread = three_turns()["thread"].clone();
@@ -736,7 +734,7 @@ mod tests {
         app.rewind = Some(Rewind::Pending {
             command: "cmd".into(),
             thread: "a".into(),
-            text: "Fix the bug".into(),
+            prompt: "Fix the bug".into(),
         });
         app.select_thread(Some("b".into()));
         app.composer = "b's draft".into();

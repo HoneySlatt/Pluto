@@ -5,43 +5,75 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use eframe::egui::Context;
 use serde_json::{Map, Value, json};
 
 use super::{Answers, Questions};
 use crate::app::App;
 use crate::requests::{PendingUserInput, Question};
 use crate::ui::attachments::{self, Attached, ComposerFile, Incoming};
-use crate::ui::composer::Mode;
+use crate::ui::composer::{Mode, caret_at_end};
 use crate::ui::drafts::{ComposerDraft, read_draft, stored_entry};
-use crate::ui::toasts::Kind;
+use crate::ui::toasts::{Kind, Toast};
 
 /// The key of the request that stores an answer's images, before its command's id.
 const STORED_IMAGES: &str = "answer-images:";
 const NO_FILES_HERE: &str = "This question cannot accept attachments.";
 const SERVER_TOO_OLD: &str = "Update this server to send files with question answers";
 const STILL_READ: &str = "Wait for the files to be read, or close the file chooser.";
-/// How long something still being read keeps an answer from leaving, in seconds since the first
-/// time it was sent. An upload has a chip that takes it away; a file chooser or a folder that never
-/// answers has nothing to press, and must not hold the answer for good.
+/// How long a file chooser left open, or a paste, keeps an answer from leaving, in seconds since the
+/// first time it was sent: nothing is there to press, and it must not hold the answer for good. A
+/// file being read, or uploaded, has a chip that takes it away.
 const LONGEST_WAIT: f64 = 15.0;
 
 /// Attachments by question.
 pub(super) type Files = BTreeMap<String, ComposerDraft>;
 
-/// Something being read for a question.
+/// What an option picked since something was given to an answer makes of it, once it is read: it
+/// never changes the pick.
+#[derive(Clone, Copy, PartialEq)]
+enum Picked {
+    /// None was picked: all joins the answer.
+    Nothing,
+    /// Another was picked than the one it was given with: files go with that one too, and a link,
+    /// which is words, is set aside.
+    Another,
+    /// One was picked in the answer's place: all is set aside.
+    First,
+}
+
+/// What is being read for a question. All its files have one queue, as a composer's have, until an
+/// option is picked.
 pub(super) struct Reading {
     /// The thread (`App::draft_scope`), its request and the question.
     thread: String,
     request: String,
-    question: String,
+    question: Question,
     /// Why the question does not take it, said once there is something to take.
     refusal: Option<&'static str>,
-    /// The request ended: what is read is the composer's.
-    ended: bool,
-    /// When the answer was first sent and waited for it, in egui's time; anew after each file that
-    /// comes.
+    since: Picked,
+    /// When the answer was first sent and waited for it, in egui's time; anew after each thing that
+    /// is attached or comes.
     waited_since: Option<f64>,
     incoming: Incoming,
+}
+
+impl Reading {
+    /// Whether it is for the answer to `question` of the request `shown`, which takes it.
+    fn is_for(&self, shown: &(String, String), question: &str) -> bool {
+        let (thread, request) = shown;
+        self.refusal.is_none()
+            && (&self.thread, &self.request) == (thread, request)
+            && self.question.id == question
+    }
+}
+
+/// The answer that something was given to.
+struct Asked {
+    /// Its thread (`App::draft_scope`) and its request.
+    request: (String, String),
+    question: Question,
+    since: Picked,
 }
 
 /// An answer whose images are being stored: it leaves after them.
@@ -151,6 +183,35 @@ impl Questions {
         self.revision = revision + u64::from(left != held);
     }
 
+    /// An option was picked, or none is any more, in the answer to `question` shown, like
+    /// `Answers::settle_files` for what is still read. Whether a file that shows was set aside.
+    pub(super) fn settle_readings(
+        &mut self,
+        question: &str,
+        was_picked: bool,
+        picked: bool,
+    ) -> bool {
+        let Some(shown) = &self.shown else {
+            return false;
+        };
+        let mut set_aside = false;
+        let reading = self.reading.iter_mut();
+        for reading in reading.filter(|reading| reading.is_for(shown, question)) {
+            match (was_picked, picked) {
+                (false, true) => {
+                    reading.since = Picked::First;
+                    set_aside |= !attachments::files_being_read(&reading.incoming).is_empty();
+                }
+                (true, true) if reading.since == Picked::Nothing => {
+                    reading.since = Picked::Another;
+                }
+                (true, false) => reading.since = Picked::Nothing,
+                _ => {}
+            }
+        }
+        set_aside
+    }
+
     /// The file `id` attached to any answer, set aside or not.
     fn file(&mut self, id: &str) -> Option<&mut ComposerFile> {
         let requests = self.answers.values_mut().flat_map(BTreeMap::values_mut);
@@ -168,12 +229,17 @@ impl Questions {
         self.reading.len()
     }
 
-    /// The requests of `thread` that are not `pending` ended: what is still read for them is the
-    /// composer's.
-    pub(super) fn readings_ended(&mut self, thread: &str, pending: impl Fn(&String) -> bool) {
-        for reading in &mut self.reading {
-            reading.ended |= reading.thread == thread && !pending(&reading.request);
-        }
+    /// The requests of `thread` that are not `pending` ended: gives what is still read for them,
+    /// which is the composer's.
+    pub(super) fn readings_ended(
+        &mut self,
+        thread: &str,
+        pending: impl Fn(&String) -> bool,
+    ) -> Vec<Incoming> {
+        let ended = self.reading.extract_if(.., |reading| {
+            reading.refusal.is_none() && reading.thread == thread && !pending(&reading.request)
+        });
+        ended.map(|reading| reading.incoming).collect()
     }
 }
 
@@ -207,20 +273,64 @@ impl App {
     pub(crate) fn attach_here(&mut self, mode: &Mode) -> Incoming {
         let refusal = self.no_files_here(mode);
         let shown = self.drafts.questions.shown.clone();
-        let (Some(question), Some((thread, request))) = (self.active_question(mode), shown) else {
+        let (Some(question), Some(shown)) = (self.active_question(mode), shown) else {
             return self.incoming_images.clone();
         };
+        let mut reading = self.drafts.questions.reading.iter_mut();
+        let its_own = reading.find(|reading| {
+            let open = refusal.is_none() && reading.since == Picked::Nothing;
+            open && reading.is_for(&shown, &question.id)
+        });
+        if let Some(reading) = its_own {
+            reading.waited_since = None;
+            return reading.incoming.clone();
+        }
         let incoming = Incoming::default();
+        let (thread, request) = shown;
         self.drafts.questions.reading.push(Reading {
             thread,
             request,
-            question: question.id.clone(),
+            question: question.clone(),
             refusal,
-            ended: false,
+            since: Picked::Nothing,
             waited_since: None,
             incoming: incoming.clone(),
         });
         incoming
+    }
+
+    /// What is read for the answer to `question` of the request shown, or for the prompt without
+    /// one, unless a queued message has its place. An answer on its way takes nothing more, and one
+    /// that an option took the place of shows nothing.
+    fn queues_for(&self, question: Option<&Question>) -> Vec<&Incoming> {
+        let Some(question) = question else {
+            let shown = (!self.prompt_is_aside()).then_some(&self.incoming_images);
+            return shown.into_iter().collect();
+        };
+        let questions = &self.drafts.questions;
+        let shown = questions.shown.as_ref();
+        let Some(shown) = shown.filter(|shown| !self.responding.contains(&shown.1)) else {
+            return Vec::new();
+        };
+        let reading = questions.reading.iter();
+        reading
+            .filter(|reading| reading.since != Picked::First)
+            .filter(|reading| reading.is_for(shown, &question.id))
+            .map(|reading| &reading.incoming)
+            .collect()
+    }
+
+    /// The files among it: what takes each back, and its name.
+    pub(crate) fn files_being_read(&self, question: Option<&Question>) -> Vec<(String, String)> {
+        let queues = self.queues_for(question).into_iter();
+        queues.flat_map(attachments::files_being_read).collect()
+    }
+
+    /// The file `id` among them is no longer waited for.
+    pub(crate) fn take_back_file(&self, question: Option<&Question>, ctx: &Context, id: &str) {
+        for queue in self.queues_for(question) {
+            attachments::take_back(queue, ctx, id);
+        }
     }
 
     /// How many images and files the answer to `question` holds.
@@ -244,10 +354,11 @@ impl App {
             if let Some(composer) = reading.thread.strip_prefix(&server) {
                 for read in attachments::read_so_far(&reading.incoming) {
                     reading.waited_since = None;
-                    let late = reading.ended || self.responding.contains(&reading.request);
-                    let answer = (!late).then(|| {
-                        let thread = reading.thread.clone();
-                        (thread, reading.request.clone(), reading.question.clone())
+                    let late = self.responding.contains(&reading.request);
+                    let answer = (!late).then(|| Asked {
+                        request: (reading.thread.clone(), reading.request.clone()),
+                        question: reading.question.clone(),
+                        since: reading.since,
                     });
                     arrived.push((composer.to_owned(), answer, reading.refusal, read));
                 }
@@ -270,31 +381,86 @@ impl App {
         }
     }
 
-    /// `read` joins an answer, by its thread, request and question; without one, it came too late
-    /// and joins the prompt of `composer`.
+    /// `read` joins an answer; without one, it came too late and joins the prompt of `composer`.
     fn join_answer(
         &mut self,
         composer: &str,
-        answer: Option<(String, String, String)>,
+        answer: Option<Asked>,
         read: Result<Attached, String>,
     ) {
-        let held = answer.as_ref().map_or(0, |(thread, request, _)| {
-            count(&self.drafts.questions.of(thread, request).attached)
+        let set_aside = answer
+            .as_ref()
+            .is_some_and(|asked| asked.since == Picked::First);
+        let held = answer.as_ref().map_or(0, |asked| {
+            let (thread, request) = &asked.request;
+            let answers = self.drafts.questions.of(thread, request);
+            count(if set_aside {
+                &answers.attached_aside
+            } else {
+                &answers.attached
+            })
         });
-        let mut joined = ComposerDraft::default();
-        match self.accept(read, held) {
-            Some(Attached::Image(image)) => joined.images.push(image),
-            Some(Attached::File(file)) => joined.files.push(file),
-            None => return,
-        }
-        let Some((thread, request, question)) = answer else {
-            self.return_to_composer(composer, joined);
-            self.in_composer(composer, Self::say_where_it_went);
+        let Some(read) = self.accept(read, held) else {
             return;
         };
-        let answers = self.drafts.questions.of(&thread, &request);
-        let attached = answers.attached.entry(question).or_default();
-        attached.take_back(joined);
+        let Some(asked) = answer else {
+            let mut joined = ComposerDraft::default();
+            joined.attach(read);
+            self.return_to_composer(composer, joined);
+            self.in_composer(composer, Self::say_the_prompt_has_it);
+            return;
+        };
+        if let Attached::Folder(path) = &read
+            && asked.since == Picked::Nothing
+        {
+            return self.link_in_answer(composer, asked, path);
+        }
+        let (thread, request) = &asked.request;
+        let answers = self.drafts.questions.of(thread, request);
+        if let Attached::Folder(path) = &read {
+            let mut link = String::new();
+            attachments::add_folder_link(&mut link, path);
+            let link = (asked.question.id, link.trim().to_owned());
+            answers.set_aside.push(link);
+            let title = "The link to your folder was set aside";
+            return self.say_late_is_aside(composer, title, "It");
+        }
+        let files = if set_aside {
+            &mut answers.attached_aside
+        } else {
+            &mut answers.attached
+        };
+        files.entry(asked.question.id).or_default().attach(read);
+        if set_aside {
+            self.say_late_is_aside(composer, "Your files were set aside", "They");
+        }
+    }
+
+    /// `App::say_set_aside` about an answer of `composer`, whether or not it is on screen.
+    fn say_late_is_aside(&mut self, composer: &str, title: &str, they: &str) {
+        let said = self.in_composer(composer, |app| app.say_set_aside(title, they));
+        if said.is_none() {
+            let toast = Toast::new(Kind::Info, title);
+            self.toasts.add_once(self.elsewhere(toast, composer, false));
+        }
+    }
+
+    /// A link to the folder `path` at the end of the words of the answer `asked`, whose composer is
+    /// `composer`.
+    fn link_in_answer(&mut self, composer: &str, asked: Asked, path: &str) {
+        let question = &asked.question;
+        let shown = self.drafts.questions.shown.replace(asked.request);
+        let mut words = self.question_draft(question).custom;
+        attachments::add_folder_link(&mut words, path);
+        self.type_question(question, words.clone());
+        let asked = std::mem::replace(&mut self.drafts.questions.shown, shown);
+        self.in_composer(composer, |app| {
+            // The field of another answer keeps its caret.
+            let its_own = app.cite.holds_answer && app.drafts.questions.shown == asked;
+            if let (Some(ctx), Some(field), true) = (&app.egui_ctx, app.cite.editor_id, its_own) {
+                caret_at_end(ctx, field, &words);
+            }
+        });
     }
 
     /// Whether the answers shown, being sent, wait for something still being read for them.
@@ -307,11 +473,16 @@ impl App {
         };
         let mut waits = false;
         for reading in reading {
-            // What is refused never joins them.
+            // What is refused never joins them, nor what an option took the place of.
             let theirs = reading.thread == *thread && reading.request == *request;
-            if theirs && reading.refusal.is_none() {
+            if !theirs || reading.refusal.is_some() || reading.since == Picked::First {
+                continue;
+            }
+            if attachments::files_being_read(&reading.incoming).is_empty() {
                 let since = *reading.waited_since.get_or_insert(now);
                 waits |= now - since < LONGEST_WAIT;
+            } else {
+                waits = true;
             }
         }
         waits

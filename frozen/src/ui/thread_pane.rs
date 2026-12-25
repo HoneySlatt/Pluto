@@ -212,9 +212,11 @@ impl App {
         let (top, overlay) = if provider.is_some() {
             (body.bottom() - FOOT - BAR, FOOT + BAR + 26.0)
         } else {
+            let open = self.open_surface_height(ui, column, &mode);
+            self.fold_composer(ui, &mode, open);
             (
                 self.composer_layout_top(ui, body, column, &mode),
-                self.composer_overlay(ui, body, column, &mode),
+                self.composer_overlay(ui, column, &mode),
             )
         };
         let timeline_width = max_width.min(body.width() - 52.0);

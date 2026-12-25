@@ -12,9 +12,13 @@ use eframe::egui::Id;
 
 use crate::model::{Detail, Thread};
 use crate::timeline::{self, Expansion, Row, Showing, ToolCalls};
+use crate::ui::composer_fold::ComposerFold;
 
 /// The space above the first row.
 pub(crate) const TOP: f32 = 24.0;
+
+/// The space above the message that a thread opens at (`CHAT_LIST_ANCHOR_OFFSET`).
+const ANCHOR: f32 = 16.0;
 
 #[derive(Default)]
 pub(crate) struct TimelineView {
@@ -29,6 +33,13 @@ pub(crate) struct TimelineView {
     pub offset: f32,
     /// The view sticks to the end as rows grow or arrive.
     pub follow: bool,
+    /// The thread opens at the user's last message, once its rows are there.
+    to_place: bool,
+    /// That message, which stays at the top while the rows are measured and the answer grows, until
+    /// the reader goes elsewhere (`holdTimelineRowTarget`).
+    held: Option<Id>,
+    /// Whether the scroll folded the composer of the thread.
+    pub fold: ComposerFold,
     /// Rows drawn while text is selected stay drawn until the selection
     /// ends: egui drops a selection whose ends it does not see.
     pub pinned: HashSet<Id>,
@@ -40,6 +51,9 @@ pub(crate) struct TimelineView {
     /// The rows of the last pass, and the history control's height then.
     keys: Vec<Id>,
     header: f32,
+    /// Those of them that it drew: their heights were what they showed. With each, the blocks of its
+    /// text, in their order.
+    seen: HashMap<Id, Vec<BlockTop>>,
     /// The answer a citation led to, which stays shown where only the last ones are.
     pub revealed: Option<String>,
     /// The first message or plan in view (find's reading position).
@@ -47,6 +61,16 @@ pub(crate) struct TimelineView {
     /// When the view stopped following the end (the Scroll to end pill
     /// shows 150ms later).
     pub away_since: Option<f64>,
+}
+
+/// Where a block of an answer starts: a paragraph, a list, a picture.
+#[derive(Debug)]
+pub(crate) struct BlockTop {
+    pub id: Id,
+    /// From the top of the row.
+    pub top: f32,
+    /// A picture takes its size once it is there.
+    pub picture: bool,
 }
 
 struct RowsCache {
@@ -127,16 +151,20 @@ impl TimelineView {
         self.first_entry.clone()
     }
 
-    /// Starts over on another thread, opened at `now`: it opens at its end.
-    pub fn open(&mut self, thread_id: &str, now: f64) {
+    /// Starts over on another thread, opened at `now`: it opens at its end, or `at_prompt`, the
+    /// user's last message.
+    pub fn open(&mut self, thread_id: &str, now: f64, at_prompt: bool) {
         if self.thread_id == thread_id {
             return;
         }
         self.thread_id = thread_id.to_owned();
         self.opened_at = now;
         self.follow = true;
+        self.to_place = at_prompt;
+        self.held = None;
         self.pinned.clear();
         self.keys.clear();
+        self.seen.clear();
         self.header = 0.0;
         self.revealed = None;
         // Heights are kept by message and turn ids, so threads opened again
@@ -144,6 +172,39 @@ impl TimelineView {
         if self.heights.len() > 5000 {
             self.heights.clear();
         }
+    }
+
+    /// A thread that opens at the user's last message finds it among its first `rows`. Without one,
+    /// a long turn having left it among the older ones, the thread opens at its end.
+    pub fn place(&mut self, rows: &[Row]) {
+        if !rows.is_empty() && std::mem::take(&mut self.to_place) {
+            let last = rows.iter().rfind(|row| matches!(row, Row::User(_)));
+            self.held = last.map(row_key);
+            self.follow = self.held.is_none();
+        }
+    }
+
+    /// Where the view starts to have the held message at its top, among the rows `keys`.
+    pub fn held_offset(&mut self, keys: &[Id]) -> Option<f32> {
+        let held = self.held?;
+        // Taken out of the thread, it holds nothing.
+        let Some(at) = keys.iter().position(|key| *key == held) else {
+            self.held = None;
+            return None;
+        };
+        let heights = keys[..at].iter().filter_map(|key| self.heights.get(key));
+        let top = TOP + self.header + heights.sum::<f32>();
+        Some((top - ANCHOR).max(0.0))
+    }
+
+    /// The reader goes elsewhere: the message that the thread opened at is held no more.
+    pub fn let_go(&mut self) {
+        self.held = None;
+    }
+
+    /// A message was sent from the thread: it shows, where the one before it was held.
+    pub fn sent(&mut self) {
+        self.follow |= self.held.take().is_some();
     }
 
     /// The rows are now `keys`, as high as `heights`, under a history control `header` high. Unless
@@ -189,9 +250,27 @@ impl TimelineView {
         self.offset += moved;
     }
 
-    /// The rows drawn by this pass.
-    pub fn drawn(&mut self, keys: Vec<Id>) {
+    /// The rows of this pass, and those that it drew, with their blocks.
+    pub fn drawn(&mut self, keys: Vec<Id>, seen: Vec<(Id, Vec<BlockTop>)>) {
         self.keys = keys;
+        self.seen.clear();
+        self.seen.extend(seen);
+    }
+
+    /// How far the line that is read moved since the last pass, in the row `key` that the top of the
+    /// view cuts `at` that distance from its own. `now` are its blocks in this pass. None if the last
+    /// pass did not draw the row: nothing of it was read yet.
+    pub fn line_moved(&self, key: Id, at: f32, now: &[BlockTop]) -> Option<f32> {
+        let before = self.seen.get(&key)?;
+        // What a row without blocks shows more, it shows at its end.
+        let Some(cut) = before.iter().rposition(|block| block.top <= at) else {
+            return Some(0.0);
+        };
+        // Under the end of a picture, the text that follows it is read.
+        let after = before.get(cut + 1).filter(|_| before[cut].picture);
+        let read = after.unwrap_or(&before[cut]);
+        let still = now.iter().find(|block| block.id == read.id);
+        Some(still.map_or(0.0, |still| still.top - read.top))
     }
 
     /// The row's last drawn height, else an estimate (kept until it is drawn).
@@ -330,7 +409,7 @@ mod tests {
         for name in names {
             view.measured(Id::new(name), 100.0);
         }
-        view.drawn(names.iter().map(Id::new).collect());
+        view.drawn(names.iter().map(Id::new).collect(), Vec::new());
         view.offset = TOP + offset;
         view
     }
@@ -360,7 +439,10 @@ mod tests {
         let mut live = read(&["a"], 0.0);
         live.measured(Id::new("working"), 100.0);
         live.measured(Id::new("b"), 100.0);
-        live.drawn(vec![Id::new("working"), Id::new("b"), Id::new("a")]);
+        live.drawn(
+            vec![Id::new("working"), Id::new("b"), Id::new("a")],
+            Vec::new(),
+        );
         assert_eq!(moved(&mut live, &["b", "a", "working"]), -100.0);
         // A view that follows its end stays with it.
         let mut follows = read(&all, 230.0);
@@ -374,7 +456,7 @@ mod tests {
         let keys = ["a", "b", "c"].map(Id::new);
         view.keep_in_place(&keys, &[80.0, 100.0, 100.0], 40.0);
         assert_eq!(view.offset, TOP + 50.0 + 80.0 + 40.0);
-        view.drawn(keys.to_vec());
+        view.drawn(keys.to_vec(), Vec::new());
         view.measured(keys[0], 80.0);
         view.keep_in_place(&keys[1..], &[100.0, 100.0], 0.0);
         assert_eq!(view.offset, TOP + 50.0);
@@ -400,13 +482,13 @@ mod tests {
     #[test]
     fn what_a_citation_revealed_hides_again_with_its_thread() {
         let mut view = TimelineView::default();
-        view.open("a", 0.0);
+        view.open("a", 0.0, false);
         view.revealed = Some("m".into());
-        view.open("a", 1.0);
+        view.open("a", 1.0, false);
         assert_eq!(view.revealed.as_deref(), Some("m"));
-        view.open("b", 2.0);
+        view.open("b", 2.0, false);
         assert_eq!(view.revealed, None);
-        view.open("a", 3.0);
+        view.open("a", 3.0, false);
         assert_eq!(view.revealed, None);
     }
 }

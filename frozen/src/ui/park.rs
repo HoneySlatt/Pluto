@@ -19,7 +19,7 @@ pub(crate) enum Park {
     Snooze,
 }
 
-/// Where the open thread goes once it is parked.
+/// Where one goes from the open thread, once it is parked or its message is sent.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Next {
     Thread(String),
@@ -138,7 +138,7 @@ impl App {
             Park::Snooze => "Failed to snooze thread",
         };
         let advance = self
-            .next_after_park(thread_id, batch)
+            .next_after(thread_id, batch, true)
             .map(|next| (thread_id.to_owned(), park, next));
         // What puts it back: unsettle, then the pin and the snooze it had.
         let thread = self
@@ -204,16 +204,26 @@ impl App {
         );
     }
 
-    /// `planForwardNavigation`: only for the open thread.
-    fn next_after_park(&self, thread_id: &str, batch: &[String]) -> Option<Next> {
+    /// `planForwardNavigation`: what follows the open thread in the sidebar, past the end back to
+    /// its top if `around`.
+    pub(crate) fn next_after(
+        &self,
+        thread_id: &str,
+        batch: &[String],
+        around: bool,
+    ) -> Option<Next> {
         if self.selected.as_deref() != Some(thread_id) {
             return None;
         }
         let order = self.ordered_sidebar_threads();
-        let start = order
-            .iter()
-            .position(|id| id == thread_id)
-            .map_or(0, |i| i + 1);
+        let place = order.iter().position(|id| id == thread_id);
+        let start = place.map_or(0, |i| i + 1);
+        let count = match place {
+            _ if around => order.len(),
+            Some(_) => order.len() - start,
+            // A thread that the list does not show has nothing after it.
+            None => 0,
+        };
         let parked = |id: &String| {
             self.state
                 .threads
@@ -224,7 +234,7 @@ impl App {
                         || crate::snooze::effective_snoozed(t, self.now)
                 })
         };
-        let next = (0..order.len())
+        let next = (0..count)
             .map(|i| &order[(start + i) % order.len()])
             .find(|id| *id != thread_id && !batch.contains(id) && !parked(id));
         if let Some(next) = next {
@@ -315,7 +325,11 @@ impl App {
         let Some(advance) = self.advance.take() else {
             return;
         };
-        match advance.next {
+        self.go_to(advance.next);
+    }
+
+    pub(crate) fn go_to(&mut self, next: Next) {
+        match next {
             Next::Thread(id) => self.select_thread(Some(id)),
             Next::Draft(project) => self.start_draft(Some(project)),
         }

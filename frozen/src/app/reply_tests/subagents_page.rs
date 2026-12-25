@@ -20,7 +20,7 @@ fn running(run: &str) -> Value {
         "activityRunStatus": "running", "activityRunStartedAt": AT})
 }
 
-fn record(id: &str, status: &str, fields: Value) -> Value {
+pub(super) fn record(id: &str, status: &str, fields: Value) -> Value {
     merge(
         json!({"id": id, "threadId": "a", "runId": "run", "parentNodeId": "root",
             "origin": "app_owned", "driver": "codex", "providerInstanceId": "codex",
@@ -31,7 +31,7 @@ fn record(id: &str, status: &str, fields: Value) -> Value {
 }
 
 /// The thread `a` with a subagent of each kind, its panel on their list.
-fn many() -> Desk {
+pub(super) fn many() -> Desk {
     let mut desk = Desk::new();
     // One of the provider's, one of the app's that asks, one that failed and one that ended.
     let native = merge(child("native", "a"), running("n1"));
@@ -109,7 +109,7 @@ pub(super) fn place(desk: &Desk, label: &str) -> egui::Rect {
     *rect
 }
 
-fn hover(desk: &mut Desk, at: egui::Pos2) {
+pub(super) fn hover(desk: &mut Desk, at: egui::Pos2) {
     desk.harness.event(egui::Event::PointerMoved(at));
     desk.steps(3);
 }

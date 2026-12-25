@@ -10,6 +10,7 @@ use crate::timeline::{self, Row, ToolCalls, WorkEntry};
 use crate::ui::markdown::Markdown;
 use crate::ui::thread_find::{self, FindPaint};
 use crate::ui::thread_pane::open_intent;
+use crate::ui::timeline_view::BlockTop;
 use crate::ui::{attachments, project_icon, timeline_view, widgets};
 
 pub(crate) mod mcp_sign_in;
@@ -109,9 +110,11 @@ impl App {
         let column_left = (body.center().x - column / 2.0).round();
         if thread.is_some() {
             let mode = self.composer_mode(false);
+            let open = self.open_surface_height(ui, column, &mode);
+            self.fold_composer(ui, &mode, open);
             let composer_top = self.composer_layout_top(ui, body, column, &mode);
             // The timeline scrolls under the composer, padded so its end clears it.
-            let overlay = self.composer_overlay(ui, body, column, &mode);
+            let overlay = self.composer_overlay(ui, column, &mode);
             // The timeline keeps 26px gutters (the composer 20px) on narrow columns.
             let timeline_width = max_width.min(body.width() - 52.0);
             let timeline_left = (body.center().x - timeline_width / 2.0).round();
@@ -884,11 +887,14 @@ impl App {
             (plugin.select_all, plugin.has_range || plugin.select_all)
         };
         let mut view = std::mem::take(&mut self.timeline_view);
-        view.open(&thread.id, ui.input(|i| i.time));
+        let at_prompt = self.client_setting("openThreadsAtLastUserMessage") == true;
+        view.open(&thread.id, ui.input(|i| i.time), at_prompt);
         // The open search does not follow the live end.
         if self.find.is_open() {
             view.follow = false;
+            view.let_go();
         }
+        view.place(&rows);
         if !selecting {
             view.pinned.clear();
         }
@@ -940,10 +946,12 @@ impl App {
         view.keep_in_place(&keys, &guesses, history_height);
         // A view that follows starts from the end as it is now: the rows
         // may have grown, or arrived, since the last pass.
-        let mut offset = if view.follow && !keep_scroll {
-            (content_height - viewport_height).max(0.0)
-        } else {
-            view.offset
+        let end = (content_height - viewport_height).max(0.0);
+        let held = view.held_offset(&keys).filter(|_| !keep_scroll);
+        let mut offset = match held {
+            Some(held) => held.min(end),
+            None if view.follow && !keep_scroll => end,
+            None => view.offset,
         };
         let mut scrolled = false;
         // The wheel moves the view in this pass; egui would apply it after
@@ -995,20 +1003,24 @@ impl App {
         } else {
             None
         };
-        if let Some(delta) = paging {
+        if wheel != 0.0 && paging.is_none() {
+            ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+        }
+        if let Some(delta) = paging.or((wheel != 0.0).then_some(-wheel)) {
             let max = (content_height - viewport_height).max(0.0);
+            let before = offset;
             offset = (offset + delta).clamp(0.0, max);
             scrolled = true;
-        } else if wheel != 0.0 {
-            ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
-            let max = (content_height - viewport_height).max(0.0);
-            offset = (offset - wheel).clamp(0.0, max);
-            scrolled = true;
+            let to_the_end = delta > 0.0 && offset >= max - 1.0;
+            let now = ui.input(|i| i.time);
+            if view.fold.scrolled(offset - before, to_the_end, now) {
+                ui.ctx().request_repaint();
+            }
         }
         let mut drawn = Vec::new();
         let mut used = offset;
-        // Height changes of rows above the viewport, and whether a row cut
-        // by its top edge changed (what is on screen moved).
+        // What came above what is read, or left, and whether it was in a row
+        // cut by the viewport's top edge (what is on screen moved).
         let mut shift = 0.0;
         let mut cut_changed = false;
         let mut load_earlier = false;
@@ -1067,7 +1079,10 @@ impl App {
                             Row::Thinking { .. } => view.live_answer(),
                             _ => None,
                         };
-                        self.row(ui, row, column, aside);
+                        let mut blocks = self.row(ui, row, column, aside);
+                        for block in &mut blocks {
+                            block.top -= before;
+                        }
                         let height = ui.cursor().top() - before;
                         if find_key == Some(*key) {
                             find_row_rect = Some(Rect::from_min_max(
@@ -1076,13 +1091,26 @@ impl App {
                             ));
                         }
                         view.measured(*key, height);
-                        drawn.push(*key);
-                        if (height - guess).abs() > 0.5 && top < viewport.top() {
+                        let at = viewport.top() - top;
+                        let cut = at > 0.0 && guess > at;
+                        // What follows a picture or a page is read, and not
+                        // what is left of it at the top.
+                        let is_read = cut
+                            && !matches!(
+                                row,
+                                Row::GeneratedImage { .. } | Row::HtmlRender(_) | Row::McpApp(_)
+                            );
+                        let line = is_read.then(|| view.line_moved(*key, at, &blocks));
+                        drawn.push((*key, blocks));
+                        // What grew under the line read pushes the rows below.
+                        let above = if at > 0.0 { height - guess } else { 0.0 };
+                        let moved = line.flatten().unwrap_or(above);
+                        if moved.abs() > 0.5 {
                             // Rows below stay where this pass expected them;
                             // the next pass moves the offset instead.
-                            ui.add_space(guess - height);
-                            shift += height - guess;
-                            cut_changed |= top + guess > viewport.top();
+                            ui.add_space(-moved);
+                            shift += moved;
+                            cut_changed |= cut;
                         }
                     }
                     if !waiting.is_empty() {
@@ -1095,7 +1123,7 @@ impl App {
                 ui.add_space(bottom_padding);
             });
         if selecting {
-            view.pinned.extend(drawn);
+            view.pinned.extend(drawn.iter().map(|(key, _)| key));
         }
         view.viewport = output.inner_rect.height();
         let content = output.content_size.y;
@@ -1106,7 +1134,14 @@ impl App {
         view.scrolled =
             scrolled || (used - offset).abs() > 0.5 || (output.state.offset.y - used).abs() > 0.5;
         let moved = view.scrolled || keep_scroll;
-        if moved {
+        // Rows lower than their guess may leave less to scroll than this pass asked for: that is
+        // not the reader's doing.
+        let cut_short = !scrolled && !keep_scroll && used > max + 0.5;
+        let held = view.held_offset(&keys).filter(|_| !moved || cut_short);
+        if let Some(held) = held {
+            next = held.min(max);
+        } else if moved {
+            view.let_go();
             view.follow = next >= max - 1.0;
         } else if view.follow {
             next = max;
@@ -1163,7 +1198,9 @@ impl App {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(160));
         }
-        if shown && scroll_to_end_pill(ui, rect, bottom_padding) {
+        if shown && scroll_to_end_pill(ui, rect, bottom_padding - view.fold.given_back) {
+            view.let_go();
+            view.fold.open(now);
             view.follow = true;
             view.away_since = None;
             next = max;
@@ -1194,17 +1231,23 @@ impl App {
             }
             let gutter = column_left - rect.left();
             if let Some(target) = crate::ui::minimap::show(ui, rect, gutter, &items, next) {
+                view.let_go();
                 view.follow = false;
                 next = target.min(max);
                 ui.ctx().request_repaint();
             }
         }
-        let misaligned = view.follow && ((content - view.viewport).max(0.0) - used).abs() > 0.5;
+        let misplaced = held.is_some() && (next - used).abs() > 0.5;
+        if misplaced {
+            ui.ctx().request_repaint();
+        }
+        let misaligned =
+            misplaced || view.follow && ((content - view.viewport).max(0.0) - used).abs() > 0.5;
         if misaligned || cut_changed {
             ui.ctx().request_discard("timeline row heights");
         }
         view.offset = next;
-        view.drawn(keys);
+        view.drawn(keys, drawn);
         self.timeline_view = view;
         if load_earlier {
             self.load_earlier_history();
@@ -1256,8 +1299,9 @@ impl App {
     }
 
     /// `aside` is what the row says besides its own: the header of a turn's first answer, or what
-    /// the agent is writing in place of "Thinking".
-    fn row(&mut self, ui: &mut Ui, row: &Row, width: f32, aside: Option<&str>) {
+    /// the agent is writing in place of "Thinking". Gives where the blocks of an answer start.
+    fn row(&mut self, ui: &mut Ui, row: &Row, width: f32, aside: Option<&str>) -> Vec<BlockTop> {
+        let mut blocks = Vec::new();
         match row {
             Row::User(message) => {
                 if message.notes.new_session {
@@ -1277,7 +1321,7 @@ impl App {
                 ..
             } => {
                 let changes = run_changes.as_ref();
-                self.assistant_row(ui, message, aside, *show_meta, changes, width);
+                blocks = self.assistant_row(ui, message, aside, *show_meta, changes, width);
                 ui.add_space(if *show_meta { 16.0 } else { 8.0 });
             }
             Row::TurnFold {
@@ -1392,6 +1436,7 @@ impl App {
                 ui.add_space(8.0);
             }
         }
+        blocks
     }
 
     /// A generated image, at most 384px wide, a click opening it in the
@@ -1989,7 +2034,7 @@ impl App {
         show_meta: bool,
         changes: Option<&crate::timeline::RunChanges>,
         width: f32,
-    ) {
+    ) -> Vec<BlockTop> {
         let top = ui.cursor().top();
         let left = ui.cursor().left();
         // Pluto: the logo and the model over a turn's first reply.
@@ -2022,6 +2067,7 @@ impl App {
             Pos2::new(left + 4.0, ui.cursor().top()),
             Vec2::new(width - 8.0, f32::INFINITY),
         );
+        let mut blocks = Vec::new();
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             let highlight = self.citation_highlight(ui.ctx(), &message.id);
             let workspace = self.workspace_cwd();
@@ -2049,6 +2095,7 @@ impl App {
             markdown.can_run_shell = can_run_shell;
             markdown.streaming = message.streaming;
             markdown.show(ui, text, width - 8.0);
+            blocks = std::mem::take(&mut markdown.tops);
             let run_command = markdown.run_command.take();
             let opened_thread = markdown.opened_context.take();
             let marks = markdown.find.take();
@@ -2202,6 +2249,7 @@ impl App {
                 }
             }
         }
+        blocks
     }
 
     fn fold_row(

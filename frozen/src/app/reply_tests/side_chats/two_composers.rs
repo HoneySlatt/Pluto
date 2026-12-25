@@ -6,10 +6,10 @@ use super::super::subagents_page::{merge, rests};
 use super::*;
 
 /// Each of the two in turn, and the other.
-pub(super) const TURNS: [(&str, &str); 2] = [("s", "a"), ("a", "s")];
+pub(in super::super) const TURNS: [(&str, &str); 2] = [("s", "a"), ("a", "s")];
 
 /// The thread `a` and its side chat `s`, their rows and their content with these fields.
-pub(super) fn two_with(row: Value, fields: fn(&str) -> Value) -> Desk {
+pub(in super::super) fn two_with(row: Value, fields: fn(&str) -> Value) -> Desk {
     let mut desk = desk();
     list(&mut desk, merge(super::super::row("a"), row.clone()));
     list(&mut desk, merge(used("s", "a"), row));
@@ -22,12 +22,12 @@ pub(super) fn two_with(row: Value, fields: fn(&str) -> Value) -> Desk {
     desk
 }
 
-pub(super) fn two() -> Desk {
+pub(in super::super) fn two() -> Desk {
     two_with(json!({}), |_| json!({}))
 }
 
 /// Both work, and each has a message that waits for its turn.
-pub(super) fn both_run() -> Desk {
+pub(in super::super) fn both_run() -> Desk {
     let row = json!({"latestRunId": "r1", "activeRunId": "r1", "status": "running"});
     two_with(row, |thread| {
         let run = |id: &str, ordinal: u64, status: &str| {
@@ -65,25 +65,25 @@ pub(in super::super) fn unused() -> Desk {
     desk
 }
 
-pub(super) fn of<R>(desk: &mut Desk, thread: &str, act: impl FnOnce(&mut App) -> R) -> R {
+pub(in super::super) fn of<R>(desk: &mut Desk, thread: &str, act: impl FnOnce(&mut App) -> R) -> R {
     let done = desk.app().in_composer(thread, act);
     done.expect("its composer is on screen")
 }
 
-pub(super) fn text_of(desk: &mut Desk, thread: &str) -> String {
+pub(in super::super) fn text_of(desk: &mut Desk, thread: &str) -> String {
     of(desk, thread, |app| app.composer.clone())
 }
 
-pub(super) fn box_of(desk: &mut Desk, thread: &str) -> egui::Rect {
+pub(in super::super) fn box_of(desk: &mut Desk, thread: &str) -> egui::Rect {
     of(desk, thread, |app| app.composer_rect).expect("its composer is drawn")
 }
 
-pub(super) fn press_in(desk: &mut Desk, thread: &str) {
+pub(in super::super) fn press_in(desk: &mut Desk, thread: &str) {
     let at = box_of(desk, thread).min + egui::vec2(37.0, 25.0);
     desk.click_at(at);
 }
 
-pub(super) fn write(desk: &mut Desk, text: &str) {
+pub(in super::super) fn write(desk: &mut Desk, text: &str) {
     desk.harness.event(egui::Event::Text(text.into()));
     desk.steps(2);
 }
@@ -94,7 +94,7 @@ pub(super) fn press_button(desk: &mut Desk, thread: &str) {
     desk.click_at(at);
 }
 
-pub(super) fn shortcuts(desk: &mut Desk, keys: &[(&str, &str)]) {
+pub(in super::super) fn shortcuts(desk: &mut Desk, keys: &[(&str, &str)]) {
     let bound = keys.iter().map(
         |(command, key)| json!({"command": command, "shortcut": {"key": key, "altKey": true}}),
     );
@@ -306,7 +306,7 @@ fn an_answer_leaves_the_other_prompt_alone() {
 
 /// A file dropped on the window; the tests run beside this one.
 #[derive(Debug)]
-pub(super) struct Dropped(pub(super) std::path::PathBuf);
+pub(in super::super) struct Dropped(pub(in super::super) std::path::PathBuf);
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &std::path::Path {

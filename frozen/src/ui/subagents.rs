@@ -2,6 +2,7 @@
 //! subagents, what each does and for how long, those they launched under them, and a workflow's
 //! phases and steps. A row opens its thread in a tab (`crate::ui::thread_pane`).
 
+pub(crate) mod card;
 pub(crate) mod overview;
 
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ use crate::ui::lifecycle::{avatar, summarize};
 use crate::ui::thread_details::status_label;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::widgets;
+use card::{Card, Side};
 use overview::{Activity, Member, Phase, Row};
 
 /// `min-h-12`.
@@ -366,6 +368,20 @@ impl App {
         };
         let opens = row.thread_id.is_some();
         let response = line_response(ui, rect, &row.key, opens, &format!("{}, {word}", row.title));
+        self.subagent_hover_card(ui, &response, Side::Left, || Card {
+            title: row.title.clone(),
+            driver: row.driver.clone(),
+            selection: ModelSelection {
+                instance_id: row.instance.clone(),
+                model: row.model.clone().unwrap_or_default(),
+                options: row.options.clone(),
+            },
+            status: status.to_owned(),
+            elapsed: row.standing.elapsed(),
+            child: row.thread_id.clone(),
+            parent: Some(host.to_owned()),
+            preview: row.preview.clone(),
+        });
         let hovered = ui.rect_contains_pointer(rect);
         let mark = self.agent_mark(&row.instance, &row.driver);
         let left = line_start(ui, rect, row.depth, mark, row.standing.status);
@@ -518,14 +534,29 @@ impl App {
         let name = format!("{}, {word}", member.title);
         let key = format!("{}\0step\0{}", row.key, member.key);
         let response = line_response(ui, rect, &key, thread.is_some(), &name);
+        let now = self.now.timestamp_millis();
+        let elapsed = member.elapsed(now);
+        self.subagent_hover_card(ui, &response, Side::Left, || Card {
+            title: member.title.clone(),
+            driver: row.driver.clone(),
+            selection: ModelSelection {
+                instance_id: row.instance.clone(),
+                model: member.model.clone().unwrap_or_default(),
+                options: member.options.clone(),
+            },
+            status: member.status.to_owned(),
+            elapsed: elapsed.clone(),
+            // T3 says of a step neither its thread's title nor where it works.
+            child: None,
+            parent: None,
+            preview: member.detail.clone(),
+        });
         let mark = self.agent_mark(&row.instance, &row.driver);
         let left = line_start(ui, rect, depth, mark, member.status);
         let failed = member.status == "failed";
         let muted = theme::muted_foreground();
         let small = font(10.0, Weight::Regular);
         let (first, second) = (rect.top() + 16.0, rect.top() + 33.0);
-        let now = self.now.timestamp_millis();
-        let elapsed = member.elapsed(now);
         let trailing = if member.cached {
             "Cached"
         } else {
@@ -604,10 +635,11 @@ fn indent(depth: usize) -> f32 {
 }
 
 fn line_response(ui: &Ui, rect: Rect, key: &str, opens: bool, name: &str) -> Response {
+    // The keyboard reaches the card of one that opens nothing too.
     let sense = if opens {
         Sense::click()
     } else {
-        Sense::hover()
+        Sense::focusable_noninteractive()
     };
     let response = ui.interact(rect, ui.id().with(("subagent", key)), sense);
     response.widget_info(|| {
@@ -618,7 +650,7 @@ fn line_response(ui: &Ui, rect: Rect, key: &str, opens: bool, name: &str) -> Res
         };
         egui::WidgetInfo::labeled(kind, true, name)
     });
-    if opens && (response.has_focus() || ui.rect_contains_pointer(rect)) {
+    if response.has_focus() || opens && ui.rect_contains_pointer(rect) {
         let corners = widgets::radius(theme::CONTROL_RADIUS as f32);
         ui.painter()
             .rect_filled(rect, corners, theme::alpha(theme::accent(), 0.5));

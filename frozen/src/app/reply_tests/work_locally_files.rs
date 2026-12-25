@@ -20,18 +20,18 @@ use crate::protocol::{NO_RECEIPT, THREAD_ID_TAKEN};
 pub(super) struct Files {
     shelf: Arc<Mutex<Shelf>>,
     /// Held, no byte moves.
-    gate: Arc<Mutex<()>>,
+    pub(super) gate: Arc<Mutex<()>>,
 }
 
 #[derive(Default)]
-struct Shelf {
-    stored: BTreeMap<String, Vec<u8>>,
+pub(super) struct Shelf {
+    pub(super) stored: BTreeMap<String, Vec<u8>>,
     /// The uploads as they were announced, by id.
-    announced: HashMap<String, Value>,
+    pub(super) announced: HashMap<String, Value>,
     /// What was asked and moved, in order.
-    log: Vec<String>,
+    pub(super) log: Vec<String>,
     /// The step that fails, as the log has it, and why.
-    fails: Option<(&'static str, &'static str)>,
+    pub(super) fails: Option<(&'static str, &'static str)>,
 }
 
 impl Shelf {
@@ -116,7 +116,7 @@ fn is_upload(id: &str) -> bool {
 
 impl Files {
     /// The client reads and sends files here.
-    fn open(&self, desk: &mut Desk) {
+    pub(super) fn open(&self, desk: &mut Desk) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
         let address = listener.local_addr().expect("an address");
         let (shelf, gate) = (self.shelf.clone(), self.gate.clone());
@@ -129,12 +129,12 @@ impl Files {
         desk.app().connect.server = format!("http://{address}");
     }
 
-    fn shelf(&self) -> MutexGuard<'_, Shelf> {
+    pub(super) fn shelf(&self) -> MutexGuard<'_, Shelf> {
         lock(&self.shelf)
     }
 
     /// The uploads that no message took and nobody deleted, by name.
-    fn uploads(&self) -> Vec<String> {
+    pub(super) fn uploads(&self) -> Vec<String> {
         let shelf = self.shelf();
         let uploads = shelf.stored.keys().filter(|id| is_upload(id));
         let names = uploads.map(|id| shelf.announced[id]["name"].as_str().expect("a name"));
@@ -195,7 +195,7 @@ impl Files {
 }
 
 /// `count` bytes that no text decoder takes.
-fn bytes(count: usize) -> Vec<u8> {
+pub(super) fn bytes(count: usize) -> Vec<u8> {
     (0..count).map(|at| (at % 251) as u8 ^ 0x80).collect()
 }
 
@@ -215,7 +215,7 @@ fn stopped_with(server: &Server, desk: &mut Desk, thread: &str, attachments: &[V
     desk.sent();
 }
 
-fn text(id: &str, name: &str, size: usize) -> Value {
+pub(super) fn text(id: &str, name: &str, size: usize) -> Value {
     json!({"type": "file", "id": id, "name": name, "mimeType": "text/plain", "sizeBytes": size})
 }
 
@@ -243,7 +243,7 @@ fn serve_until(server: &mut Server, desk: &mut Desk, done: impl Fn(&Server, &mut
 }
 
 /// The client goes on by itself until `done`.
-fn wait(desk: &mut Desk, done: impl Fn(&mut Desk) -> bool) {
+pub(super) fn wait(desk: &mut Desk, done: impl Fn(&mut Desk) -> bool) {
     for _ in 0..1000 {
         if done(desk) {
             return;

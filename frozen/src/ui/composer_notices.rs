@@ -9,7 +9,8 @@
 //! the one this client was built for (`PINNED_SERVER`: Pluto's server comes
 //! from Nix, so there is no update button), subagents waiting on the user
 //! (Open approval or Open question), a usage limit with its reset time
-//! (Resume at reset, Snooze until reset), a provider goal (Resume, Clear),
+//! (Resume at reset, Snooze until reset, Resume with the fallback model), a
+//! draft that starts on that model (`fallback_model`), a provider goal (Resume, Clear),
 //! background work left running (Stop), and a local checkout whose branch
 //! changed since the thread ran there (Restore branch, once the composer
 //! holds a draft), a project being cloned (Cancel; failed or cancelled,
@@ -22,7 +23,7 @@ use pluto_core::version::server_behind;
 use serde_json::json;
 
 use crate::app::App;
-use crate::model::Thread;
+use crate::model::{ModelSelection, Thread};
 use crate::theme::{self, Weight, font};
 use crate::ui::composer::fresh_session;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
@@ -37,6 +38,8 @@ pub(crate) const PINNED_SERVER: &str = "0.1.0";
 /// below).
 const ROW: f32 = 24.0;
 const PAD: f32 = 5.0;
+/// The least that the buttons leave to the title beside them.
+const MIN_TITLE: f32 = 64.0;
 /// The peek of the notices behind the front one.
 const PEEK: f32 = 12.0;
 
@@ -67,6 +70,10 @@ pub(crate) enum NoticeAction {
     LimitRecovery {
         auto_resume: bool,
     },
+    /// Picks the model it holds for this composer.
+    UseModel(ModelSelection),
+    /// Resumes the thread its limit stopped, on the model it holds.
+    ResumeWith(ModelSelection),
     /// A project clone's Cancel, Retry or Remove project.
     Clone {
         project: String,
@@ -142,6 +149,61 @@ impl Notice {
             2
         }
     }
+}
+
+/// The line of a notice's title in what it covers.
+fn title_row(notice: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(notice.left() + 4.0, notice.top() + PAD),
+        Vec2::new(notice.width() - 8.0, ROW),
+    )
+}
+
+/// Where the buttons of a notice go: beside its title, or on the lines under it where they would
+/// leave it no room (`layout="wrap-actions"`).
+fn action_rects(ui: &Ui, row: Rect, notice: &Notice) -> Vec<Rect> {
+    let dismiss = if notice.dismissable { 26.0 } else { 0.0 };
+    let widths = notice
+        .actions
+        .iter()
+        .map(|(label, _)| widgets::text_width(ui, label, font(12.0, Weight::Medium)) + 16.0);
+    let widths: Vec<f32> = widths.collect();
+    let of_line = |widths: &[f32]| widths.iter().map(|width| width + 2.0).sum::<f32>();
+    let beside = row.width() - dismiss - of_line(&widths) - 28.0 - 8.0 >= MIN_TITLE;
+    let mut rects = Vec::with_capacity(widths.len());
+    let mut left = &widths[..];
+    let mut top = row.top() + 2.0;
+    while !left.is_empty() {
+        let mut count = left.len();
+        if !beside {
+            top += ROW;
+            while count > 1 && of_line(&left[..count]) > row.width() {
+                count -= 1;
+            }
+        }
+        let (line, next) = left.split_at(count);
+        let mut x = row.right() - of_line(line) + 2.0 - if beside { dismiss } else { 0.0 };
+        for width in line {
+            // One too long for its line is cut rather than out of the window.
+            let width = width.min(row.width());
+            x = x.max(row.left());
+            rects.push(Rect::from_min_size(
+                Pos2::new(x, top),
+                Vec2::new(width, 24.0),
+            ));
+            x += width + 2.0;
+        }
+        left = next;
+    }
+    rects
+}
+
+/// The height of a notice `width` wide.
+fn row_height(ui: &Ui, width: f32, notice: &Notice) -> f32 {
+    let row = title_row(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 0.0)));
+    let last = action_rects(ui, row, notice).pop();
+    let lines = last.map_or(0.0, |button| button.top() - 2.0 - row.top());
+    PAD + ROW + lines + PAD
 }
 
 /// `presentProviderGoal`: the title and, as description, the objective.
@@ -399,6 +461,12 @@ impl App {
                     ));
                 }
             }
+            if let Some(fallback) = self.resume_fallback() {
+                let label = format!("Resume with {}", self.model_label(&fallback).0);
+                notice
+                    .actions
+                    .push((label, NoticeAction::ResumeWith(fallback)));
+            }
             notices.push(notice);
         }
         if let Some((host, _)) = self.reconnecting_host()
@@ -441,6 +509,9 @@ impl App {
             notice.dismissable = true;
             notice.dismiss_label = "Dismiss update notice";
             notices.push(notice);
+        }
+        if draft {
+            notices.extend(self.fallback_notice());
         }
         // The open project's clone (`ProjectCloneSnapshot`).
         let project = thread
@@ -590,12 +661,12 @@ impl App {
     }
 
     /// The height the notices take above the other banners.
-    pub(crate) fn notices_height(notices: &[Notice]) -> f32 {
-        match notices.len() {
-            0 => 0.0,
-            1 => PAD + ROW + PAD,
-            _ => PAD + ROW + PAD + PEEK,
-        }
+    pub(crate) fn notices_height(ui: &Ui, width: f32, notices: &[Notice]) -> f32 {
+        let Some(front) = notices.first() else {
+            return 0.0;
+        };
+        let peek = if notices.len() > 1 { PEEK } else { 0.0 };
+        row_height(ui, width - 2.0 * INSET, front) + peek
     }
 
     /// Draws the notices with their bottom at `bottom` (the top of what sits
@@ -612,8 +683,10 @@ impl App {
         };
         let left = surface.left() + INSET;
         let right = surface.right() - INSET;
+        let height = |notice: &Notice| row_height(ui, right - left, notice);
+        let front_height = height(front);
         let front_rect = Rect::from_min_max(
-            Pos2::new(left, bottom - (PAD + ROW + PAD)),
+            Pos2::new(left, bottom - front_height),
             Pos2::new(right, bottom + crate::ui::requests_panel::OVERLAP),
         );
         // The others peek behind it; hovering the peek lays them out above.
@@ -637,7 +710,8 @@ impl App {
                 Stroke::new(1.0, outline),
                 StrokeKind::Inside,
             );
-            let stack_height = rest.len() as f32 * (PAD + ROW + PAD + 8.0);
+            let heights: Vec<f32> = rest.iter().map(height).collect();
+            let stack_height = heights.iter().map(|height| height + 8.0).sum::<f32>();
             let stack = Rect::from_min_max(
                 Pos2::new(left, peek.top() - stack_height),
                 Pos2::new(right, peek.bottom()),
@@ -650,11 +724,9 @@ impl App {
             expanded = hovered;
             if expanded {
                 let mut top = stack.top();
-                for notice in rest {
-                    let rect = Rect::from_min_size(
-                        Pos2::new(left, top),
-                        Vec2::new(right - left, PAD + ROW + PAD),
-                    );
+                for (notice, height) in rest.iter().zip(heights) {
+                    let rect =
+                        Rect::from_min_size(Pos2::new(left, top), Vec2::new(right - left, height));
                     let (fill, outline) = colors(notice.variant);
                     ui.painter().rect(
                         rect,
@@ -681,10 +753,7 @@ impl App {
             Stroke::new(1.0, outline),
             StrokeKind::Inside,
         );
-        let row = Rect::from_min_size(
-            front_rect.min,
-            Vec2::new(front_rect.width(), PAD + ROW + PAD),
-        );
+        let row = Rect::from_min_size(front_rect.min, Vec2::new(front_rect.width(), front_height));
         let _ = expanded;
         self.notice_row(ui, front, row);
     }
@@ -692,10 +761,7 @@ impl App {
     /// One notice's row: icon, title, description, actions, dismiss.
     fn notice_row(&mut self, ui: &mut Ui, notice: &Notice, rect: Rect) {
         let painter = ui.painter().clone();
-        let row = Rect::from_min_size(
-            Pos2::new(rect.left() + 4.0, rect.top() + PAD),
-            Vec2::new(rect.width() - 8.0, ROW),
-        );
+        let row = title_row(rect);
         // Icons are muted (`[&>svg]:size-3`); running work is a dot,
         // pulsing while it waits.
         let tone = theme::muted_foreground();
@@ -752,12 +818,8 @@ impl App {
             right = close.left() - 2.0;
         }
         let label_font = font(12.0, Weight::Medium);
-        for (label, action) in notice.actions.iter().rev() {
-            let width = widgets::text_width(ui, label, label_font.clone()) + 16.0;
-            let button = Rect::from_min_size(
-                Pos2::new(right - width, row.top() + 2.0),
-                Vec2::new(width, 24.0),
-            );
+        let buttons = action_rects(ui, row, notice);
+        for ((label, action), button) in notice.actions.iter().zip(buttons) {
             let response = ui
                 .interact(
                     button,
@@ -772,19 +834,23 @@ impl App {
             if response.hovered() {
                 painter.rect_filled(button, CornerRadius::same(6), theme::accent());
             }
-            let galley = widgets::galley(
+            let galley = widgets::galley_truncated(
                 ui,
                 label,
                 label_font.clone(),
                 theme::foreground(),
                 16.0,
-                f32::INFINITY,
+                button.width() - 15.0,
             );
             painter.galley(
                 Pos2::new(button.left() + 8.0, button.top() + 4.0),
                 galley,
                 theme::foreground(),
             );
+            // On its own line, it takes nothing from the title.
+            if button.top() < row.bottom() {
+                right = right.min(button.left() - 2.0);
+            }
             // The other buttons of the mouse are for what opens a thread.
             let opens = matches!(action, NoticeAction::OpenThread(_));
             if let Some(intent) = open_intent(ui, &response)
@@ -792,7 +858,6 @@ impl App {
             {
                 clicked = Some((action.clone(), intent));
             }
-            right = button.left() - 2.0;
         }
         // The title, then the muted description, cut to the room left.
         let text_left = row.left() + 28.0;
@@ -893,6 +958,8 @@ impl App {
                 self.reconnect_now();
             } else if let NoticeAction::Clone { project, action } = action {
                 self.clone_action(&project, action);
+            } else if let NoticeAction::UseModel(model) = action {
+                self.use_model(true, model);
             }
             return;
         };
@@ -902,6 +969,11 @@ impl App {
             NoticeAction::Clone { project, action } => self.clone_action(&project, action),
             NoticeAction::OpenThread(id) => self.open_related_thread(&id, Some(intent)),
             NoticeAction::Move(act) => self.move_act(&thread, act),
+            NoticeAction::UseModel(model) => self.use_model(false, model),
+            NoticeAction::ResumeWith(model) => {
+                self.use_model(false, model);
+                self.resume_thread();
+            }
             NoticeAction::RestoreBranch(branch) => {
                 if self.restoring_branch.is_some() {
                     return;

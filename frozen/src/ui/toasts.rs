@@ -172,14 +172,19 @@ impl Toasts {
     /// A message of `kind`, once: repeating the newest one restarts its
     /// timer.
     pub(crate) fn notice(&mut self, kind: Kind, message: String) {
+        self.add_once(Toast::new(kind, message));
+    }
+
+    /// Adds a toast, unless the newest one says it already: its timer restarts.
+    pub(crate) fn add_once(&mut self, toast: Toast) {
         if let Some((_, last)) = self.list.last_mut()
-            && last.kind == kind
-            && last.title == message
+            && last.kind == toast.kind
+            && (&last.title, &last.description) == (&toast.title, &toast.description)
         {
-            last.timeout = Some(DEFAULT_TIMEOUT);
+            last.timeout = toast.timeout;
             return;
         }
-        self.add(Toast::new(kind, message));
+        self.add(toast);
     }
 
     /// Draws the stack in `area`, with the toasts of `thread` (the open
@@ -627,4 +632,23 @@ fn paint_card(ui: &mut Ui, rect: Rect, toast: &Toast, id: u64) -> Option<Action>
         );
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is said twice in a row shows once; the same about something else is another notice.
+    #[test]
+    fn a_notice_repeated_shows_once() {
+        let mut toasts = Toasts::default();
+        let about = |thread: &str| Toast::new(Kind::Info, "Set aside").description(thread);
+        for thread in ["a", "a", "b", "a"] {
+            toasts.add_once(about(thread));
+        }
+        assert_eq!(toasts.titles().len(), 3);
+        toasts.notice(Kind::Warning, "Set aside".into());
+        toasts.notice(Kind::Warning, "Set aside".into());
+        assert_eq!(toasts.titles().len(), 4);
+    }
 }

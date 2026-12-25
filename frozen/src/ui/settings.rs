@@ -18,6 +18,7 @@ use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu;
 use crate::ui::diagnostics_settings::DIAGNOSTICS_PAGE;
+use crate::ui::fallback_model;
 use crate::ui::keybindings::{NEW_BINDING_LINE, new_binding_lines};
 use crate::ui::memory_settings::MEMORY_PAGE;
 use crate::ui::projects_page::PROJECT_PAGE;
@@ -75,6 +76,7 @@ pub fn default_client_settings() -> Value {
         "sendShortcut": "enter",
         "followUpBehavior": "queue",
         "toolCallVisibility": "showAll",
+        "openThreadsAtLastUserMessage": false,
         "chatWidth": "comfortable",
         "diffColorScheme": "red-green",
         "confirmThreadUnpin": false,
@@ -594,6 +596,36 @@ impl App {
             .collect()
     }
 
+    /// The fallback model's: one for the whole environment, where the server has it.
+    fn fallback_model_row(&self) -> Option<Row> {
+        if !self.has_fallback_model() || self.is_project_scope() {
+            return None;
+        }
+        let saved = self.server_setting(fallback_model::KEY);
+        let chosen = serde_json::from_value::<crate::model::ModelSelection>(saved.clone()).ok();
+        let chosen = chosen.filter(|selection| !selection.model.is_empty());
+        let (label, icon) = match &chosen {
+            Some(selection) => self.model_label(selection),
+            None => ("None".to_owned(), None),
+        };
+        Some(Row {
+            id: fallback_model::ROW.into(),
+            title: "Fallback model".into(),
+            description: "Used for new threads when the default model's provider is out of usage. \
+                A thread that its limit stopped offers to resume with it."
+                .into(),
+            status: None,
+            layers: true,
+            reset: !saved.is_null(),
+            control: Control::Model {
+                label,
+                icon,
+                traits: chosen.and_then(|selection| self.traits_label(&selection)),
+                switch: None,
+            },
+        })
+    }
+
     fn general_sections(&self) -> Vec<Section> {
         let client_select = |key: &str, list: &[(&str, &str)], width: f32| Control::Select {
             value: self
@@ -635,7 +667,7 @@ impl App {
             .as_str()
             .unwrap_or("recursive")
             .to_owned();
-        let new_threads = Section {
+        let mut new_threads = Section {
             title: "New threads".into(),
             project: None,
             unavailable: None,
@@ -723,6 +755,11 @@ impl App {
                 },
             ],
         };
+
+        // After the model it stands in for.
+        if let Some(row) = self.fallback_model_row() {
+            new_threads.rows.insert(1, row);
+        }
 
         let auto_settle_days = self.server_setting("sidebarAutoSettleAfterDays");
         let mut organization = vec![
@@ -920,6 +957,15 @@ impl App {
                 layers: false,
                 reset: !is_default("followUpBehavior"),
                 control: client_select("followUpBehavior", &FOLLOW_UPS, AUTO_WIDTH),
+            },
+            Row {
+                id: "open-threads-at-last-user-message".into(),
+                title: "Open threads at your last message".into(),
+                description: "Show your last message at the top with the reply below it, instead of jumping to the end.".into(),
+                status: None,
+                layers: false,
+                reset: !is_default("openThreadsAtLastUserMessage"),
+                control: switch("openThreadsAtLastUserMessage"),
             },
             Row {
                 id: "tool-call-visibility".into(),
@@ -1170,6 +1216,7 @@ impl App {
             "skills-in-slash-menu" => Some("showSkillsInSlashMenu"),
             "composer-rich-text" => Some("composerRichTextEnabled"),
             "composer-collapse" => Some("composerCollapseOnScroll"),
+            "open-threads-at-last-user-message" => Some("openThreadsAtLastUserMessage"),
             "unpin-confirmation" => Some("confirmThreadUnpin"),
             "archive-confirmation" => Some("confirmThreadArchive"),
             "delete-confirmation" => Some("confirmThreadDelete"),
@@ -1198,6 +1245,7 @@ impl App {
             "days-before-auto-settle" => Some("sidebarAutoSettleAfterDays"),
             "thread-groups" => Some("threadGroupsEnabled"),
             "hide-tagged-threads" => Some("hideTaggedThreads"),
+            fallback_model::ROW => Some(fallback_model::KEY),
             _ => None,
         };
         match (id, action) {
@@ -2249,10 +2297,16 @@ impl App {
         let key = match row.as_str() {
             "text-generation-model" => "textGenerationModelSelection",
             "source-control-writer-model" => "sourceControlWriterModelSelection",
+            fallback_model::ROW => fallback_model::KEY,
             _ => "defaultModelSelection",
         };
         // The models that write texts are those of the generators too.
-        let writes = key != "defaultModelSelection";
+        let writes = matches!(
+            key,
+            "textGenerationModelSelection" | "sourceControlWriterModelSelection"
+        );
+        // An agent for chats alone cannot stand in for that of any thread.
+        let chats = key != fallback_model::KEY;
         let current =
             serde_json::from_value::<crate::model::ModelSelection>(self.server_setting(key))
                 .ok()
@@ -2279,7 +2333,7 @@ impl App {
         let chosen = if writes {
             self.writer_picker_popup(ui, anchor, &model_menu, current, None)
         } else {
-            self.model_picker_popup(ui, anchor, &model_menu, current, true, true, None)
+            self.model_picker_popup(ui, anchor, &model_menu, current, true, chats, None)
         };
         if let Some(chosen) = chosen {
             self.update_setting(
@@ -4026,7 +4080,13 @@ pub(crate) fn command_label(command: &str) -> String {
         "preview.find" => return "Preview: Find on Page".into(),
         _ => {}
     }
-    let usage = [
+    let named = [
+        (
+            "composer.sendAndNextThread",
+            "Composer: Send and Go to Next Thread",
+        ),
+        ("thread.recent.next", "Recent Threads: Next"),
+        ("thread.recent.previous", "Recent Threads: Previous"),
         ("usage.cost", "Usage: Cost"),
         ("usage.tokens", "Usage: Tokens"),
         ("usage.limits", "Usage: Limits"),
@@ -4035,7 +4095,7 @@ pub(crate) fn command_label(command: &str) -> String {
         ("usage.period.month", "Usage: Period: 30 days"),
         ("usage.period.quarter", "Usage: Period: 90 days"),
     ];
-    if let Some((_, label)) = usage.iter().find(|(c, _)| *c == command) {
+    if let Some((_, label)) = named.iter().find(|(c, _)| *c == command) {
         return (*label).into();
     }
     let title_case = |segment: &str| -> String {

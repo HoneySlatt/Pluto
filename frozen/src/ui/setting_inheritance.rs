@@ -41,6 +41,7 @@ fn format_value(key: &str, value: &Value) -> String {
             "pullRequestMergeMethod" => "Last selected",
             "sidebarAutoSettleAfterDays" => "Never",
             "defaultModelSelection" => "Automatic",
+            crate::ui::fallback_model::KEY => "None",
             "sourceControlWriterModelSelection" => "Text generation model",
             "defaultThreadEnvMode" | "worktreeSubmodules" => "Inherit",
             _ => "Not set",

@@ -1,0 +1,1 @@
+- PNG and JPEG images over 2,000 pixels a side, and images over 10 MB, are made smaller before they are sent.

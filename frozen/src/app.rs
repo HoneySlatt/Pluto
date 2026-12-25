@@ -190,6 +190,8 @@ pub struct App {
     /// The window is narrower than `md` (768px, `useIsMobile`).
     pub(crate) mobile: bool,
     pub(crate) composer_selection: std::collections::HashMap<String, crate::model::ModelSelection>,
+    /// The options a draft's fallback model was given, by composer key: that picks no model.
+    pub(crate) fallback_options: std::collections::HashMap<String, crate::model::ModelSelection>,
     /// The last models picked, for new drafts (`stickyModelSelectionByProvider`
     /// and `stickyActiveProvider`), by space: `code`, or Pluto's `chat`.
     pub(crate) sticky_models: std::collections::HashMap<String, crate::ui::pickers::StickyModel>,
@@ -244,6 +246,7 @@ pub struct App {
     /// The threads opened before and after the open one (`navigation.back`
     /// and `navigation.forward`, the browser history upstream).
     pub(crate) nav_back: Vec<Option<String>>,
+    pub(crate) recent: crate::ui::recent_threads::RecentThreads,
     pub(crate) nav_forward: Vec<Option<String>>,
     pub(crate) navigating: bool,
     /// Edit from here: its dialog, then the rollback on its way.
@@ -886,6 +889,7 @@ impl App {
             sidebar_sheet_open: false,
             mobile: false,
             composer_selection: Default::default(),
+            fallback_options: Default::default(),
             sticky_models: serde_json::from_value(
                 read_ui_state(options.client_settings_path.as_deref())["stickyModels"].clone(),
             )
@@ -915,6 +919,7 @@ impl App {
             picker_cycle: None,
             composer_controls: (None, None),
             nav_back: Vec::new(),
+            recent: Default::default(),
             nav_forward: Vec::new(),
             navigating: false,
             rewind: None,
@@ -1925,7 +1930,8 @@ impl App {
         self.draft_project_id = project_id;
         // A new draft starts from its project's default or the last model
         // picked (`applyStickyState`), not from the last draft's pick.
-        self.composer_selection.remove(&self.draft_key.clone());
+        self.composer_selection.remove(&self.draft_key);
+        self.fallback_options.remove(&self.draft_key);
         self.draft_env_mode = None;
         self.draft_workspace = None;
     }
@@ -2210,6 +2216,7 @@ impl App {
         // What was to follow their receipts is not for another server.
         self.commands_lost();
         self.panes = Default::default();
+        self.recent = Default::default();
         self.subagents = Default::default();
         self.thread_retry.clear();
         self.streams.clear();
@@ -2397,6 +2404,7 @@ impl eframe::App for App {
         self.watch_pull_requests(ui.ctx());
         self.watch_links();
         self.watch_move();
+        self.watch_recent_threads(ui.ctx());
         // The dialogs about other machines take their keys before the rest of the window.
         let over_window = self.links.dialog_open() || self.handoffs.dialog_open();
         if self.screen == Screen::Main {
@@ -2524,6 +2532,7 @@ impl eframe::App for App {
                 self.design_end_frame();
                 self.status_toast(ui, workspace);
                 self.command_palette(ui, rect);
+                self.recent_threads_list(ui, rect);
                 self.chat_project_dialog(ui, rect);
                 self.memory_edit_dialog(ui, rect);
                 self.confirm_dialog(ui, rect);

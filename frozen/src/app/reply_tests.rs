@@ -13,12 +13,22 @@ use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 
 mod activity_widths;
 mod command_outputs;
+mod fallback_model;
+mod files_being_read;
+mod folded_composer;
 mod frame_rate;
+mod growing_answers;
+mod large_images;
 mod local_servers;
+mod opened_at_prompt;
 mod outside_the_draw;
+mod recent_threads;
 mod refusals;
+mod rewound_files;
+mod sent_and_next;
 mod side_by_side;
 mod side_chats;
+mod subagent_cards;
 mod subagents_page;
 mod terminal_keys;
 mod tool_calls;
@@ -39,7 +49,13 @@ struct Desk {
 
 impl Desk {
     fn new() -> Self {
+        Self::by_steps_of(0.25)
+    }
+
+    /// A window whose frames are `seconds` apart.
+    fn by_steps_of(seconds: f32) -> Self {
         let mut harness = Harness::builder()
+            .with_step_dt(seconds)
             .with_size(egui::vec2(1440.0, 900.0))
             .build_eframe(|cc| {
                 App::new(
@@ -295,26 +311,8 @@ impl Desk {
 
     /// Opens `thread` and asks "Edit from here" on its second message.
     fn ask_rewind(&mut self, thread: &str) {
-        let run = |id: &str, ordinal: u64| {
-            json!({"id": id, "threadId": thread, "ordinal": ordinal, "status": "completed",
-                "startedAt": AT})
-        };
-        let checkpoint = |id: &str, run: Option<&str>, ordinal: u64| {
-            json!({"id": id, "scopeId": "s", "runId": run, "nodeId": "n",
-                "ordinalWithinScope": ordinal, "appRunOrdinal": ordinal, "ref": "x",
-                "status": "ready", "files": [], "capturedAt": AT})
-        };
-        let fields = json!({"runs": [run("r1", 1), run("r2", 2)],
-            "checkpointScopes": [{"id": "s"}],
-            "checkpoints": [checkpoint("start", None, 0), checkpoint("c1", Some("r1"), 1)]});
-        self.open(thread, fields);
-        self.app().request_rewind(&crate::timeline::Message {
-            role: "user".into(),
-            text: format!("prompt of {thread}"),
-            run_id: Some("r2".into()),
-            input_intent: Some("turn_start".into()),
-            ..Default::default()
-        });
+        self.open(thread, two_turns(thread));
+        self.app().request_rewind(&second_message(thread));
         self.steps(2);
     }
 
@@ -382,6 +380,33 @@ impl Desk {
             .into_iter()
             .find(|(_, method, _)| *method == "attachments.createUploadUrl");
         upload.expect("the file's upload is asked for").0
+    }
+}
+
+/// The projection of `thread` after two turns: "Edit from here" may go back to between them.
+fn two_turns(thread: &str) -> Value {
+    let run = |id: &str, ordinal: u64| {
+        json!({"id": id, "threadId": thread, "ordinal": ordinal, "status": "completed",
+            "startedAt": AT})
+    };
+    let checkpoint = |id: &str, run: Option<&str>, ordinal: u64| {
+        json!({"id": id, "scopeId": "s", "runId": run, "nodeId": "n",
+            "ordinalWithinScope": ordinal, "appRunOrdinal": ordinal, "ref": "x",
+            "status": "ready", "files": [], "capturedAt": AT})
+    };
+    json!({"runs": [run("r1", 1), run("r2", 2)],
+        "checkpointScopes": [{"id": "s"}],
+        "checkpoints": [checkpoint("start", None, 0), checkpoint("c1", Some("r1"), 1)]})
+}
+
+/// The message of `thread` that began its second turn.
+fn second_message(thread: &str) -> crate::timeline::Message {
+    crate::timeline::Message {
+        role: "user".into(),
+        text: format!("prompt of {thread}"),
+        run_id: Some("r2".into()),
+        input_intent: Some("turn_start".into()),
+        ..Default::default()
     }
 }
 
@@ -457,7 +482,7 @@ fn a_digit_typed_anywhere_else_answers_nobody() {
                     thread: "a".into(),
                     checkpoint: "c".into(),
                     scope: "s".into(),
-                    text: String::new(),
+                    prompt: "".into(),
                 });
             }
             _ => {

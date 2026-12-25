@@ -20,16 +20,16 @@ mod projects;
 
 pub use projects::Source;
 
-const WIDTH: f32 = 576.0;
-const TOP: f32 = 90.0;
+pub(crate) const WIDTH: f32 = 576.0;
+pub(crate) const TOP: f32 = 90.0;
 const SEARCH: f32 = 53.0; // 7px padding + 36px row + 10px, measured
 const FOOTER: f32 = 40.0;
 const GROUP: f32 = 28.0;
 const ROW: f32 = 32.0;
 const ROW_TALL: f32 = 50.0;
 const ROW_DESCRIBED: f32 = 48.0;
-const LIST_MAX: f32 = 319.0;
-fn surface() -> Color32 {
+pub(crate) const LIST_MAX: f32 = 319.0;
+pub(crate) fn surface() -> Color32 {
     theme::shade(12)
 }
 
@@ -134,7 +134,7 @@ struct ThreadMeta {
 }
 
 #[derive(Clone)]
-struct Item {
+pub(crate) struct Item {
     icon: Icon,
     title: String,
     bold: Option<String>,
@@ -142,8 +142,8 @@ struct Item {
     thread: Option<ThreadMeta>,
     shortcut: Option<Cow<'static, str>>,
     submenu: bool,
-    status: Option<(&'static str, Color32)>,
-    time: Option<String>,
+    pub(crate) status: Option<(&'static str, Color32)>,
+    pub(crate) time: Option<String>,
     badge: Option<&'static str>,
     terms: Vec<String>,
     /// The normalized query whose subsequence is emphasized (file rows).
@@ -176,7 +176,7 @@ impl Item {
         }
     }
 
-    fn height(&self) -> f32 {
+    pub(crate) fn height(&self) -> f32 {
         if self.thread.is_some() && self.excerpt.is_some() {
             ROW_TALL + 16.0
         } else if self.thread.is_some() {
@@ -265,7 +265,8 @@ impl App {
         }
     }
 
-    fn thread_items(&self, limit: Option<usize>) -> Vec<Item> {
+    /// The threads of this mode that the sidebar lists, the last used first.
+    pub(crate) fn threads_by_use(&self) -> Vec<&Thread> {
         let hidden = self.tag_hidden_threads();
         let mut threads: Vec<&Thread> = self
             .state
@@ -284,30 +285,40 @@ impl App {
             at(b).cmp(&at(a))
         });
         threads
+    }
+
+    pub(crate) fn thread_item(&self, thread: &Thread) -> Item {
+        let project = self.state.project(&thread.project_id);
+        let mut item = Item::new(
+            "message-square",
+            &thread.title,
+            Action::OpenThread(thread.id.clone()),
+        );
+        item.thread = Some(ThreadMeta {
+            project: project.cloned(),
+            branch: thread.branch.clone(),
+            provider: self
+                .provider_driver(&thread.model_selection.instance_id)
+                .and_then(|driver| pickers::provider_icon(&driver)),
+        });
+        item.status = Self::status_badge(thread);
+        item.time = Some(relative_ago(
+            thread
+                .latest_user_message_at
+                .as_deref()
+                .unwrap_or(&thread.updated_at),
+            self.now,
+        ));
+        item
+    }
+
+    fn thread_items(&self, limit: Option<usize>) -> Vec<Item> {
+        self.threads_by_use()
             .into_iter()
             .take(limit.unwrap_or(usize::MAX))
             .map(|thread| {
                 let project = self.state.project(&thread.project_id);
-                let mut item = Item::new(
-                    "message-square",
-                    &thread.title,
-                    Action::OpenThread(thread.id.clone()),
-                );
-                item.thread = Some(ThreadMeta {
-                    project: project.cloned(),
-                    branch: thread.branch.clone(),
-                    provider: self
-                        .provider_driver(&thread.model_selection.instance_id)
-                        .and_then(|driver| pickers::provider_icon(&driver)),
-                });
-                item.status = Self::status_badge(thread);
-                item.time = Some(relative_ago(
-                    thread
-                        .latest_user_message_at
-                        .as_deref()
-                        .unwrap_or(&thread.updated_at),
-                    self.now,
-                ));
+                let mut item = self.thread_item(thread);
                 item.terms.extend(project.map(|p| normalize(&p.title)));
                 item.terms.extend(thread.branch.as_deref().map(normalize));
                 if let Some(found) = self.palette.matches.get(&thread.id) {
@@ -1126,49 +1137,14 @@ impl App {
                     Pos2::new(rect.left() + 1.0, rect.bottom() - FOOTER),
                     Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
                 );
-                ui.painter().rect_filled(
-                    footer,
-                    CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: 17,
-                        se: 17,
-                    },
-                    theme::overlay(0.025),
-                );
+                fill_footer(ui, footer);
                 let mut x = footer.left() + 16.0;
                 let y = footer.top() + 10.0;
                 let key_chip = |ui: &Ui, x: f32, content: &str, icon: bool| -> f32 {
-                    let width = if icon {
-                        20.0
-                    } else {
-                        widgets::text_width(ui, content, font(12.0, Weight::Medium)) + 8.0
-                    };
-                    let chip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width.ceil(), 20.0));
-                    ui.painter()
-                        .rect_filled(chip, CornerRadius::same(4), theme::overlay(0.078));
-                    if icon {
-                        theme::paint_icon(ui, content, chip, 12.0, theme::foreground());
-                    } else {
-                        widgets::text_in(
-                            ui,
-                            Rect::from_min_max(chip.min + Vec2::new(4.0, 0.0), chip.max),
-                            content,
-                            font(12.0, Weight::Medium),
-                            theme::foreground(),
-                        );
-                    }
-                    chip.right()
+                    key_chip(ui, Pos2::new(x, y), content, icon)
                 };
                 let label = |ui: &Ui, x: f32, text: &str| -> f32 {
-                    let width = widgets::text_in(
-                        ui,
-                        Rect::from_min_max(Pos2::new(x, y), Pos2::new(footer.right(), y + 20.0)),
-                        text,
-                        font(14.0, Weight::Regular),
-                        theme::muted_foreground(),
-                    );
-                    x + width
+                    key_label(ui, Pos2::new(x, y), footer.right(), text)
                 };
                 if width == WIDTH {
                     x = key_chip(ui, x, "arrow-up", true) + 4.0;
@@ -1426,7 +1402,55 @@ pub(crate) fn relative_ago(iso: &str, now: chrono::DateTime<chrono::Utc>) -> Str
     }
 }
 
-fn paint_item(ui: &Ui, row: Rect, item: &Item) {
+/// The bar of hints at the bottom of the palette.
+pub(crate) fn fill_footer(ui: &Ui, footer: Rect) {
+    let corners = CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: 17,
+        se: 17,
+    };
+    ui.painter()
+        .rect_filled(footer, corners, theme::overlay(0.025));
+}
+
+/// A key of these hints, by its name or its icon. Returns its right edge.
+pub(crate) fn key_chip(ui: &Ui, at: Pos2, content: &str, icon: bool) -> f32 {
+    let width = if icon {
+        20.0
+    } else {
+        widgets::text_width(ui, content, font(12.0, Weight::Medium)) + 8.0
+    };
+    let chip = Rect::from_min_size(at, Vec2::new(width.ceil(), 20.0));
+    ui.painter()
+        .rect_filled(chip, CornerRadius::same(4), theme::overlay(0.078));
+    if icon {
+        theme::paint_icon(ui, content, chip, 12.0, theme::foreground());
+    } else {
+        widgets::text_in(
+            ui,
+            Rect::from_min_max(chip.min + Vec2::new(4.0, 0.0), chip.max),
+            content,
+            font(12.0, Weight::Medium),
+            theme::foreground(),
+        );
+    }
+    chip.right()
+}
+
+/// What a key does, up to `right`. Returns its right edge.
+pub(crate) fn key_label(ui: &Ui, at: Pos2, right: f32, text: &str) -> f32 {
+    let width = widgets::text_in(
+        ui,
+        Rect::from_min_max(at, Pos2::new(right, at.y + 20.0)),
+        text,
+        font(14.0, Weight::Regular),
+        theme::muted_foreground(),
+    );
+    at.x + width
+}
+
+pub(crate) fn paint_item(ui: &Ui, row: Rect, item: &Item) {
     let icon_rect = Rect::from_min_size(
         Pos2::new(row.left() + 8.0, row.center().y - 8.0),
         Vec2::splat(16.0),

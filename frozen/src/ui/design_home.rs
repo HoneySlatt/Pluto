@@ -71,7 +71,7 @@ const EXAMPLES: [(&str, &str, usize); 4] = [
 
 #[derive(Default)]
 pub(crate) struct DesignHome {
-    brief: String,
+    pub(crate) brief: String,
     kind: usize,
     folder: String,
     /// The folder was typed or picked, so the brief no longer names it.
@@ -239,7 +239,7 @@ impl App {
         y += 36.0;
 
         // The brief card: the text, the references, the kinds, the agent and Create.
-        let strip = self.image_strip_height(width - 32.0 + 34.0);
+        let strip = self.image_strip_height(width - 32.0 + 34.0, None);
         let card = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 176.0 + strip));
         ui.painter().rect(
             card,
@@ -279,6 +279,7 @@ impl App {
                 ui,
                 Pos2::new(editor.left(), editor.bottom() + 2.0),
                 editor.width(),
+                None,
             );
         }
         // An image paste: egui only pastes text, but reports the V key's release.

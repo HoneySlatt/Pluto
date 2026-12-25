@@ -23,6 +23,7 @@ use crate::ui::citations::{self, Citation};
 use crate::ui::md_copy;
 use crate::ui::md_links::{self, FileRef};
 use crate::ui::settings_parts::{follow_keyboard, show_focus};
+use crate::ui::timeline_view::BlockTop;
 use crate::ui::{in_view, widgets};
 
 mod strangers;
@@ -2353,6 +2354,8 @@ pub struct Markdown<'a> {
     /// The folder relative images resolve against (`imageBaseDir`; the
     /// workspace when unset).
     pub(crate) image_base: Option<String>,
+    /// Where each block drawn starts, in the window.
+    pub(crate) tops: Vec<BlockTop>,
     /// Signed URLs to ask for: (cache key, `assets.createUrl` payload).
     pub(crate) asset_requests: Vec<(String, serde_json::Value)>,
     /// The hosts of the answer's sources: its remote images and links'
@@ -2405,6 +2408,7 @@ impl<'a> Markdown<'a> {
             media_root: None,
             media_thread: None,
             image_base: None,
+            tops: Vec::new(),
             asset_requests: Vec::new(),
             sources: Arc::default(),
             opened_media: None,
@@ -2576,6 +2580,15 @@ impl<'a> Markdown<'a> {
                 register_anchor(ui.ctx(), self.id, anchor, at);
             }
             let id = parent.with(index);
+            self.tops.push(BlockTop {
+                id,
+                top: ui.cursor().top(),
+                picture: match block {
+                    Block::Image(_) => true,
+                    Block::Code { language, .. } => language.eq_ignore_ascii_case("mermaid"),
+                    _ => false,
+                },
+            });
             // Code, tables, images and rules take the column's width.
             if matches!(
                 block,

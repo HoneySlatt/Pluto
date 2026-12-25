@@ -1,0 +1,8 @@
+- "Edit from here" gives a message's files back with its text.
+- A setting opens threads at your last message.
+- Ctrl+Enter sends a message and opens the next thread.
+- Switch between recent threads with Ctrl+Tab, or a key you choose in Settings: a tap goes back to the last one, a hold shows the list.
+- Choose a fallback model for when the default one is out of usage, and resume a stopped thread with it.
+- A subagent's card shows from the keyboard and in the Subagents panel.
+- Drop a folder on the composer to link to it.
+- A file shows in the composer as soon as you add it and can be taken back while it is read.

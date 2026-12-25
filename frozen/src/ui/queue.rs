@@ -932,15 +932,9 @@ impl App {
         thread_id: &str,
         run: &QueuedRun,
     ) {
-        let saved = match self.queue.editing.take() {
-            Some(previous) => previous.saved,
-            None => self.take_composer(),
-        };
+        self.close_queued_edit();
+        let saved = self.take_composer();
         self.composer = run.text.clone();
-        self.composer_images.clear();
-        self.composer_files.clear();
-        self.composer_contexts.clear();
-        self.cite.comment = None;
         self.queue.editing = Some(QueuedEdit {
             thread_id: thread_id.to_owned(),
             run_id: run.run_id.clone(),
@@ -965,11 +959,42 @@ impl App {
         let Some(edit) = self.queue.editing.take() else {
             return false;
         };
-        self.put_composer(edit.saved);
+        // No queued message takes the files that are in its composer all the same.
+        let edited = self.take_composer();
+        let mut prompt = edit.saved;
+        prompt.images.extend(edited.images);
+        prompt.files.extend(edited.files);
+        self.put_composer(prompt);
         true
     }
 
-    fn place_composer_caret_at_end(&self, ctx: &egui::Context) {
+    /// Whether the prompt waits behind a queued message, whose text the composer shows. The page of
+    /// a new design shows the composer's files, and no message.
+    pub(crate) fn prompt_is_aside(&self) -> bool {
+        self.editing_queued() && self.page != Some(crate::app::Page::Design)
+    }
+
+    /// The prompt that waits behind a queued message: what is read meanwhile is for it, since a
+    /// queued message takes no file.
+    pub(crate) fn prompt_aside(&mut self) -> Option<&mut crate::ui::drafts::ComposerDraft> {
+        let aside = self.prompt_is_aside();
+        let edit = self.queue.editing.as_mut().filter(|_| aside);
+        edit.map(|edit| &mut edit.saved)
+    }
+
+    /// Something that was read joined the prompt: says so where the composer does not show it.
+    pub(crate) fn say_the_prompt_has_it(&mut self) {
+        use crate::ui::toasts::{Kind, Toast};
+        if !self.prompt_is_aside() {
+            return self.say_where_it_went();
+        }
+        self.toasts.add_once(
+            Toast::new(Kind::Info, "Added to your prompt")
+                .description("The composer shows it once you are done with the queued message."),
+        );
+    }
+
+    pub(crate) fn place_composer_caret_at_end(&self, ctx: &egui::Context) {
         let Some(id) = self.cite.prompt_field() else {
             return;
         };
@@ -1073,15 +1098,14 @@ impl App {
         {
             return;
         }
-        let dirty = self.composer != edit.original
-            || !self.composer_images.is_empty()
-            || !self.composer_files.is_empty();
-        let saved = &edit.saved;
-        let draft_empty =
-            saved.text.trim().is_empty() && saved.images.is_empty() && saved.files.is_empty();
+        let dirty = self.composer != edit.original;
+        // The text joins the files that wait there.
+        let draft_empty = edit.saved.text.trim().is_empty();
         use crate::ui::toasts::{Kind, Toast};
         if dirty && draft_empty {
-            self.queue.editing = None;
+            if let Some(edit) = self.queue.editing.take() {
+                self.take_back(edit.saved);
+            }
             self.toasts.add(
                 Toast::new(Kind::Info, "Queued message is no longer queued")
                     .description("Your unsaved edit was kept in the composer."),

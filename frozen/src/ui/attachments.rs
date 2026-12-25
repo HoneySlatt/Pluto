@@ -10,16 +10,22 @@
 //! Also the composer's images (`addComposerAttachments`): pasted from the
 //! clipboard (read with `wl-paste`, or `xclip` on X11, since egui only
 //! pastes text), dropped, or picked with the attach button (the desktop
-//! portal's file chooser), and sent inline as data URLs.
+//! portal's file chooser), made smaller where they are large (`reduce`), and
+//! sent inline as data URLs. A dropped folder is not read: the prompt gets a
+//! link to it.
 //!
 //! Other files (`ChatFileAttachment`) are uploaded when attached, as
 //! upstream's `attachmentUploadQueue.ts` does: `attachments.createUploadUrl`,
 //! then a POST of the bytes to the signed URL, and sent as `file`
-//! attachments the agent reads by path. Their chips are Pluto's own drawing;
-//! upstream's upload progress, retry and file viewer are not ported.
+//! attachments the agent reads by path. Their chips are Pluto's own drawing,
+//! and one that failed uploads again at a click; upstream's upload progress and
+//! file viewer are not ported.
 //!
 //! A file of a message that was sent goes to another message as a copy
 //! (`sent_file`): read from the server, then uploaded in the same way.
+
+mod incoming;
+mod reduce;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,8 +34,13 @@ use eframe::egui::{self, CornerRadius, Rect, TextureHandle, Ui, Vec2};
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::commands::rename_attachment;
 use crate::http::{GetError, get as http_get};
 use crate::ui::emoji::premultiply;
+
+#[cfg(test)]
+pub(crate) use incoming::joined;
+pub(crate) use incoming::{Incoming, expected, files_being_read, join, read_so_far, take_back};
 
 #[derive(Clone)]
 enum Loaded {
@@ -236,26 +247,50 @@ pub(crate) fn load_direct(key: &str, uri: &str, fetch: Fetch, ctx: &egui::Contex
 const MAX_DECODED_BYTES: usize = pluto_core::media::MAX_IMAGE_BYTES;
 
 /// Decodes image bytes (or an SVG, rasterized at its own size) into
-/// premultiplied RGBA.
+/// premultiplied RGBA, the way up that its camera noted.
 pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     // An image this large (or a decompression bomb) is not drawn.
     if bytes.len() > MAX_DECODED_BYTES {
         return None;
     }
+    let Some((mut decoded, turned, _)) = read_pixels(bytes, MAX_DECODED_SIDE) else {
+        return rasterize_svg(bytes);
+    };
+    decoded.apply_orientation(turned);
+    let mut image = decoded.into_rgba8();
+    premultiply(&mut image);
+    Some(image)
+}
+
+/// An image as its file holds it, how to turn it, and its color profile.
+type Pixels = (
+    image::DynamicImage,
+    image::metadata::Orientation,
+    Option<Vec<u8>>,
+);
+
+/// Reads an image of at most `longest` pixels a side. A decompression bomb is not read.
+fn read_pixels(bytes: &[u8], longest: u32) -> Option<Pixels> {
+    use image::ImageDecoder;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DECODED_SIDE);
-    limits.max_image_height = Some(MAX_DECODED_SIDE);
+    limits.max_image_width = Some(longest);
+    limits.max_image_height = Some(longest);
     limits.max_alloc = Some(MAX_DECODED_PIXELS_BYTES);
     reader.limits(limits);
-    let Ok(decoded) = reader.decode() else {
-        return rasterize_svg(bytes);
-    };
-    let mut image = decoded.to_rgba8();
-    premultiply(&mut image);
-    Some(image)
+    let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > MAX_DECODED_PIXELS_BYTES {
+        return None;
+    }
+    // Notes that cannot be read cost the picture nothing.
+    let turned = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let profile = decoder.icc_profile().ok().flatten();
+    let image = image::DynamicImage::from_decoder(decoder).ok()?;
+    Some((image, turned, profile))
 }
 
 /// The largest side and pixel buffer an image is decoded to.
@@ -581,7 +616,7 @@ const SUPPORTED_IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png"
 /// `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`.
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`.
-const MAX_ATTACHMENTS: usize = 100;
+pub(crate) const MAX_ATTACHMENTS: usize = 100;
 
 /// An image attached to the composer (`ComposerImageAttachment`).
 #[derive(Clone)]
@@ -593,6 +628,9 @@ pub(crate) struct ComposerImage {
     pub(crate) preview: Arc<image::RgbaImage>,
 }
 
+/// Uploads at once: those of a full composer on each side. One whose disk no longer answers, or whose
+/// server, keeps its thread.
+const MAX_UPLOADS: usize = 2 * MAX_ATTACHMENTS;
 /// `PROVIDER_SEND_TURN_MAX_FILE_BYTES`.
 const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -627,6 +665,35 @@ pub(crate) enum FileSource {
         /// Where to read it, once the server said.
         url: Option<url::Url>,
     },
+}
+
+impl FileSource {
+    /// What a saved draft keeps of a sent file, null for another: the server refuses the copy under
+    /// another `type` than it was announced with, and the contexts name the file by its old id.
+    pub(crate) fn saved_copy(&self) -> Value {
+        match self {
+            FileSource::Sent {
+                attachment, image, ..
+            } => json!({"attachmentId": attachment, "image": image}),
+            _ => Value::Null,
+        }
+    }
+
+    pub(crate) fn read_copy(saved: &Value) -> Option<Self> {
+        Some(FileSource::Sent {
+            attachment: saved["attachmentId"].as_str()?.to_owned(),
+            image: saved["image"].as_bool().unwrap_or_default(),
+            url: None,
+        })
+    }
+
+    /// The attachment that it copies.
+    fn copied(&self) -> Option<&str> {
+        match self {
+            FileSource::Sent { attachment, .. } => Some(attachment),
+            _ => None,
+        }
+    }
 }
 
 impl ComposerFile {
@@ -711,25 +778,17 @@ fn read_sent(url: Option<url::Url>, size: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// What an attach brought: an image shown inline, or any other file.
+/// Why no more files join a message.
+fn too_many() -> String {
+    format!("You can attach up to {MAX_ATTACHMENTS} files per message.")
+}
+
+/// What an attach brought: an image shown inline, any other file, or a folder's path, for the prompt
+/// to link to.
 pub(crate) enum Attached {
     Image(ComposerImage),
     File(ComposerFile),
-}
-
-/// Attachments read off the UI thread, or why one was refused. Each reader
-/// holds it until it is done: they are for the composer it was open on.
-pub(crate) type Incoming = Arc<Mutex<Vec<Result<Attached, String>>>>;
-
-/// Whether something was read, or still is.
-pub(crate) fn expected(incoming: &Incoming) -> bool {
-    Arc::strong_count(incoming) > 1 || incoming.lock().is_ok_and(|read| !read.is_empty())
-}
-
-pub(crate) fn read_so_far(incoming: &Incoming) -> Vec<Result<Attached, String>> {
-    let read = incoming.lock();
-    read.map(|mut read| std::mem::take(&mut *read))
-        .unwrap_or_default()
+    Folder(String),
 }
 
 /// The key of a request for a file's upload address, before the file's id.
@@ -832,13 +891,14 @@ pub(crate) fn file_kind(name: &str) -> String {
 /// name and a detail line.
 pub(crate) const FILE_CHIP: Vec2 = Vec2::new(220.0, 52.0);
 
+/// Paints a file chip. Gives where its icon is.
 pub(crate) fn paint_file_chip(
     ui: &Ui,
     rect: Rect,
     name: &str,
     detail: &str,
     detail_color: egui::Color32,
-) {
+) -> Rect {
     ui.painter().rect(
         rect,
         egui::CornerRadius::same(12),
@@ -878,6 +938,17 @@ pub(crate) fn paint_file_chip(
         crate::theme::font(12.0, crate::theme::Weight::Regular),
         detail_color,
     );
+    tile
+}
+
+/// The picture of an image that comes back from a sent message, over the icon of its chip: it was on
+/// screen in the message.
+pub(crate) fn paint_sent_image(ui: &Ui, icon: Rect, file: &ComposerFile) {
+    if let Some(sent) = file.source.copied()
+        && let Some(image) = cached_image(sent)
+    {
+        paint_cover(ui, icon, sent, &image, CornerRadius::same(8));
+    }
 }
 
 /// The file chips' rows within `width`: chips per row and the block's size.
@@ -914,9 +985,27 @@ fn mime_for_name(name: &str) -> Option<&'static str> {
     }
 }
 
+/// An image made smaller where its size asks for it (`prepareImageForAttachment`): its name, its type
+/// and its bytes, which can still be over the wire cap.
+fn sized_image(name: &str, mime_type: &str, bytes: Vec<u8>) -> (String, String, Vec<u8>) {
+    let Some((smaller_type, smaller)) = reduce::reduced(&bytes, MAX_IMAGE_BYTES) else {
+        return (name.to_owned(), mime_type.to_owned(), bytes);
+    };
+    let name = if smaller_type == mime_type {
+        name.to_owned()
+    } else {
+        // `fileNameForMimeType`: the server takes names of 255 characters.
+        let stem = name.rsplit_once('.').map(|(stem, _)| stem);
+        let stem = stem.filter(|stem| !stem.is_empty()).unwrap_or(name);
+        let stem: String = stem.chars().take(250).collect();
+        let extension = smaller_type.trim_start_matches("image/");
+        format!("{stem}.{}", extension.replace("jpeg", "jpg"))
+    };
+    (name, smaller_type.to_owned(), smaller)
+}
+
 /// Checks and decodes an image for the composer (`addComposerAttachments`):
-/// a supported type within the wire cap. Larger images are refused, where
-/// upstream downscales them to fit.
+/// a supported type within the wire cap.
 fn composer_image(name: &str, mime_type: &str, bytes: Vec<u8>) -> Result<ComposerImage, String> {
     if !SUPPORTED_IMAGE_TYPES.contains(&mime_type) {
         return Err(format!(
@@ -924,7 +1013,9 @@ fn composer_image(name: &str, mime_type: &str, bytes: Vec<u8>) -> Result<Compose
         ));
     }
     if bytes.len() > MAX_IMAGE_BYTES {
-        return Err(format!("'{name}' is too large to attach."));
+        return Err(format!(
+            "'{name}' is too large to attach, even after compression."
+        ));
     }
     let mut preview =
         decode(&bytes).ok_or_else(|| format!("'{name}' could not be read as an image."))?;
@@ -997,16 +1088,21 @@ fn clipboard_image() -> Option<Result<(String, Vec<u8>), String>> {
 /// Reads the clipboard's image on a background thread (a paste the text
 /// clipboard could not serve).
 pub(crate) fn paste_clipboard_image(incoming: &Incoming, ctx: &egui::Context) {
-    let incoming = incoming.clone();
+    let incoming = Arc::downgrade(incoming);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let Some(read) = clipboard_image() else {
             return;
         };
+        // Nobody waits for it where the thread was deleted meanwhile.
+        let Some(incoming) = incoming.upgrade() else {
+            return;
+        };
         // Clipboard images are named like the browser names them.
         let image = read.and_then(|(mime, bytes)| {
             let extension = mime.trim_start_matches("image/").replace("jpeg", "jpg");
-            composer_image(&format!("image.{extension}"), &mime, bytes).map(Attached::Image)
+            let (name, mime, bytes) = sized_image(&format!("image.{extension}"), &mime, bytes);
+            composer_image(&name, &mime, bytes).map(Attached::Image)
         });
         if let Ok(mut incoming) = incoming.lock() {
             incoming.push(image);
@@ -1015,25 +1111,28 @@ pub(crate) fn paste_clipboard_image(incoming: &Incoming, ctx: &egui::Context) {
     });
 }
 
-/// Reads dropped files on a background thread.
+/// Dropped files, for the composer.
 pub(crate) fn add_dropped_files(
     incoming: &Incoming,
     ctx: &egui::Context,
     files: Vec<egui::DroppedFileHandle>,
 ) {
     let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
-    add_files(incoming, ctx, paths);
+    incoming::add_files(incoming, ctx, paths);
 }
 
 /// The attach button (`<input type="file" multiple>`): the portal's file
 /// chooser, off the UI thread, then the chosen files like dropped ones.
 pub(crate) fn pick_files(incoming: &Incoming, ctx: &egui::Context) {
-    let incoming = incoming.clone();
+    let incoming = Arc::downgrade(incoming);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let picked = rfd::FileDialog::new().pick_files();
+        let Some(incoming) = incoming.upgrade() else {
+            return;
+        };
         match picked {
-            Some(paths) => add_files(&incoming, &ctx, paths),
+            Some(paths) => incoming::add_files(&incoming, &ctx, paths),
             // A cancel is `Some([])`; None means no chooser could open
             // (rfd loads libdbus at runtime to reach the portal).
             None => {
@@ -1049,35 +1148,49 @@ pub(crate) fn pick_files(incoming: &Incoming, ctx: &egui::Context) {
     });
 }
 
-/// Reads files on a background thread: supported images within the image
-/// cap show inline, anything else goes as a file.
-fn add_files(incoming: &Incoming, ctx: &egui::Context, paths: Vec<std::path::PathBuf>) {
-    let incoming = incoming.clone();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        for path in paths {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".to_owned());
-            let image = match mime_for_name(&name) {
-                Some(mime)
-                    if std::fs::metadata(&path)
-                        .is_ok_and(|m| m.len() <= MAX_IMAGE_BYTES as u64) =>
-                {
-                    match std::fs::read(&path) {
-                        Ok(bytes) => composer_image(&name, mime, bytes).map(Attached::Image),
-                        Err(_) => Err(format!("'{name}' could not be read as an image.")),
-                    }
-                }
-                _ => composer_file(&name, &path).map(Attached::File),
-            };
-            if let Ok(mut incoming) = incoming.lock() {
-                incoming.push(image);
+/// Reads the file at `path`: a supported image shows inline, made smaller where
+/// it is large, and anything else goes as a file, an image that stays over the
+/// cap or that cannot be drawn here too.
+fn read_attachment(name: &str, path: &std::path::Path) -> Result<Attached, String> {
+    if path.is_dir() {
+        // Without the slash that some file managers end it with.
+        let path: std::path::PathBuf = path.components().collect();
+        let path = path.to_str().ok_or_else(|| {
+            format!("Couldn't get the path of \"{name}\". Type the folder path with @ instead.")
+        })?;
+        return Ok(Attached::Folder(path.to_owned()));
+    }
+    if let Some(mime) = mime_for_name(name) {
+        let bytes = read_whole(path);
+        let bytes = bytes.map_err(|_| format!("'{name}' could not be read as an image."))?;
+        if let Some(bytes) = bytes {
+            let (name, mime, bytes) = sized_image(name, mime, bytes);
+            if let Ok(image) = composer_image(&name, &mime, bytes) {
+                return Ok(Attached::Image(image));
             }
         }
-        ctx.request_repaint();
-    });
+    }
+    composer_file(name, path).map(Attached::File)
+}
+
+/// The bytes of a file, none where it is over the cap: whatever size it says it has, it is not read
+/// further.
+fn read_whole(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let mut file = std::fs::File::open(path)?.take(MAX_FILE_BYTES + 1);
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes))
+}
+
+/// `insertComposerTextAtEnd` of `serializeComposerFileLink`: a link to the folder `path` after the
+/// words of a prompt.
+pub(crate) fn add_folder_link(prompt: &mut String, path: &str) {
+    if !prompt.is_empty() && !prompt.ends_with(char::is_whitespace) {
+        prompt.push(' ');
+    }
+    prompt.push_str(&crate::ui::command_menu::file_link(path));
+    prompt.push(' ');
 }
 
 /// `pastedTextDisposition`'s size: a paste this large goes as a file.
@@ -1136,24 +1249,48 @@ pub(crate) fn upload_payload(images: &[ComposerImage]) -> Vec<Value> {
 }
 
 impl App {
-    /// Moves read attachments into the composer, starting file uploads and
+    /// Moves read attachments into the prompt, starting file uploads and
     /// reporting refusals.
     pub(crate) fn take_incoming_images(&mut self) {
         let mut joined = false;
         for attached in read_so_far(&self.incoming_images) {
-            let held = self.composer_images.len() + self.composer_files.len();
-            match self.accept(attached, held) {
-                Some(Attached::Image(image)) => self.composer_images.push(image),
-                Some(Attached::File(file)) => self.composer_files.push(file),
-                None => continue,
-            }
+            let held = match self.prompt_aside() {
+                Some(prompt) => prompt.attached(),
+                None => self.composer_images.len() + self.composer_files.len(),
+            };
+            let Some(attached) = self.accept(attached, held) else {
+                continue;
+            };
             joined = true;
+            if let Some(prompt) = self.prompt_aside() {
+                prompt.attach(attached);
+                self.attachment_changed();
+                continue;
+            }
+            match attached {
+                Attached::Image(image) => self.composer_images.push(image),
+                Attached::File(file) => self.composer_files.push(file),
+                Attached::Folder(path) => self.link_folder(&path),
+            }
         }
         if joined {
-            self.say_where_it_went();
+            self.say_the_prompt_has_it();
         }
         self.take_incoming_elsewhere();
         self.take_answer_files();
+    }
+
+    /// A link to the folder `path` at the end of the words on screen.
+    fn link_folder(&mut self, path: &str) {
+        if self.page == Some(crate::app::Page::Design) {
+            add_folder_link(&mut self.design_home.brief, path);
+            return;
+        }
+        add_folder_link(&mut self.composer, path);
+        self.attachment_changed();
+        if let Some(ctx) = self.egui_ctx.clone() {
+            self.place_composer_caret_at_end(&ctx);
+        }
     }
 
     /// Records the uploads that ended, whatever is on screen: not all files are a composer's.
@@ -1172,16 +1309,19 @@ impl App {
     }
 
     /// What was read for a composer that already holds `held` attachments:
-    /// starts a file's upload, or says why it is refused.
+    /// starts a file's upload, or says why it is refused. A folder's path is
+    /// one of this machine.
     pub(crate) fn accept(
         &mut self,
         attached: Result<Attached, String>,
         held: usize,
     ) -> Option<Attached> {
         let refusal = match attached {
-            Ok(_) if held >= MAX_ATTACHMENTS => {
-                format!("You can attach up to {MAX_ATTACHMENTS} files per message.")
+            Ok(Attached::Folder(_)) if !self.server_is_local() => {
+                "Folders can only be referenced on a server running on this computer".to_owned()
             }
+            Ok(Attached::Folder(path)) => return Some(Attached::Folder(path)),
+            Ok(_) if held >= MAX_ATTACHMENTS => too_many(),
             Ok(attached) => {
                 if let Attached::File(file) = &attached {
                     let (key, method, payload) = file.next_request();
@@ -1205,6 +1345,7 @@ impl App {
             Some(file) => {
                 file.upload = Some(result);
                 self.attachment_changed();
+                self.say_if_not_copied(id);
             }
             // Removed while it uploaded.
             None => {
@@ -1213,6 +1354,19 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A sent file that does not come back is said: nobody has just attached it, who would look.
+    fn say_if_not_copied(&mut self, id: &str) {
+        let Some(file) = self.attached_file(id) else {
+            return;
+        };
+        let (Some(Err(error)), Some(_)) = (&file.upload, file.source.copied()) else {
+            return;
+        };
+        let refusal = format!("'{}' could not be copied: {error}", file.name);
+        let composer = self.composer_of_file(id);
+        self.on_behalf_of(composer, |app| app.refused(refusal, false));
     }
 
     /// The connection dropped before the upload of the file `id` had an
@@ -1260,12 +1414,20 @@ impl App {
         };
         let (id, source, mime) = (file.id.clone(), file.source.clone(), file.mime_type.clone());
         let size = file.size;
+        // Each thread that uploads holds the list.
+        if Arc::strong_count(&self.file_uploads) > MAX_UPLOADS {
+            self.delete_upload(&attachment);
+            self.finish_upload(&id, Err("Too many other uploads have not ended.".into()));
+            return true;
+        }
         let uploads = self.file_uploads.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
             let sent = match source {
-                FileSource::Disk(path) => std::fs::read(&path)
-                    .map_err(|_| "The file could not be read.".to_owned())
+                FileSource::Disk(path) => read_whole(&path)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| "The file could not be read.".to_owned())
                     .and_then(|bytes| crate::http::post(&url, &mime, &bytes)),
                 FileSource::Pasted(bytes) => crate::http::post(&url, &mime, &bytes),
                 FileSource::Sent { url: from, .. } => {
@@ -1301,6 +1463,62 @@ impl App {
         self.send_request(key, method, payload);
     }
 
+    /// Uploads the attached file `id` again.
+    pub(crate) fn retry_upload(&mut self, id: &str) {
+        let Some(file) = self.attached_file(id) else {
+            return;
+        };
+        file.upload = None;
+        // The address that the server signed may have expired since.
+        if let FileSource::Sent { url, .. } = &mut file.source {
+            *url = None;
+        }
+        let (key, method, payload) = file.next_request();
+        self.send_request(key, method, payload);
+        self.attachment_changed();
+    }
+
+    /// Takes the file at `index` out of the composer, and the chips that named it.
+    pub(crate) fn remove_file(&mut self, index: usize) {
+        let file = self.composer_files.remove(index);
+        let upload = file.upload.and_then(Result::ok);
+        if let Some(attachment) = &upload {
+            self.delete_upload(attachment);
+        }
+        let Some(sent) = file.source.copied() else {
+            return;
+        };
+        let its_own = |record: &Value| {
+            let id = record["attachmentId"].as_str();
+            id.is_some_and(|id| id == sent || upload.as_deref() == Some(id))
+        };
+        let gone = self.composer_contexts.extract_if(.., |r| its_own(r));
+        let gone: HashSet<_> = gone
+            .filter_map(|record| record["contextId"].as_str().map(str::to_owned))
+            .collect();
+        crate::ui::prompt_history::drop_references(&mut self.composer, |id| gone.contains(id));
+    }
+
+    /// Before a message leaves: its contexts name the copies of the files that they are about.
+    pub(crate) fn name_copies(&mut self) {
+        let copies = self.composer_files.iter().filter_map(|file| {
+            let copy = file.upload.as_ref()?.as_ref().ok()?;
+            Some((file.source.copied()?.to_owned(), copy.clone(), file.kind()))
+        });
+        let copies: Vec<_> = copies.collect();
+        if copies.is_empty() {
+            return;
+        }
+        let records = std::mem::take(&mut self.composer_contexts);
+        let mut message = json!({"context": {"records": records}});
+        for (sent, copy, kind) in copies {
+            rename_attachment(&mut message, &sent, &copy, kind);
+        }
+        if let Value::Array(records) = message["context"]["records"].take() {
+            self.composer_contexts = records;
+        }
+    }
+
     /// Drops a pending upload the message will not send. What the connection takes with it is
     /// asked again once the server is back.
     pub(crate) fn delete_upload(&mut self, attachment: &str) {
@@ -1322,6 +1540,9 @@ impl App {
     /// The composer's files as `file` attachments, or why the message has
     /// to wait.
     pub(crate) fn file_attachments(&self) -> Result<Vec<Value>, String> {
+        if incoming::reading(&self.incoming_images) {
+            return Err("Wait for the attachments to be read.".to_owned());
+        }
         file_attachments(&self.composer_files)
     }
 }
@@ -1333,7 +1554,7 @@ pub(crate) fn file_attachments(files: &[ComposerFile]) -> Result<Vec<Value>, Str
         .map(|file| match &file.upload {
             None => Err("Wait for the files to finish uploading.".to_owned()),
             Some(Err(error)) => Err(format!(
-                "'{}' could not be uploaded: {error} Remove it and attach it again.",
+                "'{}' could not be uploaded: {error} Try again, or remove it.",
                 file.name
             )),
             Some(Ok(id)) => Ok(json!({"type": file.kind(), "id": id, "name": file.name,
@@ -1380,8 +1601,7 @@ mod tests {
         let into = app.incoming_images.clone();
         let name = app.attach_pasted_text(text.clone(), &into);
         assert_eq!(name.as_deref(), Ok("pasted-text.txt"));
-        let attached = app.incoming_images.lock().unwrap().pop().unwrap();
-        let Ok(Attached::File(file)) = attached else {
+        let Some(Ok(Attached::File(file))) = read_so_far(&into).pop() else {
             panic!("the paste was not attached as a file");
         };
         let FileSource::Pasted(bytes) = &file.source else {

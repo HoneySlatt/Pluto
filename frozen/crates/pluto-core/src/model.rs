@@ -577,6 +577,9 @@ pub struct Subagent {
     pub prompt: String,
     pub title: Option<String>,
     pub model: Option<String>,
+    /// The model with the options it was started with, when the server knows them.
+    #[serde(deserialize_with = "readable")]
+    pub model_selection: Option<ModelSelection>,
     /// As sent; [`Subagent::display_status`] is the one to show.
     pub status: String,
     /// An `idle` child that is alive and waits to be woken.

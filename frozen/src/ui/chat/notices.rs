@@ -246,7 +246,7 @@ impl App {
 
     /// `resolveEffort`: the value and the label of a selection's effort; for a model the agent
     /// does not list, only the one the selection states.
-    fn effort(&self, selection: &ModelSelection) -> Option<(String, String)> {
+    pub(crate) fn effort(&self, selection: &ModelSelection) -> Option<(String, String)> {
         // Options arrive as `[{id, value}]` (the contract) or as an id map.
         let stated = |id: &str| {
             let value = match selection.options.as_ref()? {

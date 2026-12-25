@@ -2,6 +2,10 @@
 //! of the client's runs, and is never feedback for the agent; after `/clear` the plan is left
 //! behind, which the composer says.
 
+use super::super::files_being_read::{answers, pixel, stuck, take_out};
+use super::super::large_images::{Folder, drop_all_on, images, wait};
+use super::super::work_locally::toasts;
+use super::answer_files::press_in as under_files;
 use super::two_composers::{TURNS, box_of, in_plan_mode, of, press_in, text_of, write};
 use super::*;
 
@@ -117,5 +121,99 @@ fn a_fresh_session_leaves_the_plan_behind() {
         of(&mut desk, thread, |app| app.keep_session());
         desk.steps(2);
         assert!(says(&mut desk, thread, builds) && says(&mut desk, thread, "Implement"));
+    }
+}
+
+const WAITS: &str = "Wait for the attachments to be read.";
+
+/// A file that shows is part of what is sent: nothing leaves without it, neither words, nor a command
+/// taken for words, nor the plan itself. Taken back, the plan waits as before.
+#[test]
+fn a_plan_is_not_followed_up_without_a_file_that_shows() {
+    let folder = Folder::new();
+    let file = stuck(&folder, "shot.png");
+    for (thread, _) in TURNS {
+        for words in ["like this", "", "/clear", "/fork", "/usage-limits"] {
+            let mut desk = planned();
+            drop_all_on(&mut desk, thread, std::slice::from_ref(&file));
+            desk.steps(1);
+            assert!(desk.shows("Reading…"));
+            // What is sent now is a message: the plan's buttons are the other thread's alone.
+            let texts = desk.texts();
+            let buttons = texts.iter().filter(|(text, _)| text == "Implement");
+            assert_eq!(buttons.count(), 1, "{thread}");
+            under_files(&mut desk, thread);
+            if !words.is_empty() {
+                // The space closes the menu.
+                write(&mut desk, &format!("{words} "));
+            }
+            desk.sent();
+            desk.key(ENTER, NONE);
+            desk.steps(1);
+            assert_eq!(desk.commands(), [] as [Value; 0], "{words:?} in {thread}");
+            assert_eq!(toasts(&mut desk), [WAITS], "{words:?} in {thread}");
+            assert_eq!(text_of(&mut desk, thread).trim(), words);
+            assert!(!of(&mut desk, thread, |app| app.fresh_session_armed()));
+            assert_eq!(desk.app().page, None);
+            take_out(&mut desk, "shot.png");
+        }
+    }
+
+    for (thread, _) in TURNS {
+        let mut desk = planned();
+        drop_all_on(&mut desk, thread, std::slice::from_ref(&file));
+        desk.steps(1);
+        take_out(&mut desk, "shot.png");
+        desk.steps(1);
+        desk.sent();
+        under_files(&mut desk, thread);
+        desk.key(ENTER, NONE);
+        // The thread leaves plan mode first.
+        let mode = command(&mut desk);
+        assert_eq!(mode["interactionMode"], "default");
+        desk.answer(&mode, None);
+        let built = command(&mut desk);
+        assert_eq!(built["sourcePlanRef"]["planId"], format!("plan-{thread}"));
+
+        // The readers of the first one, taken back, still wait for it.
+        let folder = Folder::new();
+        let file = stuck(&folder, "shot.png");
+        let mut desk = planned();
+        drop_all_on(&mut desk, thread, std::slice::from_ref(&file));
+        answers(&file, &pixel());
+        wait(&mut desk, |desk| images(desk, thread) == 1);
+        under_files(&mut desk, thread);
+        write(&mut desk, "like this");
+        desk.sent();
+        desk.key(ENTER, NONE);
+        let stored = desk.requests();
+        let image = "assets.persistChatAttachments";
+        assert!(
+            stored.iter().any(|(_, method, _)| *method == image),
+            "it leaves with its picture: {stored:?}"
+        );
+    }
+}
+
+/// A picture that is being pasted does not show yet, and leaves with what is sent all the same.
+#[test]
+fn a_plan_waits_for_what_is_being_pasted() {
+    for (thread, _) in TURNS {
+        for words in ["shorter", ""] {
+            let mut desk = planned();
+            let pasting = of(&mut desk, thread, |app| app.incoming_images.clone());
+            press_in(&mut desk, thread);
+            if !words.is_empty() {
+                write(&mut desk, words);
+            }
+            desk.sent();
+            desk.key(ENTER, NONE);
+            desk.steps(1);
+            assert_eq!(desk.commands(), [] as [Value; 0], "{words:?} in {thread}");
+            assert_eq!(toasts(&mut desk), [WAITS]);
+            drop(pasting);
+            desk.key(ENTER, NONE);
+            assert!(!desk.commands().is_empty(), "{words:?} in {thread}");
+        }
     }
 }

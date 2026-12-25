@@ -135,6 +135,8 @@ fn settings() -> Value {
         "enableProviderUpdateChecks": false,
         "defaultModelSelection": {"instanceId": "codex", "model": "gpt-6",
             "options": [{"id": "reasoningEffort", "value": "high"}]},
+        "fallbackModelSelection": {"instanceId": "codex",
+            "model": "gpt-6-mini-with-a-long-name-2026-12-01"},
         "defaultAutoPull": true,
         "pullRequestMergeMethod": "squash",
         "sourceControlWriterModelSelection": {"instanceId": "codex",

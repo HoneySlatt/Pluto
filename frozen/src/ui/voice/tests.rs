@@ -859,3 +859,27 @@ fn pictures() {
         desk.client.picture("composer-setup-few");
     }
 }
+
+/// A composer that listens, or whose words are still to come, does not fold under a scroll.
+#[test]
+fn what_is_dictated_stays_in_sight() {
+    let mut desk = desk();
+    let scroll = |desk: &mut Desk| {
+        let now = desk.client.harness.ctx.input(|i| i.time);
+        desk.app().timeline_view.fold.scrolled(100.0, false, now);
+        // Past the pause that ends a scroll.
+        desk.client.steps(10);
+        desk.app().timeline_view.fold.shown
+    };
+    assert_eq!(scroll(&mut desk), 1.0);
+    desk.app().timeline_view.fold.open(0.0);
+    desk.client.steps(3);
+    desk.speak();
+    assert_eq!(scroll(&mut desk), 0.0);
+    desk.stop();
+    assert_eq!(scroll(&mut desk), 0.0);
+    desk.answer("words");
+    assert_eq!(scroll(&mut desk), 0.0);
+    desk.app().composer.clear();
+    assert_eq!(scroll(&mut desk), 1.0);
+}

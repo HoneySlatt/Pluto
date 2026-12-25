@@ -721,8 +721,7 @@ impl App {
         detail: &crate::model::Detail,
     ) -> Option<ProposedPlan> {
         if !thread.latest_run_settled()
-            || !self.composer_images.is_empty()
-            || !self.composer_files.is_empty()
+            || !self.nothing_attached(None)
             || self.composer_interaction_mode(false) != "plan"
         {
             return None;
@@ -960,6 +959,11 @@ impl App {
         };
         // As any message (`App::send_message`).
         if self.waits_for_skill_text(false) || self.send_aside() || self.send_command(false) {
+            return;
+        }
+        // A picture being pasted does not show yet: the plan still has the composer.
+        if let Err(reason) = self.file_attachments() {
+            self.notify(crate::ui::toasts::Kind::Warning, reason);
             return;
         }
         let draft_text = self.composer.trim().to_owned();

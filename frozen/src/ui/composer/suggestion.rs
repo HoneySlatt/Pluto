@@ -259,8 +259,7 @@ impl App {
         let mut followed = self.command_menu.suggestions.followed.iter();
         let made = followed.find(|it| it.scope == scope)?.made.as_ref()?;
         let empty = self.composer.is_empty()
-            && self.composer_images.is_empty()
-            && self.composer_files.is_empty()
+            && self.nothing_attached(None)
             && self.composer_contexts.is_empty();
         let free = matches!(mode, Mode::Normal)
             && !thread.is_running()

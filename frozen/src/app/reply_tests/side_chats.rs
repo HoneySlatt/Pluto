@@ -6,10 +6,13 @@ use super::*;
 use crate::app::PanelTab;
 
 mod answer_files;
+mod answers_being_read;
+mod answers_picked;
 mod apart;
 mod composer_commands;
 mod composer_widths;
 mod keys;
+mod late_files;
 mod mentions;
 mod menu_keys;
 mod plan_follow_up;

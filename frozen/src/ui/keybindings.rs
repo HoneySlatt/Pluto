@@ -148,14 +148,17 @@ fn conflict_labels(rows: &[KbRow], id: &str, key: &str, when: &str) -> Vec<Strin
 /// rows are not shown.
 const CUT_COMMANDS: [&str; 3] = ["theme.select", "appearance.cycle", "themeEditor.toggle"];
 
-/// The commands that T3 added together: a server from before refuses a shortcut for them, and binds
-/// none of them.
-const LATER_COMMANDS: [&str; 7] = [
+/// The commands that T3 has and that Pluto's server from before it lacks: that one refuses a shortcut
+/// for them, and binds none of them.
+const LATER_COMMANDS: [&str; 10] = [
     "terminal.previous",
     "terminal.next",
     "preview.find",
     "composer.decreaseEffort",
     "composer.increaseEffort",
+    "composer.sendAndNextThread",
+    "thread.recent.next",
+    "thread.recent.previous",
     "thread.toggleRead",
     "thread.regenerateTitle",
 ];
@@ -1076,6 +1079,11 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
         "composer.sendAndNewThread",
         "composerFocus && !draftThreadRoute",
     ),
+    (
+        "mod+enter",
+        "composer.sendAndNextThread",
+        "composerFocus && !draftThreadRoute && !turnRunning",
+    ),
     ("mod+n", "chat.new", "!terminalFocus"),
     ("mod+shift+o", "chat.new", "!terminalFocus"),
     ("mod+shift+n", "chat.newLocal", "!terminalFocus"),
@@ -1225,6 +1233,25 @@ mod tests {
         assert_eq!(rows[0].command, "sidebar.toggle");
         assert!(!rows[0].custom);
         assert!(rows[0].id.ends_with("\u{0}1"), "{:?}", rows[0].id);
+    }
+
+    /// A shortcut for a command that the server lacks would be refused: it is not offered. A server
+    /// that binds one of them has them all.
+    #[test]
+    fn an_older_server_is_offered_no_command_it_lacks() {
+        let sidebar = json!({"command": "sidebar.toggle", "shortcut": {"key": "b"}});
+        let older = known_commands(&json!([sidebar]));
+        assert!(older.contains(&"sidebar.toggle"));
+        for command in LATER_COMMANDS {
+            assert!(!older.contains(&command), "{command}");
+            let bound = json!([sidebar, {"command": command, "shortcut": {"key": "x"}}]);
+            let current = known_commands(&bound);
+            assert!(LATER_COMMANDS.iter().all(|later| current.contains(later)));
+        }
+        // They came with T3 0.1.17, and Pluto's server from before it has neither.
+        for command in ["thread.recent.next", "thread.recent.previous"] {
+            assert!(LATER_COMMANDS.contains(&command));
+        }
     }
 
     #[test]

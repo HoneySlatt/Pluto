@@ -1,1 +1,2 @@
 - Attach images and files to your answer to an agent's question.
+- A file added to an answer shows while it is read and can be taken back; the answer waits for it. A folder dropped on an answer becomes a link.

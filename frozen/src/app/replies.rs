@@ -100,7 +100,7 @@ impl App {
 
     /// `toast` about another composer than the main view's: it names its thread, and opens it unless
     /// the panel shows it.
-    fn elsewhere(&self, toast: Toast, composer: &str, given_back: bool) -> Toast {
+    pub(crate) fn elsewhere(&self, toast: Toast, composer: &str, given_back: bool) -> Toast {
         let thread = self.state.threads.iter().find(|t| t.id == composer);
         // A thread that left the list keeps nothing: what comes back is in a draft.
         let rehoused = self.rehoused(composer).filter(|_| given_back);

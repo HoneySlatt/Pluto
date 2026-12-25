@@ -172,6 +172,7 @@ impl App {
                 known.contains(&id.trim_start_matches("keybinding-"))
             }
             TEXT_GENERATORS => self.has_text_generators(),
+            crate::ui::fallback_model::ROW => self.has_fallback_model(),
             LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
             id if SERVER.iter().any(|item| item.id == id) => {
                 self.shows_server_row(id) || self.shows_workflow_row(id)
@@ -642,6 +643,15 @@ const BEFORE: &[Item] = &[
         auto_settlement: false,
     },
     Item {
+        id: "fallback-model",
+        title: "Fallback model",
+        page: 0,
+        target: crate::ui::fallback_model::ROW,
+        terms: "fallback agent provider out of usage new threads",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
         id: "default-permissions",
         title: "Permissions",
         page: 0,
@@ -926,6 +936,15 @@ const BEFORE: &[Item] = &[
         page: 0,
         target: "follow-up-behavior",
         terms: "queue steer running turn send default behavior composer",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "open-threads-at-last-user-message",
+        title: "Open threads at your last message",
+        page: 0,
+        target: "open-threads-at-last-user-message",
+        terms: "scroll position anchor jump bottom end last message reply start reading",
         secondary: false,
         auto_settlement: false,
     },
@@ -1461,6 +1480,7 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("projectSearch.toggle", &["mod+shift+f"]),
     ("usage.open", &["mod+u"]),
     ("composer.stash", &["mod+s"]),
+    ("composer.sendAndNextThread", &["mod+enter"]),
     ("composer.dictation", &["mod+shift+d"]),
     ("composer.host", &["mod+shift+h"]),
     ("composer.effort", &["mod+shift+e"]),
@@ -1499,6 +1519,8 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("thread.editQueuedMessage", &["alt+arrowup"]),
     ("thread.previous", &["mod+shift+["]),
     ("thread.next", &["mod+shift+]"]),
+    ("thread.recent.next", &[]),
+    ("thread.recent.previous", &[]),
     ("thread.copyReference", &["mod+shift+c"]),
     ("thread.toggleRead", &[]),
     ("thread.settle", &["mod+shift+s"]),
