@@ -104,6 +104,7 @@ pub const TOOLS: &[T3Tool] = &[
     T3Tool { name: "t3_attachment_discard", labels: ["Discard", "Discarding", "Discarded", "a pending attachment"], summary: "attachment-discard", icon: "t3-code" },
     T3Tool { name: "t3_thread_send_attachments", labels: ["Send", "Sending", "Sent", "attachments"], summary: "attachment-send", icon: "t3-code" },
     T3Tool { name: "html_preview", labels: ["Preview", "Previewing", "Previewed", "an HTML page"], summary: "html-preview", icon: "t3-code" },
+    T3Tool { name: "html_check", labels: ["Check", "Checking", "Checked", "an HTML page"], summary: "html-preview", icon: "t3-code" },
     T3Tool { name: "html_render", labels: ["Render", "Rendering", "Rendered", "an HTML page"], summary: "html-render", icon: "t3-code" },
     T3Tool { name: "memory_save", labels: ["Save", "Saving", "Saved", "to memory"], summary: "memory-save", icon: "t3-code" },
     T3Tool { name: "memory_update", labels: ["Update", "Updating", "Updated", "a memory"], summary: "memory-update", icon: "t3-code" },
@@ -1066,7 +1067,7 @@ mod tests {
         }
         assert!(t3_tool("mcp__github__delegate_task").is_none());
         assert!(t3_tool("read_file").is_none());
-        assert_eq!(TOOLS.len(), 88);
+        assert_eq!(TOOLS.len(), 89);
     }
 
     #[test]

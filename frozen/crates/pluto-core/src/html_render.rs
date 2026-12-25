@@ -26,9 +26,9 @@ pub fn page_hosts() -> impl Iterator<Item = &'static str> {
     LIBRARY_HOSTS.into_iter().chain([STYLE_HOST, FONT_HOST])
 }
 
-/// The Content-Security-Policy of an agent's published page: its own files and inline code, `data:`
-/// images, fonts and media, the scripts, styles and fonts of the listed hosts, and nothing else of
-/// the network (ADR-0106). `'unsafe-eval'` reaches nothing more, and libraries of the list compile
+/// The Content-Security-Policy of an agent's published page: its own files and inline code, those
+/// that the server put in it as `data:` addresses, the scripts, styles and fonts of the listed
+/// hosts, and nothing else of the network (ADR-0106). `'unsafe-eval'` reaches nothing more, and libraries of the list compile
 /// their templates with it. In its sandbox it opens no window.
 pub fn page_policy() -> String {
     let libraries = LIBRARY_HOSTS
@@ -36,8 +36,8 @@ pub fn page_policy() -> String {
         .join(" ");
     format!(
         "sandbox allow-scripts allow-forms; default-src 'none'; \
-         script-src 'self' 'unsafe-inline' 'unsafe-eval' {libraries}; \
-         style-src 'self' 'unsafe-inline' {libraries} https://{STYLE_HOST}; \
+         script-src 'self' 'unsafe-inline' 'unsafe-eval' data: {libraries}; \
+         style-src 'self' 'unsafe-inline' data: {libraries} https://{STYLE_HOST}; \
          img-src 'self' data:; font-src 'self' data: {libraries} https://{FONT_HOST}; \
          media-src 'self' data:; connect-src 'none'; frame-src 'self'; object-src 'none'; \
          base-uri 'self'; form-action 'none'"
@@ -259,6 +259,9 @@ mod tests {
         let policy = page_policy();
         for directive in [
             "default-src 'none'",
+            // What an agent's page names beside it, which the server puts in it.
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' data: https:",
+            "style-src 'self' 'unsafe-inline' data: https:",
             "connect-src 'none'",
             "img-src 'self' data:;",
             "frame-src 'self';",

@@ -868,3 +868,18 @@ fn a_page_of_a_named_server_loads_its_files() {
     preview.open_render(1, net.address("/api/assets/t/page.html"));
     wait(&preview, "file of the page", |tab| tab.title == "own");
 }
+
+/// The server puts in an agent's page the styles and scripts that lay beside it.
+#[test]
+fn a_page_has_the_files_the_server_put_in_it() {
+    // `body { color: red }`, then `document.title = getComputedStyle(document.body).color`.
+    let page = "<!doctype html><title>opened</title>\
+        <link rel='stylesheet' href='data:text/css;base64,Ym9keSB7IGNvbG9yOiByZWQgfQ=='><body>\
+        <script src='data:text/javascript;base64,\
+        ZG9jdW1lbnQudGl0bGUgPSBnZXRDb21wdXRlZFN0eWxlKGRvY3VtZW50LmJvZHkpLmNvbG9y'></script>";
+    let net = Net::new(&[("/api/assets/t/page.html", "text/html", page)], &[]);
+    let preview = net.browser();
+    preview.open_render(1, net.address("/api/assets/t/page.html"));
+    let styled = |tab: &TabState| tab.title == "rgb(255, 0, 0)";
+    wait(&preview, "styled page", styled);
+}
