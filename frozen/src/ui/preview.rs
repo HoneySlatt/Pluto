@@ -59,8 +59,8 @@ pub(crate) struct PreviewUi {
     pub(super) list: super::server_browser::OpenList,
     pub(super) downloads: Vec<(u64, super::server_browser::Offer)>,
     pub(super) unsaved: Arc<Mutex<Vec<super::server_browser::Offer>>>,
-    /// The tabs being opened again on a restarted server.
-    pub(crate) reopening: std::collections::HashSet<u64>,
+    /// The tabs being opened again on a restarted server, with its refusal once it said no.
+    pub(crate) reopening: HashMap<u64, Option<String>>,
     /// The page that last had the keyboard, its tab, and the keys down on it.
     focused_page: Option<egui::Id>,
     held_on: Option<u64>,
@@ -72,6 +72,7 @@ impl PreviewUi {
     pub(crate) fn forget(&mut self, tab: u64) {
         self.textures.remove(&tab);
         self.links.remove(&tab);
+        self.reopening.remove(&tab);
     }
 }
 
@@ -201,7 +202,7 @@ impl App {
         let failure = if server {
             self.reopen_server_tab(tab);
             self.attach_server_tab(tab, &ctx);
-            None
+            self.preview.reopening.get(&tab).cloned().flatten()
         } else {
             self.preview_engine(&ctx);
             self.preview.drawn = Some(tab);
@@ -321,7 +322,7 @@ impl App {
                 self.server_browser.forward(tab);
             }
             if refresh {
-                self.server_browser.reload(tab);
+                self.refresh_browser_tab(tab);
             }
         } else if let Some(engine) = &self.preview.engine {
             if back {

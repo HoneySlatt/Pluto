@@ -9,6 +9,8 @@
 //!
 //! Not ported: the floating mini player (a revealed tab opens in the
 //! panel), profiles.
+use std::collections::hash_map::Entry;
+
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
@@ -40,9 +42,15 @@ impl App {
         self.preview.engine.as_ref().and_then(|e| e.tab(tab))
     }
 
-    pub(crate) fn browser_navigate(&self, tab: u64, url: String) {
+    pub(crate) fn browser_navigate(&mut self, tab: u64, url: String) {
         if self.server_browser.owns(tab) {
-            self.server_browser.navigate(tab, url);
+            if self.server_browser.lost(tab).is_some() {
+                // It comes back at this address instead.
+                self.server_browser.aim(tab, url);
+                self.preview.reopening.remove(&tab);
+            } else {
+                self.server_browser.navigate(tab, url);
+            }
         } else if let Some(engine) = &self.preview.engine {
             // One that the browser before it had, for another server.
             if engine.tab(tab).is_none() {
@@ -50,6 +58,25 @@ impl App {
             } else {
                 engine.navigate(tab, url);
             }
+        }
+    }
+
+    /// The Refresh of a tab: its page again or, for one of the server's that shows none, what keeps
+    /// it from showing one is tried again.
+    pub(crate) fn refresh_browser_tab(&mut self, tab: u64) {
+        let Some(shown) = self.server_browser.tabs.get(&tab) else {
+            if let Some(engine) = &self.preview.engine {
+                engine.reload(tab);
+            }
+            return;
+        };
+        if !self.server_browser.present(tab) {
+            self.server_previews_listed.remove(&shown.thread);
+            self.preview.reopening.remove(&tab);
+        } else if self.server_browser.stopped(tab) {
+            self.server_browser.detach(tab);
+        } else {
+            self.server_browser.reload(tab);
         }
     }
 
@@ -130,7 +157,8 @@ impl App {
         let Some((thread, url)) = self.server_browser.lost(id) else {
             return;
         };
-        if self.preview.reopening.insert(id) {
+        if let Entry::Vacant(asked) = self.preview.reopening.entry(id) {
+            asked.insert(None);
             let input = json!({"threadId": thread, "runtime": "server", "url": url});
             self.send_request(format!("{REOPEN}{id}"), "preview.open", input);
         }
@@ -192,8 +220,8 @@ impl App {
         result: &Result<Value, String>,
     ) -> bool {
         if let Some(thread) = key.strip_prefix(LIST) {
+            // Refused, it is asked for again with the next connection, or by a tab's Refresh.
             let Ok(value) = result else {
-                self.server_previews_listed.remove(thread);
                 return true;
             };
             let epoch = value["serverEpoch"].as_str().map(str::to_owned);
@@ -274,10 +302,11 @@ impl App {
                     "preview.close",
                     json!({"threadId": snapshot["threadId"], "tabId": snapshot["tabId"]}),
                 ),
-                Err(error) => {
-                    self.forget_server_tab(id);
-                    self.notify(crate::ui::toasts::Kind::Error, error.clone());
+                // It stays with its address, and says why.
+                Err(error) if self.server_browser.owns(id) => {
+                    self.preview.reopening.insert(id, Some(error.clone()));
                 }
+                Err(_) => {}
             }
             return true;
         }
@@ -348,12 +377,15 @@ impl App {
         if let Some(popup) = self.server_browser.take_popup(tab)
             && let Some(thread) = self.server_browser.tabs.get(&tab).map(|t| t.thread.clone())
         {
-            let snapshot =
-                json!({"threadId": thread, "tabId": popup, "navStatus": {"_tag": "Idle"}});
-            if let Some(id) = self
-                .server_browser
-                .upsert(&snapshot, &mut self.preview.next_tab)
-            {
+            // Its event may have come first, and tells more.
+            let known = self.server_browser.id_of(&thread, &popup);
+            let id = known.or_else(|| {
+                let snapshot =
+                    json!({"threadId": thread, "tabId": popup, "navStatus": {"_tag": "Idle"}});
+                self.server_browser
+                    .upsert(&snapshot, &mut self.preview.next_tab)
+            });
+            if let Some(id) = id {
                 self.show_server_tab(&thread, id);
             }
         }
@@ -576,6 +608,7 @@ mod tests {
 
         let list = json!({"serverEpoch": "e2", "revision": 0, "sessions": []});
         client.answer("preview-list:a", Ok(list));
+        let before = client.app().server_browser.addresses();
         let asked = opened(&mut client);
         let [(key, input)] = &asked[..] else {
             panic!("{asked:?}")
@@ -598,9 +631,113 @@ mod tests {
         assert_eq!(app.server_browser.tabs.len(), 1);
         assert_eq!(opened(&mut client), []);
         let app = client.app();
+        assert_ne!(app.server_browser.addresses(), before, "it is to be saved");
         let saved = crate::app::panels_to_json(&app.panels, &app.server_browser);
         assert_eq!(saved["a"]["tabs"][0]["epoch"], "e2");
         assert_eq!(saved["a"]["tabs"][0]["url"], "http://localhost:5173/");
+    }
+
+    /// The server may refuse for now, or the link be cut: the address is not lost with the answer.
+    #[test]
+    fn a_tab_that_cannot_come_back_yet_keeps_its_place() {
+        let mut client = restored();
+        let list = json!({"serverEpoch": "e2", "revision": 0, "sessions": []});
+        client.answer("preview-list:a", Ok(list.clone()));
+        let (key, _) = opened(&mut client).pop().expect("asked");
+        client.answer(&key, Err("Too many tabs"));
+        let panel = client.app().panels["a"].clone();
+        let Some(PanelTab::Browser { id }) = panel.active_tab().cloned() else {
+            panic!("the tab left")
+        };
+        assert!(client.shows("Too many tabs"));
+        assert_eq!(opened(&mut client), [], "not again by itself");
+        let saved = client.app().server_browser.saved(id).expect("the tab");
+        assert_eq!(saved["url"], "http://localhost:5173/");
+
+        client.app().refresh_browser_tab(id);
+        client.steps(2);
+        assert_eq!(opened(&mut client).len(), 1, "asked for again");
+        client.answer(&key, Err("Too many tabs"));
+        client.lose_connection();
+        client.reconnect();
+        client.app().reconnected();
+        client.answer("preview-list:a", Ok(list));
+        let asked = opened(&mut client);
+        assert_eq!(asked.len(), 1, "a connection may bring better");
+        client.answer(&asked[0].0, Err("Too many tabs"));
+
+        // Another address typed there is the one that opens.
+        client
+            .app()
+            .browser_navigate(id, "http://localhost:8080/".into());
+        client.steps(2);
+        let asked = opened(&mut client);
+        assert_eq!(asked[0].1["url"], "http://localhost:8080/");
+    }
+
+    /// Another server and back, neither of them restarted: the tab is still there.
+    #[test]
+    fn a_tab_waits_for_its_server() {
+        let mut client = restored();
+        let sessions = json!([snapshot("site", None), snapshot("blank", None)]);
+        let list = json!({"serverEpoch": "e1", "revision": 7, "sessions": sessions});
+        client.answer("preview-list:a", Ok(list));
+        let app = client.app();
+        app.forget_server();
+        assert_eq!(app.server_browser.epoch, None);
+        assert!(app.server_previews_listed.is_empty());
+        app.server_browser.epoch = Some("other".into());
+        app.forget_server();
+        let id = app.server_browser.id_of("a", "site").expect("the tab");
+        assert!(app.server_browser.lost(id).is_none());
+        assert!(!app.server_browser.present(id), "not known yet");
+    }
+
+    /// A refusal is not asked for again at each frame.
+    #[test]
+    fn a_refused_list_is_asked_for_once() {
+        let mut client = restored();
+        let lists = |client: &mut Client| {
+            let sent = client.sent().into_iter();
+            sent.filter(|sent| matches!(sent, Sent::Request("preview.list", ..)))
+                .count()
+        };
+        assert_eq!(lists(&mut client), 1);
+        client.answer("preview-list:a", Err("No"));
+        client.steps(5);
+        assert_eq!(lists(&mut client), 0);
+        let id = client.app().server_browser.id_of("a", "site").expect("it");
+        client.app().refresh_browser_tab(id);
+        client.steps(2);
+        assert_eq!(lists(&mut client), 1);
+    }
+
+    /// A window that a page opens is known by its event, before the page's tab tells of it.
+    #[test]
+    fn a_window_opened_by_a_page_shows_what_it_is() {
+        let mut client = restored();
+        let list = json!({"serverEpoch": "e1", "revision": 7,
+            "sessions": [snapshot("site", None), snapshot("blank", None)]});
+        client.answer("preview-list:a", Ok(list));
+        let event = json!({"type": "opened", "threadId": "a", "tabId": "new", "serverEpoch": "e1",
+            "revision": 8, "createdAt": "2026-01-01T00:00:01Z", "snapshot": snapshot("new", None)});
+        let ctx = client.harness.ctx.clone();
+        let app = client.app();
+        app.server_preview_result("preview-events", &Ok(event));
+        let site = app.server_browser.id_of("a", "site").expect("the tab");
+        let popup = json!({"type": "popup", "tabId": "new"});
+        app.server_browser.hear(site, &popup, &ctx);
+        client.steps(3);
+        let app = client.app();
+        let new = app.server_browser.id_of("a", "new").expect("the window");
+        eprintln!(
+            "{new} {:?} {:?} {}",
+            app.server_browser.addresses(),
+            app.panels["a"].active,
+            app.server_browser.stopped(site)
+        );
+        assert!(app.panels["a"].active_tab() == Some(&PanelTab::Browser { id: new }));
+        assert_eq!(app.browser_tab_title(new), "Vite");
     }
 
     #[test]

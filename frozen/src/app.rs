@@ -1467,7 +1467,7 @@ impl App {
 
     /// The server synchronized again: the streams open again, the open and
     /// followed threads and the VCS status are followed again.
-    fn reconnected(&mut self) {
+    pub(crate) fn reconnected(&mut self) {
         // Without an attempt of its own, the connection screen brought back
         // the server it had left: `forget_server` ran for any other.
         if self.reconnect.take().is_some() {
@@ -1488,6 +1488,8 @@ impl App {
         // The server may have restarted, without its browser's tabs.
         self.server_previews_listed.clear();
         self.preview.reopening.clear();
+        // A link may be dead without a word: those of the browser's tabs start again too.
+        self.server_browser.detach_all();
         let followed = self.state.followed().map(str::to_owned);
         self.thread_retry = followed
             .chain(self.selected.clone())
@@ -2255,6 +2257,9 @@ impl App {
         self.terminal_metadata.clear();
         self.terminal_metadata_open = false;
         self.forget_local_servers();
+        self.server_browser.leave();
+        self.server_previews_listed.clear();
+        self.preview.reopening.clear();
         self.resent.clear();
         // It deletes by itself what no thread takes.
         self.unwanted_uploads.clear();
@@ -3147,7 +3152,7 @@ fn load_visits(settings: Option<&std::path::Path>) -> std::collections::HashMap<
 /// An app with no server and no settings file, in a test harness.
 #[cfg(test)]
 pub(crate) fn offline_harness() -> egui_kittest::Harness<'static, App> {
-    egui_kittest::Harness::builder().build_eframe(|cc| {
+    let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
         App::new(
             cc,
             Options {
@@ -3157,7 +3162,10 @@ pub(crate) fn offline_harness() -> egui_kittest::Harness<'static, App> {
                 block_turn_starts: true,
             },
         )
-    })
+    });
+    // Nothing listens there: the default is the server that this machine may run.
+    harness.state_mut().connect.server = "http://127.0.0.1:1".into();
+    harness
 }
 
 #[cfg(test)]

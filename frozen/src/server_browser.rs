@@ -62,8 +62,27 @@ pub struct ServerTab {
     size: Option<(u32, u32)>,
 }
 
-/// The tabs' ids and addresses.
-pub type Addresses = Vec<(u64, String)>;
+impl ServerTab {
+    /// Ends its stream, and what the page asked by it. Its last picture stays, and what it
+    /// downloaded.
+    fn detach(&mut self) {
+        self.outgoing = None;
+        self.size = None;
+        let kept = self.state.lock().map(|mut state| StreamState {
+            frame: state.frame.take(),
+            frame_seq: state.frame_seq,
+            viewport: state.viewport,
+            downloads: std::mem::take(&mut state.downloads),
+            ..Default::default()
+        });
+        // The thread of the stream that ends still has the former one.
+        self.state = Arc::new(Mutex::new(kept.unwrap_or_default()));
+    }
+}
+
+/// What is saved of the tabs that tells them apart: each one's id here, its id and its server's run,
+/// and its address.
+pub type Addresses = Vec<(u64, String, Option<String>, String)>;
 
 /// What goes to a tab's stream, whose thread sleeps meanwhile; the stream ends once it is dropped.
 struct Outgoing {
@@ -162,17 +181,14 @@ impl ServerBrowser {
         )
     }
 
-    /// Each tab's id and address, in order.
+    /// Where each tab is, in order.
     pub fn addresses(&self) -> Addresses {
-        let address = |tab: &ServerTab| {
+        let tabs = self.tabs.iter().map(|(id, tab)| {
             let url = tab.snapshot["navStatus"]["url"].as_str();
-            url.unwrap_or_default().to_owned()
-        };
-        let mut all: Vec<_> = self
-            .tabs
-            .iter()
-            .map(|(id, tab)| (*id, address(tab)))
-            .collect();
+            let url = url.unwrap_or_default().to_owned();
+            (*id, tab.tab_id.clone(), tab.epoch.clone(), url)
+        });
+        let mut all: Vec<_> = tabs.collect();
         all.sort_unstable();
         all
     }
@@ -191,6 +207,37 @@ impl ServerBrowser {
         let lost = self.epoch.is_some() && tab.epoch != self.epoch;
         let site = url.starts_with("http://") || url.starts_with("https://");
         (lost && site).then(|| (tab.thread.clone(), url.to_owned()))
+    }
+
+    /// Has a lost tab open at `url` when it comes back.
+    pub fn aim(&mut self, id: u64, url: String) {
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            tab.snapshot["navStatus"] = json!({"_tag": "Idle", "url": url, "title": ""});
+        }
+    }
+
+    /// Another server is asked, or the same one after a while: its tabs are not known until it says
+    /// what it has.
+    pub fn leave(&mut self) {
+        self.epoch = None;
+        self.revision = 0;
+        self.detach_all();
+    }
+
+    /// Ends the streams of the tabs. The one that is shown starts another.
+    pub fn detach_all(&mut self) {
+        self.tabs.values_mut().for_each(ServerTab::detach);
+    }
+
+    pub fn detach(&mut self, id: u64) {
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            tab.detach();
+        }
+    }
+
+    /// Whether the tab's stream ended for good.
+    pub fn stopped(&self, id: u64) -> bool {
+        self.state(id).is_some_and(|state| state.failure.is_some())
     }
 
     /// The tab `id`, opened again as `snapshot`. The other tab that an event may have made of it is
@@ -408,7 +455,12 @@ impl ServerBrowser {
             return;
         };
         let size = (width.clamp(100, 3840), height.clamp(100, 2160));
-        if !controlling || tab.size == Some(size) {
+        if !controlling {
+            // Who has it meanwhile gives it another.
+            tab.size = None;
+            return;
+        }
+        if tab.size == Some(size) {
             return;
         }
         tab.size = Some(size);
