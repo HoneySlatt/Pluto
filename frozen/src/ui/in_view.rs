@@ -326,6 +326,12 @@ pub(crate) fn keep_in_place(ctx: &egui::Context, area: Id) {
     }
 }
 
+/// What is in view stands `points` below where it was, as its caller knows from something in it:
+/// `keep_in_place` moves by that, whatever is thought of what is above.
+pub(crate) fn moved(ctx: &egui::Context, points: f32) {
+    cells(ctx, |cells| cells.grown = points);
+}
+
 /// How many cells were placed in the last pass, drawn or not.
 #[cfg(test)]
 pub(crate) fn count_placed(ctx: &egui::Context) -> usize {

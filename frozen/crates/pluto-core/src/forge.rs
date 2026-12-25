@@ -567,14 +567,46 @@ pub enum Outcome {
     Dismissed,
 }
 
+/// What the forge keeps a comment as, for those whose text it lets change: no summary of a review
+/// (`canEditPullRequestComment`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommentKind {
+    /// On the whole of it.
+    Issue,
+    /// On a line, or in a thread.
+    Review,
+}
+
+impl CommentKind {
+    fn of(word: Option<&str>) -> Option<Self> {
+        match word? {
+            "issue-comment" => Some(Self::Issue),
+            "review-comment" => Some(Self::Review),
+            _ => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Issue => "issue-comment",
+            Self::Review => "review-comment",
+        }
+    }
+}
+
 /// A comment, a review or a remark on a line (`PullRequestComment`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comment {
     pub id: String,
+    pub kind: Option<CommentKind>,
+    /// Whether this account may change it, when the forge says.
+    pub editable: Option<bool>,
     /// `None` for an account that is gone.
     pub author: Option<Person>,
     /// Its text, which a blank one or one of markers alone does not have.
     pub body: Option<Body>,
+    /// The same as it was written, with the markers: what an edition starts from.
+    pub written: Arc<str>,
     pub created_at: String,
     pub edited: bool,
     pub url: Option<String>,
@@ -587,10 +619,22 @@ pub struct Comment {
 impl Comment {
     /// `None` without an id: nothing could tell it from another.
     pub fn read(value: &Value) -> Option<Self> {
+        let written = value["body"].as_str().unwrap_or_default();
+        let body = Body::read(written);
+        // GitHub's pages end their lines in two characters: a field has one, as a browser's.
+        let written = written.replace("\r\n", "\n");
+        let written = match &body {
+            // Most have nothing that does not show.
+            Some(body) if **body.text() == *written => body.text().clone(),
+            _ => written.into(),
+        };
         Some(Self {
             id: filled(&value["id"])?,
+            kind: CommentKind::of(value["kind"].as_str()),
+            editable: value["canEdit"].as_bool(),
             author: Person::read(&value["author"]),
-            body: Body::read(value["body"].as_str().unwrap_or_default()),
+            body,
+            written,
             created_at: line_of(&value["createdAt"]),
             edited: value["editedAt"].is_string(),
             url: filled(&value["url"]),

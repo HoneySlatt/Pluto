@@ -139,6 +139,8 @@ pub(crate) fn writes_on_a_forge(method: &str) -> bool {
         "pullRequests.runAction"
             | "pullRequests.submitReview"
             | "pullRequests.comment"
+            | "pullRequests.updateComment"
+            | "pullRequests.setFilesViewed"
             | "pullRequests.replyToThread"
             | "pullRequests.setThreadResolution"
             | "pullRequests.setReaction"
@@ -468,7 +470,7 @@ pub fn frames(text: &str) -> Result<Vec<Value>, String> {
 /// Reads the JSON that the server wrote. JavaScript counts text in UTF-16 units and may cut a
 /// character in two, as the server does at the ends of a command's output: such a half is read as
 /// U+FFFD, for one of them must not cost the connection. Only a text that is refused is read again.
-fn read_json(text: &str) -> serde_json::Result<Value> {
+pub(crate) fn read_json(text: &str) -> serde_json::Result<Value> {
     serde_json::from_str(text).or_else(|refused| match without_halves(text) {
         Some(whole) => serde_json::from_str(&whole),
         None => Err(refused),

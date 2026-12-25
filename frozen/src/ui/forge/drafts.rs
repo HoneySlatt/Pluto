@@ -2,24 +2,39 @@
 //! restart.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 /// The pause in typing before they are saved.
 const PAUSE: Duration = Duration::from_millis(800);
-/// More pages than anybody leaves words on: past it, those left the longest ago go.
-const PAGES: usize = 256;
-
 /// What was typed on one page, by the names of its fields. One that is there and empty is a text
 /// that is being emptied.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Words {
     fields: BTreeMap<String, String>,
     changed: bool,
+    /// Another one each time they were put back changed; 0 when there are none.
+    version: u64,
 }
 
 impl Words {
+    /// Tells what was typed from what was there before, from one frame to the next: what is worked
+    /// out from them is worked out once.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Those of the fields whose name starts with `prefix`, by their names.
+    pub(crate) fn of<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let from = self
+            .fields
+            .range::<str, _>((Bound::Included(prefix), Bound::Unbounded));
+        from.take_while(move |(name, _)| name.starts_with(prefix))
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+    }
+
     pub(crate) fn get(&self, field: &str) -> Option<&str> {
         self.fields.get(field).map(String::as_str)
     }
@@ -53,25 +68,34 @@ pub(crate) struct Drafts {
     pages: Vec<(String, Words)>,
     /// Since when some of them are not saved.
     changed: Option<Instant>,
+    /// The last `Words::version` given.
+    version: u64,
 }
 
 impl Drafts {
+    /// More pages than anybody leaves words on: past it, those left the longest ago go.
+    pub(crate) const PAGES: usize = 256;
+
     /// From what the last run saved.
     pub(crate) fn read(saved: &Value) -> Self {
+        let mut version = 0;
         let pages = saved.as_array().into_iter().flatten().filter_map(|page| {
             let fields = page["fields"].as_object()?.iter();
             let fields = fields.filter_map(|(name, text)| Some((name, text.as_str()?)));
+            version += 1;
             let words = Words {
                 fields: fields
                     .map(|(name, text)| (name.clone(), text.to_owned()))
                     .collect(),
                 changed: false,
+                version,
             };
             Some((page["page"].as_str()?.to_owned(), words))
         });
         Self {
             pages: pages.collect(),
             changed: None,
+            version,
         }
     }
 
@@ -91,22 +115,26 @@ impl Drafts {
             .unwrap_or_default()
     }
 
-    pub(crate) fn put(&mut self, page: &str, mut words: Words, now: Instant) {
+    /// Puts back the words of a page; the one whose words went to make room for them.
+    pub(crate) fn put(&mut self, page: &str, mut words: Words, now: Instant) -> Option<String> {
         let place = self.pages.iter().position(|(of, _)| of == page);
         if !std::mem::take(&mut words.changed) {
             if let Some(place) = place {
                 self.pages[place].1 = words;
             }
-            return;
+            return None;
         }
         self.changed = Some(now);
+        self.version += 1;
+        words.version = self.version;
         self.pages.retain(|(of, _)| of != page);
-        if !words.fields.is_empty() {
-            if self.pages.len() >= PAGES {
-                self.pages.remove(0);
-            }
-            self.pages.push((page.to_owned(), words));
+        if words.fields.is_empty() {
+            return None;
         }
+        let full = self.pages.len() >= Self::PAGES;
+        let gone = full.then(|| self.pages.remove(0).0);
+        self.pages.push((page.to_owned(), words));
+        gone
     }
 
     /// How long until they are to be saved, `None` when they are.

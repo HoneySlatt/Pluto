@@ -12,7 +12,7 @@ use pluto_core::access::Grants;
 use pluto_core::forge::Terms;
 use pluto_core::pull_requests::Reference;
 use pluto_core::pull_requests::rights::{Method, pins_commits};
-use pluto_core::pull_requests::writes::{Answered, Ending, Settled, Write};
+use pluto_core::pull_requests::writes::{Answered, Ending, Settled, Write, changed_by};
 use serde_json::Value;
 
 use super::PullRequestsState;
@@ -20,11 +20,13 @@ use super::asking::{Asking, Question};
 use super::view::Pick;
 use super::{actions, words};
 use crate::app::{App, save_ui_state};
-use crate::ui::forge::Drafts;
+use crate::ui::forge::{Drafts, Words};
 use crate::ui::toasts::{Kind, Toast};
 
 /// The permission that every write asks for (`rpcAuthorization.ts`).
 const SCOPE: &str = "source-control:write";
+/// What starts the names of the pages that words are kept for, before the place of each.
+const WORDS_OF: &str = "pull-request ";
 
 impl PullRequestsState {
     /// From what the last run saved.
@@ -69,7 +71,24 @@ impl App {
         let host = reference.host.as_deref().unwrap_or_default();
         let repository = reference.repository.to_lowercase();
         let number = reference.number;
-        self.draft_scope(&format!("pull-request {host}/{repository}#{number}"))
+        self.draft_scope(&format!("{WORDS_OF}{host}/{repository}#{number}"))
+    }
+
+    /// Puts back the words of a page (`words_of`), and tells whose went to make room for them.
+    pub(super) fn keep_words(&mut self, page: &str, words: Words) {
+        let Some(gone) = self.prs.drafts.put(page, words, Instant::now()) else {
+            return;
+        };
+        let place = gone.split_once(WORDS_OF).map_or(&*gone, |(_, place)| place);
+        let why = format!(
+            "Pluto keeps those of {} pages. These were left on {place}.",
+            Drafts::PAGES
+        );
+        let toast = Toast::new(
+            Kind::Warning,
+            "The oldest words that were not sent are gone",
+        );
+        self.toasts.add(toast.description(why));
     }
 
     /// The method that the project's settings ask for.
@@ -102,6 +121,7 @@ impl App {
         let Some(detail) = known.and_then(|known| known.detail.value()).cloned() else {
             return;
         };
+        let stack = known.and_then(|known| known.stack.value()).cloned();
         let own = self.wished_method(&reference.project);
         let wished = [own.as_ref(), self.prs.method.as_ref()];
         if let Some(method) = actions::method(&detail, wished) {
@@ -111,8 +131,17 @@ impl App {
                 base,
                 method,
                 auto,
+                stack,
             };
             self.ask_first(ui, reference, question);
+        }
+    }
+
+    pub(super) fn ask_to_restack(&mut self, ui: &Ui, reference: &Reference) {
+        let known = self.prs.cache.known(reference);
+        if let Some(Some(stack)) = known.and_then(|known| known.stack.value()) {
+            let stack = stack.clone();
+            self.ask_first(ui, reference, Question::Restack { stack });
         }
     }
 
@@ -153,6 +182,27 @@ impl App {
         }
     }
 
+    /// Sends which files were read, once the presses pause, or at once when their page is closed.
+    pub(super) fn send_marks(
+        &mut self,
+        ctx: &egui::Context,
+        shown: Option<&Reference>,
+        now: Instant,
+    ) {
+        for (reference, left) in self.prs.cache.pressed(shown, now) {
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+                continue;
+            }
+            let marks = self.prs.cache.marks_to_send(&reference);
+            // Another write on its way holds them back until its answer, which comes with a frame.
+            if let Some(request) = self.prs.writes.start(&reference, Write::Viewed(marks)) {
+                self.prs.cache.marks_sent(&reference);
+                self.ask_of_pull_requests(Some(request));
+            }
+        }
+    }
+
     /// What can be picked, asked of the forge.
     pub(super) fn look_for(&mut self, reference: &Reference, pick: Pick, query: &str) {
         let now = Instant::now();
@@ -179,35 +229,52 @@ impl App {
     pub(super) fn write_settled(&mut self, settled: &Settled, stays: bool) {
         let now = Instant::now();
         let reference = &settled.reference;
+        let done = settled.ending == Ending::Done;
+        if matches!(settled.write, Write::Viewed(_)) {
+            // The boxes tell what was taken. What was not is told wherever the reader is by now.
+            self.prs.cache.marks_settled(reference, done, now);
+            if !done {
+                self.tell_of(settled);
+            }
+            return;
+        }
         let mut sending = self.prs.sending.iter();
         let place = sending.position(|(of, _)| of.same_place(reference));
         let page = place.map(|place| self.prs.sending.swap_remove(place).1);
         if let Some(page) = page.filter(|_| settled.words_sent()) {
             let mut left = self.prs.drafts.take(&page);
             words::sent(&mut left, &settled.write);
-            self.prs.drafts.put(&page, left, now);
+            self.keep_words(&page, left);
         }
-        let done = settled.ending == Ending::Done;
+        let changed = changed_by(reference, &settled.write);
         if done && settled.write.needs_the_host() {
-            // The reader asked for the commit that comes: it is no news to them.
+            // The reader asked for the commits that come: they are no news to them.
             for (of, view) in &mut self.prs.views {
-                if of.same_place(reference) {
+                if changed.iter().any(|changed| of.same_place(changed)) {
                     view.loading = Some(now);
                 }
             }
         }
         // Refused, it may be that something changed on the forge meanwhile.
-        self.prs.cache.written(reference);
+        for changed in &changed {
+            self.prs.cache.written(changed);
+        }
 
-        let known = self.prs.cache.known(reference);
-        let detail = known.and_then(|known| known.detail.value());
-        let terms = detail.map_or(Terms::of("github"), |detail| detail.terms());
         let shown = self.pull_request_in_view();
         let shown =
             stays && shown.is_some_and(|(opened, _)| opened.reference.same_place(reference));
         if shown && (!done || settled.write.shows_by_itself()) {
             return;
         }
+        self.tell_of(settled);
+    }
+
+    /// Tells what came of a write in a toast.
+    fn tell_of(&mut self, settled: &Settled) {
+        let reference = &settled.reference;
+        let known = self.prs.cache.known(reference);
+        let detail = known.and_then(|known| known.detail.value());
+        let terms = detail.map_or(Terms::of("github"), |detail| detail.terms());
         let (title, why) = settled.told(terms);
         let kind = match settled.ending {
             Ending::Done => Kind::Success,

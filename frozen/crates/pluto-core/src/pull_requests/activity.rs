@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::{Detail, UNREADABLE};
-use crate::forge::{Comment, Outcome, Person, Reaction, filled, instant, line_of};
+use crate::diff::Side;
+use crate::forge::{Comment, CommentKind, Outcome, Person, Reaction, filled, instant, line_of};
 
 /// A remark and what was answered to it (`PullRequestReviewThread`, or one of the whole request).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +15,8 @@ pub struct Thread {
     pub id: String,
     pub path: Option<String>,
     pub line: Option<u64>,
+    /// The side of the diff that the line is on.
+    pub side: Side,
     pub resolved: bool,
     /// The forge does not say that this account may not resolve it, or open it again.
     pub resolvable: bool,
@@ -380,6 +383,8 @@ fn read_thread(value: &Value, known: &HashMap<&str, &Comment>) -> Option<Thread>
             Some(comment) => Some((*comment).clone()),
             None => Some(Comment {
                 path: path.clone(),
+                // A thread says no kind of its comments (`pullRequestConversationItems`).
+                kind: Some(CommentKind::Review),
                 ..Comment::read(comment)?
             }),
         })
@@ -394,6 +399,10 @@ fn read_thread(value: &Value, known: &HashMap<&str, &Comment>) -> Option<Thread>
         id: filled(&value["id"])?,
         path,
         line: value["line"].as_u64(),
+        side: match value["side"].as_str() {
+            Some("left") => Side::Old,
+            _ => Side::New,
+        },
         resolved: value["isResolved"] == true,
         resolvable: value["canResolve"] != false,
         outdated: value["isOutdated"] == true,

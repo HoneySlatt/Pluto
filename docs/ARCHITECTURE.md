@@ -205,6 +205,15 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   answers for what it showed. Its text is a stranger's: which images load by themselves is decided in
   `pluto-core`'s `forge.rs`, at each redirect too
   ([ADR-0096](adr/0096-the-images-of-a-pull-request.md)).
+- **The code of a pull request.** Its diff comes from the server in pages, over HTTP, each read and
+  taken apart on a thread of its own. `pluto-core`'s `pull_requests/changes.rs` says what to ask
+  for and keeps what came, within bounds of bytes, files and pages; `diff/effort.rs` bounds the work
+  that a hostile patch may ask. The files kept are of the commit they came for: while those of a
+  newer one are on their way, no line can be chosen and no review is sent. A comment that waits
+  (`pull_requests/remarks.rs`) is kept with the lines it was written on. It follows them to new
+  commits only when their place is certain; otherwise it is held and the page says why. The files
+  marked as viewed leave together once the presses pause. The page and the diff panel draw their
+  files with the same code (`ui/diff_panel.rs`).
 - **The issues.** The page and an issue's tab (`ui/issues/`) read through the server too, only when it
   says that it has the `issues` capability; without it nothing is asked and one line says why.
   `pluto-core`'s `issues/list.rs` holds the list, its filters and each project's failures,

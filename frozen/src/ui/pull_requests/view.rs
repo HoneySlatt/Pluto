@@ -1,7 +1,9 @@
-//! One pull request (`PullRequestDetailPanel.tsx`): what it is, then its summary or its timeline.
-//! What the reader does to it is drawn in `actions` and `words`. Nothing here asks the server: what
-//! is wanted is handed back as `Ask`s.
+//! One pull request (`PullRequestDetailPanel.tsx`): what it is, then its summary, its timeline,
+//! what it changes (`code`) or what is kept with it (`artifacts`). What the reader does to it is
+//! drawn in `actions` and `words`. Nothing here asks the server: what is wanted is handed back as
+//! `Ask`s.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,16 +13,23 @@ use eframe::egui::{
 };
 use pluto_core::forge::Terms;
 use pluto_core::pull_requests::activity::{Activity, Filter};
+use pluto_core::pull_requests::artifacts::Artifact;
 use pluto_core::pull_requests::cache::Known;
 use pluto_core::pull_requests::rights::Ruling;
+use pluto_core::pull_requests::viewed::Press;
 use pluto_core::pull_requests::writes::Write;
 use pluto_core::pull_requests::{Detail, Failure, Handoff};
+use serde_json::Value;
 
 use super::actions::Acts;
+use super::artifacts::Kept;
+use super::code::{Code, Need, Reading, TOOLS, Toggle};
 use super::glyphs::{checks_glyph, decision_glyph, state_glyph};
+use super::remarks::Remarks;
 use crate::highlight::Highlighter;
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::Item;
+use crate::ui::diff_panel::FILE_HEADER;
 use crate::ui::forge::{
     AMBER, Blank, Chosen, Confirm, Feelings, Felt, Folds, Line, Listing, Menu, Notice, Origin,
     Picker, Reader, SMALL, Wish, Words, badge, badge_width, bars, held, link, paint_icon,
@@ -43,14 +52,30 @@ pub(super) enum Tab {
     #[default]
     Summary,
     Timeline,
+    Code,
+    Artifacts,
+}
+
+impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Summary => "Summary",
+            Self::Timeline => "Timeline",
+            Self::Code => "Code",
+            Self::Artifacts => "Artifacts",
+        }
+    }
 }
 
 /// What a menu is open for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Open {
+pub(super) enum Open {
     Actions,
     Threads,
     Filter,
+    Commits,
+    Diff,
+    Stack,
 }
 
 /// What a picker is open for.
@@ -104,6 +129,11 @@ pub(crate) struct View {
     /// Where it is to go; to its very end, which is known once what is there was drawn.
     go_to: Option<f32>,
     to_end: bool,
+    /// How much further it is to be scrolled, once this frame is drawn.
+    further: Option<f32>,
+    pub(super) code: Reading,
+    pub(super) remarks: Remarks,
+    pub(super) kept: Kept,
 }
 
 /// How a key moves the page.
@@ -144,6 +174,10 @@ impl Default for View {
             height: 0.0,
             go_to: None,
             to_end: false,
+            further: None,
+            code: Reading::default(),
+            remarks: Remarks::default(),
+            kept: Kept::default(),
         }
     }
 }
@@ -166,7 +200,12 @@ impl View {
     pub(super) fn scroll(&mut self, scroll: Scroll) {
         let from = self.go_to.unwrap_or(self.offset);
         // Some of what was read stays in view, as in the chat.
-        let page = (self.height - BAR - 36.0).max(40.0);
+        let bars = match self.tab {
+            // The header of the file that is read stays too.
+            Tab::Code => BAR + TOOLS + FILE_HEADER,
+            _ => BAR,
+        };
+        let page = (self.height - bars - 36.0).max(40.0);
         let to = match scroll {
             Scroll::By(points) => from + points,
             Scroll::Page(pages) => from + pages * page,
@@ -176,6 +215,29 @@ impl View {
         self.go_to = Some(to.clamp(0.0, self.end));
         self.to_end = scroll == Scroll::End;
     }
+
+    /// Goes to where what is below the bar starts, as another part of the page does.
+    pub(super) fn go_to_top(&mut self) {
+        self.go_to = Some(0.0);
+    }
+
+    /// Moves what this frame shows by so much, up when it is less than nothing.
+    pub(super) fn move_by(&mut self, points: f32) {
+        self.further = Some(points);
+    }
+}
+
+/// What an agent is asked: it goes in the composer, where the reader sends it or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ForAgent {
+    About(Handoff),
+    /// To fix what was found in it.
+    Fix,
+    /// Something about some lines, and the record of those.
+    Lines {
+        words: String,
+        lines: Value,
+    },
 }
 
 /// What the reader asks of the page.
@@ -185,23 +247,36 @@ pub(super) enum Ask {
     /// The commits pushed since the page was opened.
     LoadCommits,
     Write(Write),
-    /// What is asked in a dialog first: a merge of that commit, now or by itself, the update that
-    /// rewrites the branch, and the end of the branch.
+    /// What is asked in a dialog first: a merge of that commit, now or by itself, the updates that
+    /// rewrite the branch or those of its stack, and the end of the branch.
     Merge {
         sha: String,
         auto: bool,
     },
     Rebase,
+    Restack,
     DeleteBranch,
     /// Whoever read what came of the last write is done with it.
     Dismiss,
     /// The people the forge finds for these words, or its labels.
     Look(Pick, String),
+    /// The stack that it is in.
+    Stack,
+    /// Another one of its stack, by its number.
+    Layer(u64),
     /// The lines changed, by kind.
     Breakdown,
     /// The settings of the forges' tools.
     Settings,
-    Fill(Handoff),
+    Fill(ForAgent),
+    /// What it changes, and how that is shown.
+    Changes(Need),
+    Show(Toggle),
+    /// Files that the reader has read, or has not.
+    Viewed(Vec<Press>),
+    /// What is kept with it, once more; the source of one that is a page of HTML.
+    Artifacts,
+    Source(Artifact),
     OpenThread(String),
     /// Closes the panel it is in.
     Close,
@@ -225,6 +300,7 @@ pub(super) struct Around<'a> {
     /// Where its first line starts: over the list, the button of the sidebar comes before it.
     pub left: f32,
     pub acts: Acts<'a>,
+    pub code: Code<'a>,
 }
 
 /// The kind of forge an address is of, as far as it tells.
@@ -250,6 +326,16 @@ pub(super) struct Sheet<'a> {
     pub words: &'a mut Words,
     pub reader: Reader<'a>,
     pub asks: Vec<Ask>,
+    /// How many rows each wrapped line of a diff took (`Pen`).
+    pub heights: &'a mut HashMap<u64, usize>,
+    /// Where what scrolls starts below the bar, once the bar is at the top.
+    pub pinned: f32,
+}
+
+/// What lays out code: its colours, and the lines that were wrapped.
+pub(super) struct Ink<'a> {
+    pub highlighter: &'a mut Highlighter,
+    pub heights: &'a mut HashMap<u64, usize>,
 }
 
 /// Draws a pull request in `body`; what was asked of it.
@@ -260,7 +346,7 @@ pub(super) fn show(
     around: Around<'_>,
     view: &mut View,
     words: &mut Words,
-    highlighter: &mut Highlighter,
+    ink: Ink<'_>,
 ) -> (Vec<Ask>, Vec<Wish>) {
     let detail = known.and_then(|known| known.detail.value());
     let (provider, address) = match detail {
@@ -272,7 +358,7 @@ pub(super) fn show(
     }
     let origin = view.origin.clone();
     let reader = Reader {
-        highlighter,
+        highlighter: ink.highlighter,
         origin: &origin,
         now: around.now,
         reacts: detail
@@ -287,6 +373,8 @@ pub(super) fn show(
         words,
         reader,
         asks: Vec::new(),
+        heights: ink.heights,
+        pinned: 0.0,
     };
     sheet.draw(ui, body);
     (sheet.asks, sheet.reader.wishes)
@@ -399,6 +487,7 @@ impl Sheet<'_> {
         }
         if let Some(detail) = detail {
             self.primary(ui, &mut line, detail);
+            self.stack_chip(ui, &mut line, detail);
         }
         let threads = self.known.and_then(|known| known.threads.value());
         let count = threads.map_or(0, |threads| threads.len());
@@ -474,7 +563,11 @@ impl Sheet<'_> {
         }
     }
 
-    fn open_menu(&mut self, open: Open, anchor: Rect) {
+    pub(super) fn shows_menu(&self, open: Open) -> bool {
+        self.view.menu.as_ref().is_some_and(|(of, _)| *of == open)
+    }
+
+    pub(super) fn open_menu(&mut self, open: Open, anchor: Rect) {
         let at = Pos2::new(anchor.right(), anchor.bottom() + 4.0);
         self.view.confirm.release();
         self.view.menu = match self.view.menu.take() {
@@ -502,6 +595,16 @@ impl Sheet<'_> {
                     let ask = Item::new("ask", "Ask a question").icon("message-circle");
                     items.push(ask.separated());
                     items.push(Item::new("explain", "Explain").icon("sparkles"));
+                    let label = match self.around.beside_list {
+                        true => "Fix findings in a thread",
+                        false => "Fix findings in this thread",
+                    };
+                    let mut fix = Item::new("fix", label).icon("hammer");
+                    // They are read with the page, a moment after it.
+                    fix.disabled = self
+                        .known
+                        .is_none_or(|known| known.activity.value().is_none());
+                    items.push(fix);
                 }
                 let open = Item::new("open", format!("Open on {forge}")).icon("external-link");
                 items.push(open.separated());
@@ -535,7 +638,13 @@ impl Sheet<'_> {
                     item("resolved", "Resolved or dismissed", filter.resolved),
                 ]
             }
+            Open::Commits => self.commit_items(),
+            Open::Diff => self.diff_items(),
+            Open::Stack => detail.map_or(Vec::new(), |detail| self.stack_items(detail)),
         };
+        if of == Open::Stack && items.is_empty() {
+            return;
+        }
         let picked = match menu.show(ui, &mut items) {
             Chosen::Nothing => {
                 self.view.menu = Some((of, menu));
@@ -547,14 +656,34 @@ impl Sheet<'_> {
             }
             Chosen::Item(picked) => picked,
         };
-        if of == Open::Threads {
-            self.asks.push(Ask::OpenThread(picked));
-            return;
+        match of {
+            Open::Threads => {
+                self.asks.push(Ask::OpenThread(picked));
+                return;
+            }
+            Open::Commits => {
+                if self.pick_commit(&picked) {
+                    self.view.menu = Some((of, menu));
+                }
+                return;
+            }
+            Open::Diff => {
+                self.pick_way(&picked);
+                return;
+            }
+            Open::Stack => {
+                if let Some(detail) = detail {
+                    self.pick_in_stack(detail, &picked);
+                }
+                return;
+            }
+            Open::Actions | Open::Filter => {}
         }
         match picked.as_str() {
             "refresh" => self.asks.push(Ask::Refresh),
-            "ask" => self.asks.push(Ask::Fill(Handoff::Ask)),
-            "explain" => self.asks.push(Ask::Fill(Handoff::Explain)),
+            "ask" => self.asks.push(Ask::Fill(ForAgent::About(Handoff::Ask))),
+            "explain" => self.asks.push(Ask::Fill(ForAgent::About(Handoff::Explain))),
+            "fix" => self.asks.push(Ask::Fill(ForAgent::Fix)),
             "open" => {
                 let address = self.address();
                 self.reader.wish(&address);
@@ -664,6 +793,14 @@ impl Sheet<'_> {
 
     fn page(&mut self, ui: &mut Ui, rect: Rect, detail: &Detail) {
         let id = self.around.id;
+        if !self.tabs(detail).contains(&self.view.tab) {
+            self.view.tab = Tab::Summary;
+        }
+        let tools = match self.view.tab {
+            Tab::Code => TOOLS,
+            Tab::Summary | Tab::Timeline | Tab::Artifacts => 0.0,
+        };
+        self.pinned = rect.top() + BAR + tools;
         let width = (rect.width() - 2.0 * PAD).min(COLUMN);
         let left = rect.left() + ((rect.width() - width) / 2.0).round();
         let mut outer = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
@@ -688,13 +825,31 @@ impl Sheet<'_> {
                 Vec2::new(width, BAR),
             );
             self.bar(&mut inner, bar, detail);
-            inner.add_space(BAR);
-            let below = Rect::from_min_max(Pos2::new(view.left(), bar.bottom()), view.max);
+            if tools > 0.0 {
+                let wide = Rect::from_min_size(
+                    Pos2::new(rect.left(), bar.bottom()),
+                    Vec2::new(rect.width(), tools),
+                );
+                self.code_tools(&mut inner, wide);
+            }
+            inner.add_space(BAR + tools);
+            let below = Rect::from_min_max(Pos2::new(view.left(), bar.bottom() + tools), view.max);
             inner.shrink_clip_rect(below);
-            in_view::follow(&mut inner, |ui| match self.view.tab {
-                Tab::Summary => self.summary(ui, detail, width),
-                Tab::Timeline => self.timeline(ui, detail, width),
-            });
+            // Picked in the bar, another part shows from this frame on, without the tools that it
+            // may have.
+            match self.view.tab {
+                Tab::Summary => {
+                    in_view::follow(&mut inner, |ui| self.summary(ui, detail, width));
+                }
+                Tab::Timeline => {
+                    in_view::follow(&mut inner, |ui| self.timeline(ui, detail, width));
+                }
+                // It follows the keyboard itself: the header of a file covers some of the view.
+                Tab::Code => self.code(&mut inner, rect.left(), rect.width()),
+                Tab::Artifacts => {
+                    in_view::follow(&mut inner, |ui| self.artifacts(ui, detail, width));
+                }
+            }
             inner.add_space(32.0);
             let end = Pos2::new(rect.right(), inner.cursor().top());
             ui.advance_cursor_after_rect(Rect::from_min_max(Pos2::new(rect.left(), top), end));
@@ -705,7 +860,9 @@ impl Sheet<'_> {
         view.offset = state.unwrap_or(shown.state).offset.y;
         view.height = shown.inner_rect.height();
         view.end = (shown.content_size.y - view.height).max(0.0);
-        if let Some(go_to) = &mut view.go_to {
+        if let Some(points) = view.further.take().filter(|_| view.go_to.is_none()) {
+            view.go_to = Some((view.offset + points).clamp(0.0, view.end));
+        } else if let Some(go_to) = &mut view.go_to {
             // Another part of the page starts below the bar, wherever the last one was read.
             *go_to = view.offset.min(bar_at);
             view.to_end = false;
@@ -1007,18 +1164,32 @@ impl Sheet<'_> {
         });
     }
 
+    /// The parts that the page of `detail` has.
+    fn tabs(&self, detail: &Detail) -> Vec<Tab> {
+        let mut tabs = vec![Tab::Summary, Tab::Timeline];
+        if detail.rights.diff {
+            tabs.push(Tab::Code);
+        }
+        if detail.artifacts_url().is_some() {
+            tabs.push(Tab::Artifacts);
+        }
+        tabs
+    }
+
     /// The parts of the page, and the sum of the one that shows.
     fn bar(&mut self, ui: &mut Ui, rect: Rect, detail: &Detail) {
         let border = Stroke::new(1.0, theme::alpha(theme::border(), 0.6));
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, border);
-        let labels = ["Summary", "Timeline"];
+        let tabs = self.tabs(detail);
+        let labels: Vec<&str> = tabs.iter().map(|tab| tab.label()).collect();
         let medium = font(14.0, Weight::Medium);
         let texts: f32 = labels
             .iter()
             .map(|label| widgets::text_width(ui, label, medium.clone()) + 22.0)
             .sum();
         let right = (rect.left() + texts + 6.0).round();
-        let active = usize::from(self.view.tab == Tab::Timeline);
+        let active = tabs.iter().position(|tab| *tab == self.view.tab);
+        let active = active.unwrap_or_default();
         let salt = "pull-request-parts";
         let (_, picked) = segmented(ui, right, rect.top() + 8.0, &labels, active, false, salt);
         for index in 0..labels.len() {
@@ -1026,16 +1197,15 @@ impl Sheet<'_> {
                 show_focus(ui, &part, part.rect, 8);
             }
         }
-        match picked {
-            Some(0) => self.show_tab(Tab::Summary),
-            Some(_) => self.show_tab(Tab::Timeline),
-            None => {}
+        if let Some(picked) = picked {
+            self.show_tab(tabs[picked]);
         }
         let place = Rect::from_min_max(Pos2::new(right + 12.0, rect.top()), rect.max);
         let mut line = Line::new(place);
         match self.view.tab {
             Tab::Summary => self.checks_sum(ui, &mut line, detail),
             Tab::Timeline => self.activity_sum(ui, &mut line, detail),
+            Tab::Code | Tab::Artifacts => {}
         }
     }
 

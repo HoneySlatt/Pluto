@@ -12,6 +12,7 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Strok
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::diff::grouped;
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
@@ -119,19 +120,6 @@ fn normalize_ranges(line: &str, ranges: &[(usize, usize)]) -> Vec<(usize, usize)
         .into_iter()
         .map(|(start, end)| (byte(start), byte(end)))
         .collect()
-}
-
-/// `toLocaleString` for counts (en-US grouping).
-pub(crate) fn grouped(count: usize) -> String {
-    let digits = count.to_string();
-    let mut out = String::new();
-    for (index, c) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 impl App {

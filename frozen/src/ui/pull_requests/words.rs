@@ -1,9 +1,10 @@
 //! What the reader writes on a pull request (`PullRequestCommentForm.tsx`,
-//! `PullRequestReviewForm.tsx`, `PullRequestThreads.tsx`): a comment, a review, answers, its title
-//! and its description. What is typed is kept until the forge has it.
+//! `PullRequestReviewForm.tsx`, `PullRequestThreads.tsx`): a comment, a review, answers, its title,
+//! its description, and another text for their own comments. What is typed is kept until the forge
+//! has it. What is written on lines is in `remarks`.
 
 use eframe::egui::{Align, Id, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType};
-use pluto_core::forge::TEXT;
+use pluto_core::forge::{Comment, TEXT};
 use pluto_core::pull_requests::Detail;
 use pluto_core::pull_requests::activity::Thread;
 use pluto_core::pull_requests::rights::Ruling;
@@ -22,10 +23,13 @@ const TITLE: usize = 1024;
 const CLOSE: &str = "close with comment";
 const APPROVE: &str = "approve";
 const EDIT_TITLE: &str = "Edit title";
+const EDIT_COMMENT: &str = "Edit comment";
 pub(super) const EDIT_DESCRIPTION: &str = "Edit description";
 /// The names that the words of a page are kept by.
 const COMMENT: &str = "comment";
-const REVIEW: &str = "review";
+pub(super) const REVIEW: &str = "review";
+/// Whichever lines they are for.
+pub(super) const ON_LINES: &str = "line comment";
 const OWN_TITLE: &str = "title";
 const DESCRIPTION: &str = "description";
 /// The title and the description that were there when their edition began.
@@ -36,12 +40,30 @@ fn reply_to(thread: &str) -> String {
     format!("reply\0{thread}")
 }
 
+/// The name of the text that replaces a comment's, and of the one that was there before.
+fn instead_of(comment: &str) -> (String, String) {
+    (
+        format!("edit\0{comment}"),
+        format!("edited from\0{comment}"),
+    )
+}
+
 /// The forge has the words that `write` carried: they go, unless they were changed on their way.
 pub(super) fn sent(words: &mut Words, write: &Write) {
     match write {
         Write::Comment { body, .. } => words.sent(COMMENT, body),
-        Write::Review { body, .. } => words.sent(REVIEW, body),
+        Write::Review { body, comments, .. } => {
+            words.sent(REVIEW, body);
+            // Those that were discarded meanwhile are gone already.
+            for comment in comments {
+                words.sent(&comment.kept.0, &comment.kept.1);
+            }
+        }
         Write::Reply { thread, body } => words.sent(&reply_to(thread), body),
+        Write::Edit { comment, body, .. } => {
+            let (own, from) = instead_of(comment);
+            edited(words, &own, &from, body);
+        }
         Write::Title(title) => edited(words, OWN_TITLE, TITLED, title),
         Write::Description(body) => edited(words, DESCRIPTION, DESCRIBED, body),
         _ => {}
@@ -58,7 +80,7 @@ fn edited(words: &mut Words, name: &str, from: &str, text: &str) {
 }
 
 impl Sheet<'_> {
-    fn field_id(&self, name: &str) -> Id {
+    pub(super) fn field_id(&self, name: &str) -> Id {
         self.around.id.with(("field", name))
     }
 
@@ -71,7 +93,7 @@ impl Sheet<'_> {
     }
 
     /// The keyboard goes to what is called `name`, which may only be drawn from the next frame on.
-    fn go_to(&mut self, ui: &Ui, name: &str) {
+    pub(super) fn go_to(&mut self, ui: &Ui, name: &str) {
         self.view.focus = Some(name.to_owned());
         ui.ctx().request_repaint();
     }
@@ -99,12 +121,18 @@ impl Sheet<'_> {
 
     /// Draws a field with the words kept under `name`; those, and whether they are sent, left or
     /// too long.
-    fn typed(&mut self, ui: &mut Ui, name: &str, field: &Field<'_>, width: f32) -> Written {
+    pub(super) fn typed(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        field: &Field<'_>,
+        width: f32,
+    ) -> Written {
         let mut text = self.words.get(name).unwrap_or_default().to_owned();
         let typed = field.show(ui, width, &mut text);
         self.arrive(ui, name, field.id);
-        // These two are there without a word in them.
-        match text.is_empty() && matches!(name, COMMENT | REVIEW) {
+        // These are there without a word in them.
+        match text.is_empty() && matches!(name, COMMENT | REVIEW | ON_LINES) {
             true => self.words.remove(name),
             false => self.words.set(name, text.clone()),
         }
@@ -113,6 +141,7 @@ impl Sheet<'_> {
             sent: typed.sent,
             left: typed.left,
             ready: self.free() && !typed.too_long,
+            too_long: typed.too_long,
             blank: text.trim().is_empty(),
             text,
         }
@@ -190,34 +219,51 @@ impl Sheet<'_> {
     /// What the reader thinks of the commits that they read.
     pub(super) fn review_form(&mut self, ui: &mut Ui, detail: &Detail, width: f32) {
         let Some(sha) = detail.sha.as_ref().filter(|_| self.ties(detail)) else {
-            return;
+            return self.kept_comments(ui, detail, width);
         };
-        let write = |ruling: &Ruling, body| detail.review(ruling.clone(), body, sha.clone());
+        let write = |ruling: &Ruling, body, comments| {
+            detail.review(ruling.clone(), body, sha.clone(), comments)
+        };
         let mut offered = vec![Ruling::Comment, Ruling::Approve, Ruling::RequestChanges];
-        offered.retain(|ruling| detail.may(&write(ruling, String::new())));
+        offered.retain(|ruling| detail.may(&write(ruling, String::new(), Vec::new())));
         let Some(first) = offered.first() else {
-            return;
+            return self.kept_comments(ui, detail, width);
         };
         if !offered.contains(&self.view.ruling) {
             self.view.ruling = first.clone();
         }
         let id = self.around.id.with("your review");
+        let count = self.count_waiting();
         // Words that were left there are not to be looked for.
-        let open = self.view.folds.open("review", self.words.has(REVIEW));
-        if section(ui, id, width, "Your review", open, |_, _| {}) {
+        let left = self.words.has(REVIEW) || !self.waiting().is_empty();
+        let open = self.view.folds.open("review", left);
+        let title = match count {
+            0 => "Your review".to_owned(),
+            count => format!("Your review ({count})"),
+        };
+        if section(ui, id, width, &title, open, |_, _| {}) {
             self.view.folds.set("review", !open);
         }
         if !open {
             return;
         }
         ui.add_space(4.0);
+        let comments = self.waiting_comments(ui, detail, width);
         if offered.len() > 1 {
             self.rulings(ui, &offered, width);
         }
         let ruling = self.view.ruling.clone();
+        let approves = ruling == Ruling::Approve;
+        // What is said of the lines may be all there is to say (`canSubmit`).
+        let enough = approves || count > 0 && !detail.needs_summary(&ruling);
         let hint = match ruling {
-            Ruling::Approve => "Summarize your review (optional)",
-            Ruling::RequestChanges => "Summarize your review (required to request changes)",
+            _ if enough => "Summarize your review (optional)",
+            Ruling::RequestChanges
+                if detail.needs_summary(&ruling) || !detail.rights.comment_lines =>
+            {
+                "Summarize your review (required to request changes)"
+            }
+            _ if detail.rights.comment_lines => "Summarize your review or add line comments",
             _ => "Summarize your review",
         };
         let field = Field {
@@ -228,7 +274,6 @@ impl Sheet<'_> {
             most: TEXT,
         };
         let written = self.typed(ui, REVIEW, &field, width);
-        let approves = ruling == Ruling::Approve;
         if approves && detail.rights.advisory {
             let note = "Without write access, your approval is visible but doesn't count toward \
                         required reviews.";
@@ -236,7 +281,8 @@ impl Sheet<'_> {
             ui.add_space(8.0);
         }
         let seen = self.seen_commit(detail).is_some();
-        let ready = written.ready && seen && (approves || !written.blank);
+        let comments = comments.filter(|_| written.ready && seen && (enough || !written.blank));
+        let ready = comments.is_some();
         let label = match self.around.acts.busy {
             Some(going @ Write::Review { .. }) => going.doing(),
             _ if approves && self.view.confirm.waits_for(ui, APPROVE) => "Confirm approve?",
@@ -257,10 +303,72 @@ impl Sheet<'_> {
             }
             false => written.sent || pressed.now,
         };
-        if sent && ready {
-            self.asks.push(Ask::Write(write(&ruling, written.text)));
+        if let Some(comments) = comments.filter(|_| sent) {
+            self.asks
+                .push(Ask::Write(write(&ruling, written.text, comments)));
         }
         ui.add_space(12.0);
+    }
+
+    /// Whether `comment` may be changed from here.
+    pub(super) fn edits(&self, comment: &Comment) -> bool {
+        let detail = self.known.and_then(|known| known.detail.value());
+        self.around.acts.allowed && detail.is_some_and(|detail| detail.rights.edits(comment))
+    }
+
+    /// What opens the text of one's own comment, at the end of its heading.
+    pub(super) fn edit_button(&mut self, ui: &mut Ui, place: Rect, id: Id, comment: &Comment) {
+        let (own, from) = instead_of(&comment.id);
+        if self.words.has(&own) {
+            return;
+        }
+        let pencil = icon_button(ui, place, id.with("edit"), "pencil", EDIT_COMMENT, true);
+        self.come_back(ui, &format!("{EDIT_COMMENT}\0{}", comment.id), pencil.id);
+        if pencil.clicked() && !held(ui) {
+            self.words.set(&from, comment.written.to_string());
+            self.open_field(ui, &own, &comment.written);
+        }
+    }
+
+    /// The field that a comment being changed is in; `false` when it is not.
+    pub(super) fn edit_field(&mut self, ui: &mut Ui, comment: &Comment, width: f32) -> bool {
+        let (own, from) = instead_of(&comment.id);
+        let Some(kind) = comment
+            .kind
+            .filter(|_| self.edits(comment) && self.words.has(&own))
+        else {
+            return false;
+        };
+        let id = self.field_id(&own);
+        self.changed_since(ui, (id, "comment"), &from, &comment.written, width);
+        let field = Field {
+            id,
+            name: "Comment",
+            hint: "Leave a comment",
+            rows: 3,
+            most: TEXT,
+        };
+        let written = self.typed(ui, &own, &field, width);
+        let same = written.text == *comment.written;
+        let ready = !written.blank && (written.ready || same);
+        let busy = self.around.acts.busy;
+        let saving = matches!(busy, Some(Write::Edit { comment: of, .. }) if *of == comment.id);
+        let end = finish(ui, id, saving, ready, width);
+        let saves = ready && (end == Some(End::Save) || written.sent);
+        if end == Some(End::Cancel) || same && (saves || written.left) {
+            self.words.remove(&own);
+            self.words.remove(&from);
+        } else if saves {
+            self.asks.push(Ask::Write(Write::Edit {
+                comment: comment.id.clone(),
+                kind,
+                body: written.text,
+            }));
+        } else {
+            return true;
+        }
+        self.go_to(ui, &format!("{EDIT_COMMENT}\0{}", comment.id));
+        true
     }
 
     fn rulings(&mut self, ui: &mut Ui, offered: &[Ruling], width: f32) {
@@ -389,7 +497,14 @@ impl Sheet<'_> {
 
     /// Says that somebody else changed `what` since its edition began, from the words kept under
     /// `from`.
-    fn changed_since(&self, ui: &mut Ui, what: &str, from: &str, held: &str, width: f32) {
+    fn changed_since(
+        &self,
+        ui: &mut Ui,
+        (field, what): (Id, &str),
+        from: &str,
+        held: &str,
+        width: f32,
+    ) {
         let from = self.words.get(from);
         // A title is sent without the spaces around it.
         if from.is_none_or(|from| from.trim() == held.trim()) {
@@ -404,7 +519,7 @@ impl Sheet<'_> {
             text: &text,
             button: None,
         };
-        notice.show(ui, self.field_id(what).with("changed"), width);
+        notice.show(ui, field.with("changed"), width);
         ui.add_space(8.0);
     }
 
@@ -443,9 +558,10 @@ impl Sheet<'_> {
     }
 
     fn title_field(&mut self, ui: &mut Ui, detail: &Detail, width: f32) {
-        self.changed_since(ui, OWN_TITLE, TITLED, &detail.written_title, width);
+        let id = self.field_id(OWN_TITLE);
+        self.changed_since(ui, (id, OWN_TITLE), TITLED, &detail.written_title, width);
         let field = Field {
-            id: self.field_id(OWN_TITLE),
+            id,
             name: "Title",
             hint: "Title",
             rows: 1,
@@ -486,7 +602,8 @@ impl Sheet<'_> {
 
     pub(super) fn description_field(&mut self, ui: &mut Ui, detail: &Detail, width: f32) {
         let id = self.field_id(DESCRIPTION);
-        self.changed_since(ui, DESCRIPTION, DESCRIBED, &detail.written_body, width);
+        let held = &detail.written_body;
+        self.changed_since(ui, (id, DESCRIPTION), DESCRIBED, held, width);
         let field = Field {
             id,
             name: "Description",
@@ -514,13 +631,14 @@ impl Sheet<'_> {
 }
 
 /// What a field holds, and what was done in it.
-struct Written {
-    text: String,
-    blank: bool,
+pub(super) struct Written {
+    pub text: String,
+    pub blank: bool,
+    pub too_long: bool,
     /// It can be sent now, as far as its length and the connection go.
-    ready: bool,
-    sent: bool,
-    left: bool,
+    pub ready: bool,
+    pub sent: bool,
+    pub left: bool,
 }
 
 /// How the edition of a text ends.

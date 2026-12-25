@@ -60,7 +60,10 @@ impl Blank<'_> {
             Vec2::new(width, height),
         );
         // A screen reader hears why the page is empty.
-        let whole = format!("{}. {}", self.title, self.text);
+        let whole = match self.text {
+            "" => self.title.to_owned(),
+            text => format!("{}. {text}", self.title),
+        };
         ui.interact(said, ui.id().with("blank"), Sense::hover())
             .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &whole));
         y += height + 12.0;
@@ -301,8 +304,9 @@ pub(crate) fn acts(ui: &mut Ui, width: f32, side: Align, buttons: &[Act<'_>]) ->
         }
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::hover());
         let mut x = match side {
+            Align::Min => rect.left(),
+            Align::Center => rect.center().x - taken / 2.0,
             Align::Max => rect.right() - taken,
-            _ => rect.left(),
         };
         for &place in line {
             let size = Vec2::new(widths[place], HEIGHT);

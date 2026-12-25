@@ -156,6 +156,13 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   for another write are lost when the page is left. GitLab's tool gives no reason for most
   failures: a refused approval reads "not known". Seen on screen against a Forgejo made for the
   trial only, never against a real forge.
+- The code of a pull request: unchanged lines do not expand and images are not previewed. Neither
+  the reading nor the merge of a stack was tried on a real forge. A mark or a pending comment made
+  less than a second before a crash is lost. Pending comments are kept for 256 pages and never
+  pruned when a pull request is merged; past that the oldest go, with a notice. In a narrow panel
+  the reason why a comment is held is cut before its commit.
+- The diff panel loses its reading place when its width changes (`ui/diff_panel.rs`); a pull
+  request's code keeps it.
 - Issues: seen on made-up answers only, never against a real tracker. The pickers of the issues
   (`ui/issues/choices.rs`) repeat about 56 lines of those of the pull requests
   (`ui/forge/picker.rs`), to be joined when the issues get their writes. A field that a later

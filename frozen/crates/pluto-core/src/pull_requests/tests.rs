@@ -6,9 +6,11 @@ use super::activity::{Activity, Filter, Group, Item, Row, reviewers};
 use super::cache::{Cache, KEPT, Offers, Request, Screen};
 use super::refreshes::Refreshes;
 use super::*;
-use crate::forge::Outcome;
+use crate::diff::Side;
+use crate::forge::{Comment, CommentKind, Outcome};
 use crate::protocol::{UNKNOWN_REQUEST, remote_error};
 
+mod stacks;
 mod writes;
 
 fn reference(number: u64) -> Reference {
@@ -111,6 +113,39 @@ fn a_detail_with_everything_absent_still_reads() {
             "{broken}"
         );
     }
+}
+
+#[test]
+fn the_address_of_another_is_made_from_its_own() {
+    let of = |provider: &str, host: Option<&str>, url: &str| {
+        let own = json!({"number": 12, "state": "open", "repository": "ada/engine",
+            "provider": provider, "url": url});
+        read(own).address_of(&Reference::new("p1", host, "ada/engine", 7))
+    };
+    let host = Some("git.example");
+    for (own, other) in [
+        ("https://x/a/b/pull/12", "https://x/a/b/pull/7"),
+        ("https://x/a/b/pull/12/", "https://x/a/b/pull/7"),
+        (
+            "https://x/a/b/pull/12/files?w=1#r12",
+            "https://x/a/b/pull/7",
+        ),
+        (
+            "https://x/12/b/pullrequest/12",
+            "https://x/12/b/pullrequest/7",
+        ),
+    ] {
+        assert_eq!(of("azure-devops", host, own), other);
+    }
+    // Without its number, as the forge writes them.
+    let written = "https://git.example/ada/engine/pull/7";
+    for own in ["", "https://x/a/b/pull/120", "https://x/a/b/pull/twelve"] {
+        assert_eq!(of("github", host, own), written, "{own}");
+    }
+    // Nobody knows how: its own is better than none.
+    let own = "https://x/a/b/pull/twelve";
+    assert_eq!(of("azure-devops", host, own), own);
+    assert_eq!(of("github", None, own), own);
 }
 
 #[test]
@@ -412,6 +447,40 @@ fn a_thread_takes_its_place_in_the_conversation() {
     assert!(bare.items.is_empty() && bare.commits.is_empty() && !bare.truncated);
 }
 
+/// Which side a remark is on, and what of a comment its author may write again.
+#[test]
+fn a_remark_has_its_side_and_the_words_it_was_written_in() {
+    let on = |side: Value| {
+        let said = comment("t", "08:00", json!({"kind": null}));
+        let thread = json!({"id": "T", "path": "a.rs", "line": 4, "side": side,
+            "comments": [said]});
+        let read = Activity::read(&json!({"comments": [], "reviewThreads": [thread]})).unwrap();
+        let thread = read.items[0].thread().unwrap().clone();
+        // The server says nothing more of what is in a thread.
+        assert_eq!(thread.comments[0].kind, Some(CommentKind::Review));
+        thread.side
+    };
+    assert_eq!(on(json!("left")), Side::Old);
+    for side in [json!("right"), json!("both"), json!(7), Value::Null] {
+        assert_eq!(on(side), Side::New);
+    }
+
+    let read = |more: Value| Comment::read(&comment("c", "08:00", more)).unwrap();
+    let marked = "<!-- machine: 7 -->\r\nTurn *it*\r\nagain\r\n";
+    let marked = read(json!({"kind": "issue-comment", "body": marked, "canEdit": true}));
+    assert_eq!(&*marked.written, "<!-- machine: 7 -->\nTurn *it*\nagain\n");
+    assert_eq!(
+        (marked.kind, marked.editable),
+        (Some(CommentKind::Issue), Some(true))
+    );
+    // One without words, or of a kind that no version knows, is there all the same.
+    for body in [Value::Null, json!(""), json!(["Turn"])] {
+        let bare = read(json!({"body": body, "kind": "poem", "canEdit": "yes"}));
+        assert!(bare.written.is_empty() && bare.body.is_none());
+        assert_eq!((bare.kind, bare.editable), (None, None));
+    }
+}
+
 #[test]
 fn the_last_verdict_of_each_counts() {
     let read = Activity::read(&activity()).unwrap();
@@ -613,6 +682,7 @@ struct Desk {
     shown: Option<Reference>,
     list: bool,
     threads: bool,
+    marks: bool,
     focused: bool,
 }
 
@@ -628,6 +698,7 @@ impl Desk {
             shown: None,
             list: false,
             threads: false,
+            marks: false,
             focused: true,
         }
     }
@@ -644,7 +715,9 @@ impl Desk {
             list: self.list,
             pull_request: self.shown.as_ref(),
             threads: self.threads,
+            marks: self.marks,
             focused: self.focused,
+            ..Screen::default()
         };
         self.cache.look(screen, self.offers, self.now)
     }
@@ -1064,6 +1137,27 @@ fn a_new_date_of_the_detail_reads_the_activity_again() {
         with(detail(12), json!({"updatedAt": "2026-12-02T11:00:00Z"})),
     );
     assert_eq!(names(&desk.look()), ["activity"]);
+}
+
+/// The host takes back the mark of a file that a new commit changes.
+#[test]
+fn new_commits_read_the_marks_again() {
+    let mut desk = Desk::showing(12);
+    let at = |sha: &str| with(detail(12), json!({"headSha": sha}));
+    desk.offers.checks = false;
+    desk.open(at("aaa"));
+    desk.marks = true;
+    let asked = desk.look();
+    assert_eq!(names(&asked), ["filesViewed"]);
+    let marks = json!({"files": [{"path": "a.rs", "state": "viewed"}], "truncated": false});
+    desk.answer(&asked[0], marks);
+    let again = desk.after(65);
+    assert_eq!(names(&again), ["detail"]);
+    desk.answer(&again[0], at("aaa"));
+    assert_eq!(names(&desk.look()), [""; 0], "they are of the same commit");
+    let again = desk.after(65);
+    desk.answer(&again[0], at("bbb"));
+    assert_eq!(names(&desk.look()), ["filesViewed"]);
 }
 
 #[test]

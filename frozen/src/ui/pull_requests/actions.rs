@@ -12,7 +12,7 @@ use pluto_core::pull_requests::rights::{Method, Primary, Update};
 use pluto_core::pull_requests::writes::{Ending, Settled, Unread, Write};
 use pluto_core::pull_requests::{Detail, Handoff, State};
 
-use super::view::{Ask, Sheet};
+use super::view::{Ask, ForAgent, Sheet};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::Item;
 use crate::ui::forge::{AMBER, Act, Line, Notice, acts, held};
@@ -104,15 +104,18 @@ impl Sheet<'_> {
     /// The button of what comes next for it, at the end of the page's first line.
     pub(super) fn primary(&mut self, ui: &mut Ui, line: &mut Line, detail: &Detail) {
         let acts = self.around.acts;
-        let Some(primary) = detail.primary() else {
+        let Some(primary) = self.next(detail) else {
             return;
         };
+        let stacked = self.stack().is_some() && detail.rights.stack_merges;
         let method = method(detail, acts.methods);
         let label = match (primary, &method) {
             (Primary::Resolve, _) => "Resolve conflicts",
             (Primary::Ready, _) => "Ready for review",
             (Primary::Armed, _) if detail.queue.is_some() => "Queued",
+            (Primary::Arm, _) if stacked => "Auto-merge stack",
             (Primary::Armed | Primary::Arm, _) => "Auto-merge",
+            (Primary::Merge, Some(_)) if stacked => "Merge stack",
             (Primary::Merge, Some(method)) => method.label(),
             (Primary::Merge, None) => return,
         };
@@ -137,8 +140,10 @@ impl Sheet<'_> {
             return;
         }
         let going = acts.busy.filter(|write| {
-            matches!(write, Write::Merge { .. } | Write::Arm { .. })
-                || primary == Primary::Ready && **write == Write::Ready
+            matches!(
+                write,
+                Write::Merge { .. } | Write::Arm { .. } | Write::MergeStack { .. }
+            ) || primary == Primary::Ready && **write == Write::Ready
         });
         let words = match going {
             Some(going) => going.doing(),
@@ -157,7 +162,10 @@ impl Sheet<'_> {
         show_focus(ui, &button, place, 6);
         if button.clicked() && !held(ui) {
             match primary {
-                Primary::Resolve => self.asks.push(Ask::Fill(Handoff::Resolve)),
+                Primary::Resolve => {
+                    let resolve = ForAgent::About(Handoff::Resolve);
+                    self.asks.push(Ask::Fill(resolve));
+                }
                 Primary::Ready => self.asks.push(Ask::Write(Write::Ready)),
                 Primary::Arm => self.merge(detail, true),
                 Primary::Merge | Primary::Armed => self.merge(detail, false),
@@ -169,7 +177,7 @@ impl Sheet<'_> {
     }
 
     /// Asks to merge the commit that was read.
-    fn merge(&mut self, detail: &Detail, auto: bool) {
+    pub(super) fn merge(&mut self, detail: &Detail, auto: bool) {
         if let Some(sha) = self.seen_commit(detail) {
             let sha = sha.to_owned();
             self.asks.push(Ask::Merge { sha, auto });
@@ -401,7 +409,7 @@ impl Sheet<'_> {
         let tied = method(detail, self.around.acts.methods)
             .zip(detail.sha.clone())
             .filter(|_| self.ties(detail));
-        let primary = detail.primary();
+        let primary = self.next(detail);
         if let Some((method, sha)) = tied {
             let (own, other) = ((method.clone(), sha.clone()), (method, sha));
             let merge = Write::Merge {
@@ -416,7 +424,7 @@ impl Sheet<'_> {
                 method: other.0,
                 sha: other.1,
             };
-            if primary != Some(Primary::Arm) && self.offers(detail, &arm) {
+            if primary != Some(Primary::Arm) && self.arms(detail) && self.offers(detail, &arm) {
                 add("auto-merge", "Enable auto-merge".into(), "git-merge", ready);
             }
         }
@@ -491,7 +499,7 @@ impl Sheet<'_> {
             }
             "ready" => Write::Ready,
             "draft" => Write::Draft,
-            "disarm" => Write::Disarm,
+            "disarm" => self.disarm(detail),
             "maintainers" => Write::Maintainers(detail.maintainers_push == Some(false)),
             "reopen" => Write::Reopen,
             "revert" | "close" => {

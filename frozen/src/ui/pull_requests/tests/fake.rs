@@ -109,10 +109,15 @@ impl Kind {
                 "capabilities": {"actions": actions, "comment": true, "labels": true,
                     "mergeMethods": methods, "updateMethods": updates, "deleteBranch": !forgejo,
                     "reactions": true, "stacks": github, "stackActions": github,
-                    "review": {"reply": !forgejo, "resolve": !forgejo, "verdicts": verdicts},
+                    "stackAutoMerge": github, "diff": true, "withheldFileDiff": !forgejo,
+                    "viewedFiles": if github { "host" } else { "environment" },
+                    "artifacts": github,
+                    "review": {"reply": !forgejo, "resolve": !forgejo, "verdicts": verdicts,
+                        "inlineComment": true, "rangeComment": !forgejo},
                     "reviewers": {"request": true, "listCandidates": true,
                         "searchCandidates": !forgejo},
-                    "edit": {"changeRequest": true, "maintainerEdits": !forgejo}},
+                    "edit": {"changeRequest": true, "comment": true,
+                        "maintainerEdits": !forgejo}},
                 "viewerPermissions": {"actions": actions, "comment": true, "resolve": !forgejo,
                     "verdicts": verdicts, "requestReviewers": true, "labels": true,
                     "updateMethods": updates, "maintainerEdits": !forgejo,
@@ -135,7 +140,7 @@ impl Kind {
 }
 
 pub fn comment(id: &str, by: &str, at: &str, body: &str) -> Value {
-    json!({"id": id, "kind": "comment", "author": {"login": by}, "body": body,
+    json!({"id": id, "kind": "issue-comment", "author": {"login": by}, "body": body,
         "createdAt": format!("2026-12-02T{at}:00Z"), "url": null, "path": null,
         "reviewState": null})
 }
@@ -145,6 +150,26 @@ pub fn with(mut value: Value, changes: Value) -> Value {
         value[key] = change.clone();
     }
     value
+}
+
+/// The last commit of a pull request of a stack.
+pub fn head(number: u64) -> String {
+    match number {
+        12 => SHA.to_owned(),
+        number => format!("{number:040x}"),
+    }
+}
+
+/// What the forge says of the stack that numbers 10 to 13 are in: ten is merged, eleven goes into
+/// the base, twelve into eleven and thirteen into twelve (`PullRequestStack`).
+pub fn stack() -> Value {
+    let layers = (10..=13).map(|number| {
+        json!({"number": number, "title": format!("Turn the mill {number}"), "isDraft": false,
+            "headBranch": format!("mill-{number}"), "headSha": head(number),
+            "state": if number == 10 { "merged" } else { "open" }})
+    });
+    json!({"id": "s", "number": 4, "url": "https://github.com/ada/engine/stacks/4",
+        "base": "main", "layers": layers.collect::<Vec<Value>>()})
 }
 
 /// What T3's next server can do, and the one in daily use, which tells no links of threads.
@@ -158,6 +183,11 @@ pub struct Forge {
     pub kind: Kind,
     /// What the forge has under each number: the detail, then the activity.
     pub held: HashMap<u64, (Value, Value)>,
+    /// What is said of each file that is not unread: its path, then the word.
+    pub marks: Vec<(String, &'static str)>,
+    /// What is kept with its last commit, as the server has it from the forge: with `html` and
+    /// `updatedAt` for a page of HTML.
+    pub kept: Vec<Value>,
     /// What each method is refused with.
     pub refuses: HashMap<&'static str, String>,
     /// Methods whose answers stay on their way.
@@ -200,6 +230,8 @@ impl Forge {
             client,
             kind,
             held: held.into(),
+            marks: Vec::new(),
+            kept: Vec::new(),
             refuses: HashMap::new(),
             slow: Vec::new(),
             waiting: Vec::new(),
@@ -218,6 +250,74 @@ impl Forge {
         forge.serves("0.1.17");
         forge.held.insert(12, (kind.own(12), kind.activity(12)));
         forge
+    }
+
+    /// The same, with number 12 in the `stack` of ten to thirteen, all of which its account may act
+    /// on.
+    pub fn stacked(size: Vec2) -> Self {
+        let mut forge = Self::acting(Kind::GitHub, size);
+        for number in 10..=13 {
+            let own = json!({"headSha": head(number), "stack": stack(),
+            "state": if number == 10 { "merged" } else { "open" },
+            "baseBranch": match number {
+                10 | 11 => "main".to_owned(),
+                number => format!("mill-{}", number - 1),
+            }});
+            let mut detail = with(Kind::GitHub.own(number), own);
+            // Only GitHub's own account that may write (`GitHubPullRequestProvider.ts`).
+            detail["viewerPermissions"]["stackRebase"] = json!(true);
+            let activity = Kind::GitHub.activity(number);
+            forge.held.insert(number, (detail, activity));
+        }
+        forge
+    }
+
+    /// What the forge says of the stack changes, for each that is in it.
+    pub fn restack(&mut self, change: impl Fn(&mut Value)) {
+        for (detail, _) in self.held.values_mut() {
+            if !detail["stack"].is_null() {
+                change(&mut detail["stack"]);
+            }
+        }
+    }
+
+    /// Does an action on those of a stack that `asked` names, all or none (`runStackAction` of
+    /// `githubStackActions.ts`): one that moved since refuses it.
+    fn perform_on_stack(&mut self, asked: &Value) -> Result<Value, String> {
+        let heads = asked["expectedStackHeads"].as_array().expect("the heads");
+        let heads: Vec<(u64, &Value)> = heads
+            .iter()
+            .map(|head| (head["number"].as_u64().expect("a number"), &head["headSha"]))
+            .collect();
+        for (number, sha) in &heads {
+            let (detail, _) = &self.held[number];
+            if detail["headSha"] != **sha || detail["stack"]["number"] != asked["stackNumber"] {
+                return Err("The stack changed. Refresh it before merging.".to_owned());
+            }
+        }
+        for (number, _) in heads {
+            let sha = json!(format!("fedcba{number}"));
+            let change = match asked["action"].as_str().expect("an action") {
+                "merge" => json!({"state": "merged"}),
+                "update-branch" => json!({"headSha": sha}),
+                "enable-auto-merge" if asked["number"] == number => {
+                    json!({"autoMergeEnabled": true, "autoMergeMethod": asked["mergeMethod"]})
+                }
+                "enable-auto-merge" => continue,
+                other => panic!("{other} is no action on a stack"),
+            };
+            let (detail, _) = self.held.get_mut(&number).expect("one of the stack");
+            *detail = with(detail.take(), change.clone());
+            if change["autoMergeEnabled"].is_null() {
+                self.restack(|stack| {
+                    let layers = stack["layers"].as_array_mut().expect("the layers");
+                    let own = layers.iter_mut().find(|layer| layer["number"] == number);
+                    let own = own.expect("its layer");
+                    *own = with(own.take(), change.clone());
+                });
+            }
+        }
+        Ok(Value::Null)
     }
 
     /// The server says that it is of this version.
@@ -260,6 +360,9 @@ impl Forge {
             return Some(Err(format!(
                 "The head is now {now}, not {then}. Review the new commits first."
             )));
+        }
+        if !asked["expectedStackHeads"].is_null() {
+            return Some(self.perform_on_stack(asked));
         }
         let (detail, activity) = self.held.get_mut(&number)?;
         let said =
@@ -323,9 +426,49 @@ impl Forge {
                     }
                 }
             }
+            ("pullRequests.setFilesViewed", _) => {
+                for file in asked["files"].as_array().expect("the files") {
+                    let path = file["path"].as_str().expect("a path").to_owned();
+                    self.marks.retain(|(of, _)| *of != path);
+                    if file["viewed"] == true {
+                        self.marks.push((path, "viewed"));
+                    }
+                }
+            }
+            ("pullRequests.submitReview", _) => {
+                let threads = activity["reviewThreads"].as_array_mut();
+                let threads = threads.expect("the threads");
+                for sent in asked["comments"].as_array().expect("the comments") {
+                    let id = format!("own-{}", threads.len());
+                    let place = &sent["position"];
+                    let (line, side) = match place["kind"].as_str().expect("a kind") {
+                        "deleted" => (&place["oldLine"], "left"),
+                        _ => (&place["newLine"], "right"),
+                    };
+                    threads.push(json!({"id": format!("thread-{id}"), "path": sent["path"],
+                        "line": line, "side": side, "isResolved": false, "isOutdated": false,
+                        "comments": [said(&sent["body"], &id)]}));
+                }
+            }
+            ("pullRequests.updateComment", _) => {
+                let threads = activity["reviewThreads"].as_array().cloned();
+                let threads = threads.expect("the threads");
+                let own = |one: &Value| one["id"] == asked["commentId"];
+                for one in activity["comments"].as_array_mut().expect("the comments") {
+                    if own(one) {
+                        one["body"] = asked["body"].clone();
+                    }
+                }
+                for (at, thread) in threads.iter().enumerate() {
+                    let comments = thread["comments"].as_array().expect("its comments");
+                    if let Some(place) = comments.iter().position(own) {
+                        let held = &mut activity["reviewThreads"][at]["comments"][place];
+                        held["body"] = asked["body"].clone();
+                    }
+                }
+            }
             (
-                "pullRequests.submitReview"
-                | "pullRequests.setReaction"
+                "pullRequests.setReaction"
                 | "pullRequests.requestReviewers"
                 | "pullRequests.setLabels",
                 _,
@@ -339,7 +482,9 @@ impl Forge {
     /// What was written since the last look: the method, and what it says besides which pull
     /// request it is for.
     pub fn writes(&mut self) -> Vec<(&'static str, Value)> {
-        const READS: [&str; 10] = [
+        const READS: [&str; 12] = [
+            "artifacts",
+            "filesViewed",
             "list",
             "detail",
             "activity",
@@ -417,7 +562,41 @@ impl Forge {
                 json!({"code": {"additions": 20, "deletions": 1},
                     "tests": {"additions": 10, "deletions": 3}})
             }
+            "pullRequests.filesViewed" => {
+                let marks = self.marks.iter();
+                let files: Vec<Value> = marks
+                    .map(|(path, state)| json!({"path": path, "state": state}))
+                    .collect();
+                json!({"files": files, "truncated": false})
+            }
             "pullRequests.stack" => detail["stack"].clone(),
+            // `pullRequestsArtifacts` of `ws.ts`, over five to a page of those of one commit.
+            "pullRequests.artifacts" => {
+                let page = asked["page"].as_u64().expect("a page") as usize;
+                let items = self.kept.iter().skip((page - 1) * 5).take(5);
+                let more = self.kept.len() > page * 5;
+                let html = &asked["html"];
+                if !html.is_null() {
+                    let mut own = items.filter(|one| {
+                        one["number"] == html["number"] && one["updatedAt"] == html["updatedAt"]
+                    });
+                    let mut answer = json!({"items": [], "hasNextPage": more});
+                    if let Some(one) = own.next() {
+                        answer["html"] = one["html"].clone();
+                    }
+                    return Ok(answer);
+                }
+                let items = items.map(|one| {
+                    let mut item = json!({"number": one["number"], "name": one["name"],
+                        "author": one["author"], "commitSha": one["commitSha"],
+                        "markdown": one["markdown"]});
+                    if !one["html"].is_null() {
+                        item["htmlUpdatedAt"] = one["updatedAt"].clone();
+                    }
+                    item
+                });
+                json!({"items": items.collect::<Vec<Value>>(), "hasNextPage": more})
+            }
             "pullRequests.reviewerCandidates" => {
                 let query = asked["query"].as_str().unwrap_or_default();
                 let all = [

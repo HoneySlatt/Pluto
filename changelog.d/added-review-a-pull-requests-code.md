@@ -1,0 +1,5 @@
+- Read a pull request's code in the right panel: all commits or one, stacked or split, with the file tree and the files you have viewed.
+- Comment on lines and send the comments with your review. They survive a restart. When new commits arrive they follow their lines, and one whose place is in doubt is held, never moved to another line.
+- Prepare a message to an agent from chosen lines, a question or the review's findings. Nothing is sent until you send it.
+- Merge or rebase a stack of pull requests, after a dialog that names each one.
+- See a pull request's artifacts. A page of HTML is shown as text and never run.

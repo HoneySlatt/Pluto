@@ -3,17 +3,17 @@
 //! them.
 
 use super::*;
-use crate::forge::{Feeling, Terms};
+use crate::forge::{Comment, CommentKind, Feeling, Terms};
 use crate::protocol::{NO_RECEIPT, UNNAMED_ERROR, writes_on_a_forge};
 use crate::pull_requests::rights::{Action, Method, Primary, Ruling, Update, pins_commits};
 use crate::pull_requests::writes::{
-    After, Answered, Asked, Ending, Settled, Unread, Write, Writes,
+    After, Answered, Asked, Ending, LineComment, Settled, Unread, Write, Writes,
 };
 
-const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+pub const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// One of a forge that can do everything, for an account that may.
-fn whole() -> Value {
+pub fn whole() -> Value {
     let actions = json!([
         "merge",
         "ready",
@@ -50,7 +50,7 @@ fn whole() -> Value {
 }
 
 /// `value` with the change at a pointer.
-fn set(mut value: Value, at: &str, to: Value) -> Value {
+pub fn set(mut value: Value, at: &str, to: Value) -> Value {
     let (parent, key) = at.rsplit_once('/').unwrap();
     value.pointer_mut(parent).unwrap()[key] = to;
     value
@@ -82,7 +82,16 @@ fn review(ruling: Ruling) -> Write {
         ruling,
         body: String::new(),
         sha: SHA.into(),
-        summary_first: false,
+        comments: Vec::new(),
+        in_parts: false,
+    }
+}
+
+fn on_a_line(name: &str) -> LineComment {
+    let position = json!({"kind": "added", "newLine": 4});
+    LineComment {
+        kept: (name.into(), "kept".into()),
+        payload: json!({"path": "a.rs", "position": position, "body": format!("Word {name}")}),
     }
 }
 
@@ -457,11 +466,35 @@ fn each_action_sends_what_the_contract_names() {
                 ruling: Ruling::RequestChanges,
                 body: "Grease it ".into(),
                 sha: SHA.into(),
-                summary_first: false,
+                comments: Vec::new(),
+                in_parts: false,
             },
             "pullRequests.submitReview",
             json!({"verdict": "request-changes", "body": "Grease it", "comments": [],
                 "expectedHeadSha": SHA}),
+        ),
+        (
+            Write::Review {
+                ruling: Ruling::Comment,
+                body: String::new(),
+                sha: SHA.into(),
+                comments: vec![on_a_line("1"), on_a_line("2")],
+                in_parts: false,
+            },
+            "pullRequests.submitReview",
+            json!({"verdict": "comment", "body": "",
+                "comments": [on_a_line("1").payload, on_a_line("2").payload],
+                "expectedHeadSha": SHA}),
+        ),
+        (
+            Write::Edit {
+                comment: "c1".into(),
+                kind: CommentKind::Review,
+                body: "<!-- mark -->\nBetter ".into(),
+            },
+            "pullRequests.updateComment",
+            json!({"commentId": "c1", "kind": "review-comment",
+                "body": "<!-- mark -->\nBetter "}),
         ),
         (
             Write::Reply {
@@ -561,7 +594,7 @@ fn people_and_labels_are_sent_by_twenty_five() {
 // What becomes of it.
 
 /// The write of `reference(12)` that ends with `answers`, one for each of its requests.
-fn ended(write: Write, answers: &[Result<Value, String>]) -> (Writes, Settled) {
+pub fn ended(write: Write, answers: &[Result<Value, String>]) -> (Writes, Settled) {
     let mut writes = Writes::default();
     let mut request = writes.start(&reference(12), write).unwrap();
     for answer in answers {
@@ -574,7 +607,7 @@ fn ended(write: Write, answers: &[Result<Value, String>]) -> (Writes, Settled) {
     panic!("it goes on")
 }
 
-fn no(said: &str) -> Result<Value, String> {
+pub fn no(said: &str) -> Result<Value, String> {
     Err(said.to_owned())
 }
 
@@ -821,7 +854,7 @@ fn a_comment_posted_before_a_refused_close_says_which_half_is_done() {
 fn a_verdict_refused_after_its_summary_says_that_the_summary_may_be_there() {
     let of = |provider: &str, ruling: Ruling, body: &str| {
         let detail = read(set(whole(), "/provider", json!(provider)));
-        detail.review(ruling, body.into(), SHA.into())
+        detail.review(ruling, body.into(), SHA.into(), Vec::new())
     };
     let (approve, changes) = (Ruling::Approve, Ruling::RequestChanges);
     let half = |write: Write| {
@@ -873,6 +906,85 @@ fn a_verdict_refused_after_its_summary_says_that_the_summary_may_be_there() {
     // What nobody knows stays so.
     let (_, settled) = ended(write, &[no("Bitbucket returned HTTP 502.")]);
     assert!(settled.in_doubt());
+}
+
+/// GitLab posts each comment on its own, between the changes that it asks for and an approval
+/// (`GitLabPullRequestCli.ts`, `submitReview`).
+#[test]
+fn a_review_refused_after_some_of_its_comments_says_that_they_may_be_there() {
+    let refused = |provider: &str, ruling: Ruling| {
+        let detail = read(set(whole(), "/provider", json!(provider)));
+        let comments = vec![on_a_line("1"), on_a_line("2")];
+        let write = detail.review(ruling, String::new(), SHA.into(), comments);
+        let (_, settled) = ended(write, &[no("The line is not in the diff.")]);
+        assert!(!settled.words_sent(), "the comments are kept");
+        settled.told(Terms::of(provider)).0
+    };
+    let half = "The review was not submitted whole: some of it may already be posted";
+    for ruling in [Ruling::Comment, Ruling::Approve, Ruling::RequestChanges] {
+        assert_eq!(refused("gitlab", ruling.clone()), half);
+        assert_eq!(refused("later", ruling.clone()), half);
+        // One request takes all of it.
+        for at_once in ["github", "forgejo"] {
+            let told = refused(at_once, ruling.clone());
+            assert_eq!(told, "The review could not be submitted");
+        }
+    }
+}
+
+#[test]
+fn comments_on_lines_need_a_forge_that_takes_them() {
+    let review = |value: Value| {
+        let detail = read(value);
+        let comments = vec![on_a_line("1")];
+        let write = detail.review(Ruling::Approve, String::new(), SHA.into(), comments);
+        (detail.rights.comment_ranges, detail.may(&write))
+    };
+    // The one of these tests says nothing of lines.
+    assert_eq!(review(whole()), (false, false));
+    let lines = set(whole(), "/capabilities/review/inlineComment", json!(true));
+    assert_eq!(review(lines.clone()), (false, true));
+    let ranges = set(
+        lines.clone(),
+        "/capabilities/review/rangeComment",
+        json!(true),
+    );
+    assert_eq!(review(ranges), (true, true));
+    let silent = set(lines, "/viewerPermissions/comment", json!(false));
+    assert_eq!(review(silent), (false, false));
+    let forgejo = read(set(whole(), "/provider", json!("forgejo")));
+    assert!(forgejo.needs_summary(&Ruling::RequestChanges));
+    assert!(!forgejo.needs_summary(&Ruling::Approve));
+    assert!(!read(whole()).needs_summary(&Ruling::RequestChanges));
+}
+
+/// `canEditPullRequestComment`.
+#[test]
+fn a_comment_is_changed_by_who_wrote_it_or_whom_the_forge_lets() {
+    let own = set(whole(), "/capabilities/edit/comment", json!(true));
+    let edits = |value: &Value, comment: Value| {
+        let comment = Comment::read(&with(json!({"id": "c"}), comment)).unwrap();
+        read(value.clone()).rights.edits(&comment)
+    };
+    let of = |login: &str, kind: &str| json!({"author": {"login": login}, "kind": kind});
+    assert!(edits(&own, of("Bob", "issue-comment")));
+    assert!(edits(&own, of("bob", "review-comment")));
+    assert!(!edits(&own, of("ada", "issue-comment")));
+    // The summary of a review, a kind of a later server, and a forge that changes none.
+    assert!(!edits(&own, of("bob", "review")));
+    assert!(!edits(&own, of("bob", "hologram")));
+    assert!(!edits(&own, json!({"author": {"login": "bob"}})));
+    assert!(!edits(&whole(), of("bob", "issue-comment")));
+    // What the forge says of one comes first.
+    let told = |login: &str, may: bool| with(of(login, "issue-comment"), json!({"canEdit": may}));
+    assert!(edits(&own, told("ada", true)));
+    assert!(!edits(&own, told("bob", false)));
+    // Two accounts without a name are not the same one.
+    let nobody = set(own, "/viewer", Value::Null);
+    assert!(!edits(
+        &nobody,
+        json!({"author": null, "kind": "issue-comment"})
+    ));
 }
 
 #[test]
@@ -1031,7 +1143,9 @@ fn a_stack_is_told_from_none() {
     for (answer, stack) in [
         (json!(null), Some(None)),
         (
-            json!({"layers": [{"number": 12}, {"number": 13}]}),
+            json!({"number": 4, "base": "main", "layers": [
+                {"number": 12, "headBranch": "a", "state": "open"},
+                {"number": 13, "headBranch": "b", "state": "open"}]}),
             Some(Some(2)),
         ),
         (json!("odd"), None),
@@ -1044,7 +1158,9 @@ fn a_stack_is_told_from_none() {
         );
         desk.answer(&ask, answer);
         let read = &desk.shown().stack;
-        let known = read.value().map(|stack| stack.map(|stack| stack.count));
+        let known = read
+            .value()
+            .map(|stack| stack.as_ref().map(|stack| stack.layers.len()));
         assert_eq!(known.filter(|_| read.failure().is_none()), stack);
     }
 }

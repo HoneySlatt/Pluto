@@ -1,6 +1,7 @@
 //! The page at each width: no two of its controls take each other's clicks, and pictures of it for
 //! whoever wants to look (`Client::picture`).
 
+use super::diffs::*;
 use super::fake::*;
 use super::reading::busy;
 use super::*;
@@ -181,5 +182,121 @@ fn the_actions_are_drawn_at_every_width() {
         forge.client.press(egui::Key::Escape);
         forge.arrive(false);
         forge.writes();
+    }
+}
+
+/// What is said on the lines of a diff: a conversation, one that has no line there, a comment that
+/// waits, the form that writes one, and the review that they go with.
+#[test]
+fn the_comments_on_lines_are_drawn_at_every_width() {
+    let mut forge = Forge::acting(Kind::GitHub, Vec2::new(360.0, 900.0));
+    let (_, activity) = forge.held.get_mut(&12).unwrap();
+    let said = |id: &str, by: &str, body: &str| {
+        with(
+            comment(id, by, "09:00", body),
+            json!({"kind": "review-comment"}),
+        )
+    };
+    let first = "Why **twice** the wind? It turns `mill` fast enough when it blows from the north.";
+    activity["reviewThreads"] = json!([
+        {"id": "T", "path": "src/mill.rs", "line": 11, "side": "right", "isResolved": false,
+            "isOutdated": false, "comments": [said("a", "bob", first),
+                said("b", "ada", "The sails are small.")]},
+        {"id": "U", "path": "src/mill.rs", "line": 400, "isResolved": false, "isOutdated": true,
+            "comments": [said("c", "eve", "A name would help.")]},
+    ]);
+    Diffs::always(&mut forge, small());
+    for width in [360.0, 720.0, 1440.0] {
+        *forge.app().panel_mut().unwrap() = Default::default();
+        forge.app().prs.views.clear();
+        forge.app().diff_split = false;
+        forge.client.harness.set_size(Vec2::new(width, 900.0));
+        forge.client.steps(3);
+        forge.open_code();
+        forge.client.click("src/mill.rs");
+        forge.client.steps(10);
+        let write_on = |forge: &mut Forge, code: &str, words: &str| {
+            let texts = forge.client.texts();
+            let line = texts
+                .iter()
+                .find(|(text, _)| text.contains(code))
+                .expect("the line")
+                .1;
+            forge
+                .client
+                .click_at(line.left_center() - Vec2::new(24.0, 0.0));
+            forge.client.type_text(words);
+            forge.client.steps(6);
+        };
+        write_on(&mut forge, "let wind", "Where does it come from?");
+        forge.client.picture("lines-form");
+        forge.client.click("Add to review");
+        forge.client.steps(6);
+        forge.client.picture("lines-waiting");
+        forge.app().panel_mut().unwrap().maximized = true;
+        forge.app().diff_split = width > 1000.0;
+        forge.client.steps(10);
+        forge.client.picture("lines-wide");
+        forge.client.click("Review (1)");
+        forge.client.steps(10);
+        forge.client.picture("lines-review");
+        forge.client.click_named("Discard this comment");
+        forge.app().panel_mut().unwrap().maximized = false;
+    }
+}
+
+/// What a pull request changes: folded, open, as a tree, split, and with what may be missing.
+#[test]
+fn the_code_is_drawn_at_every_width() {
+    let mut forge = Forge::acting(Kind::GitHub, Vec2::new(360.0, 900.0));
+    let long = "let the_wind = Some(\"north\".to_owned()).filter(|wind| !wind.is_empty()); ";
+    let body = format!(
+        "@@ -1,4 +1,6 @@ impl Mill {{\n use std::time::Duration;\n \n-fn turn(speed: u32) {{\n\
+         +fn turn(speed: u32, wind: &str) {{\n+    {}\n+    println!(\"turning at {{speed}}\");\n \
+         }}\n@@ -80,2 +82,2 @@\n-    mill.stop()\n+    mill.stop().await\n",
+        long.repeat(3)
+    );
+    let patch = [
+        patch_of("src/mill/turning.rs", &body),
+        patch_of("src/mill/tests.rs", HUNK),
+        patch_of(
+            "docs/a rather long name for a page about how the wind turns the mill.md",
+            HUNK,
+        ),
+        "diff --git a/logo.png b/logo.png\nindex 1..2 100644\n\
+         Binary files a/logo.png and b/logo.png differ\n"
+            .to_owned(),
+        patch_of("assets/huge.json", ""),
+    ];
+    let mut said = page(&patch.concat());
+    said["truncated"] = json!(true);
+    said["withheldFilesReadable"] = json!(true);
+    said["omittedFileStats"] = json!([{"path": "assets/huge.json", "additions": 90_000,
+        "deletions": 3}]);
+    Diffs::always(&mut forge, said);
+    forge.marks = vec![
+        ("src/mill/tests.rs".to_owned(), "viewed"),
+        ("src/mill/turning.rs".to_owned(), "dismissed"),
+    ];
+    for width in [360.0, 720.0, 1440.0] {
+        *forge.app().panel_mut().unwrap() = Default::default();
+        forge.app().prs.views.clear();
+        forge.app().prs.tree = false;
+        forge.app().diff_split = false;
+        forge.client.harness.set_size(Vec2::new(width, 900.0));
+        forge.client.steps(3);
+        forge.open_code();
+        forge.client.picture("code-folded");
+        forge.client.click("assets/huge.json");
+        forge.client.click("src/mill/turning.rs");
+        forge.client.steps(20);
+        forge.client.picture("code-open");
+        forge.app().panel_mut().unwrap().maximized = true;
+        forge.client.steps(3);
+        forge.app().prs.tree = true;
+        forge.app().diff_split = width > 1000.0;
+        forge.client.steps(20);
+        forge.client.picture("code-tree");
+        forge.app().panel_mut().unwrap().maximized = false;
     }
 }

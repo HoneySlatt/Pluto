@@ -18,8 +18,8 @@ fn link(kind: Kind, number: u64, state: &str) -> Value {
             "updatedAt": "2026-12-01T10:00:00Z", "syncedAt": "2026-12-01T10:00:00Z"}})
 }
 
-/// A click on the control named `name`, with the middle button or with Ctrl held.
-fn click_with(forge: &mut Forge, name: &str, button: PointerButton, modifiers: Modifiers) {
+/// A click on the control named `name`, with the middle button or with a key held.
+pub fn click_with(forge: &mut Forge, name: &str, button: PointerButton, modifiers: Modifiers) {
     use egui_kittest::kittest::Queryable;
     let harness = &mut forge.client.harness;
     let pos = harness.get_by_label(name).rect().center();

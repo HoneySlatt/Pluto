@@ -11,6 +11,7 @@ use pluto_core::forge::Person;
 use pluto_core::pull_requests::activity::{Activity, Commit, Group, Row};
 use pluto_core::pull_requests::{Detail, Standing};
 
+use super::actions::short;
 use super::glyphs::state_glyph;
 use super::threads::{counted, estimate};
 use super::view::Sheet;
@@ -237,7 +238,7 @@ impl Sheet<'_> {
                     ui.painter().rect_filled(place, round, fill);
                 }
                 let forge = sheet.terms().forge_name();
-                let name = format!("Open commit {} on {forge}", short_id(&commit.id));
+                let name = format!("Open commit {} on {forge}", short(&commit.id));
                 if link(ui, response, &name, &url) {
                     sheet.reader.wish(&url);
                 }
@@ -251,7 +252,7 @@ impl Sheet<'_> {
             Line::new(first).text(ui, headline, bold, theme::foreground(), 0.0);
             let below = first.translate(Vec2::new(0.0, 18.0));
             let mut line = Line::new(below);
-            line.text(ui, short_id(&commit.id), theme::mono(11.0), muted, 8.0);
+            line.text(ui, short(&commit.id), theme::mono(11.0), muted, 8.0);
             let small = font(11.0, Weight::Regular);
             sheet
                 .reader
@@ -335,9 +336,4 @@ impl Sheet<'_> {
             );
         });
     }
-}
-
-/// The first seven characters of a commit's name.
-fn short_id(id: &str) -> &str {
-    id.char_indices().nth(7).map_or(id, |(at, _)| &id[..at])
 }

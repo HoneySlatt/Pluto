@@ -4,15 +4,24 @@ use super::*;
 use serde_json::json;
 
 mod acting;
+mod agents;
+mod artifacts;
+mod code;
+mod diffs;
 mod doubts;
 mod fake;
 mod keyboard;
 mod limits;
+mod moving;
+mod offline;
 mod opening;
 mod pictures;
 mod reading;
 mod reads;
+mod remarks;
+mod stacks;
 mod states;
+mod viewed;
 mod writing;
 
 #[test]

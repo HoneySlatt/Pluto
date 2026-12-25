@@ -207,7 +207,7 @@ pub(crate) fn truncated_notice(ui: &Ui, rect: Rect, read: &serde_json::Value) ->
         rect,
         &format!(
             "Preview limited to the first 1 MB of a {} byte file.",
-            crate::ui::content_search::grouped(bytes)
+            crate::diff::grouped(bytes)
         ),
     )
 }

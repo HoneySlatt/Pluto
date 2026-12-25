@@ -73,7 +73,14 @@ impl Sheet<'_> {
                 comment: first,
                 badges: &badges,
             };
-            self.reader.card(ui, id, &card, width, &mut self.view.folds);
+            if !self.edits(first) {
+                self.reader.card(ui, id, &card, width, &mut self.view.folds);
+                return;
+            }
+            framed(ui, width, |ui, inner| {
+                self.remark(ui, id, &card, inner, 36.0);
+                ui.add_space(12.0);
+            });
             return;
         }
         framed(ui, width, |ui, inner| {
@@ -178,6 +185,24 @@ impl Sheet<'_> {
         response.clicked()
     }
 
+    /// A comment under its heading, or the field that changes it.
+    fn remark(&mut self, ui: &mut Ui, id: Id, card: &Card<'_>, width: f32, height: f32) {
+        let (mut head, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        if self.edits(card.comment) {
+            let place = Rect::from_center_size(
+                Pos2::new(head.right() - 12.0, head.center().y),
+                Vec2::splat(24.0),
+            );
+            head.max.x -= 28.0;
+            self.edit_button(ui, place, id, card.comment);
+        }
+        self.reader.heading(ui, head, id, card);
+        if !self.edit_field(ui, card.comment, width) {
+            let folds = &mut self.view.folds;
+            self.reader.said(ui, id, card.comment, width, folds);
+        }
+    }
+
     /// The remark, then its answers behind a rule.
     fn comments(&mut self, ui: &mut Ui, id: Id, item: &Item, width: f32) {
         let comments = item.comments();
@@ -200,12 +225,7 @@ impl Sheet<'_> {
                 Vec2::new(width - indent, f32::INFINITY),
             );
             let mut child = ui.new_child(UiBuilder::new().max_rect(column));
-            let size = Vec2::new(width - indent, 28.0);
-            let (head, _) = child.allocate_exact_size(size, Sense::hover());
-            self.reader.heading(&mut child, head, own, &card);
-            let folds = &mut self.view.folds;
-            self.reader
-                .said(&mut child, own, comment, width - indent, folds);
+            self.remark(&mut child, own, &card, width - indent, 28.0);
             child.add_space(4.0);
             let bottom = child.cursor().top();
             if place > 0 {

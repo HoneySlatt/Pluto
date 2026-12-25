@@ -7,17 +7,20 @@ use std::time::Instant;
 use eframe::egui::{self, Id, Rect, Sense, Ui};
 use pluto_core::context::format_reference;
 use pluto_core::pull_requests::cache::{Offers, Request, Screen as InView};
+use pluto_core::pull_requests::changes::Of;
 use pluto_core::pull_requests::rights::pins_commits;
 use pluto_core::pull_requests::writes::Settled;
-use pluto_core::pull_requests::{Handoff, Reference, Standing};
+use pluto_core::pull_requests::{Reference, Standing, findings};
 use serde_json::{Value, json};
 
 use super::actions::Acts;
 use super::asking::Question;
+use super::code::{Code, Look, Need, Toggle};
 use super::keys::Reading;
-use super::view::{self, Around, Ask, View};
+use super::view::{self, Around, Ask, ForAgent, Ink, View};
 use crate::app::{App, Page, PanelTab, Screen};
 use crate::protocol::Action;
+use crate::ui::composer::caret_at_end;
 use crate::ui::forge::Wish;
 use crate::ui::in_view;
 use crate::ui::settings::SOURCE_CONTROL_PAGE;
@@ -201,6 +204,7 @@ impl App {
         let opened = self.pull_request_in_view();
         let shown = list || opened.is_some();
         let now = Instant::now();
+        self.take_changes(now);
         let connected = self.connected();
         let offered = self.reads_pull_requests();
         let links = self.capability("linkedThreadRefreshes");
@@ -234,16 +238,25 @@ impl App {
         self.save_words(ctx, now);
         // The keys go to a page that shows once it is pressed.
         self.prs.pressed &= opened.is_some();
+        let readable = opened.as_ref().filter(|_| connected && offered);
+        let readable = readable.map(|(opened, _)| &opened.reference);
+        self.read_changes(readable, now);
+        if connected && offered {
+            self.send_marks(ctx, readable, now);
+        }
         if !shown || !connected || !offered {
             return;
         }
         if let Some((opened, _)) = &opened {
             self.read_after_writes(&opened.reference, now);
         }
+        let artifacts = readable.and_then(|reference| self.artifacts_in_view(reference));
         let screen = InView {
             list,
             pull_request: opened.as_ref().map(|(opened, _)| &opened.reference),
             threads: opened.as_ref().is_some_and(|(_, beside_list)| *beside_list),
+            marks: readable.is_some_and(|reference| self.shows_marks(reference)),
+            artifacts: artifacts.as_ref(),
             focused: self.focused,
         };
         let offers = Offers {
@@ -304,6 +317,7 @@ impl App {
         self.prs.asking = None;
         self.prs.grants = None;
         self.prs.cache.forget();
+        self.forget_changes();
         self.prs.views.clear();
         self.prs.opened = None;
         self.prs.panel = false;
@@ -346,7 +360,37 @@ impl App {
             doubt: unread && told.is_some_and(Settled::in_doubt),
             methods: [own_method.as_ref(), self.prs.method.as_ref()],
         };
+        let views = &mut self.prs.views;
+        let place = views.iter().position(|(of, _)| of == reference);
+        // The one seen the longest ago is the last.
+        let mut own = match place {
+            Some(place) => views.remove(place),
+            None => (reference.clone(), View::default()),
+        };
+        views.truncate(VIEWS - 1);
+        let changes = Of {
+            reference: reference.clone(),
+            commit: own.1.code.commit.clone(),
+        };
+        let shown = self.prs.changes.get(&changes);
+        let all = Of {
+            commit: None,
+            ..changes
+        };
+        let code = Code {
+            changes: shown,
+            whole: self.prs.changes.get(&all),
+            look: Look {
+                split: self.diff_split,
+                wrap: self.diff_wrap,
+                whitespace: !self.diff_ignore_whitespace,
+                folded: self.client_setting("diffFilesCollapsed") == true,
+                tree: self.prs.tree,
+                hide_tests: self.prs.hide_tests,
+            },
+        };
         let around = Around {
+            code,
             id: Id::new((
                 "pull-request",
                 beside_list,
@@ -366,26 +410,24 @@ impl App {
             left,
             acts,
         };
-        let views = &mut self.prs.views;
-        let place = views.iter().position(|(of, _)| of == reference);
-        // The one seen the longest ago is the last.
-        let mut own = match place {
-            Some(place) => views.remove(place),
-            None => (reference.clone(), View::default()),
-        };
-        views.truncate(VIEWS - 1);
         let known = self.prs.cache.known(reference);
-        let highlighter = &mut self.highlighter;
+        let ink = Ink {
+            highlighter: &mut self.highlighter,
+            heights: &mut self.diff_rows,
+        };
         let state = &mut own.1;
-        let (asks, wishes) = view::show(ui, body, known, around, state, &mut words, highlighter);
+        state.remarks.goes_along = false;
+        let (asks, wishes) = view::show(ui, body, known, around, state, &mut words, ink);
+        let goes_along = state.remarks.goes_along;
         self.prs.views.insert(0, own);
-        self.prs.drafts.put(&page, words, Instant::now());
+        self.keep_words(&page, words);
         let focused = ui.memory(|memory| memory.focused());
         let holds = |control| in_view::controls(ui.ctx(), layer, from).contains(&control);
         self.prs.reading = Some(Reading {
             reference: reference.clone(),
             alone: beside_list || self.is_read_alone(body, ui.ctx().content_rect()),
             holds: focused.is_some_and(holds),
+            goes_along,
         });
         for wish in wishes {
             match wish {
@@ -411,6 +453,18 @@ impl App {
             Ask::Refresh if self.connected() => {
                 let request = self.prs.cache.refresh(reference, now);
                 self.ask_of_pull_requests(request);
+                self.need_changes(&Need::Again);
+            }
+            Ask::Changes(need) => {
+                if self.need_changes(&need) {
+                    ui.ctx().request_repaint();
+                }
+            }
+            Ask::Show(toggle) => self.show_changes_as(ui.ctx(), toggle),
+            Ask::Viewed(files) => {
+                // `send_marks` sends them.
+                self.prs.cache.press(reference, files, now);
+                ui.ctx().request_repaint();
             }
             Ask::Breakdown if self.connected() => {
                 let request = self.prs.cache.ask_breakdown(reference, now);
@@ -419,7 +473,22 @@ impl App {
             Ask::Look(pick, query) if self.connected() => {
                 self.look_for(reference, pick, &query);
             }
-            Ask::Refresh | Ask::Breakdown | Ask::Look(..) => {}
+            Ask::Stack if self.connected() => {
+                let request = self.prs.cache.ask_stack(reference, now);
+                self.ask_of_pull_requests(request);
+            }
+            Ask::Source(artifact) if self.connected() => {
+                let request = self.prs.cache.ask_source(reference, &artifact, now);
+                self.ask_of_pull_requests(request);
+                ui.ctx().request_repaint();
+            }
+            Ask::Refresh | Ask::Breakdown | Ask::Look(..) | Ask::Stack | Ask::Source(_) => {}
+            Ask::Artifacts => {
+                // The next look at what shows asks for them.
+                self.prs.cache.artifacts_again(reference);
+                ui.ctx().request_repaint();
+            }
+            Ask::Layer(number) => self.open_layer(reference, number),
             Ask::LoadCommits => {
                 // `read_after_writes` asks for them.
                 self.prs.views[0].1.loading = Some(now);
@@ -428,13 +497,14 @@ impl App {
             Ask::Write(write) => self.write_to_forge(reference, write),
             Ask::Merge { sha, auto } => self.ask_to_merge(ui, reference, sha, auto),
             Ask::Rebase => self.ask_to_rebase(ui, reference),
+            Ask::Restack => self.ask_to_restack(ui, reference),
             Ask::DeleteBranch => self.ask_first(ui, reference, Question::DeleteBranch),
             Ask::Dismiss => self.prs.writes.dismiss(reference),
             Ask::Settings => {
                 self.open_settings();
                 self.open_settings_page(SOURCE_CONTROL_PAGE);
             }
-            Ask::Fill(handoff) => self.fill_composer(ui.ctx(), reference, handoff),
+            Ask::Fill(asked) => self.fill_composer(ui.ctx(), reference, asked),
             Ask::OpenThread(thread) => {
                 self.page = None;
                 self.select_thread(Some(thread));
@@ -443,14 +513,66 @@ impl App {
         }
     }
 
-    /// Writes a question about a pull request in the composer. It is never sent from here
-    /// (`startAsk`).
-    fn fill_composer(&mut self, ctx: &egui::Context, reference: &Reference, handoff: Handoff) {
-        let known = self.prs.cache.known(reference);
-        let Some(detail) = known.and_then(|known| known.detail.value()).cloned() else {
+    /// Opens another pull request of the stack that `reference` is in, where that one shows.
+    fn open_layer(&mut self, reference: &Reference, number: u64) {
+        let detail = self.prs.cache.known(reference);
+        let Some(detail) = detail.and_then(|known| known.detail.value()) else {
             return;
         };
-        let (prompt, record) = handoff.write(&detail);
+        let other = Reference {
+            number,
+            ..reference.clone()
+        };
+        let opened = Opened {
+            // Its page gives its own once it is read.
+            url: detail.address_of(&other),
+            reference: other,
+        };
+        match self.page {
+            Some(_) => self.prs.opened = Some(opened),
+            None => self.show_pull_request(opened),
+        }
+    }
+
+    /// How a diff is shown is one choice for the application: the diff panel's too.
+    fn show_changes_as(&mut self, ctx: &egui::Context, toggle: Toggle) {
+        match toggle {
+            Toggle::Split(split) => self.set_diff_layout(split),
+            Toggle::Wrap => self.diff_wrap = !self.diff_wrap,
+            Toggle::Whitespace => self.diff_ignore_whitespace = !self.diff_ignore_whitespace,
+            Toggle::Tree => self.prs.tree = !self.prs.tree,
+            Toggle::Tests => self.prs.hide_tests = !self.prs.hide_tests,
+        }
+        ctx.request_repaint();
+    }
+
+    /// Writes in the composer what an agent is asked about a pull request. It is never sent from
+    /// here (`startAsk`).
+    fn fill_composer(&mut self, ctx: &egui::Context, reference: &Reference, asked: ForAgent) {
+        let known = self.prs.cache.known(reference);
+        let Some((known, detail)) = known.and_then(|known| Some((known, known.detail.value()?)))
+        else {
+            return;
+        };
+        let detail = detail.clone();
+        // The reader's own words are written whatever is there: they are about other lines.
+        let (own, fixes) = (
+            matches!(asked, ForAgent::Lines { .. }),
+            matches!(asked, ForAgent::Fix),
+        );
+        let (prompt, records) = match asked {
+            ForAgent::About(handoff) => {
+                let (prompt, record) = handoff.write(&detail);
+                (prompt, vec![record])
+            }
+            ForAgent::Fix => {
+                let Some(activity) = known.activity.value() else {
+                    return;
+                };
+                findings::fix(&detail, activity, known.checks_old())
+            }
+            ForAgent::Lines { words, lines } => (words, findings::about_lines(&detail, lines)),
+        };
         let term = detail.terms().singular;
         let title = match self.page {
             // Beside the list there is no thread: the question starts one.
@@ -465,28 +587,47 @@ impl App {
             }
             None => "Added to the composer",
         };
-        let of = |key: &str| record[key].as_str().unwrap_or_default().to_owned();
-        let (id, link) = (
-            of("contextId"),
-            format_reference(&of("kind"), &of("contextId"), &of("label")),
-        );
-        // Asked before, it is named already: what goes with its name is the last one asked.
-        self.composer_contexts.retain(|one| one["contextId"] != id);
-        match self.composer.contains(&link) {
-            true => self.composer_contexts.push(record),
-            false => self.add_composer_context(ctx, record),
+        // It goes after all that is written: words about some lines stay with those (`appendHandoff`).
+        let end = |app: &Self| {
+            if let Some(field) = app.cite.prompt_field() {
+                caret_at_end(ctx, field, &app.composer);
+            }
+        };
+        end(self);
+        for mut record in records {
+            let id = record["contextId"].as_str().unwrap_or_default().to_owned();
+            // Asked before, it is named already: what goes with its name is the last one asked.
+            let held = self.composer_contexts.iter();
+            let held = held.enumerate().find(|(_, one)| one["contextId"] == id);
+            if let Some((at, held)) = held {
+                let kept = findings::stays(held, &record);
+                let held = self.composer_contexts.remove(at);
+                if kept {
+                    record = held;
+                }
+            }
+            let of = |key: &str| record[key].as_str().unwrap_or_default();
+            let link = format_reference(of("kind"), &id, of("label"));
+            match self.composer.contains(&link) {
+                true => self.composer_contexts.push(record),
+                false => self.add_composer_context(ctx, record),
+            }
         }
-        if !prompt.is_empty() && !self.composer.contains(&prompt) {
+        if !prompt.is_empty() && (own || !self.composer.contains(&prompt)) {
             if !self.composer.ends_with(char::is_whitespace) {
                 self.composer.push(' ');
             }
             self.composer.push_str(&prompt);
+            end(self);
         }
         let description = match prompt.is_empty() {
             true => {
                 format!("The {term} is in the composer. Type your question, then send.")
             }
-            false => "The question is in the composer. Read it over, then send.".to_owned(),
+            false => {
+                let what = if fixes { "task" } else { "question" };
+                format!("The {what} is in the composer. Read it over, then send.")
+            }
         };
         let toast = Toast::new(Kind::Success, title).description(description);
         self.toasts.add(toast);

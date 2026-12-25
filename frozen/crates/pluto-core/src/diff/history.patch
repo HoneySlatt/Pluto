@@ -1,0 +1,1632 @@
+diff --git a/frozen/src/app/reply_tests.rs b/frozen/src/app/reply_tests.rs
+index 47a4285..138bef1 100644
+--- a/frozen/src/app/reply_tests.rs
++++ b/frozen/src/app/reply_tests.rs
+@@ -13,12 +13,22 @@ use crate::ui::attachments::{Attached, ComposerFile, FileSource};
+ 
+ mod activity_widths;
+ mod command_outputs;
++mod fallback_model;
++mod files_being_read;
++mod folded_composer;
+ mod frame_rate;
++mod growing_answers;
++mod large_images;
+ mod local_servers;
++mod opened_at_prompt;
+ mod outside_the_draw;
++mod recent_threads;
+ mod refusals;
++mod rewound_files;
++mod sent_and_next;
+ mod side_by_side;
+ mod side_chats;
++mod subagent_cards;
+ mod subagents_page;
+ mod terminal_keys;
+ mod tool_calls;
+@@ -39,7 +49,13 @@ struct Desk {
+ 
+ impl Desk {
+     fn new() -> Self {
++        Self::by_steps_of(0.25)
++    }
++
++    /// A window whose frames are `seconds` apart.
++    fn by_steps_of(seconds: f32) -> Self {
+         let mut harness = Harness::builder()
++            .with_step_dt(seconds)
+             .with_size(egui::vec2(1440.0, 900.0))
+             .build_eframe(|cc| {
+                 App::new(
+@@ -295,26 +311,8 @@ impl Desk {
+ 
+     /// Opens `thread` and asks "Edit from here" on its second message.
+     fn ask_rewind(&mut self, thread: &str) {
+-        let run = |id: &str, ordinal: u64| {
+-            json!({"id": id, "threadId": thread, "ordinal": ordinal, "status": "completed",
+-                "startedAt": AT})
+-        };
+-        let checkpoint = |id: &str, run: Option<&str>, ordinal: u64| {
+-            json!({"id": id, "scopeId": "s", "runId": run, "nodeId": "n",
+-                "ordinalWithinScope": ordinal, "appRunOrdinal": ordinal, "ref": "x",
+-                "status": "ready", "files": [], "capturedAt": AT})
+-        };
+-        let fields = json!({"runs": [run("r1", 1), run("r2", 2)],
+-            "checkpointScopes": [{"id": "s"}],
+-            "checkpoints": [checkpoint("start", None, 0), checkpoint("c1", Some("r1"), 1)]});
+-        self.open(thread, fields);
+-        self.app().request_rewind(&crate::timeline::Message {
+-            role: "user".into(),
+-            text: format!("prompt of {thread}"),
+-            run_id: Some("r2".into()),
+-            input_intent: Some("turn_start".into()),
+-            ..Default::default()
+-        });
++        self.open(thread, two_turns(thread));
++        self.app().request_rewind(&second_message(thread));
+         self.steps(2);
+     }
+ 
+@@ -385,6 +383,33 @@ impl Desk {
+     }
+ }
+ 
++/// The projection of `thread` after two turns: "Edit from here" may go back to between them.
++fn two_turns(thread: &str) -> Value {
++    let run = |id: &str, ordinal: u64| {
++        json!({"id": id, "threadId": thread, "ordinal": ordinal, "status": "completed",
++            "startedAt": AT})
++    };
++    let checkpoint = |id: &str, run: Option<&str>, ordinal: u64| {
++        json!({"id": id, "scopeId": "s", "runId": run, "nodeId": "n",
++            "ordinalWithinScope": ordinal, "appRunOrdinal": ordinal, "ref": "x",
++            "status": "ready", "files": [], "capturedAt": AT})
++    };
++    json!({"runs": [run("r1", 1), run("r2", 2)],
++        "checkpointScopes": [{"id": "s"}],
++        "checkpoints": [checkpoint("start", None, 0), checkpoint("c1", Some("r1"), 1)]})
++}
++
++/// The message of `thread` that began its second turn.
++fn second_message(thread: &str) -> crate::timeline::Message {
++    crate::timeline::Message {
++        role: "user".into(),
++        text: format!("prompt of {thread}"),
++        run_id: Some("r2".into()),
++        input_intent: Some("turn_start".into()),
++        ..Default::default()
++    }
++}
++
+ fn row(id: &str) -> Value {
+     json!({"id": id, "projectId": "p", "title": format!("Thread {id}"), "createdAt": AT,
+         "updatedAt": AT, "modelSelection": {"instanceId": "codex", "model": "gpt"},
+@@ -457,7 +482,7 @@ fn a_digit_typed_anywhere_else_answers_nobody() {
+                     thread: "a".into(),
+                     checkpoint: "c".into(),
+                     scope: "s".into(),
+-                    text: String::new(),
++                    prompt: "".into(),
+                 });
+             }
+             _ => {
+diff --git a/frozen/src/ui/park.rs b/frozen/src/ui/park.rs
+index c4103d3..4ba919a 100644
+--- a/frozen/src/ui/park.rs
++++ b/frozen/src/ui/park.rs
+@@ -19,7 +19,7 @@ pub(crate) enum Park {
+     Snooze,
+ }
+ 
+-/// Where the open thread goes once it is parked.
++/// Where one goes from the open thread, once it is parked or its message is sent.
+ #[derive(Clone, Debug, PartialEq)]
+ pub(crate) enum Next {
+     Thread(String),
+@@ -138,7 +138,7 @@ impl App {
+             Park::Snooze => "Failed to snooze thread",
+         };
+         let advance = self
+-            .next_after_park(thread_id, batch)
++            .next_after(thread_id, batch, true)
+             .map(|next| (thread_id.to_owned(), park, next));
+         // What puts it back: unsettle, then the pin and the snooze it had.
+         let thread = self
+@@ -204,16 +204,26 @@ impl App {
+         );
+     }
+ 
+-    /// `planForwardNavigation`: only for the open thread.
+-    fn next_after_park(&self, thread_id: &str, batch: &[String]) -> Option<Next> {
++    /// `planForwardNavigation`: what follows the open thread in the sidebar, past the end back to
++    /// its top if `around`.
++    pub(crate) fn next_after(
++        &self,
++        thread_id: &str,
++        batch: &[String],
++        around: bool,
++    ) -> Option<Next> {
+         if self.selected.as_deref() != Some(thread_id) {
+             return None;
+         }
+         let order = self.ordered_sidebar_threads();
+-        let start = order
+-            .iter()
+-            .position(|id| id == thread_id)
+-            .map_or(0, |i| i + 1);
++        let place = order.iter().position(|id| id == thread_id);
++        let start = place.map_or(0, |i| i + 1);
++        let count = match place {
++            _ if around => order.len(),
++            Some(_) => order.len() - start,
++            // A thread that the list does not show has nothing after it.
++            None => 0,
++        };
+         let parked = |id: &String| {
+             self.state
+                 .threads
+@@ -224,7 +234,7 @@ impl App {
+                         || crate::snooze::effective_snoozed(t, self.now)
+                 })
+         };
+-        let next = (0..order.len())
++        let next = (0..count)
+             .map(|i| &order[(start + i) % order.len()])
+             .find(|id| *id != thread_id && !batch.contains(id) && !parked(id));
+         if let Some(next) = next {
+@@ -315,7 +325,11 @@ impl App {
+         let Some(advance) = self.advance.take() else {
+             return;
+         };
+-        match advance.next {
++        self.go_to(advance.next);
++    }
++
++    pub(crate) fn go_to(&mut self, next: Next) {
++        match next {
+             Next::Thread(id) => self.select_thread(Some(id)),
+             Next::Draft(project) => self.start_draft(Some(project)),
+         }
+diff --git a/frozen/src/ui/pickers.rs b/frozen/src/ui/pickers.rs
+index fe5ae09..3abaa86 100644
+--- a/frozen/src/ui/pickers.rs
++++ b/frozen/src/ui/pickers.rs
+@@ -10,6 +10,7 @@ use serde_json::{Value, json};
+ use crate::app::App;
+ use crate::model::{ModelSelection, is_retired};
+ use crate::theme::{self, Weight, font};
++use crate::ui::fallback_model::is_same;
+ use crate::ui::settings_parts::{bring, show_focus};
+ use crate::ui::widgets::{self, MenuEntry, MenuItem};
+ 
+@@ -125,7 +126,7 @@ impl App {
+ 
+     /// `setStickyModelSelection`: the pick becomes the model new drafts
+     /// start on; a model-only pick keeps the provider's last options.
+-    fn remember_model(&mut self, draft: bool, selection: &ModelSelection) {
++    pub(crate) fn remember_model(&mut self, draft: bool, selection: &ModelSelection) {
+         if selection.instance_id.is_empty() || selection.model.is_empty() {
+             return;
+         }
+@@ -174,7 +175,7 @@ impl App {
+     pub(crate) fn traits_menu(&mut self, ui: &mut Ui, anchor: Rect, draft: bool) {
+         let selection = self.composer_model_selection(draft);
+         if let Some(next) = self.traits_menu_popup(ui, anchor, "traits-picker", &selection, true) {
+-            self.set_selection(draft, next);
++            self.set_options(draft, next);
+         }
+     }
+ 
+@@ -310,7 +311,7 @@ impl App {
+         let selection = self.composer_model_selection(draft);
+         let model = self.model_entry(&selection);
+         if let Some(next) = model.and_then(|model| reasoning_step(&model, &selection, up)) {
+-            self.set_selection(draft, next);
++            self.set_options(draft, next);
+         }
+     }
+ 
+@@ -374,9 +375,8 @@ impl App {
+             .get(&key)
+             .cloned()
+             .unwrap_or_else(|| vec![current.clone()]);
+-        let same = |a: &ModelSelection| a.instance_id == pick.instance_id && a.model == pick.model;
+-        if models.iter().any(same) {
+-            models.retain(|m| !same(m));
++        if models.iter().any(|model| is_same(model, &pick)) {
++            models.retain(|model| !is_same(model, &pick));
+         } else {
+             models.push(pick);
+         }
+@@ -384,7 +384,10 @@ impl App {
+             self.fanout.insert(key, models);
+         } else {
+             self.fanout.remove(&key);
+-            if let Some(last) = models.pop() {
++            // Back on the fallback alone, the draft is as it started.
++            if let Some(last) = models.pop()
++                && !(self.starts_on_fallback() && is_same(&last, current))
++            {
+                 self.set_selection(true, last);
+             }
+         }
+diff --git a/frozen/src/ui/question_answers.rs b/frozen/src/ui/question_answers.rs
+index 072607b..91f0573 100644
+--- a/frozen/src/ui/question_answers.rs
++++ b/frozen/src/ui/question_answers.rs
+@@ -13,6 +13,7 @@ use serde_json::{Value, json};
+ use crate::app::App;
+ use crate::model::Detail;
+ use crate::requests::{self, DraftAnswer, PendingUserInput, Question};
++use crate::ui::attachments;
+ use crate::ui::composer::Mode;
+ use crate::ui::drafts::ComposerDraft;
+ use crate::ui::toasts::{Kind, Toast};
+@@ -310,12 +311,18 @@ impl App {
+             answers.set_aside.push(typed);
+         }
+         let files = answers.settle_files(&question.id, was_picked, picked);
+-        let (title, they) = match (words, files) {
+-            (true, false) => ("Your typed text was set aside", "It"),
+-            (true, true) => ("Your typed text and files were set aside", "They"),
+-            (false, true) => ("Your files were set aside", "They"),
+-            (false, false) => return,
+-        };
++        let questions = &mut self.drafts.questions;
++        let files = questions.settle_readings(&question.id, was_picked, picked) || files;
++        match (words, files) {
++            (true, false) => self.say_set_aside("Your typed text was set aside", "It"),
++            (true, true) => self.say_set_aside("Your typed text and files were set aside", "They"),
++            (false, true) => self.say_set_aside("Your files were set aside", "They"),
++            (false, false) => {}
++        }
++    }
++
++    /// What was set aside waits for the request's end.
++    fn say_set_aside(&mut self, title: &str, they: &str) {
+         let composer = if self.in_panel() {
+             "this thread's composer"
+         } else {
+@@ -323,7 +330,7 @@ impl App {
+         };
+         let back = format!("{they} will be back in {composer} once the question is answered.");
+         self.toasts
+-            .add(Toast::new(Kind::Info, title).description(back));
++            .add_once(Toast::new(Kind::Info, title).description(back));
+     }
+ 
+     /// Gives the composer's field to the active question's text and files, to
+@@ -365,7 +372,8 @@ impl App {
+         let was_picked = !draft.selected.is_empty();
+         requests::type_answer(question, &mut draft, text);
+         let answers = self.drafts.questions.change();
+-        answers.settle_files(&question.id, was_picked, !draft.selected.is_empty());
++        let picked = !draft.selected.is_empty();
++        answers.settle_files(&question.id, was_picked, picked);
+         // Text set aside, then brought back by an undo, is the answer again.
+         let set_aside = &mut answers.set_aside;
+         let again = set_aside
+@@ -375,6 +383,10 @@ impl App {
+             set_aside.remove(index);
+         }
+         self.keep_question_draft(question, draft);
++        if was_picked && !picked {
++            let questions = &mut self.drafts.questions;
++            questions.settle_readings(&question.id, was_picked, picked);
++        }
+     }
+ 
+     /// Something joined the prompt from elsewhere: while a request has the
+@@ -435,7 +447,9 @@ impl App {
+             let mut requests = detail.runtime_requests.iter();
+             requests.any(|request| request.id == *id && request.status == "pending")
+         };
+-        self.drafts.questions.readings_ended(&thread, pending);
++        for queue in self.drafts.questions.readings_ended(&thread, pending) {
++            attachments::join(&self.incoming_images, queue);
++        }
+         let Some(requests) = self.drafts.questions.answers.get_mut(&thread) else {
+             return;
+         };
+diff --git a/frozen/src/ui/queue.rs b/frozen/src/ui/queue.rs
+index a408ce5..2e71de1 100644
+--- a/frozen/src/ui/queue.rs
++++ b/frozen/src/ui/queue.rs
+@@ -932,15 +932,9 @@ impl App {
+         thread_id: &str,
+         run: &QueuedRun,
+     ) {
+-        let saved = match self.queue.editing.take() {
+-            Some(previous) => previous.saved,
+-            None => self.take_composer(),
+-        };
++        self.close_queued_edit();
++        let saved = self.take_composer();
+         self.composer = run.text.clone();
+-        self.composer_images.clear();
+-        self.composer_files.clear();
+-        self.composer_contexts.clear();
+-        self.cite.comment = None;
+         self.queue.editing = Some(QueuedEdit {
+             thread_id: thread_id.to_owned(),
+             run_id: run.run_id.clone(),
+@@ -965,11 +959,42 @@ impl App {
+         let Some(edit) = self.queue.editing.take() else {
+             return false;
+         };
+-        self.put_composer(edit.saved);
++        // No queued message takes the files that are in its composer all the same.
++        let edited = self.take_composer();
++        let mut prompt = edit.saved;
++        prompt.images.extend(edited.images);
++        prompt.files.extend(edited.files);
++        self.put_composer(prompt);
+         true
+     }
+ 
+-    fn place_composer_caret_at_end(&self, ctx: &egui::Context) {
++    /// Whether the prompt waits behind a queued message, whose text the composer shows. The page of
++    /// a new design shows the composer's files, and no message.
++    pub(crate) fn prompt_is_aside(&self) -> bool {
++        self.editing_queued() && self.page != Some(crate::app::Page::Design)
++    }
++
++    /// The prompt that waits behind a queued message: what is read meanwhile is for it, since a
++    /// queued message takes no file.
++    pub(crate) fn prompt_aside(&mut self) -> Option<&mut crate::ui::drafts::ComposerDraft> {
++        let aside = self.prompt_is_aside();
++        let edit = self.queue.editing.as_mut().filter(|_| aside);
++        edit.map(|edit| &mut edit.saved)
++    }
++
++    /// Something that was read joined the prompt: says so where the composer does not show it.
++    pub(crate) fn say_the_prompt_has_it(&mut self) {
++        use crate::ui::toasts::{Kind, Toast};
++        if !self.prompt_is_aside() {
++            return self.say_where_it_went();
++        }
++        self.toasts.add_once(
++            Toast::new(Kind::Info, "Added to your prompt")
++                .description("The composer shows it once you are done with the queued message."),
++        );
++    }
++
++    pub(crate) fn place_composer_caret_at_end(&self, ctx: &egui::Context) {
+         let Some(id) = self.cite.prompt_field() else {
+             return;
+         };
+@@ -1073,15 +1098,14 @@ impl App {
+         {
+             return;
+         }
+-        let dirty = self.composer != edit.original
+-            || !self.composer_images.is_empty()
+-            || !self.composer_files.is_empty();
+-        let saved = &edit.saved;
+-        let draft_empty =
+-            saved.text.trim().is_empty() && saved.images.is_empty() && saved.files.is_empty();
++        let dirty = self.composer != edit.original;
++        // The text joins the files that wait there.
++        let draft_empty = edit.saved.text.trim().is_empty();
+         use crate::ui::toasts::{Kind, Toast};
+         if dirty && draft_empty {
+-            self.queue.editing = None;
++            if let Some(edit) = self.queue.editing.take() {
++                self.take_back(edit.saved);
++            }
+             self.toasts.add(
+                 Toast::new(Kind::Info, "Queued message is no longer queued")
+                     .description("Your unsaved edit was kept in the composer."),
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 1c44a41..70f7648 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -195,7 +195,11 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
+   with its own sign-in: the client holds no forge's token. `pluto-core`'s `pull_requests/cache.rs`
+   keeps what was read, bounded, and the server's signal that it changed is what reads it again, while
+   the tab shows and the window has the focus. "Ask a question" and "Explain" fill the composer and
+-  never send. Its text is a stranger's: which images load by themselves is decided in
++  never send. What the reader does to it (`pluto-core`'s `pull_requests/writes.rs`) is sent once,
++  one write at a time for a pull request; the next waits until the page was read again. When an
++  answer is lost nobody knows whether it was done: the page says so and reads the forge again. A
++  merge, an update that rewrites the branch and the end of a branch ask first, in a dialog that
++  answers for what it showed. Its text is a stranger's: which images load by themselves is decided in
+   `pluto-core`'s `forge.rs`, at each redirect too
+   ([ADR-0096](adr/0096-the-images-of-a-pull-request.md)).
+ - **Workflows run on the server**, from files in its folder. The client follows the runs only while
+diff --git a/frozen/src/ui/forge/comments.rs b/frozen/src/ui/forge/comments.rs
+index 90cd1b1..52bb1db 100644
+--- a/frozen/src/ui/forge/comments.rs
++++ b/frozen/src/ui/forge/comments.rs
+@@ -132,10 +132,15 @@ impl Reader<'_> {
+                 }
+             }
+         }
+-        if !comment.reactions.is_empty() {
++        if !comment.reactions.is_empty() || self.reacts.is_some() {
+             ui.add_space(8.0);
+             let left = ui.cursor().left();
+-            self.reactions(ui, left, width, &comment.reactions);
++            // GitCafe takes none on a review.
++            let refused = self.origin.provider == "gitcafe" && comment.review.is_some();
++            let reacts = self.reacts;
++            self.reacts = reacts.filter(|_| !refused);
++            self.reactions(ui, left, width, Some(&comment.id), &comment.reactions);
++            self.reacts = reacts;
+         }
+     }
+ 
+@@ -152,7 +157,7 @@ impl Reader<'_> {
+             let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, 36.0), Sense::hover());
+             self.heading(ui, rect, id, card);
+             let comment = card.comment;
+-            if comment.body.is_some() || !comment.reactions.is_empty() {
++            if comment.body.is_some() || !comment.reactions.is_empty() || self.reacts.is_some() {
+                 self.said(ui, id, comment, inner, folds);
+                 ui.add_space(PAD);
+             }
+diff --git a/frozen/src/ui/chat.rs b/frozen/src/ui/chat.rs
+index 3dbb2bd..f57faf4 100644
+--- a/frozen/src/ui/chat.rs
++++ b/frozen/src/ui/chat.rs
+@@ -3,7 +3,7 @@
+ use eframe::egui::{self, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
+ 
+ use crate::app::App;
+-use crate::model::{History, Project};
++use crate::model::{Detail, History, Project, VisibleItem};
+ use crate::theme::{self, Weight, font};
+ use crate::timeline::Message;
+ use crate::timeline::{self, Row, ToolCalls, WorkEntry};
+@@ -2796,25 +2796,31 @@ impl App {
+         response
+     }
+ 
+-    /// `canForkProjectedAssistantItem`: a completed answer's run, when its
+-    /// provider can fork from it (natively, or by handing the whole thread
+-    /// over); history without a session record may always fork. Pluto's
+-    /// chats branch through their versions instead.
++    /// Where a fork from the answer `message_id` starts, if one can.
+     fn forkable_run(&self, message_id: &str) -> Option<(String, String)> {
+-        let thread = self.current_thread()?;
+-        if self.is_chat_thread(&thread) {
+-            return None;
+-        }
+         let detail = self.current_detail()?;
+         let row = detail.visible.iter().find(|row| {
+             row.item.kind == "assistant_message" && row.item.str("messageId") == Some(message_id)
+         })?;
+-        let item = &row.item;
+-        if item.status != "completed" {
++        self.fork_point(&detail, row)
++    }
++
++    /// `canForkProjectedAssistantItem`: a completed answer's thread and run,
++    /// when its provider can fork from it (natively, or by handing the whole
++    /// thread over); history without a session record may always fork. Pluto's
++    /// chats branch through their versions instead.
++    pub(crate) fn fork_point(
++        &self,
++        detail: &Detail,
++        answer: &VisibleItem,
++    ) -> Option<(String, String)> {
++        let thread = self.current_thread()?;
++        let item = &answer.item;
++        if item.status != "completed" || self.is_chat_thread(&thread) {
+             return None;
+         }
+         // An inherited answer forks from the thread that holds it.
+-        let run = (row.source_thread_id.clone(), item.run_id.clone()?);
++        let run = (answer.source_thread_id.clone(), item.run_id.clone()?);
+         let session = item
+             .provider_thread_id
+             .as_deref()
+@@ -2832,7 +2838,7 @@ impl App {
+     }
+ 
+     /// `forkThreadFromRun`: the fork opens as "<title> fork".
+-    fn fork_from_run(&mut self, (source, run): &(String, String)) {
++    pub(crate) fn fork_from_run(&mut self, (source, run): &(String, String)) {
+         let Some(thread) = self.current_thread() else {
+             return;
+         };
+diff --git a/frozen/src/ui/composer.rs b/frozen/src/ui/composer.rs
+index 486d107..51fb692 100644
+--- a/frozen/src/ui/composer.rs
++++ b/frozen/src/ui/composer.rs
+@@ -15,6 +15,13 @@ use crate::theme::{self, Weight, font};
+ use crate::ui::requests_panel::OVERLAP;
+ use crate::ui::{cite, widgets};
+ 
++mod commands;
++pub(crate) mod fresh_session;
++mod suggestion;
++
++pub(crate) use fresh_session::FreshSessions;
++pub(crate) use suggestion::PromptSuggestions;
++
+ pub(crate) const MIN_TEXT_HEIGHT: f32 = 70.0;
+ /// An icon-only picker: padding, 16px icon, 4px gap, chevron, padding.
+ const ICON_PICKER: f32 = 11.0 + 16.0 + 4.0 + 14.0 + 9.0;
+@@ -92,6 +99,56 @@ pub(crate) fn placeholder_galley(ui: &Ui, text: &str, wrap: f32) -> std::sync::A
+     widgets::galley(ui, text, theme::composer_font(), color, line, wrap)
+ }
+ 
++/// Takes the presses of `key` in this frame, unless Shift was held: `consume_key` alone takes both,
++/// and Shift+Enter is a new line, whatever Enter does.
++pub(crate) fn takes_unshifted(ui: &Ui, key: Key) -> bool {
++    ui.input_mut(|input| {
++        let shifted = input.events.iter().any(|event| {
++            matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. }
++                if *pressed == key && modifiers.shift)
++        });
++        !shifted && input.consume_key(Modifiers::NONE, key)
++    })
++}
++
++/// Puts the caret of the field `editor` after all of `prompt`, which was just written there.
++pub(crate) fn caret_at_end(ctx: &egui::Context, editor: egui::Id, prompt: &str) {
++    let end = cite::collapse(prompt).display.chars().count();
++    let mut state = egui::TextEdit::load_state(ctx, editor).unwrap_or_default();
++    state
++        .cursor
++        .set_char_range(Some(egui::text::CCursorRange::one(
++            egui::text::CCursor::new(end),
++        )));
++    state.store(ctx, editor);
++}
++
++/// What `images` thumbnails and `files` chips take above a composer's text, `width` wide.
++fn strip_height(images: usize, files: usize, width: f32) -> f32 {
++    let thumbnails = images_block_height(images, width - 34.0);
++    // Pluto: file chips follow the images.
++    let (_, chips) = crate::ui::attachments::file_grid(files, width - 34.0);
++    if thumbnails == 0.0 && chips.y == 0.0 {
++        return 0.0;
++    }
++    let gap = if thumbnails > 0.0 && chips.y > 0.0 {
++        8.0
++    } else {
++        0.0
++    };
++    thumbnails + gap + chips.y + 12.0
++}
++
++/// The rows of `images` thumbnails within `width`.
++fn images_block_height(images: usize, width: f32) -> f32 {
++    if images == 0 {
++        return 0.0;
++    }
++    let per_row = (((width + 8.0) / 72.0).floor() as usize).max(1);
++    let rows = images.div_ceil(per_row) as f32;
++    rows * 64.0 + (rows - 1.0) * 8.0
++}
++
+ /// Width of a labelled picker (`picker`).
+ fn picker_width(icon: bool, label_width: f32) -> f32 {
+     11.0 + if icon { 22.0 } else { 0.0 } + label_width + 4.0 + 14.0 + 9.0
+@@ -288,38 +345,27 @@ impl App {
+         {
+             height = height.max(placeholder_galley(ui, reason, width - 34.0).size().y);
+         }
++        if let Some(suggestion) = self.offered_suggestion(mode) {
++            height = height.max(suggestion::height(ui, &suggestion, width - 34.0));
++        }
+         height.clamp(MIN_TEXT_HEIGHT, MAX_TEXT_HEIGHT)
+     }
+ 
+     /// The attached images' row above the prompt (`mb-3 flex flex-wrap
+     /// gap-2` of 64px thumbnails), wrapping to the editor width.
+     pub(crate) fn image_strip_height(&self, width: f32) -> f32 {
+-        let images = self.images_block_height(width - 34.0);
+-        // Pluto: file chips follow the images.
+-        let (_, files) = crate::ui::attachments::file_grid(self.composer_files.len(), width - 34.0);
+-        if images == 0.0 && files.y == 0.0 {
+-            return 0.0;
+-        }
+-        let gap = if images > 0.0 && files.y > 0.0 {
+-            8.0
+-        } else {
+-            0.0
+-        };
+-        images + gap + files.y + 12.0
+-    }
+-
+-    /// The image thumbnails' rows within `width`.
+-    fn images_block_height(&self, width: f32) -> f32 {
+-        if self.composer_images.is_empty() {
+-            return 0.0;
+-        }
+-        let per_row = (((width + 8.0) / 72.0).floor() as usize).max(1);
+-        let rows = self.composer_images.len().div_ceil(per_row) as f32;
+-        rows * 64.0 + (rows - 1.0) * 8.0
++        strip_height(self.composer_images.len(), self.composer_files.len(), width)
+     }
+ 
+     fn surface_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
+-        let strip = self.image_strip_height(width);
++        let strip = match (mode, self.active_question(mode)) {
++            (_, Some(question)) => {
++                let (images, files) = self.answer_files(question);
++                strip_height(images, files, width)
++            }
++            (Mode::Question(_), None) => 0.0,
++            _ => self.image_strip_height(width),
++        };
+         // The prompt-length alert takes a line under the editor.
+         let alert = if self.prompt_length_error.is_some() {
+             20.0
+@@ -329,7 +375,7 @@ impl App {
+         let text = self.composer_text_height(ui, width, mode);
+         match mode {
+             Mode::Normal | Mode::Plan(_) => 17.0 + strip + text + alert + 10.0 + 28.0 + 19.0,
+-            Mode::Question(_) => 17.0 + text + 16.0 + 28.0 + 17.0,
++            Mode::Question(_) => 17.0 + strip + text + 16.0 + 28.0 + 17.0,
+             Mode::Approval(..) => 17.0 + 32.0 + 17.0,
+         }
+     }
+@@ -411,6 +457,10 @@ impl App {
+         // request has the composer it sends nothing, then or later.
+         let comment_sent = std::mem::take(&mut self.cite.send);
+ 
++        if !draft {
++            self.settle_fresh_session();
++            self.wants_suggestion();
++        }
+         // Attached banners sit behind the surface's top edge, the queue's
+         // behind the mode's banner.
+         self.check_queued_edit(ui.ctx());
+@@ -514,20 +564,7 @@ impl App {
+         );
+ 
+         self.take_incoming_images();
+-        // Answers to agent questions take no attachments here.
+         let normal = matches!(mode, Mode::Normal | Mode::Plan(_));
+-        let strip_height = if normal {
+-            self.image_strip_height(width)
+-        } else {
+-            0.0
+-        };
+-        if strip_height > 0.0 {
+-            self.composer_image_strip(ui, surface.min + Vec2::new(17.0, 17.0), width - 34.0);
+-        }
+-        let text_rect = Rect::from_min_size(
+-            surface.min + Vec2::new(17.0, 17.0 + strip_height),
+-            Vec2::new(width - 34.0, text_height),
+-        );
+         // `ChatComposer`'s placeholder, by state.
+         let question = self.active_question(mode);
+         let choice_only = question.is_some_and(|q| !q.allow_custom_answer);
+@@ -537,8 +574,29 @@ impl App {
+             Mode::Question(input) if question.is_some() => Some(&input.request_id),
+             _ => None,
+         };
+-        let locked = choice_only || asked.is_some_and(|id| self.responding.contains(id));
++        let answering = asked.is_some_and(|id| self.responding.contains(id));
++        let locked = choice_only || answering;
+         let waiting = self.lend_field(mode);
++        // What is attached to the prompt, or to the answer that has its place.
++        let strip_height = if normal || waiting.is_some() {
++            self.image_strip_height(width)
++        } else {
++            0.0
++        };
++        if strip_height > 0.0 {
++            let at = surface.min + Vec2::new(17.0, 17.0);
++            if answering {
++                let strip = Rect::from_min_size(at, Vec2::new(width - 34.0, strip_height));
++                let disabled = egui::UiBuilder::new().max_rect(strip).disabled();
++                self.composer_image_strip(&mut ui.new_child(disabled), at, width - 34.0);
++            } else {
++                self.composer_image_strip(ui, at, width - 34.0);
++            }
++        }
++        let text_rect = Rect::from_min_size(
++            surface.min + Vec2::new(17.0, 17.0 + strip_height),
++            Vec2::new(width - 34.0, text_height),
++        );
+         // The selected provider is gone from the catalog.
+         let provider_unavailable =
+             !self.providers().is_empty() && self.composer_provider(draft).is_none();
+@@ -557,6 +615,10 @@ impl App {
+                 "Choose a project above to start a thread"
+             }
+             Mode::Normal | Mode::Plan(_) if let Some(reason) = &blocked => reason.as_str(),
++            // The plan's buttons are gone with its session (below): nothing is built from here.
++            Mode::Plan(_) if self.fresh_session_armed() => {
++                "Write a message to start a fresh session without this plan"
++            }
+             Mode::Plan(_) => "Add feedback to refine the plan, or leave this blank to implement it",
+             Mode::Normal if provider_unavailable => {
+                 "Enable a provider in Settings to send a message"
+@@ -568,8 +630,11 @@ impl App {
+             Mode::Normal if never_ran => "Ask for changes, send follow-ups, or attach images",
+             Mode::Normal => "Ask anything, @tag files/folders, $use skills, or / for commands",
+         };
++        let suggestion = self.offered_suggestion(mode);
+         // Attached images count as context, which hides the placeholder.
+-        if (self.composer.is_empty()
++        if let Some(suggestion) = &suggestion {
++            suggestion::paint(ui, text_rect, suggestion);
++        } else if (self.composer.is_empty()
+             && self.composer_images.is_empty()
+             && self.composer_files.is_empty())
+             || matches!(mode, Mode::Approval(..))
+@@ -620,6 +685,9 @@ impl App {
+             self.refresh_skill_metas(draft);
+             self.command_menu_keys(ui, editor_id, draft);
+         }
++        if let Some(suggestion) = suggestion.as_ref().filter(|_| focused) {
++            self.suggestion_keys(ui, editor_id, suggestion);
++        }
+         // The Enter that chose this thread, or closed a dialog, sends nothing while it is held. The
+         // keys are the active thread's: the other one leaves them to it.
+         if self.pane_has_keys() {
+@@ -644,8 +712,7 @@ impl App {
+             (false, true, _) => Some(SendIntent::AndNewThread),
+             _ => None,
+         };
+-        let submit = (focused
+-            && ui.input_mut(|i| !modifier && i.consume_key(Modifiers::NONE, Key::Enter)))
++        let submit = (focused && !modifier && takes_unshifted(ui, Key::Enter))
+             || alt_enter
+             || mod_enter
+             || (comment_sent && normal);
+@@ -661,8 +728,9 @@ impl App {
+         let chips: Vec<cite::Chip> = collapsed.tokens.iter().map(|(c, _)| c.clone()).collect();
+         let mut display = collapsed.display.clone();
+         // A large paste goes as a file (`pastedTextDisposition`), unless
+-        // Ctrl+Shift+V asked to keep it inline.
+-        if normal && focused {
++        // Ctrl+Shift+V asked to keep it inline, or nothing can be attached.
++        let attaches = normal || asked.is_some();
++        if focused && attaches && self.no_files_here(mode).is_none() {
+             let pastes: Vec<String> = ui.input(|i| {
+                 let plain = i.modifiers.shift;
+                 i.events
+@@ -686,7 +754,8 @@ impl App {
+                         .retain(|e| !matches!(e, egui::Event::Paste(t) if *t == text))
+                 });
+                 let bytes = text.len() as u64;
+-                match self.attach_pasted_text(text) {
++                let into = self.attach_here(mode);
++                match self.attach_pasted_text(text, &into) {
+                     Ok(name) => self.toasts.add(
+                         crate::ui::toasts::Toast::new(
+                             crate::ui::toasts::Kind::Info,
+@@ -737,11 +806,15 @@ impl App {
+                 self.composer_chips(ui, &output.galley, output.galley_pos, &collapsed);
+             });
+         self.take_field_back(mode, waiting);
++        // One taken or put away just now is no longer offered.
++        if let Some(suggestion) = self.offered_suggestion(mode) {
++            self.suggestion_hint(ui, editor_id, text_rect, &suggestion);
++        }
+ 
+         // An image paste: egui only pastes text, and drops a paste the text
+         // clipboard cannot serve, but still reports the V key's release.
+-        let pasted = normal
+-            && focused
++        let pasted = focused
++            && attaches
+             && ui.input(|i| {
+                 i.events.iter().any(|event| {
+                     matches!(event, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. }
+@@ -749,7 +822,8 @@ impl App {
+                 })
+             });
+         if pasted {
+-            crate::ui::attachments::paste_clipboard_image(&self.incoming_images, ui.ctx());
++            let into = self.attach_here(mode);
++            crate::ui::attachments::paste_clipboard_image(&into, ui.ctx());
+         }
+         // Image files dropped on the composer. Where they fell is not always known: they are then for
+         // the active thread.
+@@ -759,8 +833,9 @@ impl App {
+             Some(at) => surface.contains(at) && self.reaches_pane(at),
+             None => self.pane_has_keys(),
+         };
+-        if normal && !dropped.is_empty() && over {
+-            crate::ui::attachments::add_dropped_files(&self.incoming_images, ui.ctx(), dropped);
++        if attaches && !dropped.is_empty() && over {
++            let into = self.attach_here(mode);
++            crate::ui::attachments::add_dropped_files(&into, ui.ctx(), dropped);
+         }
+ 
+         if normal {
+@@ -802,9 +877,9 @@ impl App {
+             Mode::Question(input) => {
+                 self.question_actions(ui, right, bar_top, input, &thread_id, submit)
+             }
+-            // A plan's own buttons would send what cannot leave, or take what is spoken for an
+-            // answer to the plan.
+-            Mode::Plan(plan) if blocked.is_none() && !spoken => {
++            // A plan's own buttons would send what cannot leave, take what is spoken for an
++            // answer to the plan, or answer it in the session that `/clear` leaves.
++            Mode::Plan(plan) if blocked.is_none() && !spoken && !self.fresh_session_armed() => {
+                 self.plan_actions(ui, right, bar_top, plan, submit)
+             }
+             _ => self.send_actions(ui, right, bar_top, draft, submit, dictated),
+@@ -828,19 +903,28 @@ impl App {
+             Pos2::new(actions_left - 8.0 - 28.0, bar_top),
+             Vec2::splat(28.0),
+         );
+-        if widgets::icon_button(
+-            ui,
+-            attach,
+-            "attach",
+-            "paperclip",
+-            16.0,
+-            theme::muted_foreground(),
+-            "Attach files",
+-        )
+-        .clicked()
+-            && normal
++        // A question that only its options answer takes no file.
++        let refusal = self.no_files_here(mode);
++        let tip = refusal.unwrap_or("Attach files");
++        if attaches
++            && !choice_only
++            && widgets::icon_button(
++                ui,
++                attach,
++                "attach",
++                "paperclip",
++                16.0,
++                theme::muted_foreground(),
++                tip,
++            )
++            .clicked()
+         {
+-            crate::ui::attachments::pick_files(&self.incoming_images, ui.ctx());
++            if let Some(refusal) = refusal {
++                self.notify(crate::ui::toasts::Kind::Error, refusal);
++            } else {
++                let into = self.attach_here(mode);
++                crate::ui::attachments::pick_files(&into, ui.ctx());
++            }
+         }
+ 
+         let mut x = surface.left() + 7.0;
+@@ -1025,6 +1109,7 @@ impl App {
+                     Sense::click(),
+                 )
+                 .on_hover_text(format!("Preview {}", image.name));
++            widgets::name_button(&cell_response, &format!("Preview {}", image.name));
+             if cell_response.hovered() {
+                 ui.ctx().set_cursor_icon(egui::CursorIcon::ZoomIn);
+             }
+@@ -1057,6 +1142,7 @@ impl App {
+                     Sense::click(),
+                 )
+                 .on_hover_text(format!("Remove {}", image.name));
++            widgets::name_button(&response, &format!("Remove {}", image.name));
+             let fill = if response.hovered() { 0.8 } else { 0.65 };
+             ui.painter().rect(
+                 close,
+@@ -1072,7 +1158,7 @@ impl App {
+         }
+         // Pluto: file chips under the images.
+         let files_top = origin.y
+-            + self.images_block_height(width)
++            + images_block_height(self.composer_images.len(), width)
+             + if self.composer_images.is_empty() {
+                 0.0
+             } else {
+@@ -1308,9 +1394,11 @@ impl App {
+         let can_send = (has_content || resume) && status.is_none();
+         // `compactBeforeSendTokens`: a stale Claude session offers to compact
+         // first; the chip turns that off for the next send.
++        // A fresh session has no history to compact, and steers nothing.
++        let fresh = !draft && self.fresh_session_armed();
+         let compact = self
+             .resume_compaction_tokens()
+-            .filter(|_| !resume && !editing && !draft);
++            .filter(|_| !resume && !editing && !draft && !fresh);
+         let keep_full = self
+             .current_thread()
+             .is_some_and(|t| self.keep_full_history.contains(&t.id));
+@@ -1350,8 +1438,9 @@ impl App {
+         } else {
+             "queue"
+         };
+-        let queuing =
+-            running && !editing && (follow_up == "queue") != ui.input(|i| i.modifiers.command);
++        let queuing = running
++            && !editing
++            && (fresh || (follow_up == "queue") != ui.input(|i| i.modifiers.command));
+         let (icon, label) = if resume {
+             ("play-fill", "Resume thread")
+         } else if editing {
+@@ -1374,7 +1463,7 @@ impl App {
+                 "Summarize {} tokens of history, then send",
+                 crate::ui::context_meter::format_tokens(tokens)
+             )
+-        } else if running && !editing {
++        } else if running && !editing && !fresh {
+             let shortcut = crate::ui::shortcuts::effective_shortcut_label(
+                 &self.state.config["keybindings"],
+                 "composer.sendAlternate",
+@@ -2168,14 +2257,7 @@ impl App {
+         ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+         self.composer = step.prompt;
+         self.prompt_recall = step.position.map(|position| (thread.id.clone(), position));
+-        let end = cite::collapse(&self.composer).display.chars().count();
+-        let mut state = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+-        state
+-            .cursor
+-            .set_char_range(Some(egui::text::CCursorRange::one(
+-                egui::text::CCursor::new(end),
+-            )));
+-        state.store(ui.ctx(), editor_id);
++        caret_at_end(ui.ctx(), editor_id, &self.composer);
+     }
+ 
+     /// `resolveComposerDispatchMode`: during a turn the follow-up behavior
+@@ -2205,7 +2287,7 @@ impl App {
+             );
+             return;
+         }
+-        if self.send_aside() {
++        if self.waits_for_skill_text(draft) || self.send_aside() || self.send_command(draft) {
+             return;
+         }
+         self.typing_guard.idle();
+@@ -2337,14 +2419,21 @@ impl App {
+             };
+             // A stale Claude session compacts first; the message queues
+             // behind the `/compact` run, since steering into it is refused.
+-            let compact = self.resume_compaction_tokens().is_some()
++            // A fresh one has nothing to compact, and never joins a turn.
++            let fresh = self.fresh_session_armed();
++            let compact = !fresh
++                && self.resume_compaction_tokens().is_some()
+                 && !self.keep_full_history.remove(&thread.id)
+                 && text.to_lowercase() != "/compact";
+             let mut command = message_dispatch(
+                 &thread.id,
+                 &text,
+                 &model,
+-                if compact { "queue" } else { mode },
++                if compact || fresh && mode == "steer" {
++                    "queue"
++                } else {
++                    mode
++                },
+             );
+             command["titleSeed"] = json!(title);
+             crate::ui::composer_context::apply(&mut command, &text, &contexts, inline);
+@@ -2352,13 +2441,17 @@ impl App {
+             if compact {
+                 before.push(message_dispatch(&thread.id, "/compact", &model, "auto"));
+             }
+-            TurnSend {
++            let mut send = TurnSend {
+                 thread_id: thread.id.clone(),
+                 before,
+                 message: command,
+                 launch: false,
+                 uploads,
++            };
++            if fresh {
++                self.send_fresh(&mut send);
+             }
++            send
+         };
+         let mut send = send;
+         send.set_attachments(json!(files));
+@@ -2660,6 +2753,9 @@ impl App {
+     /// Returns whether a message waiting on it came back to its composer.
+     pub(crate) fn turn_command_done(&mut self, command_id: &str, ok: bool) -> bool {
+         self.resume_queue_after(command_id, ok);
++        if ok {
++            self.fresh_session_started(command_id);
++        }
+         let Some(send) = self.turn_sends.remove(&format!("after:{command_id}")) else {
+             return false;
+         };
+diff --git a/frozen/src/ui/cite.rs b/frozen/src/ui/cite.rs
+index 991f67d..fb26102 100644
+--- a/frozen/src/ui/cite.rs
++++ b/frozen/src/ui/cite.rs
+@@ -1864,7 +1864,11 @@ impl App {
+                     egui::text::CCursor::new(index),
+                 )));
+             state.store(ctx, id);
+-            ctx.memory_mut(|m| m.request_focus(id));
++            // Under a page or a wide panel it is not there to have the keyboard, which the tree of a
++            // screen reader does not bear.
++            if ctx.read_response(id).is_some() {
++                ctx.memory_mut(|m| m.request_focus(id));
++            }
+         }
+     }
+ 
+diff --git a/frozen/src/app/replies.rs b/frozen/src/app/replies.rs
+index 86d0302..b651f1b 100644
+--- a/frozen/src/app/replies.rs
++++ b/frozen/src/app/replies.rs
+@@ -27,12 +27,14 @@ pub(crate) fn not_done(failure: &str, error: &str) -> String {
+ }
+ 
+ impl App {
+-    /// Notes whose `action` is, as it leaves: its thread's, else the reply's it follows on, else,
+-    /// for a request, the open composer's. A command names its thread, or is about none.
++    /// Notes whose `action` is, as it leaves: its thread's, or the one it was written in, else the
++    /// reply's it follows on, else, for a request, the open composer's. A command names its thread,
++    /// or is about none.
+     pub(super) fn note_asked(&mut self, action: &Action) {
+         let (key, composer) = match action {
+             Action::Dispatch(command) => {
+-                let thread = command["threadId"].as_str().map(str::to_owned);
++                let thread = command["threadId"].as_str();
++                let thread = thread.map(|id| self.side_chats.written_from(id).to_owned());
+                 (
+                     command["commandId"].as_str(),
+                     thread.or_else(|| self.replies.answering.clone()),
+@@ -91,11 +93,13 @@ impl App {
+         }
+     }
+ 
++    /// Whether `composer` is the main view's: what is said needs no name to be understood.
+     fn in_sight(&self, composer: &str) -> bool {
+         self.composer_key(false) == composer
+     }
+ 
+-    /// `toast` about a composer that is not in sight: it names its thread, and opens it.
++    /// `toast` about another composer than the main view's: it names its thread, and opens it unless
++    /// the panel shows it.
+     fn elsewhere(&self, toast: Toast, composer: &str, given_back: bool) -> Toast {
+         let thread = self.state.threads.iter().find(|t| t.id == composer);
+         // A thread that left the list keeps nothing: what comes back is in a draft.
+@@ -118,7 +122,8 @@ impl App {
+         } else {
+             format!("In {place}.")
+         });
+-        toast.action = thread.map(|thread| {
++        let hidden = thread.filter(|thread| !self.composer_on_screen(&thread.id));
++        toast.action = hidden.map(|thread| {
+             let open = ToastAction::OpenThread(thread.id.clone());
+             ("Open thread".into(), open)
+         });
+diff --git a/frozen/src/app/reply_tests.rs b/frozen/src/app/reply_tests.rs
+index 43a8452..4b1a605 100644
+--- a/frozen/src/app/reply_tests.rs
++++ b/frozen/src/app/reply_tests.rs
+@@ -14,6 +14,7 @@ use crate::ui::attachments::{Attached, ComposerFile, FileSource};
+ mod outside_the_draw;
+ mod refusals;
+ mod side_by_side;
++mod side_chats;
+ mod subagents_page;
+ mod terminal_keys;
+ 
+@@ -1076,8 +1077,8 @@ fn an_answer_without_a_receipt_comes_back_with_the_truth() {
+     }
+ }
+ 
+-/// A citation of the prompt, its comment open.
+-fn commenting(desk: &mut Desk, comment: &str) {
++/// Words of an answer in the thread `a`, as the composer holds them.
++fn quoted() -> String {
+     let citation = crate::ui::citations::Citation {
+         environment_id: "e".into(),
+         thread_id: "a".into(),
+@@ -1089,9 +1090,14 @@ fn commenting(desk: &mut Desk, comment: &str) {
+         prefix: String::new(),
+         suffix: String::new(),
+     };
+-    desk.app().composer = format!("{} look", citation.serialize());
++    citation.serialize()
++}
++
++/// A citation of the prompt, its comment open.
++fn commenting(desk: &mut Desk, comment: &str) {
++    desk.app().composer = format!("{} look", quoted());
+     desk.steps(3);
+-    let pencil = egui::Id::new(("composer-citation", 0usize)).with("pencil");
++    let pencil = egui::Id::new(("composer-citation", false, 0usize)).with("pencil");
+     let pencil = desk.harness.ctx.read_response(pencil);
+     desk.click_at(pencil.expect("the citation is drawn").rect.center());
+     desk.steps(2);
+diff --git a/frozen/src/ui/queue.rs b/frozen/src/ui/queue.rs
+index 605df26..25c4f23 100644
+--- a/frozen/src/ui/queue.rs
++++ b/frozen/src/ui/queue.rs
+@@ -54,7 +54,7 @@ pub(crate) struct Workflow {
+ pub(crate) struct QueueUi {
+     pub(crate) collapsed: bool,
+     /// The run whose grip is dragged, and the queue index it would land at.
+-    drag: Option<(String, Option<usize>)>,
++    pub(crate) drag: Option<(String, Option<usize>)>,
+     pub(crate) editing: Option<QueuedEdit>,
+     /// The resumes' continuations, by command id, and the queues that are
+     /// released once the server takes them.
+@@ -984,7 +984,10 @@ impl App {
+                 egui::text::CCursor::new(end),
+             )));
+         state.store(ctx, id);
+-        ctx.memory_mut(|m| m.request_focus(id));
++        // An edit can end by itself in the thread that is not the active one.
++        if self.pane_has_keys() {
++            ctx.memory_mut(|m| m.request_focus(id));
++        }
+     }
+ 
+     /// The queued message being edited, while its run is still queued.
+@@ -1023,6 +1026,17 @@ impl App {
+         if text.is_empty() && edit.attachments == 0 {
+             return;
+         }
++        // It stays in its thread: saved, the text would go to the main agent.
++        if crate::ui::side_chat::side_prompt(text).is_some() {
++            let toast = crate::ui::toasts::Toast::new(
++                crate::ui::toasts::Kind::Warning,
++                "Queued message not updated",
++            );
++            self.toasts.add(toast.description(
++                "A queued message can't move to a side chat. Remove /side or /btw to save it.",
++            ));
++            return;
++        }
+         let mut command = crate::model::command("queued-run.edit", &edit.thread_id);
+         command["runId"] = json!(edit.run_id);
+         command["text"] = json!(if text.is_empty() {
+diff --git a/frozen/src/ui/terminal_surface/focus.rs b/frozen/src/ui/terminal_surface/focus.rs
+index 3668e18..8e761f5 100644
+--- a/frozen/src/ui/terminal_surface/focus.rs
++++ b/frozen/src/ui/terminal_surface/focus.rs
+@@ -102,9 +102,14 @@ impl App {
+         }
+     }
+ 
++    /// No terminal has the keyboard once drawn.
++    pub(crate) fn forget_wanted_terminal(&mut self) {
++        self.terminals.keyboard.wanted = None;
++    }
++
+     /// A thread or a draft opened.
+     pub(crate) fn thread_opened(&mut self) {
+-        self.terminals.keyboard.wanted = None;
++        self.forget_wanted_terminal();
+         self.return_keyboard();
+     }
+ 
+@@ -163,7 +168,7 @@ impl App {
+     }
+ 
+     /// Called as each frame starts. A page took the thread's place, or the palette or a dialog was
+-    /// drawn over it: the thread has the keyboard back when it is gone.
++    /// drawn over it: the thread, the active one of two, has the keyboard back when it is gone.
+     pub(crate) fn follow_keyboard(&mut self, ctx: &Context) {
+         let away = self.settings_page.is_some() || self.page.is_some();
+         // Until a dialog's layer is gone too, egui gives the keyboard to nothing under it.
+@@ -176,12 +181,16 @@ impl App {
+             return;
+         }
+         if was_covered && keyboard.back {
+-            self.return_keyboard();
++            if self.panel_thread_active() {
++                self.in_panel_pane(|app| app.composer_focus.opened());
++            } else {
++                self.return_keyboard();
++            }
+         }
+         let holder = self.focused_widget();
+-        self.terminals.keyboard.back = holder.is_some_and(|holder| {
+-            self.cite.editor_id == Some(holder) || self.terminals.has(holder)
+-        });
++        let fields = [self.cite.editor_id, self.field_beside()];
++        self.terminals.keyboard.back = holder
++            .is_some_and(|holder| fields.contains(&Some(holder)) || self.terminals.has(holder));
+     }
+ 
+     /// Whether the terminal `id`, drawn as `response`, has the keyboard in this frame: as a field,
+diff --git a/docs/ROADMAP.md b/docs/ROADMAP.md
+index 6d6a566..a389308 100644
+--- a/docs/ROADMAP.md
++++ b/docs/ROADMAP.md
+@@ -14,8 +14,7 @@ laptop, in the owner's own taste.
+ 
+ It is made for its owner, who runs 5 to 15 threads on a busy day. Its desktop client is drawn with
+ egui today and moves to uwui, the owner's UI framework
+-([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md)), of which it is a program of
+-reference.
++([ADR-0001](adr/0001-a-native-client-on-egui-until-uwui.md)), whose fourth stage its port ends.
+ 
+ From 2026-11-15 to 2026-12-24 Pluto was to be a harness of its own. That work is archived
+ ([`history.md`](history.md)).
+@@ -150,15 +149,22 @@ out, and Pluto keeps what T3 lacks.
+ 
+ **Goal.** The client moves to uwui and the egui one is removed.
+ 
+-- Built beside the egui client, on the same core and protocol.
++- It is uwui's Stage 4, begun once uwui has its common base and has drawn a game's interface.
++- Built beside the egui client, on the same core and protocol. The egui client's figures are measured
++  first.
++- The heavy components are Pluto's own crates on uwui: the terminal, code, differences, Markdown,
++  conversations, the composer, web pages, PDF
++  ([ADR-0098](adr/0098-the-heavy-components-are-plutos-own-on-uwui.md)). A trial chooses the web engine:
++  CEF, or WPE on Linux with WebView2 on Windows.
+ - What the client asks of uwui is in [`uwui-needs.md`](uwui-needs.md).
+ 
+-**Exit.** The client's budgets are met on the high tier and measured on the HP; the owner works in
++**Exit.** The client holds no egui and is at least as good as the egui one on each figure; a
++conversation of 5,000 messages scrolls within the display's rate at p99. The client's budgets are met on the high tier and measured on the HP; the owner works in
+ the client on uwui only.
+ 
+-The Android app moves to uwui after the desktop client
++The Android app moves to uwui after the desktop client, at uwui's Stage 5
+ ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)); its stage is written when this one
+-ends. Until then the Kotlin app takes fixes, and an addition only when the owner asks.
++ends. The Kotlin app's start, frames, memory and power are measured before its port. Until then the Kotlin app takes fixes, and an addition only when the owner asks.
+ 
+ ### After
+ 
+diff --git a/frozen/src/ui/settings_parts.rs b/frozen/src/ui/settings_parts.rs
+index 99d398f..bba5ffb 100644
+--- a/frozen/src/ui/settings_parts.rs
++++ b/frozen/src/ui/settings_parts.rs
+@@ -397,7 +397,14 @@ pub(super) fn dialog(
+         let title = widgets::galley(ui, heading.title, bold, color, 24.0, inner - 28.0);
+         let about = widgets::galley(ui, heading.about, regular, muted, 20.0, inner);
+         let header = DIALOG_PAD + title.size().y + 4.0 + about.size().y;
+-        let bottom = 20.0 + 32.0 + DIALOG_PAD;
++        // "Cancel" goes under the other button where a narrow window has no room beside it.
++        let wide = |label| footer_rect(ui, 0.0, 0.0, label).width();
++        let under = if wide(go.label) + 8.0 + wide("Cancel") > inner {
++            40.0
++        } else {
++            0.0
++        };
++        let bottom = 20.0 + 32.0 + under + DIALOG_PAD;
+         // The content's height is known once it is drawn: another pass places it before it shows.
+         let height_id = id.with("height");
+         let known: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(0.0);
+@@ -411,9 +418,9 @@ pub(super) fn dialog(
+             .rect(frame, radius, theme::shade(12), edge, StrokeKind::Inside);
+         let left = frame.left() + DIALOG_PAD;
+         let mut at = Pos2::new(left, frame.top() + DIALOG_PAD - 2.0);
+-        let under = title.size().y + 4.0;
++        let title_height = title.size().y + 4.0;
+         ui.painter().galley(at, title, color);
+-        at.y += under;
++        at.y += title_height;
+         ui.painter().galley(at, about, muted);
+ 
+         let place = Rect::from_min_size(
+@@ -440,7 +447,12 @@ pub(super) fn dialog(
+         // Drawn in the order that Tab follows, the button that ends nothing first.
+         let (right, top) = (left + inner, place.bottom() + 20.0);
+         let accept = footer_rect(ui, right, top, go.label);
+-        let cancel = footer_rect(ui, accept.left() - 8.0, top, "Cancel");
++        let end = if under > 0.0 {
++            right
++        } else {
++            accept.left() - 8.0
++        };
++        let cancel = footer_rect(ui, end, top + under, "Cancel");
+         let mut faded = ui.new_child(UiBuilder::new().id_salt("cancel"));
+         if !heading.closes {
+             faded.disable();
+diff --git a/frozen/src/ui/drafts.rs b/frozen/src/ui/drafts.rs
+index 5b4fcf0..cee5c7e 100644
+--- a/frozen/src/ui/drafts.rs
++++ b/frozen/src/ui/drafts.rs
+@@ -5,7 +5,8 @@
+ //! by server. A message on its way keeps its draft until the server took
+ //! it: refused, or lost with the connection, it comes back to its composer.
+ //! The same file keeps the answers to the agents' questions
+-//! (`ui/question_answers.rs`).
++//! (`ui/question_answers.rs`), and the reasons and the files written on the
++//! workflows' page (`ui/workflows.rs`).
+ //!
+ //! New-thread drafts are sessions (`DraftSessionState`): starting a new
+ //! thread leaves a draft with content behind under its own key, with its
+@@ -245,29 +246,36 @@ pub(crate) fn read_draft(entry: &Value) -> ComposerDraft {
+     }
+ }
+ 
+-/// The drafts saved by the last run.
+-pub(crate) fn load(settings: Option<&std::path::Path>) -> Drafts {
+-    let value: Value = drafts_path(settings)
++/// The file as the last run wrote it, null without one.
++pub(crate) fn saved(settings: Option<&std::path::Path>) -> Value {
++    drafts_path(settings)
+         .and_then(|path| crate::persist::read_json(&path))
+-        .unwrap_or_default();
+-    let stored = value["drafts"]
+-        .as_object()
+-        .into_iter()
+-        .flatten()
+-        .map(|(key, entry)| (key.clone(), read_draft(entry)))
+-        .filter(|(_, draft)| !draft.is_empty())
+-        .collect();
+-    let sessions = value["sessions"]
+-        .as_object()
+-        .into_iter()
+-        .flatten()
+-        .map(|(key, entry)| (key.clone(), DraftSession::read(entry)))
+-        .collect();
+-    Drafts {
+-        stored,
+-        sessions,
+-        questions: crate::ui::question_answers::Questions::read(&value["answers"]),
+-        ..Default::default()
++        .unwrap_or_default()
++}
++
++impl Drafts {
++    /// The composers' drafts and the answers of the file. What was written for the workflows is
++    /// read by `ui/workflows.rs`.
++    pub(crate) fn read(saved: &Value) -> Self {
++        let stored = saved["drafts"]
++            .as_object()
++            .into_iter()
++            .flatten()
++            .map(|(key, entry)| (key.clone(), read_draft(entry)))
++            .filter(|(_, draft)| !draft.is_empty())
++            .collect();
++        let sessions = saved["sessions"]
++            .as_object()
++            .into_iter()
++            .flatten()
++            .map(|(key, entry)| (key.clone(), DraftSession::read(entry)))
++            .collect();
++        Self {
++            stored,
++            sessions,
++            questions: crate::ui::question_answers::Questions::read(&saved["answers"]),
++            ..Default::default()
++        }
+     }
+ }
+ 
+@@ -777,6 +785,7 @@ impl App {
+         self.composer_key(false).hash(&mut hasher);
+         self.drafts.revision.hash(&mut hasher);
+         self.drafts.questions.revision.hash(&mut hasher);
++        self.workflows.revision.hash(&mut hasher);
+         hasher.finish()
+     }
+ 
+@@ -861,7 +870,7 @@ impl App {
+         }
+         let answers = self.drafts.questions.saved();
+         let text = json!({"version": 1, "drafts": entries, "sessions": sessions,
+-            "answers": answers})
++            "answers": answers, "workflows": self.workflows.saved()})
+         .to_string();
+         Some((path, text))
+     }
+diff --git a/frozen/src/ui/agent_requests.rs b/frozen/src/ui/agent_requests.rs
+index 739cdb3..09bacea 100644
+--- a/frozen/src/ui/agent_requests.rs
++++ b/frozen/src/ui/agent_requests.rs
+@@ -23,6 +23,8 @@ use crate::ui::widgets;
+ const KEY: &str = "agent-request:";
+ /// Under each card, as under the timeline's rows.
+ const GAP: f32 = 16.0;
++/// What a report's switch does.
++const INCLUDE: &str = "Include the conversation";
+ 
+ /// The cards' state, by item id.
+ #[derive(Default)]
+@@ -143,8 +145,7 @@ impl App {
+             let top = card.y;
+             let whole = card.width;
+             card.width -= 46.0;
+-            let label = "Include the conversation";
+-            card.line(ui, label, body.clone(), theme::foreground());
++            card.line(ui, INCLUDE, body.clone(), theme::foreground());
+             let hint = requests::conversation_hint(trace);
+             card.line(ui, &hint, small.clone(), muted);
+             card.width = whole;
+@@ -196,7 +197,8 @@ impl App {
+         if let Some(y) = switch_y {
+             let id = format!("feedback-conversation:{}", item.id);
+             let center = content.top() + y;
+-            if crate::ui::settings::switch(ui, content.right(), center, with_conversation, &id)
++            let right = content.right();
++            if crate::ui::settings::switch(ui, right, center, with_conversation, &id, INCLUDE)
+                 && !busy
+             {
+                 clicked = Some(Click::Conversation);
+diff --git a/frozen/src/ui/widgets.rs b/frozen/src/ui/widgets.rs
+index 97f02c1..286dab7 100644
+--- a/frozen/src/ui/widgets.rs
++++ b/frozen/src/ui/widgets.rs
+@@ -146,7 +146,46 @@ pub fn radius(r: f32) -> CornerRadius {
+     CornerRadius::same(r.round() as u8)
+ }
+ 
+-/// Ghost icon button (`variant="ghost"`): transparent until hovered.
++/// Says to a screen reader what the button drawn at `response` does.
++pub fn name_button(response: &Response, name: &str) {
++    let kind = egui::WidgetType::Button;
++    response.widget_info(|| egui::WidgetInfo::labeled(kind, response.enabled(), name));
++}
++
++/// Says what the switch drawn at `response` is for, and whether it is on.
++pub fn name_switch(response: &Response, on: bool, name: &str) {
++    let kind = egui::WidgetType::Checkbox;
++    response.widget_info(|| egui::WidgetInfo::selected(kind, response.enabled(), on, name));
++}
++
++/// Says what the select drawn at `response` chooses, and what is chosen.
++pub fn name_select(response: &Response, name: &str, chosen: &str) {
++    response.widget_info(|| egui::WidgetInfo {
++        current_text_value: Some(chosen.to_owned()),
++        ..egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, response.enabled(), name)
++    });
++}
++
++/// Says what the text field at `response` holds: the words beside a field are not part of it.
++pub fn name_field(response: &Response, name: &str) {
++    let named = |node: &mut egui::accesskit::Node| node.set_label(name);
++    response.ctx.accesskit_node_builder(response.id, named);
++}
++
++/// Paints the placeholder of the empty field `response` in `line`, and tells it whole in a tip
++/// where it is cut: egui's hint text renders lighter than the same muted color elsewhere.
++pub fn placeholder(ui: &Ui, response: Response, line: Rect, words: &str, font: FontId) -> Response {
++    let whole = text_width(ui, words, font.clone());
++    text_in(ui, line, words, font, theme::muted_foreground());
++    if whole > line.width() {
++        response.on_hover_text(words)
++    } else {
++        response
++    }
++}
++
++/// Ghost icon button (`variant="ghost"`): transparent until hovered. `tooltip` is its name too:
++/// an icon alone says nothing to a screen reader.
+ pub fn icon_button(
+     ui: &mut Ui,
+     rect: Rect,
+@@ -156,11 +195,9 @@ pub fn icon_button(
+     tint: Color32,
+     tooltip: &str,
+ ) -> Response {
++    debug_assert!(!tooltip.is_empty(), "{icon} has no name");
+     let response = ui.interact(rect, ui.id().with(id), Sense::click());
+-    // Screen readers name an icon by its tooltip.
+-    response.widget_info(|| {
+-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
+-    });
++    name_button(&response, tooltip);
+     if response.hovered() {
+         ui.painter()
+             .rect_filled(rect, radius(theme::CONTROL_RADIUS as f32), theme::accent());
+@@ -171,11 +208,29 @@ pub fn icon_button(
+         tint
+     };
+     theme::paint_icon(ui, icon, rect, icon_size, tint);
+-    if tooltip.is_empty() {
+-        response
+-    } else {
+-        response.on_hover_text(tooltip)
++    response.on_hover_text(tooltip)
++}
++
++/// An `icon_button` drawn only while `shown`, or while it has the keyboard, which always
++/// reaches it.
++pub fn icon_button_while(
++    shown: bool,
++    ui: &mut Ui,
++    rect: Rect,
++    id: impl egui::AsIdSalt,
++    icon: &str,
++    icon_size: f32,
++    tooltip: &str,
++) -> Response {
++    let salt = egui::Id::new(id);
++    let place = ui.id().with(salt);
++    if shown || ui.memory(|memory| memory.has_focus(place)) {
++        let tint = theme::muted_foreground();
++        return icon_button(ui, rect, salt, icon, icon_size, tint, tooltip);
+     }
++    let response = ui.interact(rect, place, Sense::click());
++    name_button(&response, tooltip);
++    response
+ }
+ 
+ /// A galley whose text the pointer selects (drag, double click) and Ctrl+C
+
+diff --git a/frozen/src/ui/changed_files.rs b/frozen/src/ui/changed_files.rs
+index 8680624..d264da8 100644
+--- a/frozen/src/ui/changed_files.rs
++++ b/frozen/src/ui/changed_files.rs
+@@ -187,7 +187,9 @@ impl App {
+             .and_then(|t| self.state.projects.iter().find(|p| p.id == t.project_id))
+             .map_or("Project folder", |p| p.title.as_str());
+         let rows = card_rows(changes, project, all_expanded, &self.expansion.groups);
+-        let unlisted = changes.unlisted();
++        // The panel's diff is the main thread's: another thread offers none.
++        let offers_diff = !self.in_panel();
++        let unlisted = if offers_diff { changes.unlisted() } else { 0 };
+         let footer = if unlisted > 0 { 32.0 } else { 0.0 };
+         let height = 40.0 + 8.0 + rows.len() as f32 * 28.0 + 8.0 + footer;
+         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+@@ -200,7 +202,9 @@ impl App {
+         let count = totals.count;
+         let label = format!("{count} changed file{}", if count == 1 { "" } else { "s" });
+         // "Open diff" keeps its label from 24rem of card (`@[24rem]/changed-files`).
+-        let open_width = if width >= 384.0 {
++        let open_width = if !offers_diff {
++            0.0
++        } else if width >= 384.0 {
+             20.0 + widgets::text_width(ui, "Open diff", font(12.0, Weight::Medium)) + 7.0
+         } else {
+             24.0
+@@ -239,25 +243,27 @@ impl App {
+                 theme::diff_deletion(),
+             );
+         }
+-        let (response, color) = ghost_button(ui, open, ("open-diff", turn_id), "Open diff");
+-        theme::paint_icon(
+-            ui,
+-            "file-diff",
+-            Rect::from_min_size(open.min + Vec2::new(6.0, 0.0), Vec2::new(12.0, 24.0)),
+-            12.0,
+-            color,
+-        );
+-        if open_width > 24.0 {
+-            widgets::text_in(
++        if offers_diff {
++            let (response, color) = ghost_button(ui, open, ("open-diff", turn_id), "Open diff");
++            theme::paint_icon(
+                 ui,
+-                Rect::from_min_max(open.min + Vec2::new(20.0, 0.0), open.max),
+-                "Open diff",
+-                font(12.0, Weight::Medium),
++                "file-diff",
++                Rect::from_min_size(open.min + Vec2::new(6.0, 0.0), Vec2::new(12.0, 24.0)),
++                12.0,
+                 color,
+             );
+-        }
+-        if response.on_hover_text("Open diff").clicked() {
+-            self.open_whole_diff(changes);
++            if open_width > 24.0 {
++                widgets::text_in(
++                    ui,
++                    Rect::from_min_max(open.min + Vec2::new(20.0, 0.0), open.max),
++                    "Open diff",
++                    font(12.0, Weight::Medium),
++                    color,
++                );
++            }
++            if response.on_hover_text("Open diff").clicked() {
++                self.open_whole_diff(changes);
++            }
+         }
+         if has_dirs {
+             let toggle = Rect::from_min_size(
+@@ -431,8 +437,10 @@ impl App {
+                 );
+             }
+             if response.clicked() {
+-                if row.kind == RowKind::File {
++                if row.kind == RowKind::File && offers_diff {
+                     self.open_run_diff(changes, row.diff_path);
++                } else if row.kind == RowKind::File {
++                    self.open_markdown_file(row.diff_path.as_deref().unwrap_or(&row.name));
+                 } else {
+                     if !self.expansion.groups.remove(&row.key) {
+                         self.expansion.groups.insert(row.key);
+diff --git a/frozen/src/ui/drafts.rs b/frozen/src/ui/drafts.rs
+index 128b7f0..5b4fcf0 100644
+--- a/frozen/src/ui/drafts.rs
++++ b/frozen/src/ui/drafts.rs
+@@ -624,7 +624,8 @@ impl App {
+     }
+ 
+     fn put_back(&mut self, composer: &str, draft: ComposerDraft) {
+-        let open = self.composer_key(false) == composer;
++        // The composer is the main thread's: what comes back to the panel's waits in its draft.
++        let open = !self.in_panel() && self.composer_key(false) == composer;
+         if open && let Some(edit) = self.queue.editing.as_mut() {
+             // A queued message holds the composer: the thread's own draft waits in the edit,
+             // and the composer takes it back when the edit ends.

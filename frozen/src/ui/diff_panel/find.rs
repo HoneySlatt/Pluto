@@ -84,7 +84,7 @@ struct Match {
 }
 
 /// A match in the cell being drawn.
-pub(super) struct Mark {
+pub(crate) struct Mark {
     pub(super) bytes: Range<usize>,
     pub(super) current: bool,
 }

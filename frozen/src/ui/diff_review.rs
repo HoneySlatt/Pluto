@@ -7,6 +7,11 @@
 //!
 //! Lines are counted over the patch's hunks (`isPartial`'s indices):
 //! expanded unchanged context cannot be commented.
+//!
+//! The Code tab of a pull request selects its lines with the same numbers
+//! (`choose_lines`) and hands them to an agent as the same record
+//! (`record_of`); its own form and what waits for a review are in
+//! `pull_requests::remarks`.
 use std::collections::HashMap;
 
 use eframe::egui::{self, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
@@ -34,8 +39,88 @@ pub(crate) struct Review {
     /// The section the panel shows (`reviewSectionId`, its title).
     pub(crate) section: Option<(String, String)>,
     annotations: HashMap<String, Vec<Annotation>>,
-    /// (file, anchor, head) of a drag on the line numbers.
-    drag: Option<(String, usize, usize)>,
+    drag: Option<Drag>,
+}
+
+/// (file, anchor, head) of a drag on the line numbers.
+pub(crate) type Drag = (String, usize, usize);
+
+/// The numbers of the line at `index` of a file, which start or go on with the `drag` that selects
+/// lines; the first and the last one once the pointer lets go. The selected ones are tinted.
+pub(crate) fn choose_lines(
+    ui: &Ui,
+    gutter: Rect,
+    (file, index): (&str, usize),
+    sense: Sense,
+    drag: &mut Option<Drag>,
+) -> Option<(usize, usize)> {
+    let response = ui.interact(gutter, ui.id().with(("review-gutter", file, index)), sense);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.drag_started() || response.is_pointer_button_down_on() && drag.is_none() {
+        *drag = Some((file.to_owned(), index, index));
+    }
+    let pressed = ui.input(|i| i.pointer.primary_down());
+    if let Some((drag_file, _, head)) = drag
+        && drag_file == file
+        && pressed
+        && ui
+            .input(|i| i.pointer.latest_pos())
+            .is_some_and(|p| p.y >= gutter.top() && p.y < gutter.bottom())
+    {
+        *head = index;
+    }
+    if let Some((drag_file, anchor, head)) = drag
+        && drag_file == file
+        && (*anchor.min(head)..=*anchor.max(head)).contains(&index)
+    {
+        tint_line(ui, gutter);
+    }
+    let over = |(drag_file, _, head): &mut Drag| {
+        !pressed
+            && drag_file == file
+            && (response.drag_stopped() || response.clicked() || index == *head)
+    };
+    let (_, anchor, head) = drag.take_if(over)?;
+    Some((anchor.min(head), anchor.max(head)))
+}
+
+/// The line whose numbers are at `gutter` is selected.
+pub(crate) fn tint_line(ui: &Ui, gutter: Rect) {
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            gutter.min,
+            Pos2::new(ui.max_rect().right(), gutter.bottom()),
+        ),
+        0.0,
+        theme::alpha(theme::primary(), 0.12),
+    );
+}
+
+/// What is said of `lines` as it goes in the composer. `first` is the place of the first of them
+/// among those of the file's hunks.
+pub(crate) fn record_of(
+    id: &str,
+    (section_id, section_title): (&str, &str),
+    file_path: &str,
+    (first, lines): (usize, &[&Line]),
+    text: &str,
+) -> serde_json::Value {
+    crate::ui::composer_context::review_comment_record(
+        &crate::ui::composer_context::ReviewComment {
+            id,
+            section_id,
+            section_title,
+            file_path,
+            start_index: first,
+            end_index: first + lines.len().saturating_sub(1),
+            range_label: &range_label(lines),
+            text,
+            diff: &excerpt(lines),
+            fence_language: "diff",
+        },
+    )
 }
 
 fn number(line: &Line) -> u32 {
@@ -114,64 +199,25 @@ impl App {
         if self.review.section.is_none() {
             return;
         }
-        let response = ui.interact(
-            gutter,
-            ui.id().with(("review-gutter", file, index)),
-            Sense::click_and_drag(),
-        );
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if response.drag_started()
-            || response.is_pointer_button_down_on() && self.review.drag.is_none()
-        {
-            self.review.drag = Some((file.to_owned(), index, index));
-        }
-        let pressed = ui.input(|i| i.pointer.primary_down());
-        if let Some((drag_file, _, head)) = &mut self.review.drag
-            && drag_file == file
-            && pressed
-            && ui
-                .input(|i| i.pointer.latest_pos())
-                .is_some_and(|p| p.y >= gutter.top() && p.y < gutter.bottom())
-        {
-            *head = index;
-        }
-        // The selected rows, tinted.
-        if let Some((drag_file, anchor, head)) = &self.review.drag
-            && drag_file == file
-            && (*anchor.min(head)..=*anchor.max(head)).contains(&index)
-        {
-            ui.painter().rect_filled(
-                Rect::from_min_max(
-                    gutter.min,
-                    Pos2::new(ui.max_rect().right(), gutter.bottom()),
-                ),
-                0.0,
-                theme::alpha(theme::primary(), 0.12),
-            );
-        }
-        if !pressed
-            && let Some((drag_file, anchor, head)) = self.review.drag.clone()
-            && drag_file == file
-            && (response.drag_stopped() || response.clicked() || index == head)
-        {
-            self.review.drag = None;
-            let Some(key) = self.review_key() else {
-                return;
-            };
-            let list = self.review.annotations.entry(key).or_default();
-            list.retain(|a| a.draft.is_none());
-            list.push(Annotation {
-                id: uuid::Uuid::new_v4().to_string(),
-                file: file.to_owned(),
-                start: anchor.min(head),
-                end: anchor.max(head),
-                draft: Some(String::new()),
-                text: String::new(),
-                focus: true,
-            });
-        }
+        let sense = Sense::click_and_drag();
+        let drag = &mut self.review.drag;
+        let Some((start, end)) = choose_lines(ui, gutter, (file, index), sense, drag) else {
+            return;
+        };
+        let Some(key) = self.review_key() else {
+            return;
+        };
+        let list = self.review.annotations.entry(key).or_default();
+        list.retain(|a| a.draft.is_none());
+        list.push(Annotation {
+            id: uuid::Uuid::new_v4().to_string(),
+            file: file.to_owned(),
+            start,
+            end,
+            draft: Some(String::new()),
+            text: String::new(),
+            focus: true,
+        });
     }
 
     /// The comments and draft that end on line `index`, under its row.
@@ -384,19 +430,12 @@ impl App {
                 .skip(annotation.start)
                 .take(annotation.end + 1 - annotation.start)
                 .collect();
-            let record = crate::ui::composer_context::review_comment_record(
-                &crate::ui::composer_context::ReviewComment {
-                    id: &annotation.id,
-                    section_id: &section_id,
-                    section_title: &section_title,
-                    file_path: &file_path,
-                    start_index: annotation.start,
-                    end_index: annotation.end,
-                    range_label: &range_label(&lines),
-                    text: &text,
-                    diff: &excerpt(&lines),
-                    fence_language: "diff",
-                },
+            let record = record_of(
+                &annotation.id,
+                (&section_id, &section_title),
+                &file_path,
+                (annotation.start, &lines),
+                &text,
             );
             annotation.draft = None;
             annotation.text = text;

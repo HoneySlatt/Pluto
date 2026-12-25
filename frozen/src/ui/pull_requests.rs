@@ -8,20 +8,25 @@
 //! upstream, the rows (state and conflict glyphs, number, title, checks and
 //! review verdict, line counts, author, repository, labels, update time), the
 //! loading ghost and the empty and error states, and the panel beside the list
-//! where a pull request is read (`tab`, `view`) and acted on (`actions`,
-//! `words`, `asking`, `writing`).
+//! where a pull request is read (`tab`, `view`, `code`, `artifacts`) and acted on
+//! (`actions`, `words`, `remarks`, `stack`, `asking`, `writing`).
 //!
 //! What is read of pull requests, here and everywhere they show, is in one
-//! `Cache`; what is done to them goes through one `Writes`.
+//! `Cache`, but for what they change, which comes over HTTP (`fetching`) and
+//! is in one `Shelf`; what is done to them goes through one `Writes`.
 //!
 //! Not ported: line-count backfill (`pullRequests.listStats`),
-//! paging past the first 99 rows per repository, stacks (whose pull requests
-//! are merged on their forge), avatars (initials are shown) and the condensed
-//! topbar.
+//! paging past the first 99 rows per repository, avatars (initials are shown)
+//! and the condensed topbar.
 mod actions;
+mod artifacts;
 mod asking;
+mod code;
+mod fetching;
 mod glyphs;
 mod keys;
+mod remarks;
+mod stack;
 mod summary;
 mod tab;
 #[cfg(test)]
@@ -39,6 +44,7 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Strok
 use pluto_core::access::Grants;
 use pluto_core::forge::{Label, Person, one_line};
 use pluto_core::pull_requests::cache::{Cache, LISTED};
+use pluto_core::pull_requests::changes::{Of, Shelf};
 use pluto_core::pull_requests::rights::Method;
 use pluto_core::pull_requests::writes::Writes;
 use pluto_core::pull_requests::{Failure, Reference, Standing};
@@ -119,6 +125,15 @@ pub struct PullRequestsState {
     menu: Option<context_menu::State>,
     /// What was read of them, for every place that shows one.
     pub(crate) cache: Cache,
+    /// What they change, the pages of it that are on their way, and which one shows.
+    changes: Shelf,
+    fetches: Vec<fetching::Fetch>,
+    showing: Option<Of>,
+    /// The reader asked for the one that shows again.
+    read_again: bool,
+    /// The tree of the files changed is open, and the files for tests are left out.
+    tree: bool,
+    hide_tests: bool,
     grouped: Option<Grouped>,
     /// The one beside the list, and whether its panel is open.
     pub(crate) opened: Option<Opened>,
@@ -158,6 +173,12 @@ impl Default for PullRequestsState {
             sort: "ready",
             menu: None,
             cache: Cache::default(),
+            changes: Shelf::default(),
+            fetches: Vec::new(),
+            showing: None,
+            read_again: false,
+            tree: false,
+            hide_tests: false,
             grouped: None,
             opened: None,
             panel: false,

@@ -4,9 +4,11 @@
 
 use serde_json::Value;
 
-use super::writes::{After, Write};
+use super::stacks::same_commit;
+use super::viewed::Keeper;
+use super::writes::{After, LineComment, Write};
 use super::{ChecksState, Detail, Mergeability, State};
-use crate::forge::{Person, line_of, words};
+use crate::forge::{Comment, Person, line_of, words};
 use crate::version::server_behind;
 
 words! {
@@ -100,11 +102,22 @@ pub struct Rights {
     /// Those the forge has and the repository allows, in the forge's order.
     pub methods: Vec<Method>,
     pub updates: Vec<Update>,
+    /// The forge gives what the pull request changes.
+    pub diff: bool,
+    /// Who keeps which files were read.
+    pub viewed: Option<Keeper>,
     pub comment: bool,
     pub reply: bool,
     /// A thread may still say that it is not to be resolved.
     pub resolve: bool,
     pub rulings: Vec<Ruling>,
+    /// A review takes comments on lines, and on several of them at once.
+    pub comment_lines: bool,
+    pub comment_ranges: bool,
+    /// The forge lets comments be changed: which ones, `edits` says.
+    pub edit_comments: bool,
+    /// Who this account is on the forge.
+    viewer: String,
     /// The forge keeps the approval of this account without counting it.
     pub advisory: bool,
     pub reviewers: bool,
@@ -114,8 +127,16 @@ pub struct Rights {
     pub edit: bool,
     pub maintainers: bool,
     pub reactions: bool,
-    /// The forge merges a stack of pull requests together.
+    /// The forge has pull requests that go into one another, and merges those below with one.
     pub stacks: bool,
+    /// It does so when it is told which ones; else a merge brings them by itself.
+    pub stack_merges: bool,
+    /// It may do it by itself, once they all can be.
+    pub stack_arms: bool,
+    /// Their branches can all be written again at once.
+    pub stack_rebases: bool,
+    /// The forge keeps things with a pull request, which the server reads.
+    pub(super) artifacts: bool,
 }
 
 /// The words of a list that `of` knows, each once.
@@ -174,12 +195,22 @@ impl Rights {
             None => author || actions.contains(&Action::Merge),
         };
         let comment = host["comment"] == true && own["comment"] == true;
+        let stacks_act = host["stacks"] == true && host["stackActions"] == true;
         Self {
+            comment_lines: host["review"]["inlineComment"] == true && own["comment"] == true,
+            comment_ranges: host["review"]["rangeComment"] == true,
+            edit_comments: host["edit"]["comment"] == true,
+            viewer: login,
             methods,
             updates: both(
                 known(&host["updateMethods"], update),
                 &known(&own["updateMethods"], update),
             ),
+            diff: host["diff"] == true,
+            viewed: match host["viewedFiles"].as_str().map(Keeper::of) {
+                Some(Keeper::Unknown(_)) | None => None,
+                keeper => keeper,
+            },
             comment,
             reply: host["review"]["reply"] == true && own["comment"] == true,
             resolve: host["review"]["resolve"] == true && own["resolve"] == true,
@@ -198,13 +229,28 @@ impl Rights {
             edit: host["edit"]["changeRequest"] == true && own.is_object() && edits,
             maintainers: host["edit"]["maintainerEdits"] == true && own["maintainerEdits"] == true,
             reactions: host["reactions"] == true && own.is_object(),
-            stacks: host["stacks"] == true && host["stackActions"] == true,
+            stacks: host["stacks"] == true,
+            stack_merges: stacks_act,
+            stack_arms: stacks_act && host["stackAutoMerge"] == true,
+            stack_rebases: stacks_act && own["stackRebase"] == true,
+            artifacts: host["artifacts"] == true,
             actions,
         }
     }
 
     pub fn can(&self, action: &Action) -> bool {
         self.actions.contains(action)
+    }
+
+    /// Whether this account may change the text of `comment`: what the forge says of it, or its own
+    /// ones (`canEditPullRequestComment`).
+    pub fn edits(&self, comment: &Comment) -> bool {
+        let own = || {
+            let author = comment.author.as_ref();
+            !self.viewer.is_empty()
+                && author.is_some_and(|author| author.login.eq_ignore_ascii_case(&self.viewer))
+        };
+        self.edit_comments && comment.kind.is_some() && comment.editable.unwrap_or_else(own)
     }
 }
 
@@ -280,6 +326,27 @@ impl Detail {
                     && at(sha)
             }
             Write::Disarm => open && self.armed() && can(Action::DisableAutoMerge),
+            Write::MergeStack {
+                method,
+                sha,
+                auto,
+                scope,
+            } => {
+                let allowed = match auto {
+                    true => rights.stack_arms && !self.armed() && can(Action::EnableAutoMerge),
+                    false => rights.stack_merges && self.queue.is_none() && can(Action::Merge),
+                };
+                // The last of those that it names is this one, at the commit that was read.
+                let own = scope
+                    .heads
+                    .last()
+                    .is_some_and(|(number, head)| *number == self.number && same_commit(head, sha));
+                self.lands() && allowed && rights.methods.contains(method) && at(sha) && own
+            }
+            Write::DisarmStack(_) => {
+                open && self.armed() && rights.stack_arms && can(Action::DisableAutoMerge)
+            }
+            Write::RebaseStack { scope, .. } => rights.stack_rebases && !scope.heads.is_empty(),
             Write::Update { how, sha } => {
                 open && self.behind.is_some()
                     && self.mergeability == Mergeability::Mergeable
@@ -309,34 +376,59 @@ impl Detail {
                         Some(After::Reopen) => self.may(&Write::Reopen),
                     }
             }
-            Write::Review { ruling, sha, .. } => open && rights.rulings.contains(ruling) && at(sha),
+            Write::Review {
+                ruling,
+                sha,
+                comments,
+                ..
+            } => {
+                open && rights.rulings.contains(ruling)
+                    && at(sha)
+                    && (comments.is_empty() || rights.comment_lines)
+            }
             Write::Reply { .. } => rights.reply,
+            Write::Edit { .. } => rights.edit_comments,
             Write::Resolve { .. } => rights.resolve,
             Write::React { .. } => rights.reactions,
             Write::Title(_) | Write::Description(_) => rights.edit,
             Write::Reviewers { .. } => rights.reviewers,
             Write::Labels { .. } => rights.labels,
+            Write::Viewed(_) => rights.viewed.is_some(),
         }
     }
 
     /// A review of the commit `sha`, as its forge takes it.
-    pub fn review(&self, ruling: Ruling, body: String, sha: String) -> Write {
-        // One request takes both, for these (`submitReview` of each host's provider).
+    pub fn review(
+        &self,
+        ruling: Ruling,
+        body: String,
+        sha: String,
+        comments: Vec<LineComment>,
+    ) -> Write {
+        // One request takes all of it, for these (`submitReview` of each host's provider).
         let at_once = match self.provider.as_str() {
             "github" | "forgejo" | "gitcafe" | "tanstack-source" | "cursor-origin" => true,
-            // It asks for changes before it comments, and approves after.
-            "gitlab" => ruling == Ruling::RequestChanges,
+            // It asks for changes before it comments, line by line then as a whole, and approves
+            // after.
+            "gitlab" => ruling == Ruling::RequestChanges && comments.is_empty(),
             // Bitbucket comments, then gives the verdict. Another one may do the same.
             _ => false,
         };
         // A comment alone is a single request everywhere.
-        let two = ruling != Ruling::Comment && !body.trim().is_empty();
+        let several = !comments.is_empty() || ruling != Ruling::Comment && !body.trim().is_empty();
         Write::Review {
-            summary_first: two && !at_once,
+            in_parts: several && !at_once,
             ruling,
             body,
             sha,
+            comments,
         }
+    }
+
+    /// Whether its forge refuses that verdict without a summary, whatever is said of the lines
+    /// (`reviewSummaryRequired`).
+    pub fn needs_summary(&self, ruling: &Ruling) -> bool {
+        self.provider == "forgejo" && *ruling == Ruling::RequestChanges
     }
 
     /// Whether what this account may do is tied to a commit: a server that cannot do that offers

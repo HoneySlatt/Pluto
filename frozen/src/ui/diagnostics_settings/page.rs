@@ -16,9 +16,9 @@ use pluto_core::diagnostics::{
 
 use super::{Asked, DiagnosticsSettings, LongText};
 use crate::app::App;
+use crate::diff::grouped;
 use crate::protocol::UNKNOWN_REQUEST;
 use crate::theme::{self, Weight, font};
-use crate::ui::content_search::grouped;
 use crate::ui::settings::{format_bytes, relative_time_label};
 use crate::ui::settings_parts::{
     BUTTON, Button, Look, PAD, Sheet, Tone, follow_keyboard, hairline, icon_button, told, wrapped,

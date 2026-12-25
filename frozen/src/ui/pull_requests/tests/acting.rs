@@ -210,34 +210,6 @@ fn a_merge_past_the_checks_is_in_the_menu() {
 }
 
 #[test]
-fn a_stack_is_merged_on_its_forge() {
-    let mut forge = opened(
-        Kind::GitHub,
-        json!({"stack": {"layers": [{"number": 11}, {"number": 12}]}}),
-    );
-    forge.slow = vec!["pullRequests.stack"];
-    forge.client.click("Merge");
-    forge.serve();
-    assert!(forge.shows("Checking stack membership…"));
-    forge.client.click("Merge");
-    forge.arrive(false);
-    let words = "It is in a stack of 2, which are merged together. Merge it on GitHub.";
-    assert!(forge.shows(words), "{:?}", texts(&forge));
-    forge.client.click("Merge");
-    assert_eq!(forge.writes(), []);
-
-    let mut forge = opened(Kind::GitHub, json!({}));
-    forge
-        .refuses
-        .insert("pullRequests.stack", "No answer".into());
-    forge.client.click("Merge");
-    forge.serve();
-    assert!(forge.shows("Couldn't check stack membership."));
-    forge.client.click("Merge");
-    assert_eq!(forge.writes(), []);
-}
-
-#[test]
 fn commits_pushed_since_are_said_and_nothing_is_sent_for_them() {
     let mut forge = opened(Kind::GitHub, json!({}));
     forge.client.click("Merge");

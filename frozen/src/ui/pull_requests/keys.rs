@@ -22,6 +22,8 @@ pub(super) struct Reading {
     pub alone: bool,
     /// A control of it has the keyboard.
     pub holds: bool,
+    /// What has it goes along the lines of a file, with the keys that would scroll.
+    pub goes_along: bool,
 }
 
 /// What a key asks of the page; `pressing` when a control answers Space itself.
@@ -68,7 +70,7 @@ impl App {
             return;
         };
         let focused = ui.memory(|memory| memory.focused());
-        if focused.is_some_and(|control| is_field(ui, control)) {
+        if focused.is_some_and(|control| reading.goes_along || is_field(ui, control)) {
             return;
         }
         let own = match focused {

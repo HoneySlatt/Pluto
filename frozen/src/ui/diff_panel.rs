@@ -3,13 +3,15 @@
 //! expand unchanged context on demand (`review.getDiffFileContents`, Pierre's
 //! `expandHunk` with 100-line steps), and the branch scope picks its base
 //! ref (`vcs.listRefs`).
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, text::LayoutJob};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::diff::{self, Block, FileDiff, FileStatus, LineKind};
+use crate::diff::{self, Block, FileDiff, FileStatus, Gap, LineKind, gaps};
+use crate::highlight::Highlighter;
 use crate::theme::{self, Weight, font};
 use crate::timeline::repository_file_path;
 use crate::ui::context_menu::{self, Item};
@@ -287,12 +289,12 @@ impl DiffScope {
 
 const HEADER: f32 = 52.0;
 const TOOLBAR: f32 = 28.0;
-const FILE_HEADER: f32 = 32.0;
+pub(crate) const FILE_HEADER: f32 = 32.0;
 /// The code line (20px at the default code size).
-fn code_line_height() -> f32 {
+pub(crate) fn code_line_height() -> f32 {
     theme::code_line(20.0)
 }
-const SEPARATOR: f32 = 24.0;
+pub(crate) const SEPARATOR: f32 = 24.0;
 const MODIFIED: Color32 = Color32::from_rgb(0, 159, 255); // --diffs-modified-base
 /// Pierre's addition and deletion bases, or the Diff colors override
 /// (`--diffs-addition-color-override`).
@@ -972,53 +974,19 @@ impl App {
         self.diff_list_overflows = output.content_size.y > output.inner_rect.height() + 0.5;
     }
 
-    /// The diff style's two halves, stacked and split, from `at`.
     fn diff_layout_toggle(&mut self, ui: &mut Ui, at: Pos2) {
-        let segmented = Rect::from_min_size(at, Vec2::new(LAYOUT_TOGGLE, 28.0));
-        ui.painter()
-            .rect_filled(segmented, CornerRadius::same(10), theme::overlay(0.032));
-        let unified =
-            Rect::from_min_size(segmented.min + Vec2::new(2.0, 2.0), Vec2::new(32.0, 24.0));
-        let split = unified.translate(Vec2::new(34.0, 0.0));
-        for (button, icon, tip, is_split) in [
-            (unified, "rows-3", "Stacked diff view", false),
-            (split, "columns-2", "Split diff view", true),
-        ] {
-            let active = self.diff_split == is_split;
-            let response = ui
-                .interact(
-                    button,
-                    ui.id().with(("diff-style", is_split)),
-                    Sense::click(),
-                )
-                .on_hover_text(tip);
-            if active {
-                ui.painter()
-                    .rect_filled(button, CornerRadius::same(8), theme::overlay(0.0576));
-            } else if response.hovered() {
-                ui.painter()
-                    .rect_filled(button, CornerRadius::same(8), theme::accent());
-            }
-            theme::paint_icon(
-                ui,
-                icon,
-                button,
-                14.0,
-                if active || response.hovered() {
-                    theme::foreground()
-                } else {
-                    theme::muted_foreground()
-                },
-            );
-            if response.clicked() {
-                // The toolbar toggle changes the `diffLayout` setting too.
-                self.update_setting(
-                    crate::ui::settings::Store::Client,
-                    "diffLayout",
-                    json!(if is_split { "split" } else { "stacked" }),
-                );
-            }
+        if let Some(split) = layout_toggle(ui, at, self.diff_split) {
+            self.set_diff_layout(split);
         }
+    }
+
+    /// The toolbar's toggle changes the `diffLayout` setting too.
+    pub(crate) fn set_diff_layout(&mut self, split: bool) {
+        self.update_setting(
+            crate::ui::settings::Store::Client,
+            "diffLayout",
+            json!(if split { "split" } else { "stacked" }),
+        );
     }
 
     /// The scope menu's button.
@@ -1235,7 +1203,6 @@ impl App {
         let item_right = aside.right() - 16.0;
         let mut y = header.bottom() + 12.0;
         // Indent guides (`fg-muted` at 25%) show while the tree is hovered, at 75%.
-        let guide = theme::alpha(Color32::from_rgb(0x84, 0x84, 0x8a), 0.25 * 0.75);
         let show_guides = ui.rect_contains_pointer(aside);
         let mut select: Option<String> = None;
         for (index, row) in rows.iter().enumerate() {
@@ -1247,92 +1214,7 @@ impl App {
             let response =
                 ui.interact(item, ui.id().with(("diff-tree-row", index)), Sense::click());
             let selected = !row.directory && self.diff_tree_selected.as_deref() == Some(&row.path);
-            if selected {
-                painter.rect_filled(
-                    item,
-                    CornerRadius::same(5),
-                    theme::alpha(theme::foreground(), 0.12),
-                );
-            } else if response.hovered() {
-                painter.rect_filled(
-                    item,
-                    CornerRadius::same(5),
-                    theme::alpha(theme::foreground(), 0.07),
-                );
-            }
-            // One indent guide per ancestor level, centered on its icon slot.
-            for level in 0..row.depth * usize::from(show_guides) {
-                let x = item.left() + 6.0 + level as f32 * 19.0 + 7.5;
-                painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(x, item.top()), Pos2::new(x + 1.0, item.bottom())),
-                    0.0,
-                    guide,
-                );
-            }
-            let slot = Rect::from_min_size(
-                Pos2::new(item.left() + 6.0 + row.depth as f32 * 19.0, item.top()),
-                Vec2::new(16.0, 24.0),
-            );
-            let status_color = row.status.map(status_color);
-            if row.directory {
-                theme::paint_icon(
-                    ui,
-                    if row.open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    // Pierre's chevron is wider than a 16px Lucide one.
-                    slot.translate(Vec2::new(0.0, 1.0)),
-                    20.0,
-                    Color32::from_rgb(0x84, 0x84, 0x8a),
-                );
-            } else {
-                let extension = row.name.rsplit('.').next().unwrap_or_default();
-                let (icon, color) = crate::ui::markdown::language_icon(extension)
-                    .unwrap_or(("file-text", Color32::from_rgb(0xad, 0xad, 0xb1)));
-                theme::paint_icon(ui, icon, slot, 16.0, color);
-            }
-            let name_color = if row.directory {
-                theme::foreground()
-            } else {
-                status_color.unwrap_or(theme::foreground())
-            };
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(
-                    // Folder names sit 5px after the chevron, file names 4px after the icon.
-                    Pos2::new(
-                        slot.right() + if row.directory { 5.0 } else { 4.0 },
-                        item.top(),
-                    ),
-                    Pos2::new(item.right() - 22.0, item.bottom()),
-                ),
-                &row.name,
-                font(12.0, Weight::Regular),
-                name_color,
-            );
-            // Git lane: a dot for folders with changes, the letter for files.
-            let lane = Pos2::new(item.right() - 11.5, item.center().y + 1.0);
-            if row.directory {
-                // A folder holding changes always shows the modified color.
-                painter.circle_filled(lane, 3.0, theme::alpha(TREE_MODIFIED, 0.5));
-            } else if let (Some(status), Some(color)) = (row.status, status_color) {
-                let letter = match status {
-                    FileStatus::Added => "A",
-                    FileStatus::Deleted => "D",
-                    FileStatus::Renamed => "R",
-                    FileStatus::Modified => "M",
-                };
-                let width = widgets::text_width(ui, letter, font(12.0, Weight::SemiBold));
-                widgets::text_in(
-                    ui,
-                    Rect::from_min_max(Pos2::new(item.right() - 7.0 - width, item.top()), item.max),
-                    letter,
-                    font(12.0, Weight::SemiBold),
-                    color,
-                );
-            }
+            row.show(ui, item, &response, selected, show_guides);
             if response.clicked() {
                 if row.directory {
                     if !self.diff_tree_collapsed.remove(&row.path) {
@@ -1473,78 +1355,25 @@ impl App {
         open: bool,
         width: f32,
     ) -> bool {
-        let (row, _) = ui.allocate_exact_size(Vec2::new(width, FILE_HEADER), Sense::hover());
-        let response = ui.interact(row, ui.id().with(("diff-file", &file.path)), Sense::click());
-        widgets::name_button(&response, &file.path);
-        if open {
-            ui.painter().rect_filled(
-                Rect::from_min_size(row.min, Vec2::new(3.0, row.height())),
-                0.0,
-                theme::overlay(0.25),
-            );
-        }
-        let chevron = Rect::from_min_size(
-            Pos2::new(row.left() + 6.0, row.top() + 6.0),
-            Vec2::splat(20.0),
-        );
-        if open {
-            ui.painter()
-                .rect_filled(chevron, CornerRadius::same(6), theme::accent());
-        }
-        theme::paint_icon(
-            ui,
-            if open {
-                "chevron-down"
-            } else {
-                "chevron-right"
-            },
-            chevron,
-            16.0,
-            MODIFIED,
-        );
-        let (status_icon, status_color) = match file.status {
-            FileStatus::Added => ("diffs-symbol-added", added()),
-            FileStatus::Deleted => ("diffs-symbol-deleted", deleted()),
-            FileStatus::Renamed => ("diffs-symbol-moved", MODIFIED),
-            FileStatus::Modified => ("diffs-symbol-modified", MODIFIED),
+        let heading = Heading {
+            path: &file.path,
+            name: &file.path,
+            status: file.status,
+            counts: Some((file.additions.into(), file.deletions.into())),
+            open,
+            aside: 0.0,
         };
-        theme::paint_icon(
-            ui,
-            status_icon,
-            Rect::from_min_size(
-                Pos2::new(row.left() + 34.0, row.top()),
-                Vec2::new(16.0, row.height()),
-            ),
-            16.0,
-            status_color,
-        );
-        let path_font = font(13.0, Weight::Regular);
-        let path_width = widgets::text_in(
-            ui,
-            Rect::from_min_max(
-                Pos2::new(row.left() + 58.0, row.top()),
-                Pos2::new(row.right() - 110.0, row.bottom()),
-            ),
-            &file.path,
-            path_font.clone(),
-            theme::foreground(),
-        );
+        let head = heading.show(ui, width);
+        let response = &head.row;
         // `openDiffFilePrimaryAction`: the path opens the file in a tab, or in the editor when it
         // lies outside the thread's folder, which the tab reads below.
         let place = self.diff_file_place(&file.path);
-        let path_rect = Rect::from_min_size(
-            Pos2::new(row.left() + 58.0, row.top()),
-            Vec2::new(path_width, row.height()),
-        );
         let sense = if place.is_some() {
             Sense::click()
         } else {
             Sense::hover()
         };
-        let mut path_click = ui.interact(path_rect, ui.id().with(("diff-open", &file.path)), sense);
-        if widgets::text_width(ui, &file.path, path_font) > path_width + 1.0 {
-            path_click = path_click.on_hover_text(&file.path);
-        }
+        let path_click = head.path(ui, &heading, sense);
         if let Some((inside, absolute)) = &place {
             widgets::name_button(&path_click, &format!("Open {}", file.path));
             if path_click.hovered() {
@@ -1581,46 +1410,7 @@ impl App {
                 self.activate_file_menu(&action, absolute);
             }
         }
-        let copy = Rect::from_min_size(
-            Pos2::new(row.left() + 58.0 + path_width + 8.0, row.top() + 6.0),
-            Vec2::splat(20.0),
-        );
-        if widgets::icon_button(
-            ui,
-            copy,
-            ("copy-path", &file.path),
-            "copy",
-            12.0,
-            theme::muted_foreground(),
-            "Copy path",
-        )
-        .clicked()
-        {
-            ui.ctx().copy_text(file.path.clone());
-            return false;
-        }
-        // Counts show only when non-zero, additions rightmost.
-        let mono = egui::FontId::monospace(12.0);
-        let mut right = row.right() - 12.0;
-        for (count, sign, color) in [
-            (file.additions, "+", theme::diff_addition()),
-            (file.deletions, "-", theme::diff_deletion()),
-        ] {
-            if count == 0 {
-                continue;
-            }
-            let text = format!("{sign}{count}");
-            let width = widgets::text_width(ui, &text, mono.clone());
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(Pos2::new(right - width, row.top()), row.max),
-                &text,
-                mono.clone(),
-                color,
-            );
-            right -= width + 6.0;
-        }
-        response.clicked()
+        head.finish(ui, &heading)
     }
 
     /// A file of a cut patch: its own patch, asked for when it opens
@@ -1740,29 +1530,15 @@ impl App {
             let rows = hunk_rows(hunk, columns.split, counted);
             counted += hunk.lines().count();
             for (row, cells) in rows.into_iter().enumerate() {
-                let sides = columns.sides();
                 let texts = std::array::from_fn(|side| {
                     let (_, line) = cells[side]?;
-                    Some(Cell {
-                        kind: line.kind,
-                        number: match (columns.split, side) {
-                            (false, _) => line.number(),
-                            (true, 0) => line.old,
-                            (true, _) => line.new,
-                        },
-                        text: &line.text,
-                        emphasis: &line.emphasis,
-                    })
+                    Some(Cell::of(line, columns.split, side))
                 });
                 let spot = place.map(|file| Spot::hunk(file, index, row));
                 let drawn = self.diff_row(ui, texts, &columns, spot);
                 let commented = cells.map(|cell| cell.map(|(line, _)| line));
                 if let Some(drawn) = drawn {
-                    for (line, (left, _)) in commented.into_iter().zip(sides) {
-                        let gutter = Rect::from_min_size(
-                            drawn.min + Vec2::new(left, 0.0),
-                            Vec2::new(GUTTER + columns.shift, drawn.height()),
-                        );
+                    for (line, gutter) in commented.into_iter().zip(columns.gutters(drawn)) {
                         if let Some(line) = line {
                             self.review_gutter(ui, gutter, &file.path, line);
                         }
@@ -1893,8 +1669,6 @@ impl App {
     ) -> Columns<'a> {
         // A scrolling list keeps the 6px scrollbar strip clear on the right.
         let content = width - if self.diff_list_overflows { 6.0 } else { 0.0 };
-        // The number gutter fits the file's widest line number; the offsets
-        // below are measured for three digits.
         let widest = file
             .hunks
             .iter()
@@ -1902,13 +1676,14 @@ impl App {
             .map(|l| l.old.max(l.new))
             .max()
             .unwrap_or(1);
-        let digit = widgets::text_width(ui, "0", theme::code_font());
-        Columns {
-            language: file.path.rsplit('.').next().unwrap_or_default(),
-            width,
-            content,
-            shift: (widest.to_string().len() as f32 - 3.0) * digit,
-            split,
+        Columns::new(ui, &file.path, widest, (width, content), split)
+    }
+
+    fn diff_pen(&mut self) -> Pen<'_> {
+        Pen {
+            highlighter: &mut self.highlighter,
+            heights: &mut self.diff_rows,
+            wrap: self.diff_wrap,
         }
     }
 
@@ -1916,7 +1691,8 @@ impl App {
     pub(crate) fn unified_height(&self, ui: &Ui, file: &FileDiff, width: f32) -> f32 {
         let columns = self.diff_columns(ui, file, width, false);
         let lines = file.hunks.iter().flat_map(|hunk| hunk.lines());
-        let rows = lines.map(|l| self.cell_rows(ui, &l.text, columns.content, columns.shift));
+        let cells = (&self.diff_rows, self.diff_wrap);
+        let rows = lines.map(|l| cell_rows(cells, ui, &l.text, columns.content, columns.shift));
         FILE_HEADER + rows.sum::<usize>() as f32 * code_line_height()
     }
 
@@ -1930,16 +1706,7 @@ impl App {
         columns: &Columns,
         spot: Option<Spot>,
     ) -> Option<Rect> {
-        let sides = columns.sides();
-        let count = if columns.split { 2 } else { 1 };
-        let rows = |side: usize| {
-            let (_, width) = sides[side];
-            cells[side].map_or(1, |cell| {
-                self.cell_rows(ui, cell.text, width, columns.shift)
-            })
-        };
-        let rows = (0..count).map(rows).max().unwrap_or(1);
-        let height = rows as f32 * code_line_height();
+        let height = self.diff_pen().height(ui, &cells, columns);
         let place = Rect::from_min_size(ui.cursor().min, Vec2::new(columns.width, height));
         if !ui.is_rect_visible(place) {
             if let Some(spot) = spot {
@@ -1951,29 +1718,13 @@ impl App {
         if let Some(spot) = spot {
             self.diff_find.in_view(spot);
         }
-        let galleys: [Option<Arc<egui::Galley>>; 2] = std::array::from_fn(|side| {
-            let (_, width) = sides[side];
-            Some(self.code_galley(ui, cells[side]?.text, columns, width))
+        let marks = [0, 1].map(|side| {
+            spot.filter(|_| cells[side].is_some())
+                .map_or(Vec::new(), |spot| self.diff_find.marks(spot.side(side)))
         });
-        let rows = galleys.iter().flatten().map(|g| g.rows.len()).max();
-        let height = rows.unwrap_or(1).max(1) as f32 * code_line_height();
-        let (row, _) = ui.allocate_exact_size(Vec2::new(columns.width, height), Sense::hover());
-        for (side, galley) in galleys.into_iter().enumerate().take(count) {
-            let (left, width) = sides[side];
-            let column = Rect::from_min_size(
-                Pos2::new(row.left() + left, row.top()),
-                Vec2::new(width, height),
-            );
-            let (Some(cell), Some(galley)) = (cells[side], galley) else {
-                let gap = if side == 0 { COLUMN_GAP } else { 0.0 };
-                paint_filler(ui, column, gap, columns.shift);
-                continue;
-            };
-            let marks = spot.map_or(Vec::new(), |spot| self.diff_find.marks(spot.side(side)));
-            if let Some(current) = paint_diff_cell(ui, column, cell, galley, columns.shift, &marks)
-            {
-                self.diff_find.drawn(ui, current);
-            }
+        let (row, current) = self.diff_pen().row(ui, cells, columns, &marks);
+        for current in current.into_iter().flatten() {
+            self.diff_find.drawn(ui, current);
         }
         Some(row)
     }
@@ -2234,6 +1985,99 @@ impl App {
             self.open_menu = None;
         }
     }
+}
+
+/// What lays out and paints the rows of a diff, wherever it shows.
+pub(crate) struct Pen<'a> {
+    pub(crate) highlighter: &'a mut Highlighter,
+    /// How many rows each wrapped cell took when it was last laid out.
+    pub(crate) heights: &'a mut HashMap<u64, usize>,
+    pub(crate) wrap: bool,
+}
+
+/// How many rows a cell takes: one unwrapped; wrapped, as many as when
+/// it was last laid out, else an estimate from the monospace advance
+/// (cells out of view are not laid out).
+fn cell_rows(
+    (heights, wraps): (&HashMap<u64, usize>, bool),
+    ui: &Ui,
+    text: &str,
+    column: f32,
+    shift: f32,
+) -> usize {
+    if !wraps {
+        return 1;
+    }
+    let wrap = column - CODE_TEXT - shift - 8.0;
+    if let Some(rows) = heights.get(&cell_key(text, wrap)) {
+        return *rows;
+    }
+    let advance = widgets::text_width(ui, "0", theme::code_font()).max(1.0);
+    let per_row = ((wrap / advance).floor() as usize).max(1);
+    text.chars().count().div_ceil(per_row).max(1)
+}
+
+impl Pen<'_> {
+    /// How high a row is, as far as is known before it is laid out.
+    pub(crate) fn height(&self, ui: &Ui, cells: &[Option<Cell>; 2], columns: &Columns) -> f32 {
+        let known = (&*self.heights, self.wrap);
+        let rows = cells.iter().zip(columns.sides()).map(|(cell, (_, width))| {
+            cell.map_or(1, |cell| {
+                cell_rows(known, ui, cell.text, width, columns.shift)
+            })
+        });
+        rows.max().unwrap_or(1) as f32 * code_line_height()
+    }
+
+    /// How high a row is, laid out if that is what it takes to know: for one that is about to show.
+    pub(crate) fn settled(&mut self, ui: &Ui, cells: &[Option<Cell>; 2], columns: &Columns) -> f32 {
+        for (cell, (_, width)) in cells.iter().zip(columns.sides()) {
+            if self.wrap
+                && let Some(cell) = cell
+            {
+                let wrap = columns.wraps_at(width);
+                if !self.heights.contains_key(&cell_key(cell.text, wrap)) {
+                    self.code_galley(ui, cell.text, columns, width);
+                }
+            }
+        }
+        self.height(ui, cells, columns)
+    }
+
+    /// Draws a row at the cursor, with the `marks` of each of its sides; where it is, and where the
+    /// current mark of each side is.
+    pub(crate) fn row(
+        &mut self,
+        ui: &mut Ui,
+        cells: [Option<Cell>; 2],
+        columns: &Columns,
+        marks: &[Vec<Mark>; 2],
+    ) -> (Rect, [Option<Rect>; 2]) {
+        let sides = columns.sides();
+        let galleys: [Option<Arc<egui::Galley>>; 2] = std::array::from_fn(|side| {
+            let (_, width) = sides[side];
+            Some(self.code_galley(ui, cells[side]?.text, columns, width))
+        });
+        let rows = galleys.iter().flatten().map(|g| g.rows.len()).max();
+        let height = rows.unwrap_or(1).max(1) as f32 * code_line_height();
+        let (row, _) = ui.allocate_exact_size(Vec2::new(columns.width, height), Sense::hover());
+        let count = if columns.split { 2 } else { 1 };
+        let mut current = [None; 2];
+        for (side, galley) in galleys.into_iter().enumerate().take(count) {
+            let (left, width) = sides[side];
+            let column = Rect::from_min_size(
+                Pos2::new(row.left() + left, row.top()),
+                Vec2::new(width, height),
+            );
+            let (Some(cell), Some(galley)) = (cells[side], galley) else {
+                let gap = if side == 0 { COLUMN_GAP } else { 0.0 };
+                paint_filler(ui, column, gap, columns.shift);
+                continue;
+            };
+            current[side] = paint_diff_cell(ui, column, cell, galley, columns.shift, &marks[side]);
+        }
+        (row, current)
+    }
 
     /// Highlighted code for one cell `width` wide, wrapped to it when wrapping.
     fn code_galley(
@@ -2243,36 +2087,20 @@ impl App {
         columns: &Columns,
         width: f32,
     ) -> Arc<egui::Galley> {
-        let wrap = if self.diff_wrap {
-            width - CODE_TEXT - columns.shift - 8.0
+        let wrap = if self.wrap {
+            columns.wraps_at(width)
         } else {
             f32::INFINITY
         };
         let galley = self.diff_line_galley(ui, text, columns.language, wrap);
-        if self.diff_wrap {
-            if self.diff_rows.len() > 50_000 {
-                self.diff_rows.clear();
+        if self.wrap {
+            if self.heights.len() > 50_000 {
+                self.heights.clear();
             }
-            self.diff_rows
+            self.heights
                 .insert(cell_key(text, wrap), galley.rows.len().max(1));
         }
         galley
-    }
-
-    /// How many rows a cell takes: one unwrapped; wrapped, as many as when
-    /// it was last laid out, else an estimate from the monospace advance
-    /// (cells out of view are not laid out).
-    fn cell_rows(&self, ui: &Ui, text: &str, column: f32, shift: f32) -> usize {
-        if !self.diff_wrap {
-            return 1;
-        }
-        let wrap = column - CODE_TEXT - shift - 8.0;
-        if let Some(rows) = self.diff_rows.get(&cell_key(text, wrap)) {
-            return *rows;
-        }
-        let advance = widgets::text_width(ui, "0", theme::code_font()).max(1.0);
-        let per_row = ((wrap / advance).floor() as usize).max(1);
-        text.chars().count().div_ceil(per_row).max(1)
     }
 
     fn diff_line_galley(
@@ -2306,6 +2134,51 @@ fn file_key(diff_key: &str, path: &str) -> String {
     format!("{diff_key}:{path}")
 }
 
+/// The diff style's two halves, stacked and split, from `at`; whether the split one was picked.
+pub(crate) fn layout_toggle(ui: &mut Ui, at: Pos2, split: bool) -> Option<bool> {
+    let segmented = Rect::from_min_size(at, Vec2::new(LAYOUT_TOGGLE, 28.0));
+    ui.painter()
+        .rect_filled(segmented, CornerRadius::same(10), theme::overlay(0.032));
+    let stacked = Rect::from_min_size(segmented.min + Vec2::new(2.0, 2.0), Vec2::new(32.0, 24.0));
+    let beside = stacked.translate(Vec2::new(34.0, 0.0));
+    let mut picked = None;
+    for (button, icon, tip, is_split) in [
+        (stacked, "rows-3", "Stacked diff view", false),
+        (beside, "columns-2", "Split diff view", true),
+    ] {
+        let active = split == is_split;
+        let response = ui
+            .interact(
+                button,
+                ui.id().with(("diff-style", is_split)),
+                Sense::click(),
+            )
+            .on_hover_text(tip);
+        if active {
+            ui.painter()
+                .rect_filled(button, CornerRadius::same(8), theme::overlay(0.0576));
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(button, CornerRadius::same(8), theme::accent());
+        }
+        theme::paint_icon(
+            ui,
+            icon,
+            button,
+            14.0,
+            if active || response.hovered() {
+                theme::foreground()
+            } else {
+                theme::muted_foreground()
+            },
+        );
+        if response.clicked() {
+            picked = Some(is_split);
+        }
+    }
+    picked
+}
+
 fn centered_note(ui: &Ui, rect: Rect, text: &str) {
     let width = widgets::text_width(ui, text, font(12.0, Weight::Regular));
     widgets::text(
@@ -2320,7 +2193,13 @@ fn centered_note(ui: &Ui, rect: Rect, text: &str) {
 
 /// A quiet picker of the toolbar (`ghost-muted`): its label, cut to what `rect` leaves it, and a
 /// chevron.
-fn picker_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, open: bool) -> egui::Response {
+pub(crate) fn picker_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &str,
+    label: &str,
+    open: bool,
+) -> egui::Response {
     let response = ui.interact(rect, ui.id().with(id), Sense::click());
     let active = response.hovered() || open;
     if active {
@@ -2364,8 +2243,146 @@ fn toggle_menu(
     }
 }
 
+/// What the row of a file says of it.
+pub(crate) struct Heading<'a> {
+    pub(crate) path: &'a str,
+    /// The path as it is shown.
+    pub(crate) name: &'a str,
+    pub(crate) status: FileStatus,
+    /// How many lines it adds and removes, when there is room to say it.
+    pub(crate) counts: Option<(u64, u64)>,
+    pub(crate) open: bool,
+    /// The room left at its right for something else.
+    pub(crate) aside: f32,
+}
+
+/// The row of a file whose path was drawn.
+pub(crate) struct Head {
+    pub(crate) row: egui::Response,
+    path: Rect,
+}
+
+impl Heading<'_> {
+    pub(crate) fn show(&self, ui: &mut Ui, width: f32) -> Head {
+        let (row, _) = ui.allocate_exact_size(Vec2::new(width, FILE_HEADER), Sense::hover());
+        let response = ui.interact(row, ui.id().with(("diff-file", self.path)), Sense::click());
+        widgets::name_button(&response, self.name);
+        if self.open {
+            ui.painter().rect_filled(
+                Rect::from_min_size(row.min, Vec2::new(3.0, row.height())),
+                0.0,
+                theme::overlay(0.25),
+            );
+        }
+        let chevron = Rect::from_min_size(
+            Pos2::new(row.left() + 6.0, row.top() + 6.0),
+            Vec2::splat(20.0),
+        );
+        if self.open {
+            ui.painter()
+                .rect_filled(chevron, CornerRadius::same(6), theme::accent());
+        }
+        theme::paint_icon(
+            ui,
+            if self.open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            chevron,
+            16.0,
+            MODIFIED,
+        );
+        let (status_icon, status_color) = match self.status {
+            FileStatus::Added => ("diffs-symbol-added", added()),
+            FileStatus::Deleted => ("diffs-symbol-deleted", deleted()),
+            FileStatus::Renamed => ("diffs-symbol-moved", MODIFIED),
+            FileStatus::Modified => ("diffs-symbol-modified", MODIFIED),
+        };
+        theme::paint_icon(
+            ui,
+            status_icon,
+            Rect::from_min_size(
+                Pos2::new(row.left() + 34.0, row.top()),
+                Vec2::new(16.0, row.height()),
+            ),
+            16.0,
+            status_color,
+        );
+        let after = if self.counts.is_some() { 110.0 } else { 36.0 };
+        let path = Rect::from_min_max(
+            Pos2::new(row.left() + 58.0, row.top()),
+            Pos2::new(row.right() - after - self.aside, row.bottom()),
+        );
+        let (font, color) = (font(13.0, Weight::Regular), theme::foreground());
+        let width = widgets::text_in(ui, path, self.name, font, color);
+        Head {
+            row: response,
+            path: Rect::from_min_size(path.min, Vec2::new(width, row.height())),
+        }
+    }
+}
+
+impl Head {
+    /// The path, for a pointer: it is told whole when it was cut.
+    pub(crate) fn path(&self, ui: &Ui, heading: &Heading<'_>, sense: Sense) -> egui::Response {
+        let path = ui.interact(self.path, ui.id().with(("diff-open", heading.path)), sense);
+        let whole = widgets::text_width(ui, heading.name, font(13.0, Weight::Regular));
+        match whole > self.path.width() + 1.0 {
+            true => path.on_hover_text(heading.name),
+            false => path,
+        }
+    }
+
+    /// Draws what follows the path; whether the row was clicked.
+    pub(crate) fn finish(&self, ui: &mut Ui, heading: &Heading<'_>) -> bool {
+        let row = self.row.rect;
+        let copy = Rect::from_min_size(
+            Pos2::new(self.path.right() + 8.0, row.top() + 6.0),
+            Vec2::splat(20.0),
+        );
+        if widgets::icon_button(
+            ui,
+            copy,
+            ("copy-path", heading.path),
+            "copy",
+            12.0,
+            theme::muted_foreground(),
+            "Copy path",
+        )
+        .clicked()
+        {
+            ui.ctx().copy_text(heading.path.to_owned());
+            return false;
+        }
+        // Counts show only when non-zero, additions rightmost.
+        let mono = egui::FontId::monospace(12.0);
+        let mut right = row.right() - 12.0 - heading.aside;
+        let (additions, deletions) = heading.counts.unwrap_or_default();
+        for (count, sign, color) in [
+            (additions, "+", theme::diff_addition()),
+            (deletions, "-", theme::diff_deletion()),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            let text = format!("{sign}{count}");
+            let width = widgets::text_width(ui, &text, mono.clone());
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(Pos2::new(right - width, row.top()), row.max),
+                &text,
+                mono.clone(),
+                color,
+            );
+            right -= width + 6.0;
+        }
+        self.row.clicked()
+    }
+}
+
 /// How the rows of a file are laid out.
-struct Columns<'a> {
+pub(crate) struct Columns<'a> {
     language: &'a str,
     /// The list's width, and what the rows use of it (without the scrollbar's strip).
     width: f32,
@@ -2378,7 +2395,47 @@ struct Columns<'a> {
 /// Between the sides of the split view.
 const COLUMN_GAP: f32 = 2.0;
 
-impl Columns<'_> {
+impl<'a> Columns<'a> {
+    /// Those of the file at `path`, whose largest line number is `widest`.
+    pub(crate) fn new(
+        ui: &Ui,
+        path: &'a str,
+        widest: u32,
+        (width, content): (f32, f32),
+        split: bool,
+    ) -> Self {
+        // The number gutter fits the file's widest line number; the offsets
+        // below are measured for three digits.
+        let digit = widgets::text_width(ui, "0", theme::code_font());
+        Self {
+            language: path.rsplit('.').next().unwrap_or_default(),
+            width,
+            content,
+            shift: (widest.to_string().len() as f32 - 3.0) * digit,
+            split,
+        }
+    }
+
+    /// The room of the code in a column of that `width`.
+    fn wraps_at(&self, width: f32) -> f32 {
+        width - CODE_TEXT - self.shift - 8.0
+    }
+
+    /// How many characters of code a line has room for.
+    pub(crate) fn letters(&self, ui: &Ui) -> usize {
+        let advance = widgets::text_width(ui, "0", theme::code_font()).max(1.0);
+        let [(_, width), _] = self.sides();
+        ((self.wraps_at(width) / advance).floor() as usize).max(1)
+    }
+
+    /// The gutters of a row drawn at `row`, where the numbers are.
+    pub(crate) fn gutters(&self, row: Rect) -> [Rect; 2] {
+        self.sides().map(|(left, _)| {
+            let size = Vec2::new(GUTTER + self.shift, row.height());
+            Rect::from_min_size(row.min + Vec2::new(left, 0.0), size)
+        })
+    }
+
     /// Where each side starts from the row's left, and its width; the unified view has the first.
     fn sides(&self) -> [(f32, f32); 2] {
         if !self.split {
@@ -2392,7 +2449,7 @@ impl Columns<'_> {
 
 /// What one side of a row shows.
 #[derive(Clone, Copy)]
-struct Cell<'a> {
+pub(crate) struct Cell<'a> {
     kind: LineKind,
     number: u32,
     text: &'a str,
@@ -2400,57 +2457,25 @@ struct Cell<'a> {
     emphasis: &'a [(usize, usize)],
 }
 
+impl<'a> Cell<'a> {
+    /// `line` on one side of a row (0 for the old one), or on the only one that a stacked row has.
+    pub(crate) fn of(line: &'a diff::Line, split: bool, side: usize) -> Self {
+        Self {
+            kind: line.kind,
+            number: match (split, side) {
+                (false, _) => line.number(),
+                (true, 0) => line.old,
+                (true, _) => line.new,
+            },
+            text: &line.text,
+            emphasis: &line.emphasis,
+        }
+    }
+}
+
 /// Whether a file has unchanged lines around its hunks, to load and to show.
 fn expandable(file: &FileDiff) -> bool {
     matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
-}
-
-/// Unchanged lines a patch leaves out.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Gap {
-    /// The hunk they precede; the count of the hunks for those after the last.
-    hunk: usize,
-    /// First and last new-side line numbers.
-    first: u32,
-    last: u32,
-    /// Old-side minus new-side numbering across them.
-    offset: i64,
-}
-
-impl Gap {
-    fn old_number(&self, number: u32) -> u32 {
-        (i64::from(number) + self.offset).max(1) as u32
-    }
-}
-
-/// The gap before each hunk of a file, then the one after the last, which only the file's `total`
-/// of lines tells.
-fn gaps(file: &FileDiff, total: Option<u32>) -> Vec<Option<Gap>> {
-    // The number of the next line on each side.
-    let (mut old, mut new) = (1_u32, 1_u32);
-    let mut gaps = Vec::with_capacity(file.hunks.len() + 1);
-    for (index, hunk) in file.hunks.iter().enumerate() {
-        gaps.push((hunk.new_start > new).then(|| Gap {
-            hunk: index,
-            first: new,
-            last: hunk.new_start - 1,
-            offset: i64::from(hunk.old_start) - i64::from(hunk.new_start),
-        }));
-        let last = |without: LineKind| hunk.lines().filter(|l| l.kind != without).last();
-        if let Some(last) = last(LineKind::Deletion) {
-            new = last.new.saturating_add(1);
-        }
-        if let Some(last) = last(LineKind::Addition) {
-            old = last.old.saturating_add(1);
-        }
-    }
-    gaps.push(total.filter(|total| *total >= new).map(|total| Gap {
-        hunk: file.hunks.len(),
-        first: new,
-        last: total,
-        offset: i64::from(old) - i64::from(new),
-    }));
-    gaps
 }
 
 /// A line, and its place among the lines of its file in unified order.
@@ -2494,7 +2519,7 @@ fn hunk_rows(hunk: &diff::Hunk, split: bool, first: usize) -> Vec<[Option<Counte
 /// left-aligned without rules in the split view.
 /// `content` is the width the rows use (the list minus a scrollbar strip).
 /// Returns whether a clickable separator (an expandable gap) was clicked.
-fn separator_row(
+pub(crate) fn separator_row(
     ui: &mut Ui,
     width: f32,
     content: f32,
@@ -2766,21 +2791,128 @@ const TREE_MODIFIED: Color32 = Color32::from_rgb(0x08, 0xc0, 0xef); // --trees-s
 
 /// One visible row of the diff file tree.
 #[derive(Debug, PartialEq)]
-struct TreeRow {
+pub(crate) struct TreeRow {
     /// File path, or folder path ending in "/".
-    path: String,
-    name: String,
+    pub(crate) path: String,
+    pub(crate) name: String,
     depth: usize,
-    directory: bool,
-    open: bool,
+    pub(crate) directory: bool,
+    pub(crate) open: bool,
     /// A file's status; folders take any status to show their dot.
     status: Option<FileStatus>,
+}
+
+/// Deeper than this, the rest of a path is one name: a tree is walked folder by folder.
+const DEEPEST: usize = 200;
+
+impl TreeRow {
+    /// Draws it in `item`, with the `guides` of the folders it is in.
+    pub(crate) fn show(
+        &self,
+        ui: &Ui,
+        item: Rect,
+        response: &egui::Response,
+        selected: bool,
+        guides: bool,
+    ) {
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(
+                item,
+                CornerRadius::same(5),
+                theme::alpha(theme::foreground(), 0.12),
+            );
+        } else if response.hovered() {
+            painter.rect_filled(
+                item,
+                CornerRadius::same(5),
+                theme::alpha(theme::foreground(), 0.07),
+            );
+        }
+        // One indent guide per ancestor level, centered on its icon slot.
+        let guide = theme::alpha(Color32::from_rgb(0x84, 0x84, 0x8a), 0.25 * 0.75);
+        for level in 0..self.depth * usize::from(guides) {
+            let x = item.left() + 6.0 + level as f32 * 19.0 + 7.5;
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(x, item.top()), Pos2::new(x + 1.0, item.bottom())),
+                0.0,
+                guide,
+            );
+        }
+        let slot = Rect::from_min_size(
+            Pos2::new(item.left() + 6.0 + self.depth as f32 * 19.0, item.top()),
+            Vec2::new(16.0, 24.0),
+        );
+        let status_color = self.status.map(status_color);
+        if self.directory {
+            theme::paint_icon(
+                ui,
+                if self.open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                // Pierre's chevron is wider than a 16px Lucide one.
+                slot.translate(Vec2::new(0.0, 1.0)),
+                20.0,
+                Color32::from_rgb(0x84, 0x84, 0x8a),
+            );
+        } else {
+            let extension = self.name.rsplit('.').next().unwrap_or_default();
+            let (icon, color) = crate::ui::markdown::language_icon(extension)
+                .unwrap_or(("file-text", Color32::from_rgb(0xad, 0xad, 0xb1)));
+            theme::paint_icon(ui, icon, slot, 16.0, color);
+        }
+        let name_color = if self.directory {
+            theme::foreground()
+        } else {
+            status_color.unwrap_or(theme::foreground())
+        };
+        widgets::text_in(
+            ui,
+            Rect::from_min_max(
+                // Folder names sit 5px after the chevron, file names 4px after the icon.
+                Pos2::new(
+                    slot.right() + if self.directory { 5.0 } else { 4.0 },
+                    item.top(),
+                ),
+                Pos2::new(item.right() - 22.0, item.bottom()),
+            ),
+            &self.name,
+            font(12.0, Weight::Regular),
+            name_color,
+        );
+        // Git lane: a dot for folders with changes, the letter for files.
+        let lane = Pos2::new(item.right() - 11.5, item.center().y + 1.0);
+        if self.directory {
+            // A folder holding changes always shows the modified color.
+            painter.circle_filled(lane, 3.0, theme::alpha(TREE_MODIFIED, 0.5));
+        } else if let (Some(status), Some(color)) = (self.status, status_color) {
+            let letter = match status {
+                FileStatus::Added => "A",
+                FileStatus::Deleted => "D",
+                FileStatus::Renamed => "R",
+                FileStatus::Modified => "M",
+            };
+            let width = widgets::text_width(ui, letter, font(12.0, Weight::SemiBold));
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(Pos2::new(item.right() - 7.0 - width, item.top()), item.max),
+                letter,
+                font(12.0, Weight::SemiBold),
+                color,
+            );
+        }
+    }
 }
 
 /// Rows of the tree (`compareDiffFileTreeEntries`): siblings follow the diff's
 /// order, a folder taking its first file's position; single-child folder
 /// chains read as one "a/b" folder and collapsed folders hide their contents.
-fn tree_rows(files: &[&FileDiff], collapsed: &std::collections::BTreeSet<String>) -> Vec<TreeRow> {
+pub(crate) fn tree_rows(
+    files: &[&FileDiff],
+    collapsed: &std::collections::BTreeSet<String>,
+) -> Vec<TreeRow> {
     #[derive(Default)]
     struct Node {
         position: usize,
@@ -2789,7 +2921,7 @@ fn tree_rows(files: &[&FileDiff], collapsed: &std::collections::BTreeSet<String>
     }
     let mut root = Node::default();
     for (index, file) in files.iter().enumerate() {
-        let segments: Vec<&str> = file.path.split('/').collect();
+        let segments: Vec<&str> = file.path.splitn(DEEPEST, '/').collect();
         let mut node = &mut root;
         for segment in &segments[..segments.len() - 1] {
             node = node

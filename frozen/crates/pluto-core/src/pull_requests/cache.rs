@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::activity::{Activity, Reviewer, Row, reviewers};
+use super::artifacts::{Artifact, Artifacts, Source, Wanted};
 use super::refreshes::{Change, Refreshes};
+use super::stacks::Stack;
+use super::viewed::{Marks, Press, Presses, Viewed};
 use super::writes::Unread;
 use super::{
     Breakdown, CheckStatus, Checks, Detail, Failure, Reference, Standing, State, UNREADABLE,
@@ -22,6 +25,8 @@ use crate::forge::{Candidates, instant, line_of, looked_for};
 const STALE: Duration = Duration::from_secs(60);
 /// The list's.
 const LIST_STALE: Duration = Duration::from_secs(30);
+/// Which files were read: the server itself keeps them for as long.
+const MARKS_STALE: Duration = Duration::from_secs(15);
 /// How often an open pull request on screen is read again.
 const PERIOD: Duration = Duration::from_secs(65);
 /// How often its checks are, once they are all done, and before
@@ -165,12 +170,6 @@ pub struct LinkedThread {
     pub title: String,
 }
 
-/// The pull requests that this one is merged with, on a forge that has stacks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stack {
-    pub count: usize,
-}
-
 /// What is known of one pull request.
 #[derive(Debug)]
 pub struct Known {
@@ -185,8 +184,17 @@ pub struct Known {
     /// asked when they are picked from.
     pub people: Read<Arc<Candidates>>,
     pub labels: Read<Arc<Candidates>>,
-    /// `Some(None)` when it is in no stack.
-    pub stack: Read<Option<Stack>>,
+    /// Those it is merged with, on a forge that has stacks; `Some(None)` when it is in none.
+    pub stack: Read<Option<Arc<Stack>>>,
+    /// The files that the reader has read: asked as what it changes shows.
+    pub marks: Read<Marks>,
+    /// The page last asked of what is kept with it, and the source of the one that its reader has
+    /// opened: its number, and when it was changed.
+    artifacts: Read<Arc<Artifacts>>,
+    wanted: Wanted,
+    source: Read<Arc<Source>>,
+    source_of: (u64, String),
+    presses: Presses,
     looked_for: String,
     /// The rows of the timeline and who reviews, for the detail and the activity held.
     pub timeline: Arc<Vec<Row>>,
@@ -217,6 +225,12 @@ impl Known {
             people: Read::default(),
             labels: Read::default(),
             stack: Read::default(),
+            marks: Read::default(),
+            artifacts: Read::default(),
+            wanted: Wanted::default(),
+            source: Read::default(),
+            source_of: Default::default(),
+            presses: Presses::default(),
             looked_for: String::new(),
             timeline: Arc::default(),
             reviewers: Arc::default(),
@@ -268,6 +282,26 @@ impl Known {
         self.refreshing
     }
 
+    /// Which files were read, with what was pressed since.
+    pub fn viewed(&self) -> Viewed<'_> {
+        Viewed {
+            marks: self.marks.value(),
+            presses: &self.presses,
+        }
+    }
+
+    /// What was read of the page `wanted` of what is kept with it, once it was asked.
+    pub fn artifacts(&self, wanted: &Wanted) -> Option<&Read<Arc<Artifacts>>> {
+        (self.wanted == *wanted).then_some(&self.artifacts)
+    }
+
+    /// The source of `artifact` as it is now, once its reader asked for it.
+    pub fn source(&self, artifact: &Artifact) -> Option<&Read<Arc<Source>>> {
+        let (number, at) = &self.source_of;
+        let own = *number == artifact.number && artifact.html.as_deref() == Some(at);
+        own.then_some(&self.source)
+    }
+
     /// The words that `people` were last looked for by.
     pub fn looked_for(&self) -> &str {
         &self.looked_for
@@ -294,10 +328,14 @@ impl Known {
         }
         if old.updated_at != detail.updated_at {
             self.activity.outdate(None);
+            self.stack.outdate(None);
         }
         let lines = |of: &Detail| (of.additions, of.deletions, of.files);
         if lines(old) != lines(&detail) {
             self.breakdown.outdate(None);
+        }
+        if old.sha != detail.sha {
+            self.marks.outdate(None);
         }
         Arc::new(detail)
     }
@@ -337,6 +375,10 @@ pub struct Screen<'a> {
     pub pull_request: Option<&'a Reference>,
     /// The threads that name it are shown.
     pub threads: bool,
+    /// So are the files that it changes, with what its reader has read of them.
+    pub marks: bool,
+    /// The page of what is kept with it that shows, if any does.
+    pub artifacts: Option<&'a Wanted>,
     pub focused: bool,
 }
 
@@ -353,6 +395,9 @@ enum Part {
     People,
     Labels,
     Stack,
+    Marks,
+    Artifacts,
+    Source,
 }
 
 impl Part {
@@ -368,6 +413,8 @@ impl Part {
             Self::People => "pullRequests.reviewerCandidates",
             Self::Labels => "pullRequests.labelCandidates",
             Self::Stack => "pullRequests.stack",
+            Self::Marks => "pullRequests.filesViewed",
+            Self::Artifacts | Self::Source => "pullRequests.artifacts",
         }
     }
 }
@@ -396,6 +443,7 @@ pub struct Cache {
     /// What was on screen when it was last looked at with the focus.
     list_opened: bool,
     opened: Option<Reference>,
+    marks_shown: bool,
     /// How long until something on screen is to be asked.
     next: Option<Duration>,
     refreshes: Refreshes,
@@ -460,6 +508,15 @@ impl Cache {
         if arriving {
             self.opened = Some(reference.clone());
             self.known[place].checks_over = false;
+            self.marks_shown = false;
+        }
+        let turned_to_marks = !std::mem::replace(&mut self.marks_shown, screen.marks);
+        if let Some(wanted) = screen.artifacts
+            && self.known[place].wanted != *wanted
+        {
+            self.known[place].wanted = wanted.clone();
+            self.known[place].artifacts = Read::default();
+            self.give_up(Part::Artifacts, reference);
         }
         let known = &self.known[place];
         // A failure is asked again by whoever comes back to it.
@@ -485,6 +542,11 @@ impl Cache {
                     .left(now, limit(failed(&known.activity.failure), None)),
             ),
         ];
+        let detail = known.detail.value.as_ref();
+        if detail.is_some_and(|detail| detail.rights.stacks) {
+            let limit = limit(failed(&known.stack.failure), None);
+            parts.push((Part::Stack, known.stack.left(now, limit)));
+        }
         if offers.checks && known.open() && !known.checks_over && !known.checks.waiting {
             let last = known.checks.answered.max(known.detail.answered);
             let every = match known.detail.value.as_ref().is_some_and(|detail| {
@@ -506,6 +568,19 @@ impl Cache {
                 .threads
                 .left(now, limit(failed(&known.threads.failure), period));
             parts.push((Part::Threads, left));
+        }
+        if screen.marks {
+            // T3 reads them every 15 seconds: here, when the reader turns to them.
+            let limit = match known.marks.failure {
+                Some(_) => Duration::ZERO,
+                None => MARKS_STALE,
+            };
+            let left = known.marks.left(now, turned_to_marks.then_some(limit));
+            parts.push((Part::Marks, left));
+        }
+        if screen.artifacts.is_some() {
+            let limit = limit(failed(&known.artifacts.failure), None);
+            parts.push((Part::Artifacts, known.artifacts.left(now, limit)));
         }
         for (part, left) in parts {
             if self.is_due(left) {
@@ -583,6 +658,16 @@ impl Cache {
                 }
                 payload
             }
+            (Some(reference), Part::Artifacts | Part::Source) => {
+                let mut payload = reference.payload();
+                let known = self.known(reference)?;
+                known.wanted.add_to(&mut payload);
+                if part == Part::Source {
+                    let (number, at) = &known.source_of;
+                    payload["html"] = json!({"number": number, "updatedAt": at});
+                }
+                payload
+            }
             (Some(reference), _) => reference.payload(),
         };
         match (&of, part) {
@@ -598,6 +683,9 @@ impl Cache {
                     Part::People => known.people.sent(now),
                     Part::Labels => known.labels.sent(now),
                     Part::Stack => known.stack.sent(now),
+                    Part::Marks => known.marks.sent(now),
+                    Part::Artifacts => known.artifacts.sent(now),
+                    Part::Source => known.source.sent(now),
                     Part::Invalidate => known.renewing = Some(now),
                     Part::List => {}
                 }
@@ -663,9 +751,44 @@ impl Cache {
             known.people = Read::default();
         }
         known.looked_for = query;
-        self.asked
-            .retain(|_, (of, part)| *part != Part::People || of.as_ref() != Some(reference));
+        self.give_up(Part::People, reference);
         self.ask(Some(reference.clone()), Part::People, now)
+    }
+
+    /// Nobody waits any more for the `part` of a pull request that is on its way.
+    fn give_up(&mut self, part: Part, reference: &Reference) {
+        self.asked
+            .retain(|_, (of, one)| *one != part || of.as_ref() != Some(reference));
+    }
+
+    /// The source of a page of HTML, which its reader has just opened. One is kept, for all of the
+    /// pull requests: it may weigh megabytes.
+    pub fn ask_source(
+        &mut self,
+        reference: &Reference,
+        artifact: &Artifact,
+        now: Instant,
+    ) -> Option<Request> {
+        let of = (artifact.number, artifact.html.clone()?);
+        let known = self.known_mut(reference)?;
+        let held = known.source.waiting || known.source.value.is_some();
+        if known.source_of == of && held {
+            return None;
+        }
+        for known in &mut self.known {
+            known.source = Read::default();
+            known.source_of = Default::default();
+        }
+        self.asked.retain(|_, (_, part)| *part != Part::Source);
+        self.known_mut(reference)?.source_of = of;
+        self.ask(Some(reference.clone()), Part::Source, now)
+    }
+
+    /// What is kept with a pull request is read once more, after it could not be.
+    pub fn artifacts_again(&mut self, reference: &Reference) {
+        if let Some(known) = self.known_mut(reference) {
+            known.artifacts.outdate(None);
+        }
     }
 
     /// The labels that the repository has.
@@ -674,10 +797,54 @@ impl Cache {
         (!waiting).then(|| self.ask(Some(reference.clone()), Part::Labels, now))?
     }
 
-    /// Whether it is merged with others, for who is about to merge it.
+    /// Those it is merged with, once more: for who is about to merge it, or when they could not be
+    /// read.
     pub fn ask_stack(&mut self, reference: &Reference, now: Instant) -> Option<Request> {
         let waiting = self.known(reference)?.stack.waiting;
         (!waiting).then(|| self.ask(Some(reference.clone()), Part::Stack, now))?
+    }
+
+    /// Files were marked as read, or not: it shows at once.
+    pub fn press(&mut self, reference: &Reference, files: Vec<Press>, now: Instant) {
+        if let Some(known) = self.known_mut(reference) {
+            known.presses.press(files, now);
+            known.presses.count(known.marks.value.as_ref());
+        }
+    }
+
+    /// The marks that are to be sent, and how long they still wait for another press: only on the
+    /// page that is `shown`.
+    pub fn pressed(&self, shown: Option<&Reference>, now: Instant) -> Vec<(Reference, Duration)> {
+        let known = self.known.iter().filter_map(|known| {
+            let shown = shown == Some(&known.reference);
+            let left = known.presses.left(shown, now)?;
+            Some((known.reference.clone(), left))
+        });
+        known.collect()
+    }
+
+    /// What is sent of them.
+    pub fn marks_to_send(&self, reference: &Reference) -> Vec<Press> {
+        let known = self.known(reference);
+        known.map_or_else(Vec::new, |known| known.presses.batch())
+    }
+
+    /// Those that `marks_to_send` gave left.
+    pub fn marks_sent(&mut self, reference: &Reference) {
+        if let Some(known) = self.known_mut(reference) {
+            known.presses.sent();
+        }
+    }
+
+    /// Those that left were taken, or not. How things are is read again.
+    pub fn marks_settled(&mut self, reference: &Reference, taken: bool, now: Instant) {
+        for known in &mut self.known {
+            if known.reference.same_place(reference) {
+                known.presses.settled(taken, now);
+                known.presses.count(known.marks.value.as_ref());
+                known.marks.outdate(None);
+            }
+        }
     }
 
     /// It was written to: what is held of it, and its row of the list, is from before. The server
@@ -687,6 +854,7 @@ impl Cache {
             if known.reference.same_place(reference) {
                 known.detail.outdate(None);
                 known.activity.outdate(None);
+                known.stack.outdate(None);
                 known.written = true;
             }
         }
@@ -771,6 +939,9 @@ impl Cache {
                 known.activity.outdate(None);
                 known.breakdown.outdate(None);
                 known.threads.outdate(None);
+                known.stack.outdate(None);
+                known.marks.outdate(None);
+                known.artifacts.outdate(None);
                 known.renewed_at = known.renewing.take();
                 known.written = true;
             }
@@ -840,14 +1011,30 @@ impl Cache {
                 }
             }
             Part::Stack => {
-                let stack = read(result, |value| match value["layers"].as_array() {
-                    Some(layers) => Ok(Some(Stack {
-                        count: layers.len(),
-                    })),
-                    None if value.is_null() => Ok(None),
-                    None => Err(UNREADABLE.to_owned()),
+                let stack = read(result, |value| match value.is_null() {
+                    true => Ok(None),
+                    false => match Stack::read(value, reference.number) {
+                        Some(stack) => Ok(Some(Arc::new(stack))),
+                        None => Err(UNREADABLE.to_owned()),
+                    },
                 });
                 known.stack.settle(stack, now);
+            }
+            Part::Marks => {
+                let marks = read(result, Marks::read);
+                if marks.is_ok() {
+                    known.presses.read_back(known.marks.asked);
+                }
+                known.marks.settle(marks, now);
+                known.presses.count(known.marks.value.as_ref());
+            }
+            Part::Artifacts => {
+                let artifacts = read(result, Artifacts::read);
+                known.artifacts.settle(artifacts.map(Arc::new), now);
+            }
+            Part::Source => {
+                let source = read(result, Source::read);
+                known.source.settle(source.map(Arc::new), now);
             }
         }
     }
@@ -874,7 +1061,9 @@ impl Cache {
             if change.covers(&known.reference, served) {
                 known.detail.outdate(since);
                 known.activity.outdate(since);
+                known.stack.outdate(since);
                 known.breakdown.outdate(since);
+                known.artifacts.outdate(since);
             }
         }
         if !change.turn {
@@ -907,6 +1096,9 @@ impl Cache {
             known.people.lost();
             known.labels.lost();
             known.stack.lost();
+            known.marks.lost();
+            known.artifacts.lost();
+            known.source.lost();
             known.detail.lost();
             known.activity.lost();
             known.breakdown.lost();
