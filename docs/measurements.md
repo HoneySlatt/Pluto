@@ -28,27 +28,27 @@ clippy's build took 2 min 13 s, and most of the rest went to building the tests.
 fetches the advisory database each time, which needs the network.
 
 In CI, the script's step of the workflow, from its log
-([run 42337377344](https://github.com/HoneySlatt/Pluto/actions/runs/42337377344), commit
+([run 42337377344](https://github.com/Slime-Corp/Pluto/actions/runs/42337377344), commit
 `8d3761a`): the Nix shell 35 s, clippy 8 min, building and running the tests 21 min 30 s, cargo-deny
 and the links 3 s. Saving the cache took 35 s more. Most of the time goes to the dependencies,
 built at `opt-level = 2` (`[profile.dev.package."*"]`, then in the one `Cargo.toml`, now in each
 workspace's) on a runner far smaller than the desktop.
 
-The first run on `main` ([run 42340373676](https://github.com/HoneySlatt/Pluto/actions/runs/42340373676),
+The first run on `main` ([run 42340373676](https://github.com/Slime-Corp/Pluto/actions/runs/42340373676),
 commit `d0d79f5`) restored no cache: a run restores only those of its own branch and of the default
 branch, and every run before it was on another branch.
 
-The warm run ([run 42339784714](https://github.com/HoneySlatt/Pluto/actions/runs/42339784714),
+The warm run ([run 42339784714](https://github.com/Slime-Corp/Pluto/actions/runs/42339784714),
 commit `c0d0671`): restoring the cache 59 s, the Nix shell 38 s, clippy 17 s, the tests 54 s,
 cargo-deny and the links 2 s.
 
 CI's Android job ([ADR-0049](adr/0049-the-android-app-checked-in-ci.md)), its first run
-([run 49047646417](https://github.com/HoneySlatt/Pluto/actions/runs/49047646417), commit
+([run 49047646417](https://github.com/Slime-Corp/Pluto/actions/runs/49047646417), commit
 `2f2498e`), no cache: the mobile Nix shell, with the SDK and the NDK, 3 min 25 s; clippy 4 min;
 the tests 11 min; the Kotlin tests 6 min 22 s, most of it Gradle's first downloads; the APK
 3 min 49 s; saving the cache 40 s. It fits the job's limit of 60 minutes by half.
 
-Its first warm run ([run 49052268591](https://github.com/HoneySlatt/Pluto/actions/runs/49052268591),
+Its first warm run ([run 49052268591](https://github.com/Slime-Corp/Pluto/actions/runs/49052268591),
 commit `3004ee3`): restoring the cache 1 min 10 s; the mobile Nix shell 1 min 54 s, the SDK and
 the NDK fetched again since the Nix store is not cached; clippy 11 s; the tests 41 s; the Kotlin
 tests 1 min 03 s; the APK 2 min 16 s.
@@ -73,12 +73,12 @@ scripts/check.sh`, the build warmed first and the run started once the load fell
 sessions loaded the machine meanwhile, so the figures are an order of size, not a comparison to the
 second. The after run adds a second clippy and test pass and two more `cargo deny` runs, each
 fetching the advisory database. In CI, before: [run
-49102716324](https://github.com/HoneySlatt/Pluto/actions/runs/49102716324) and [run
-49102716320](https://github.com/HoneySlatt/Pluto/actions/runs/49102716320), commit `09861c0`; after:
-[run 49109305542](https://github.com/HoneySlatt/Pluto/actions/runs/49109305542) and [run
-49109305520](https://github.com/HoneySlatt/Pluto/actions/runs/49109305520), commit `83526ad`, whose
+49102716324](https://github.com/Slime-Corp/Pluto/actions/runs/49102716324) and [run
+49102716320](https://github.com/Slime-Corp/Pluto/actions/runs/49102716320), commit `09861c0`; after:
+[run 49109305542](https://github.com/Slime-Corp/Pluto/actions/runs/49109305542) and [run
+49109305520](https://github.com/Slime-Corp/Pluto/actions/runs/49109305520), commit `83526ad`, whose
 caches came from `main`'s through their keys' prefix, and, for Windows and macOS, [run
-49131962621](https://github.com/HoneySlatt/Pluto/actions/runs/49131962621), commit `022d0a0`. All
+49131962621](https://github.com/Slime-Corp/Pluto/actions/runs/49131962621), commit `022d0a0`. All
 fit the budget of 20 minutes. The run after the root's build profile came back took 9 min for the
 script: the caches' keys held the lock files alone, so a cache built with the old profile was
 restored and rebuilt at every run. The keys hold both workspaces' manifests since.

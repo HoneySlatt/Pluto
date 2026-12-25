@@ -193,7 +193,7 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - On macOS, the fake model's stream drifts from its pace when an answer leaves in pieces: the
   Anthropic and Chat Completions answers of a tool-only segment take 550 to 790 ms where the
   script asks about 350, the others about 400
-  ([issue #1](https://github.com/HoneySlatt/Pluto/issues/1)). The test that measures it,
+  ([issue #1](https://github.com/Slime-Corp/Pluto/issues/1)). The test that measures it,
   `a_segment_with_only_a_tool_takes_the_same_time_on_every_api`, is ignored on macOS alone, by the
   owner's decision of 2026-12-13. To fix before the bench runs on macOS (Stage 8), the test then
   run there again.

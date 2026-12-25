@@ -6,7 +6,7 @@ Pluto has no release yet: only the `main` branch is maintained, and fixes land t
 
 Report it privately, through GitHub's private vulnerability reporting: the repository's
 **Security** tab, then **Report a vulnerability**
-(<https://github.com/HoneySlatt/Pluto/security/advisories/new>). Do not open a public issue for
+(<https://github.com/Slime-Corp/Pluto/security/advisories/new>). Do not open a public issue for
 it.
 
 Say what is affected, how to reproduce it, and what it lets an attacker do. The report is

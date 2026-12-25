@@ -32,7 +32,7 @@ makes sense.
 | Behavior, Projects & threads, Text generation model, Confirmations (unpin/archive/delete), Legacy fold | SettingsPanels.tsx | done | – | settings.rs | – |
 | Confirmations: quit shortcut | SettingsPanels.tsx (`isElectron`) | missing | `confirmQuit` row and hold/double-press Ctrl+Q handling. Electron-only upstream; natively a Ctrl+Q handler in egui | – | S |
 | About: version | SettingsPanels.tsx `AboutVersionTitle` | done | – | settings.rs `about-version` | – |
-| About: check for updates and update track | SettingsPanels.tsx `AboutVersionSection`, desktopUpdate.logic.ts, desktopUpdate.toast.tsx | missing | Check, download, install, restart, release notes, stable/nightly track, "Update downloaded" toast. **Electron** autoUpdater. Linux: Nix flake updates, at most a "new release" check against HoneySlatt/Pluto releases | – | S–M |
+| About: check for updates and update track | SettingsPanels.tsx `AboutVersionSection`, desktopUpdate.logic.ts, desktopUpdate.toast.tsx | missing | Check, download, install, restart, release notes, stable/nightly track, "Update downloaded" toast. **Electron** autoUpdater. Linux: Nix flake updates, at most a "new release" check against Slime-Corp/Pluto releases | – | S–M |
 | About: `t3` CLI install | CliCommandSettingsRow.tsx | missing | Install or remove the CLI on PATH. **Electron** bridge. Linux: symlink into `~/.local/bin` (or Nix provides it) | – | S |
 | About: privacy policy link | SettingsPanels.tsx | missing | "View policy" row (may be skipped on purpose; not recorded) | – | S |
 | Nightly mobile beta (About row and toast) | NightlyMobileBeta.tsx | N/A | Nightly-only, points at T3's TestFlight/Play beta; Pluto has its own Android app | – | – |

@@ -12,7 +12,7 @@ one: Opium's, Pluto's and a DAW's (SlimeEngine's ADR-0205). This file is Pluto's
 and M6d.9b design what agents may do in an application.
 
 uwui reaches its 1.0 in six stages, each ended by a program that runs on it
-([its roadmap](https://github.com/HoneySlatt/uwui/blob/main/docs/ROADMAP.md#4-stages),
+([its roadmap](https://github.com/Slime-Corp/uwui/blob/main/docs/ROADMAP.md#4-stages),
 [ADR-0098](adr/0098-the-heavy-components-are-plutos-own-on-uwui.md)):
 
 | uwui's stage | What it gives Pluto |
