@@ -2558,7 +2558,7 @@ impl eframe::App for App {
                 self.plan_save_dialog(ui, rect);
                 self.publish_dialog(ui, rect);
                 self.bubble_context_popover(ui);
-                self.preview_end_frame();
+                self.preview_end_frame(ui.ctx());
                 self.html_renders_end_frame(ui.input(|i| i.time));
                 self.mcp_apps_end_frame(ui.input(|i| i.time));
                 self.design_end_frame();

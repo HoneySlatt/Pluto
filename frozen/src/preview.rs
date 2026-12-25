@@ -95,13 +95,15 @@ pub enum Pointer {
 
 /// A key on a page: its DOM `key` and `code`, Windows virtual key code and
 /// the text it types, if any.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KeyStroke {
     pub key: String,
     pub code: String,
     pub virtual_key: u32,
     pub text: Option<String>,
     pub pressed: bool,
+    /// It was down already: the keyboard repeats it.
+    pub repeat: bool,
     /// CDP modifier bits: Alt 1, Ctrl 2, Meta 4, Shift 8.
     pub modifiers: u32,
 }
@@ -478,6 +480,24 @@ impl FakeBrowser {
         };
         // Each is read, not only those up to the first press.
         self.inbox.try_iter().filter(pressed).count() > 0
+    }
+
+    /// What the pointer did on each tab's page since the last call.
+    pub(crate) fn pointers(&self) -> Vec<(u64, Pointer)> {
+        let pointers = self.inbox.try_iter().filter_map(|input| match input {
+            Input::Panel(Request::Pointer { tab, event, .. }) => Some((tab, event)),
+            _ => None,
+        });
+        pointers.collect()
+    }
+
+    /// The keys pressed and let go since the last call.
+    pub(crate) fn keys(&self) -> Vec<KeyStroke> {
+        let keys = self.inbox.try_iter().filter_map(|input| match input {
+            Input::Panel(Request::Key { stroke, .. }) => Some(stroke),
+            _ => None,
+        });
+        keys.collect()
     }
 
     /// The addresses gone to since the last call.
@@ -1203,6 +1223,7 @@ fn drive(
                                 "windowsVirtualKeyCode": stroke.virtual_key,
                                 "nativeVirtualKeyCode": stroke.virtual_key,
                                 "modifiers": stroke.modifiers,
+                                "autoRepeat": stroke.repeat,
                             });
                             if let (true, Some(text)) = (stroke.pressed, &stroke.text) {
                                 params["text"] = json!(text);

@@ -22,6 +22,9 @@ use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
 mod find;
+mod keys;
+
+use keys::{Typed, modifier_bits};
 
 #[derive(Default)]
 pub(crate) struct PreviewUi {
@@ -47,8 +50,10 @@ pub(crate) struct PreviewUi {
     surface: find::Surface,
     /// The addresses that pages asked to open, by tab, until the owner answers.
     pub(super) links: HashMap<u64, crate::ui::page_links::LinkCard>,
-    /// The page that last had the keyboard.
+    /// The page that last had the keyboard, its tab, and the keys down on it.
     focused_page: Option<egui::Id>,
+    held_on: Option<u64>,
+    held: Vec<KeyStroke>,
 }
 
 impl PreviewUi {
@@ -92,42 +97,6 @@ fn normalize_preview_url(raw: &str) -> Option<String> {
     };
     let parsed = url::Url::parse(&candidate).ok()?;
     matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
-}
-
-/// The DOM key, code and Windows virtual key of a key the page receives
-/// as a key event (characters arrive as text).
-pub(crate) fn dom_key(key: Key) -> Option<(&'static str, &'static str, u32)> {
-    Some(match key {
-        Key::Enter => ("Enter", "Enter", 13),
-        Key::Tab => ("Tab", "Tab", 9),
-        Key::Backspace => ("Backspace", "Backspace", 8),
-        Key::Delete => ("Delete", "Delete", 46),
-        Key::Escape => ("Escape", "Escape", 27),
-        Key::ArrowLeft => ("ArrowLeft", "ArrowLeft", 37),
-        Key::ArrowUp => ("ArrowUp", "ArrowUp", 38),
-        Key::ArrowRight => ("ArrowRight", "ArrowRight", 39),
-        Key::ArrowDown => ("ArrowDown", "ArrowDown", 40),
-        Key::Home => ("Home", "Home", 36),
-        Key::End => ("End", "End", 35),
-        Key::PageUp => ("PageUp", "PageUp", 33),
-        Key::PageDown => ("PageDown", "PageDown", 34),
-        Key::Space => (" ", "Space", 32),
-        Key::A => ("a", "KeyA", 65),
-        Key::C => ("c", "KeyC", 67),
-        Key::V => ("v", "KeyV", 86),
-        Key::X => ("x", "KeyX", 88),
-        Key::Z => ("z", "KeyZ", 90),
-        Key::Y => ("y", "KeyY", 89),
-        Key::F5 => ("F5", "F5", 116),
-        _ => return None,
-    })
-}
-
-pub(crate) fn modifier_bits(modifiers: egui::Modifiers) -> u32 {
-    u32::from(modifiers.alt)
-        | (u32::from(modifiers.ctrl) << 1)
-        | (u32::from(modifiers.mac_cmd) << 2)
-        | (u32::from(modifiers.shift) << 3)
 }
 
 impl App {
@@ -205,8 +174,20 @@ impl App {
             .unwrap_or_else(|| "Browser".into())
     }
 
-    /// Pauses the page of a Browser tab that was not drawn this frame.
-    pub(crate) fn preview_end_frame(&mut self) {
+    /// Pauses the page of a Browser tab that was not drawn this frame, and lets go of the keys of a
+    /// page that lost the keyboard.
+    pub(crate) fn preview_end_frame(&mut self, ctx: &egui::Context) {
+        let focused = self.web_page_focused(ctx);
+        let away = !focused || !ctx.input(|i| i.focused);
+        if away && let Some(tab) = self.preview.held_on.take() {
+            for stroke in keys::let_go(&mut self.preview.held) {
+                if self.server_browser.owns(tab) {
+                    self.server_browser.key(tab, stroke);
+                } else if let Some(engine) = &self.preview.engine {
+                    engine.key(tab, stroke);
+                }
+            }
+        }
         let drawn = self.preview.drawn.take();
         if drawn != self.preview.shown {
             if let (Some(engine), Some(old)) = (&self.preview.engine, self.preview.shown) {
@@ -855,34 +836,18 @@ impl App {
                         modifier_bits(*modifiers),
                     );
                 }
-                egui::Event::Text(text) if focused => text_to(text.clone()),
-                egui::Event::Paste(text) if focused => text_to(text.clone()),
-                egui::Event::Key {
-                    key,
-                    pressed,
-                    modifiers,
-                    ..
-                } if focused => {
-                    // Characters arrive as text; shortcuts and special keys
-                    // as key events.
-                    let Some((dom, code, virtual_key)) = dom_key(*key) else {
-                        continue;
-                    };
-                    let character = dom.chars().count() == 1;
-                    if character && !(modifiers.ctrl || modifiers.alt || modifiers.mac_cmd) {
-                        continue;
-                    }
-                    key_to(KeyStroke {
-                        key: dom.to_owned(),
-                        code: code.to_owned(),
-                        virtual_key,
-                        text: (*key == Key::Enter).then(|| "\r".to_owned()),
-                        pressed: *pressed,
-                        modifiers: modifier_bits(*modifiers),
-                    });
-                }
                 _ => {}
             }
+        }
+        if focused {
+            for typed in keys::typed(&events, &mut self.preview.held) {
+                match typed {
+                    Typed::Key(stroke) => key_to(stroke),
+                    Typed::Text(text) => text_to(text),
+                    Typed::Leave => ui.memory_mut(|m| m.surrender_focus(id)),
+                }
+            }
+            self.preview.held_on = Some(tab);
         }
         // The page scrolls, not the panel.
         if wheel && response.hovered() {
