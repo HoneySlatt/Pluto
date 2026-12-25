@@ -672,7 +672,7 @@ fn the_main_thread_is_back_whatever_the_panel_drew() {
 pub(super) fn drop_and_come_back(desk: &mut Desk) {
     desk.receive(Event::Disconnected("gone".into()));
     let (connection, actions, events) = Connection::fake(crate::repaint(&desk.harness.ctx));
-    desk.app().connection = Some(connection);
+    desk.app().link.hold(connection);
     (desk.actions, desk.events) = (actions, events);
     desk.receive(Event::Data(
         Route::Config,

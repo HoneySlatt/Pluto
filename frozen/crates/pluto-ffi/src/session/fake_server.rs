@@ -33,12 +33,16 @@ pub(crate) fn online(core: &Core) -> Server {
 
 /// The same, from a server whose config is `config`.
 pub(crate) fn online_with(core: &Core, config: Value) -> Server {
+    online_at(core, "nowhere", config)
+}
+
+/// The same, to a server that is tried again at `address`.
+pub(crate) fn online_at(core: &Core, address: &str, config: Value) -> Server {
     let (connection, actions, events) = Connection::fake(pluto_core::Repaint::new(|_| {}));
     let mut app = core.hub.lock();
-    let session = &mut app.session;
-    session.server = "nowhere".into();
-    session.token = Some(Zeroizing::new("token".into()));
-    session.connection = Some(connection);
+    let link = &mut app.session.link;
+    link.aim(address.into(), Some(Zeroizing::new("token".into())));
+    link.hold(connection);
     drop(app);
     let server = Server { actions, events };
     let config = json!({"type": "snapshot", "config": config});

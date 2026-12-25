@@ -2,10 +2,10 @@
 //! `ChatView.tsx`'s `composerBannerItems`): the first notice attached above
 //! the composer, the others behind it as a 12px peek that opens them on
 //! hover. Ordered like upstream's `bannerPriority`: activity first, then
-//! errors and warnings, then the other notices.
+//! errors and warnings, then the other notices. Before them all, a server
+//! that refused the key: nothing goes on until someone sees to it.
 //!
-//! Items: the server reconnecting after 2 s (Reconnect, and after 20 s
-//! Change server, the single environment's Disconnect), a server older than
+//! Items: the server out of reach (`lost_server_notice`), a server older than
 //! the one this client was built for (`PINNED_SERVER`: Pluto's server comes
 //! from Nix, so there is no update button), subagents waiting on the user
 //! (Open approval or Open question), a usage limit with its reset time
@@ -21,11 +21,14 @@
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use pluto_core::version::server_behind;
 use serde_json::json;
+use std::mem::{Discriminant, discriminant};
 
-use crate::app::App;
+use crate::app::{App, LOST_OFFERS_ANOTHER, LOST_SHOWS, server_host};
 use crate::model::{ModelSelection, Thread};
 use crate::theme::{self, Weight, font};
 use crate::ui::composer::fresh_session;
+use crate::ui::settings_parts::show_focus;
+use crate::ui::thread_handoff::Act;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::widgets;
 
@@ -52,6 +55,8 @@ pub(crate) enum Variant {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Priority {
+    /// Nothing goes on until it is seen to.
+    Blocking,
     Activity,
     Urgent,
     Notice,
@@ -82,7 +87,7 @@ pub(crate) enum NoticeAction {
         action: &'static str,
     },
     /// About the thread's move to another machine (`thread_handoff`).
-    Move(crate::ui::thread_handoff::Act),
+    Move(Act),
 }
 
 /// What Cancel deletes.
@@ -91,6 +96,19 @@ const CANCEL_DELETES: &str = "Cancelling deletes what was downloaded.";
 const LEFT_DELETED: &str = "Retry and Remove project delete what the clone left in its folder.";
 
 impl NoticeAction {
+    /// Tells the button from the others of its notice. Not by its label, which changes while what it
+    /// asked is done: the keyboard would lose the button.
+    fn key(&self) -> (Discriminant<Self>, Option<Discriminant<Act>>, &str) {
+        let (act, word) = match self {
+            Self::Move(act) => (Some(discriminant(act)), ""),
+            Self::Clone { action, .. } => (None, *action),
+            Self::SendCommand(text) => (None, *text),
+            Self::LimitRecovery { auto_resume } => (None, if *auto_resume { "resume" } else { "" }),
+            _ => (None, ""),
+        };
+        (discriminant(self), act, word)
+    }
+
     /// What the button's label leaves out.
     fn about(&self) -> Option<&'static str> {
         let NoticeAction::Clone { action, .. } = self else {
@@ -144,14 +162,14 @@ impl Notice {
         }
     }
 
-    /// `bannerPriority`.
+    /// `bannerPriority`, after what blocks.
     fn rank(&self) -> u8 {
-        if self.priority == Priority::Activity {
-            0
-        } else if self.priority == Priority::Urgent || self.variant == Variant::Warning {
-            1
-        } else {
-            2
+        match self.priority {
+            Priority::Blocking => 0,
+            Priority::Activity => 1,
+            Priority::Urgent => 2,
+            Priority::Notice if self.variant == Variant::Warning => 2,
+            Priority::Notice => 3,
         }
     }
 }
@@ -416,6 +434,62 @@ impl App {
             .collect()
     }
 
+    /// The server out of reach for 2 s, and when it is tried again. After 20 s, Change server is the
+    /// single environment's Disconnect. A server that refused the key is tried again only when the
+    /// window comes back or the button asks: its notice waits for nothing, comes first and says why.
+    fn lost_server_notice(&self) -> Option<Notice> {
+        let lost = self.link.lost()?;
+        let out = lost.since.elapsed();
+        if out < LOST_SHOWS && !lost.refused {
+            return None;
+        }
+        let next = self.link.next_try();
+        let wait = next.map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        let (state, description, retry) = match wait {
+            None if self.link.connection().is_none() => {
+                ("offline", lost.error.clone(), "Reconnect")
+            }
+            // Refused until the server says otherwise.
+            _ if lost.refused => ("reconnecting", lost.error.clone(), "Retry now"),
+            // The hour told before is past, or about to be.
+            Some(_) if self.link.slept() => ("reconnecting", "Next try soon".into(), "Retry now"),
+            // A time, since nothing redraws to count the seconds down.
+            Some(wait) if wait >= std::time::Duration::from_secs(60) => {
+                let at = widgets::hour_minute(chrono::Local::now() + wait);
+                ("reconnecting", format!("Next try at {at}"), "Retry now")
+            }
+            // Also while a try is on its way: many fail at once, and other words would flash.
+            _ => (
+                "reconnecting",
+                "Next try within a minute".into(),
+                "Retry now",
+            ),
+        };
+        let priority = if lost.refused {
+            Priority::Blocking
+        } else {
+            Priority::Notice
+        };
+        let mut notice = Notice::new(
+            "environment-unavailable".into(),
+            Variant::Warning,
+            priority,
+            "wifi-off",
+            format!("{} is {state}", server_host(self.link.address())),
+        );
+        // A narrow window has little room for it, or none.
+        notice.tooltip = Some(description.clone());
+        notice.description = Some(description);
+        // The buttons end at the right: the retry comes last, so that Change server never appears
+        // under the pointer about to press it.
+        if out >= LOST_OFFERS_ANOTHER || lost.refused {
+            let change = ("Change server".into(), NoticeAction::ChangeServer);
+            notice.actions.push(change);
+        }
+        notice.actions.push((retry.into(), NoticeAction::Reconnect));
+        Some(notice)
+    }
+
     /// The notices of the open composer, front first.
     pub(crate) fn composer_notices(&self, draft: bool) -> Vec<Notice> {
         let mut notices = Vec::new();
@@ -496,27 +570,7 @@ impl App {
             }
             notices.push(notice);
         }
-        if let Some((host, _)) = self.reconnecting_host()
-            && let Some(since) = self.reconnect.as_ref().map(|r| r.since)
-            && since.elapsed() >= std::time::Duration::from_secs(2)
-        {
-            let mut notice = Notice::new(
-                "environment-unavailable".into(),
-                Variant::Warning,
-                Priority::Notice,
-                "wifi-off",
-                format!("{host} is reconnecting"),
-            );
-            notice
-                .actions
-                .push(("Reconnect".into(), NoticeAction::Reconnect));
-            if since.elapsed() >= std::time::Duration::from_secs(20) {
-                notice
-                    .actions
-                    .push(("Change server".into(), NoticeAction::ChangeServer));
-            }
-            notices.push(notice);
-        }
+        notices.extend(self.lost_server_notice());
         // A server older than the one this client expects.
         if let Some(server) = self.state.config["environment"]["serverVersion"].as_str()
             && server_behind(server, PINNED_SERVER)
@@ -833,6 +887,7 @@ impl App {
                 )
                 .on_hover_text(notice.dismiss_label);
             widgets::name_button(&response, notice.dismiss_label);
+            show_focus(ui, &response, close, 6);
             if response.hovered() {
                 painter.rect_filled(close, CornerRadius::same(6), theme::accent());
             }
@@ -852,10 +907,12 @@ impl App {
             let response = ui
                 .interact(
                     button,
-                    ui.id().with(("notice-action", &notice.id, label)),
+                    ui.id().with(("notice-action", &notice.id, action.key())),
                     Sense::click(),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            widgets::name_button(&response, label);
+            show_focus(ui, &response, button, 6);
             let response = match action.about() {
                 Some(about) => response.on_hover_text(about),
                 None => response,
@@ -1499,6 +1556,26 @@ mod presenter_tests {
             ))
         );
         assert!(background_work(&[]).is_none());
+    }
+
+    /// Before the frame that tries again, too.
+    #[test]
+    fn an_hour_that_the_machine_slept_through_is_not_told() {
+        let mut harness = crate::app::offline_harness();
+        let link = &mut harness.state_mut().link;
+        for _ in 0..10 {
+            link.ended("gone".into());
+        }
+        link.lose_earlier(LOST_SHOWS);
+        let said = |app: &App| {
+            app.lost_server_notice()
+                .and_then(|notice| notice.description)
+        };
+        let before = said(harness.state()).expect("a notice");
+        assert!(before.starts_with("Next try at "), "{before}");
+        let link = &mut harness.state_mut().link;
+        link.sleep_through(std::time::Duration::from_secs(3600));
+        assert_eq!(said(harness.state()).as_deref(), Some("Next try soon"));
     }
 
     #[test]

@@ -131,9 +131,11 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   0; its warm start, 125 ms against 100; the 5,000-message thread, p99 8.5 ms a frame against 4.17;
   the fork at rest, 394 to 892 MB against 80 and 4 to 30 wake-ups a second against 0. M1.4's start
   and Stage 1's audit's figures were taken on a loaded machine and wait for an idle one.
-- The core's connection thread wakes at least once a second while connected (`wait` in
-  `frozen/crates/pluto-core/src/protocol.rs`): 1.1 a second, measured by M1.2. By the owner's
-  decision of 2026-11-07, it stays until this code is next reworked.
+- The desktop does not learn that the machine's network came back: a lost server is then tried at the
+  next delay, five minutes at most, or as soon as the window gets the focus. The phone does learn it.
+- Before several servers show on the desktop, the sidebar's order (`ui/sidebar.rs`,
+  `thread_groups/order.rs`) moves to the core: it is keyed by the thread's id alone, which two
+  servers may share.
 - AccessKit's D-Bus thread (`blocking-1`, zbus) wakes the client twice a second at rest, the
   largest of its wake-ups (M1.2). It comes with eframe's accessibility, which the screen reader
   needs.

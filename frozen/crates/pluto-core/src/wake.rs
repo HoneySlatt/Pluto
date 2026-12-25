@@ -46,8 +46,11 @@ impl Wake {
                 revents: 0,
             },
         ];
+        // Rounded up: a sleep that ended just before its time would be followed by one of 0 ms, and
+        // so on until then.
         let millis = timeout.map_or(-1, |timeout| {
-            timeout.as_millis().min(i32::MAX as u128) as i32
+            let millis = timeout.as_nanos().div_ceil(1_000_000);
+            millis.min(i32::MAX as u128) as i32
         });
         // SAFETY: `fds` is the array of two `pollfd` that `poll` reads and writes, alive for the call.
         unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };

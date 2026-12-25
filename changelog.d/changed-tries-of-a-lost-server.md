@@ -1,0 +1,2 @@
+- A server that is out of reach is tried less and less often, up to every five minutes, instead of every 15 seconds. The notice says when the next try comes; "Retry now", or coming back to the window, tries at once, and so does a computer that wakes up.
+- A server that refuses the token is no longer tried on a timer, but once each time you come back to the window or press "Reconnect". The notice says why, ahead of the thread's activity, and what you wrote stays in the composer.

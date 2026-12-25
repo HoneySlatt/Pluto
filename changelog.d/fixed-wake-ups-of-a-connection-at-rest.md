@@ -1,0 +1,2 @@
+- A connection at rest no longer wakes the processor every second, on the desktop and on Android.
+- The buttons of the notices above the composer have a name for screen readers and show the keyboard's focus.

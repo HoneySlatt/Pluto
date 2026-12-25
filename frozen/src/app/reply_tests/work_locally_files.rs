@@ -269,7 +269,7 @@ fn drop_connection(desk: &mut Desk) {
 /// The client reaches the same server again.
 fn come_back(desk: &mut Desk) {
     let (connection, actions, events) = Connection::fake(crate::repaint(&desk.harness.ctx));
-    desk.app().connection = Some(connection);
+    desk.app().link.hold(connection);
     (desk.actions, desk.events) = (actions, events);
     let config = json!({"type": "snapshot", "config": {"settings": {}}});
     desk.receive(Event::Data(Route::Config, config));

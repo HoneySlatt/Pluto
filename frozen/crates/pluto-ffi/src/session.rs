@@ -1,4 +1,4 @@
-//! The phone's session with a Pluto server: the core connection, the state
+//! The phone's session with a Pluto server: the core's link to it, the state
 //! its events fill, one-shot replies by key, the scheduled tasks stream, and
 //! the connection's health. A session lost after it was established
 //! reconnects by itself (`retries.rs`); after three tries it shows "Can't
@@ -20,7 +20,8 @@ use std::sync::{Arc, Weak, mpsc};
 use std::time::Duration;
 
 use pluto_core::model::{Project, State, Thread};
-use pluto_core::protocol::{Action, Connection, Event, Route};
+use pluto_core::protocol::{Action, Event, Route};
+use pluto_core::server_link::ServerLink;
 use pluto_core::spaces::{Space, space_of};
 use pluto_core::timeline::Expansion;
 use serde_json::{Value, json};
@@ -34,8 +35,6 @@ use crate::prefs::Prefs;
 pub(crate) mod fake_server;
 mod pairing;
 mod retries;
-
-use retries::Retries;
 
 pub const NOT_CONNECTED: &str = "Not connected to the server: nothing was sent.";
 /// On the connection screen, above "Where do I get a token?". A token lasts
@@ -108,21 +107,13 @@ const ASSET_RETRY: Duration = Duration::from_secs(20);
 pub struct Session {
     pub state: State,
     pub net: Net,
-    /// The server's address and the token, kept in memory for reconnecting.
-    pub server: String,
-    token: Option<Zeroizing<String>>,
-    connection: Option<Connection>,
-    /// The connection synchronized (its config arrived): commands may go.
-    synced: bool,
+    /// The server, its token, the connection and when a lost one is tried again.
+    pub link: ServerLink,
     /// The connection that reached the server at least once.
     established: bool,
-    /// When the server is tried again once out of reach.
-    retries: Retries,
     /// A launch from the remembered server: `Some(true)` once it was
     /// unreachable, so a retry stays on that page.
     pub launch: Option<bool>,
-    /// The connection the events come from; older ones are ignored.
-    generation: u64,
     /// The Chat space (else Code).
     pub chat: bool,
     pub selected: Option<String>,
@@ -195,14 +186,10 @@ impl Session {
                 error: None,
                 refused: false,
             },
-            server: String::new(),
-            token: None,
-            connection: None,
-            synced: false,
+            // Without a network until Android tells of one.
+            link: ServerLink::default(),
             established: false,
-            retries: Retries::default(),
             launch: None,
-            generation: 0,
             chat: true,
             selected: None,
             expansion: Expansion::default(),
@@ -305,7 +292,7 @@ impl Session {
 
     /// The host and port the session talks to, for the status lines.
     pub fn host(&self) -> String {
-        url_host(&self.server)
+        url_host(self.link.address())
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>) {
@@ -400,20 +387,14 @@ impl Session {
     /// Sends `action` once the server synchronized; false without a
     /// synchronized connection.
     pub fn send(&self, action: Action) -> bool {
-        match &self.connection {
-            Some(connection) if self.synced => {
-                connection.send(action);
-                true
-            }
-            _ => false,
-        }
+        self.link.send(action)
     }
 
     /// Loads the open thread's earlier turns above.
     pub fn load_earlier(&mut self, thread_id: &str) {
         let cursor = self.state.begin_history_load(thread_id);
-        if let (Some(cursor), Some(connection)) = (cursor, &self.connection)
-            && self.synced
+        if let (Some(cursor), Some(connection)) = (cursor, self.link.connection())
+            && self.link.synced()
         {
             connection.load_history(thread_id, &cursor, None);
         }
@@ -428,10 +409,8 @@ impl Session {
         token: Zeroizing<String>,
         remembered: bool,
     ) {
-        self.server = server;
-        self.token = Some(token);
+        self.link.aim(server, Some(token));
         self.established = false;
-        self.retries.start_over();
         self.launch = remembered.then_some(false);
         self.net = Net::Connecting;
         self.open(hub, remembered);
@@ -439,27 +418,19 @@ impl Session {
 
     /// Opens a connection with the session's credentials.
     fn open(&mut self, hub: &Arc<Hub>, remembered: bool) {
-        self.generation += 1;
-        self.connection = None;
-        self.synced = false;
-        // One may have been open: the app connects each time its screen is
-        // created, while its service keeps the session.
-        self.settle();
-        let Some(token) = self.token.clone() else {
-            return;
-        };
-        let generation = self.generation;
         let (wake, woken) = mpsc::channel::<()>();
         let repaint = pluto_core::Repaint::new(move |_| {
             let _ = wake.send(());
         });
-        match Connection::open(&self.server, token, repaint) {
-            Ok(connection) => self.connection = Some(connection),
-            Err(error) => {
-                self.failed(error, remembered);
-                return;
-            }
+        let opened = self.link.open(repaint);
+        // One may have been open: the app connects each time its screen is
+        // created, while its service keeps the session.
+        self.settle();
+        if let Err(error) = opened {
+            self.failed(error, remembered);
+            return;
         }
+        let generation = self.link.generation();
         // A reconnected session follows the open thread again once the shell
         // lists it (commands sent before the server synchronized would end
         // the connection).
@@ -473,23 +444,10 @@ impl Session {
 
     /// Applies the connection's waiting events; true once it ended.
     fn drain(&mut self, hub: &Arc<Hub>, remembered: bool) -> bool {
-        let mut events = Vec::new();
-        if let Some(connection) = &self.connection {
-            while let Ok(event) = connection.events.try_recv() {
-                events.push(event);
-            }
-        }
-        for event in events {
+        for event in self.link.events() {
             if let Event::Disconnected(error) = event {
-                self.connection = None;
-                self.synced = false;
                 self.failed(error, remembered);
                 return true;
-            }
-            // The server's config comes once it synchronized: commands may
-            // go out from then on.
-            if matches!(event, Event::Data(Route::Config, _)) {
-                self.synced = true;
             }
             self.apply(hub, event);
         }
@@ -517,16 +475,15 @@ impl Session {
     /// The connection ended or never started.
     fn failed(&mut self, error: String, remembered: bool) {
         self.last_error = Some(error.clone());
+        self.link.ended(error.clone());
         self.settle();
-        // The core's words for the server's answer (`protocol.rs`). Another
-        // try would hear the same.
-        let refused = error.contains("(HTTP 401)");
+        let refused = self.link.lost().is_some_and(|lost| lost.refused);
         if refused && (self.established || remembered) {
             let on = self.prefs.flag(crate::notices::PREF);
             self.notices.signed_out(on);
         }
         if refused || !(self.established || remembered) {
-            self.retries.start_over();
+            self.link.close();
             let error = if refused { TOKEN_REFUSED.into() } else { error };
             self.net = Net::Disconnected {
                 error: Some(error),
@@ -539,13 +496,13 @@ impl Session {
 
     /// Leaves the server for the connection screen.
     pub fn disconnect(&mut self) {
-        // The generation keeps counting: a late event of the old connection
-        // stays out. The phone's network stays the one it was.
-        let (prefs, generation) = (self.prefs.clone(), self.generation + 1);
-        let network = self.retries.network;
-        *self = Session::new(prefs);
-        self.generation = generation;
-        self.retries.network = network;
+        // The link itself stays, aimed at nothing: its generation keeps
+        // counting, so that a late event of the old connection stays out, and
+        // the phone's network stays the one it was.
+        let mut link = std::mem::take(&mut self.link);
+        link.aim(String::new(), None);
+        *self = Session::new(self.prefs.clone());
+        self.link = link;
     }
 
     fn apply(&mut self, hub: &Arc<Hub>, event: Event) {
@@ -553,11 +510,11 @@ impl Session {
             Event::Data(Route::Config, value) => {
                 self.last_error = None;
                 self.state.config_event(&value);
-                if !self.net.online() {
+                self.link.config(&value);
+                if self.link.synced() && !self.net.online() {
                     let back = self.established;
                     self.net = if back { Net::Back } else { Net::Connected };
                     self.established = true;
-                    self.retries.reached();
                     // A new connection deletes again what the last one may
                     // not have.
                     self.deleted.clear();
@@ -806,7 +763,7 @@ impl Session {
     fn fetch_asset(&mut self, hub: &Arc<Hub>, key: &str, reply: &Value) {
         // Only from the server itself: an absolute URL elsewhere is refused.
         let url = reply["relativeUrl"].as_str().and_then(|relative| {
-            let base = url::Url::parse(self.server.trim()).ok()?;
+            let base = url::Url::parse(self.link.address().trim()).ok()?;
             base.join(relative)
                 .ok()
                 .filter(|url| url.origin() == base.origin())
@@ -821,7 +778,7 @@ impl Session {
             self.assets.insert(key.to_owned(), Asset::Missing);
             return;
         };
-        let (key, generation) = (key.to_owned(), self.generation);
+        let (key, generation) = (key.to_owned(), self.link.generation());
         let hub = Arc::downgrade(hub);
         std::thread::spawn(move || {
             let image = pluto_core::http::get(&url).and_then(|bytes| crate::images::raster(&bytes));
@@ -830,7 +787,7 @@ impl Session {
             };
             hub.update(|app, _| {
                 // An image of an older connection or server stays out.
-                if app.session.generation != generation {
+                if app.session.link.generation() != generation {
                     return;
                 }
                 match image {
@@ -1212,7 +1169,7 @@ fn pump(hub: Weak<Hub>, woken: mpsc::Receiver<()>, generation: u64, remembered: 
         };
         let mut ended = false;
         hub.update(|app, hub| {
-            if app.session.generation != generation {
+            if app.session.link.generation() != generation {
                 ended = true;
                 return;
             }
@@ -1392,9 +1349,10 @@ mod tests {
     #[test]
     fn a_thread_whose_launch_failed_is_no_longer_followed() {
         let mut session = session_with(json!([]));
-        let (connection, actions, _events) = Connection::fake(pluto_core::Repaint::new(|_| {}));
-        session.connection = Some(connection);
-        session.synced = true;
+        let (connection, actions, _events) =
+            pluto_core::protocol::Connection::fake(pluto_core::Repaint::new(|_| {}));
+        session.link.hold(connection);
+        session.link.config(&json!({"type": "snapshot"}));
         session.net = Net::Connected;
         session.select(Some("t".into()));
         let text = ("new".to_owned(), "hi".to_owned(), Vec::new());

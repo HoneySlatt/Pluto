@@ -90,10 +90,19 @@ protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
 - **Liveness.** A ping every 15 seconds; 45 seconds without a word from the server is a lost
   connection. When the window or the app comes back to the front, a ping must be answered within 6
   seconds. A request without an answer after its threshold is reported as slow (`Event::Slow`),
-  so the interface can say a command may have been accepted. Reconnecting is each client's own, with
-  a growing delay: the desktop's is `Reconnect` in `frozen/src/app.rs`. The phone's is
-  `frozen/crates/pluto-ffi/src/session/retries.rs`: it starts over when the network changes, stops
-  while there is none, and leaves the waiting to Android (`RetryTimer.kt`).
+  so the interface can say a command may have been accepted.
+- **The link to a server.** The desktop's `App` and the phone's `Session` each hold one
+  `ServerLink` (`frozen/crates/pluto-core/src/server_link.rs`): the server's address, its key in
+  memory, its own id (`environmentId`), the connection, whether its first snapshot came, and when a
+  lost server is tried again. The delays are T3's, up to five minutes; none runs without a network.
+  Coming back to the front, the network's return and the owner each try at once. A key refused
+  (HTTP 401) is tried only on those three, never on a timer, and the desktop's notice says so ahead
+  of the thread's activity. The link says when; the client waits: a frame on the desktop,
+  `RetryTimer.kt` on Android. The desktop finds that the machine slept by the wall clock, and
+  tries again at its next frame. It does not watch the network.
+- **Several servers.** `frozen/crates/pluto-core/src/merged_threads.rs` merges their lists of
+  threads and names those that do not answer. No client uses it before uwui
+  ([ADR-0110](adr/0110-several-servers-wait-for-uwui.md)).
 
 ### The threads of the core
 
@@ -422,9 +431,8 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
 ## Limits of the code as it is
 
 - The core uses `eventfd` and `poll()`: it builds for Linux and Android only.
-- The connection's thread wakes at least once a second while connected, to check its deadlines and
-  send the ping every 15 seconds: 1.1 times a second at rest, measured by M1.2, against the zero
-  wake-ups of the quality bar.
+- The connection's thread sleeps until its socket, a command or its next deadline: at rest that is
+  the ping, every 15 seconds.
 - The interface, the core's errors and the server's routes keep T3's names, and many comments cite
   the T3 file a piece was ported from: Pluto was a port until
   [ADR-0003](adr/0003-what-pluto-is-to-become.md).

@@ -118,7 +118,8 @@ seconds.
 
 Of the 4 frames, one is the measurement's own timer; which of the client's 46
 `request_repaint_after` calls (counted in `frozen/src/`) asked for the 3 others is not known. The
-connection thread's wake-up a second is known debt ([`debt.md`](debt.md)). `blocking-1` belongs to
+connection thread's wake-up a second is gone since 2026-12-25: it woke 3 times in 32 s, a thread open
+on the fixture's server v0.1.17 (`/proc`'s voluntary switches, a debug build). `blocking-1` belongs to
 zbus, which only AccessKit, egui's accessibility, brings in; it woke as often in the first runs,
 before the sandbox had a session bus of its own, as with one.
 

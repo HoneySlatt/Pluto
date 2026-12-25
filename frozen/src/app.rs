@@ -6,10 +6,11 @@ use zeroize::Zeroizing;
 
 use crate::highlight::Highlighter;
 use crate::model::{Project, State, Thread};
-use crate::protocol::{Action, Connection, Event, Route};
+use crate::protocol::{Action, Event, Route};
 use crate::theme;
 use crate::timeline::Expansion;
 use layout::{Layout, Place};
+use pluto_core::server_link::ServerLink;
 
 mod layout;
 pub(crate) mod panes;
@@ -19,21 +20,22 @@ pub(crate) use replies::not_done;
 /// How many times a thread whose subscription failed is subscribed to again.
 const THREAD_RETRIES: u8 = 3;
 
-/// A lost connection's way back (`WsTransport`'s reconnection): attempts
-/// one after another, from 1.5 s apart up to 15 s, until the server answers
-/// or the user changes server.
-pub(crate) struct Reconnect {
-    attempt: u32,
-    /// When the connection was lost: the notice waits 2 s, "Change server"
-    /// 20 s.
-    pub(crate) since: std::time::Instant,
-    next: std::time::Instant,
-    /// Why the last attempt failed.
-    pub(crate) error: String,
+/// Why nothing leaves while the server refuses the key: no try is on its way to wait for.
+pub(crate) const KEY_REFUSED: &str = "The server refused this client's key. Message not sent.";
+
+/// How long a server is out of reach before the composer's notice says so.
+pub(crate) const LOST_SHOWS: std::time::Duration = std::time::Duration::from_secs(2);
+/// And before the notice offers another server.
+pub(crate) const LOST_OFFERS_ANOTHER: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn reconnected_toast() -> crate::ui::toasts::Toast {
+    let mut toast = crate::ui::toasts::Toast::new(crate::ui::toasts::Kind::Success, "Reconnected");
+    toast.timeout = Some(3.0);
+    toast
 }
 
 /// "192.168.1.20:3774" from "http://192.168.1.20:3774/".
-fn server_host(server: &str) -> String {
+pub(crate) fn server_host(server: &str) -> String {
     let server = server.trim();
     server
         .split_once("://")
@@ -53,10 +55,10 @@ pub struct App {
     pub(crate) subagents: crate::ui::subagents::SubagentsPanel,
     pub(crate) screen: Screen,
     pub(crate) connect: ConnectForm,
-    connection: Option<Connection>,
-    /// The connection's server synchronized (its config arrived): until
-    /// then commands fail at once and subscriptions wait (`send`).
-    synced: bool,
+    /// The server in use, the connection to it and when a lost one is tried
+    /// again. Until it synchronized, commands fail at once and subscriptions
+    /// wait (`send`).
+    pub(crate) link: ServerLink,
     /// A sidebar row being dragged, this frame's sections and the
     /// composer's rect (`ui/sidebar_drag.rs`).
     pub(crate) sidebar_drag: Option<crate::ui::sidebar_drag::Drag>,
@@ -111,9 +113,6 @@ pub struct App {
     /// The window's size when not maximized, and whether it is: written at
     /// exit for the next start (`saved_window`).
     window: Option<([f32; 2], bool)>,
-    /// A lost connection coming back: the attempt, when the next one goes,
-    /// and its toast.
-    pub(crate) reconnect: Option<Reconnect>,
     /// The streams open, by key, opened again after a reconnection.
     pub(crate) streams: Vec<(String, &'static str, Value)>,
     /// Failures of what was not sent: without a synchronized connection, or to
@@ -830,8 +829,8 @@ impl App {
                     .unwrap_or_else(|| "http://127.0.0.1:3774".into()),
                 ..Default::default()
             },
-            connection: None,
-            synced: false,
+            // Nobody watches this computer's network: it always counts as there.
+            link: ServerLink::new(Some(0)),
             pending_commands: Default::default(),
             undo: Default::default(),
             quit_hold: Default::default(),
@@ -864,7 +863,6 @@ impl App {
             shell_server: None,
             focused: true,
             window: None,
-            reconnect: None,
             streams: Vec::new(),
             local_failures: Vec::new(),
             state: State::default(),
@@ -1165,46 +1163,42 @@ impl App {
     }
 
     pub(crate) fn connected(&self) -> bool {
-        self.connection.is_some() && self.synced && self.screen == Screen::Main
+        self.link.synced() && self.screen == Screen::Main
     }
 
     /// A connection open but not yet synced.
     pub(crate) fn connecting(&self) -> bool {
-        self.connection.is_some() && !self.connected()
+        self.link.connection().is_some() && !self.connected()
     }
 
     pub(crate) fn poll_events(&mut self) {
         let mut events = std::mem::take(&mut self.local_failures);
         let mut disconnected = None;
-        if let Some(connection) = &self.connection {
-            while let Ok(event) = connection.events.try_recv() {
-                events.push(event);
-            }
-        }
-        if self.connection.is_none() && events.is_empty() {
+        events.extend(self.link.events());
+        if self.link.connection().is_none() && events.is_empty() {
             return;
         }
         for event in events {
             match event {
                 Event::Data(route, value) => match route {
                     Route::Config => {
-                        // Only the snapshot completes the handshake: the
-                        // worker refuses commands until it came.
                         let snapshot = value["type"] == "snapshot";
-                        if self.synced && value["type"] == "keybindingsUpdated" {
+                        if self.link.synced() && value["type"] == "keybindingsUpdated" {
                             self.keybindings_reloaded(&value["payload"]);
                         }
                         self.state.config_event(&value);
-                        if !self.synced && snapshot {
-                            self.synced = true;
+                        if let Some(synced) = self.link.config(&value) {
                             // The session's permissions, for the notice.
-                            if let Some(connection) = &self.connection {
+                            if let Some(connection) = self.link.connection() {
                                 connection.load_auth_session("auth-session");
                             }
+                            // The connection screen may also bring back the server it had
+                            // left: `forget_server` ran for any other.
+                            if synced.back {
+                                self.toasts.add(reconnected_toast());
+                            }
                             let server = self.connect.server.trim().to_owned();
-                            if self.shell_server.replace(server).is_some()
-                                || self.reconnect.is_some()
-                            {
+                            if self.shell_server.replace(server).is_some() || synced.back {
                                 self.reconnected();
                             }
                         }
@@ -1381,12 +1375,12 @@ impl App {
             self.session_restarts_lost();
             self.deleted_threads.connection_lost();
             self.commands_lost();
-            self.connection = None;
-            self.synced = false;
             if self.screen == Screen::Main && !self.connect.busy {
-                // A session lost after it was established comes back by itself.
-                self.lost(message);
+                // A session lost after it was established comes back by itself;
+                // the composer's notice says so meanwhile.
+                self.link.ended(message);
             } else {
+                self.link.close();
                 self.connect.error = Some(message);
                 self.connect.busy = false;
                 self.screen = Screen::Connect;
@@ -1452,63 +1446,33 @@ impl App {
         self.thread_retry.insert(id.to_owned(), (0, true));
     }
 
-    /// The connection dropped: the next attempt is due shortly; the
-    /// composer's notice says so until the server is back.
-    fn lost(&mut self, error: String) {
-        let attempt = self.reconnect.as_ref().map_or(0, |r| r.attempt) + 1;
-        let delay = (1500u64 << (attempt - 1).min(4)).min(15_000);
-        let since = self
-            .reconnect
-            .as_ref()
-            .map_or_else(std::time::Instant::now, |r| r.since);
-        self.reconnect = Some(Reconnect {
-            attempt,
-            since,
-            next: std::time::Instant::now() + std::time::Duration::from_millis(delay),
-            error,
-        });
-    }
-
-    /// The server's address while the connection comes back.
-    pub(crate) fn reconnecting_host(&self) -> Option<(String, String)> {
-        self.reconnect
-            .as_ref()
-            .map(|r| (server_host(&self.connect.server), r.error.clone()))
-    }
-
-    /// Opens the next attempt once it is due (every frame).
+    /// Opens the next try of a lost server once it is due, and asks for the
+    /// frames it needs: that one, and those where the composer's notice
+    /// changes. The tries may be minutes apart, and nothing else draws.
     fn poll_reconnect(&mut self, ctx: &egui::Context) {
-        let Some(reconnect) = &self.reconnect else {
+        let Some(since) = self.link.lost().map(|lost| lost.since) else {
             return;
         };
-        if self.connection.is_some() {
-            return;
+        // The machine wakes up: the wait would last as long as if it had not slept.
+        if self.link.slept() {
+            self.link.hurry();
         }
-        let wait = reconnect
-            .next
-            .saturating_duration_since(std::time::Instant::now());
-        if !wait.is_zero() {
-            ctx.request_repaint_after(wait);
-            return;
+        let now = std::time::Instant::now();
+        if self.link.next_try().is_some_and(|at| at <= now)
+            && let Err(error) = self.link.open(crate::repaint(ctx))
+        {
+            self.link.ended(error);
         }
-        let token = self.connect.token.clone();
-        match Connection::open(&self.connect.server, token, crate::repaint(ctx)) {
-            Ok(connection) => self.connection = Some(connection),
-            Err(error) => self.lost(error),
+        let changes = [LOST_SHOWS, LOST_OFFERS_ANOTHER].map(|after| since + after);
+        let changes = changes.into_iter().filter(|at| *at > now);
+        if let Some(next) = changes.chain(self.link.next_try()).min() {
+            ctx.request_repaint_after(next.saturating_duration_since(now));
         }
     }
 
     /// The server synchronized again: the streams open again, the open and
     /// followed threads and the VCS status are followed again.
     pub(crate) fn reconnected(&mut self) {
-        // Without an attempt of its own, the connection screen brought back
-        // the server it had left: `forget_server` ran for any other.
-        if self.reconnect.take().is_some() {
-            let mut toast =
-                crate::ui::toasts::Toast::new(crate::ui::toasts::Kind::Success, "Reconnected");
-            toast.timeout = Some(3.0);
-            self.toasts.add(toast);
-        }
         for (key, method, payload) in self.streams.clone() {
             self.send(Action::Stream {
                 key,
@@ -1532,9 +1496,13 @@ impl App {
 
     /// A synchronized fake connection, for the tests of other modules.
     #[cfg(test)]
-    pub(crate) fn use_connection_for_tests(&mut self, connection: Connection) {
-        self.connection = Some(connection);
-        self.synced = true;
+    pub(crate) fn use_connection_for_tests(&mut self, connection: crate::protocol::Connection) {
+        // Lost, it is tried again at an address where nothing listens: the form's default is the
+        // server that this machine may run.
+        let key = self.connect.token.clone();
+        self.link.aim("http://127.0.0.1:1".into(), Some(key));
+        self.link.hold(connection);
+        self.link.config(&json!({"type": "snapshot"}));
     }
 
     /// Lets messages leave, for a test whose connection is a fake.
@@ -1719,19 +1687,15 @@ impl App {
         self.watched_vcs = None;
     }
 
-    /// Tries the connection again now (the notice's "Reconnect").
+    /// Tries the connection again now (the notice's "Retry now").
     pub(crate) fn reconnect_now(&mut self) {
-        if let Some(reconnect) = &mut self.reconnect {
-            reconnect.next = std::time::Instant::now();
-        }
+        self.link.hurry();
     }
 
     /// Gives up on a server that does not answer, for the connection screen.
     pub(crate) fn change_server(&mut self) {
         self.leave_provider_page();
-        self.reconnect = None;
-        self.connection = None;
-        self.synced = false;
+        self.link.close();
         self.screen = Screen::Connect;
     }
 
@@ -2078,7 +2042,7 @@ impl App {
         let Some(cursor) = self.state.begin_history_load(&id) else {
             return;
         };
-        match &self.connection {
+        match self.link.connection() {
             Some(connection) => connection.load_history(&id, &cursor, entry),
             None => self
                 .state
@@ -2106,14 +2070,15 @@ impl App {
         // Without a synchronized server a command fails at once (sent
         // early it would end the connection); subscriptions open once it is.
         // With no session at all (the connection screen), nothing goes.
-        let session = self.connection.is_some() || self.reconnect.is_some();
+        let session = self.link.connection().is_some() || self.link.lost().is_some();
         if session {
             self.note_asked(&action);
         }
         // What is for the agent of a thread that left for another machine fails here too,
         // whatever sends it.
         let refusal = match &action {
-            _ if !self.synced => Some(NOT_CONNECTED),
+            _ if self.link.lost().is_some_and(|lost| lost.refused) => Some(KEY_REFUSED),
+            _ if !self.link.synced() => Some(NOT_CONNECTED),
             Action::Dispatch(command) => self.departure_refusal(command),
             _ => None,
         };
@@ -2137,9 +2102,7 @@ impl App {
             }
             return;
         }
-        if let Some(connection) = &self.connection {
-            connection.send(action);
-        }
+        self.link.send(action);
     }
 
     /// Compares the panels themselves: every thread that ever had one is there, and this runs at
@@ -2256,15 +2219,11 @@ impl App {
         }
         self.connect.error = None;
         self.connect.busy = true;
-        self.synced = false;
-        self.reconnect = None;
-        let token = self.connect.token.clone();
-        match Connection::open(&self.connect.server, token, crate::repaint(ctx)) {
-            Ok(connection) => self.connection = Some(connection),
-            Err(error) => {
-                self.connect.error = Some(error);
-                self.connect.busy = false;
-            }
+        let key = self.connect.token.clone();
+        self.link.aim(self.connect.server.clone(), Some(key));
+        if let Err(error) = self.link.open(crate::repaint(ctx)) {
+            self.connect.error = Some(error);
+            self.connect.busy = false;
         }
     }
 
@@ -2452,8 +2411,13 @@ impl eframe::App for App {
         }
         let back = focused && !self.focused;
         self.focused = focused;
-        if back && let Some(connection) = &self.connection {
-            connection.send(Action::Ping);
+        if back {
+            // A server out of reach is tried at once, one that refused the key too: this and the
+            // notice's button are all that tries it again.
+            if self.link.waits() {
+                self.link.hurry();
+            }
+            self.link.ping();
         }
         self.next_turn(ui.ctx());
         self.watch_side_chat_start(ui.ctx());
@@ -3363,8 +3327,8 @@ mod thread_retry_tests {
         let ctx = harness.ctx.clone();
         let (connection, actions, events) = Connection::fake(crate::repaint(&ctx));
         let app = harness.state_mut();
-        app.connection = Some(connection);
-        app.synced = true;
+        app.link.hold(connection);
+        app.link.config(&json!({"type": "snapshot"}));
         app.select_thread(Some("new".into()));
         assert!(matches!(actions.try_recv(), Ok(Action::Select(Some(id))) if id == "new"));
 
@@ -3406,7 +3370,7 @@ mod thread_retry_tests {
         let ctx = harness.ctx.clone();
         let (connection, actions, events) = Connection::fake(crate::repaint(&ctx));
         let app = harness.state_mut();
-        app.connection = Some(connection);
+        app.link.hold(connection);
         let turn_off_requests = |app: &mut App, event: serde_json::Value| {
             events.send(Event::Data(Route::Config, event)).unwrap();
             app.poll_events();
@@ -3485,8 +3449,8 @@ mod thread_retry_tests {
         let ctx = harness.ctx.clone();
         let (connection, actions, events) = Connection::fake(crate::repaint(&ctx));
         let app = harness.state_mut();
-        app.connection = Some(connection);
-        app.synced = true;
+        app.link.hold(connection);
+        app.link.config(&json!({"type": "snapshot"}));
         app.screen = Screen::Main;
         app.select_thread(Some("t".into()));
         while actions.try_recv().is_ok() {}
@@ -3516,12 +3480,10 @@ mod thread_retry_tests {
         events.send(Event::Disconnected("gone".into())).unwrap();
         app.poll_events();
         assert!(app.screen == Screen::Main);
-        assert!(app.reconnect.is_some() && !app.connected());
+        assert!(app.link.lost().is_some() && !app.connected());
         // The notice waits 2 s before it shows.
         assert_eq!(app.composer_notices(true).len(), 0);
-        if let Some(reconnect) = &mut app.reconnect {
-            reconnect.since -= std::time::Duration::from_secs(3);
-        }
+        app.link.lose_earlier(LOST_SHOWS);
         assert_eq!(app.composer_notices(true).len(), 1);
         // Meanwhile a command fails at once instead of ending the next connection.
         app.send(Action::Request {
@@ -3533,7 +3495,7 @@ mod thread_retry_tests {
 
         // The next connection synchronizes: the stream and the thread come back.
         let (connection, actions, events) = Connection::fake(crate::repaint(&ctx));
-        app.connection = Some(connection);
+        app.link.hold(connection);
         events
             .send(Event::Data(
                 Route::Config,
@@ -3541,7 +3503,7 @@ mod thread_retry_tests {
             ))
             .unwrap();
         app.poll_events();
-        assert!(app.reconnect.is_none() && app.synced);
+        assert!(app.link.lost().is_none() && app.link.synced());
         assert!(
             matches!(actions.try_recv(), Ok(Action::Stream { key, .. }) if key == "scheduled-tasks")
         );
@@ -3564,8 +3526,8 @@ mod thread_retry_tests {
         let app = harness.state_mut();
         let opened = |app: &mut App| {
             let (connection, actions, _events) = Connection::fake(crate::repaint(&ctx));
-            app.connection = Some(connection);
-            app.synced = true;
+            app.link.hold(connection);
+            app.link.config(&json!({"type": "snapshot"}));
             app.screen = Screen::Main;
             app.watch_terminal_metadata();
             app.watch_terminal_metadata();

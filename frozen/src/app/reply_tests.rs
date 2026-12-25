@@ -24,6 +24,8 @@ mod frame_rate;
 mod growing_answers;
 mod large_images;
 mod local_servers;
+mod lost_server;
+mod merged_lists;
 mod opened_at_prompt;
 mod outside_the_draw;
 mod pasted_keys;
@@ -116,7 +118,6 @@ impl Desk {
 
     fn connect(&mut self) {
         let (connection, actions, events) = Connection::fake(crate::repaint(&self.harness.ctx));
-        self.app().reconnect = None;
         self.app().use_connection_for_tests(connection);
         (self.actions, self.events) = (actions, events);
     }
@@ -1072,7 +1073,7 @@ fn a_followed_thread_is_subscribed_again_on_its_own() {
     // Both come back with the connection.
     desk.receive(Event::Disconnected("gone".into()));
     let (connection, actions, events) = Connection::fake(crate::repaint(&desk.harness.ctx));
-    desk.app().connection = Some(connection);
+    desk.app().link.hold(connection);
     (desk.actions, desk.events) = (actions, events);
     desk.receive(Event::Data(
         Route::Config,
@@ -1105,7 +1106,7 @@ fn the_open_thread_comes_back_from_the_connection_screen() {
     let ctx = desk.harness.ctx.clone();
     desk.app().connect_now(&ctx);
     let (connection, actions, events) = Connection::fake(crate::repaint(&ctx));
-    desk.app().connection = Some(connection);
+    desk.app().link.hold(connection);
     (desk.actions, desk.events) = (actions, events);
     desk.receive(Event::Data(
         Route::Config,
