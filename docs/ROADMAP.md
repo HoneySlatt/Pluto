@@ -97,7 +97,6 @@ Open, each decided by an ADR when it becomes necessary:
 
 | Topic | Candidates | Decide at |
 |---|---|---|
-| Kimi Code, Mistral Vibe and Z Code | keep each, or drop those the owner does not use | the next update of the server |
 | An addition outside the fork | proposed to T3; written as an ACP agent | when each is next touched |
 | The new foundation's crates | left in the tree; removed, the tag keeping them | the end of stage A |
 | Going public | packages, each provider's terms ([ADR-0020](adr/0020-the-chat.md)) | the owner's go |
@@ -137,11 +136,14 @@ out, and Pluto keeps what T3 lacks.
   5. repositories: several in one project (3.3);
   6. pasted keys kept out of the conversation (3.14);
   7. workflows and webhook tasks (done), issues (3.2);
-  8. dictation (done), answers read aloud, mathematics, several environments, and the minor rows
-     (the rest).
+  8. dictation (done), answers read aloud, mathematics, several environments with their keys in
+     the keyring ([ADR-0099](adr/0099-the-servers-keys-live-in-the-keyring.md)), a QR code to pair
+     a phone, and the minor rows (the rest).
 - Of these rows only 1Password and guest links are left out, and none waits for uwui
   ([ADR-0092](adr/0092-workflows-issues-and-webhooks-before-uwui.md),
   [ADR-0093](adr/0093-no-guest-links.md)).
+- The client stops offering Kimi Code and Z Code, and keeps their names and marks for old threads
+  ([ADR-0100](adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md)).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
 **Exit.** The owner has not opened T3's client for two weeks.
@@ -178,8 +180,6 @@ and taken unless it brings nothing the owner wants.
 
 Decisions left to the owner, taken when a stage needs them:
 
-- Which of the providers T3 lacks are used (Kimi Code, Mistral Vibe, Z Code): a driver nobody uses
-  leaves the server, as every one costs work at each update.
 - Going public: the terms of each provider
   ([ADR-0003](adr/0003-what-pluto-is-to-become.md#consequences)).
 

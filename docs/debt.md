@@ -136,7 +136,7 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   ([ADR-0079](adr/0079-pluto-drives-the-vendors-agents-first.md)): the risk is the owner's accounts. Kept by the
   owner's decision of 2026-11-18; the Rust server ports neither
   ([ADR-0022](adr/0022-the-triage-row-by-row.md)).
-- The fork listens on every address, and the ACP, Pi and Kimi children receive their tokens in
+- The fork listens on every address, and the ACP and Pi children receive their tokens in
   their environment, readable by the owner's other processes.
 - The fork checks the providers' CLIs every 5 minutes, even at rest, and the egui client can no
   longer change the interval (row 19.10 cut its field). The owner chose on 2026-11-10 to keep the
@@ -145,7 +145,6 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   so it can no longer be turned off there, and the fork keeps checking it.
 - Pluto's interface shows a native subagent's effort as the parent thread's, not the effort its
   definition sets, which its requests to the model carry.
-- The Z Code driver has never run a real turn.
 - The rivals' bench found in today's Pluto at rest after 15 threads
   ([`measurements.md`](measurements.md#the-rivals-bench-m16a)): the egui client wakes 3.3 times a
   second since M1.6b1; every Claude Code session the fork started stays alive, about 1.45 GiB and

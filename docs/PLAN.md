@@ -16,7 +16,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   is archived under the tag `archive/new-foundation-2026-12-24`.
 - **Stage A runs.** The server is moved onto T3 v0.1.17 in a worktree of its own,
   `~/Projects/pluto-server-next`, branch `pluto-0.1.17`. The owner's live server stays on the old
-  fork until A3.
+  fork until A3. Both branches have a private copy on GitHub, pushed after each change (the
+  server's `PLUTO.md`).
 - The egui client is worked on again: repairs first (A2). T3's missing features, Stage B of the
   [roadmap](ROADMAP.md), are already being added alongside, by several agents at once.
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
@@ -24,8 +25,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the
   additions the owner asks for; the switch (A3) waits until it works with the new server
   ([what is left](parity/phone-apps.md#what-the-switch-waited-for)).
-- **The owner's steps**, which no agent can take: switch the NixOS configuration at A3; copy the
-  server's branches off the machine; a real DeepSeek Harness turn
+- **The owner's steps**, which no agent can take: switch the NixOS configuration at A3; a real DeepSeek Harness turn
   ([ADR-0086](adr/0086-probe-deepseek-harness-compatibility.md)); turn on GitHub's private
   vulnerability reporting.
 
@@ -44,7 +44,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 
 - **Goal.** The additions the owner uses run on T3's v0.1.17, as a layer thin enough to move again.
 - **Delivers.**
-  - DeepSeek Harness, Kimi Code, Mistral Vibe, Z Code and Ollama; the chat space and its memory;
+  - DeepSeek Harness, Mistral Vibe and Ollama, without Kimi Code and Z Code
+    ([ADR-0100](adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md)); the chat space and its memory;
     the design projects; `code_run`; the files the client writes and deletes; a delegated task's
     limits, tokens and cost.
   - Pluto's tests in files of their own; `PLUTO.md` lists what differs and why.

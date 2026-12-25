@@ -121,3 +121,6 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0096](0096-the-images-of-a-pull-request.md) | The images of a pull request: its forge's load, the others wait | Accepted |
 | [0097](0097-the-interface-stays-in-english.md) | The interface stays in English | Accepted; amends 0087 |
 | [0098](0098-the-heavy-components-are-plutos-own-on-uwui.md) | The heavy components are Pluto's own, on uwui | Accepted; amends 0001, 0016 and 0094 |
+| [0099](0099-the-servers-keys-live-in-the-keyring.md) | The servers' keys live in the system's keyring | Accepted |
+| [0100](0100-of-the-agents-t3-lacks-mistral-vibe-stays.md) | Kimi Code and Z Code leave the server; Mistral Vibe stays | Accepted |
+| [0101](0101-ctrl-tab-goes-to-the-thread-used-last.md) | Ctrl+Tab goes to the thread used last | Accepted |
