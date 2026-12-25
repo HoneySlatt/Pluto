@@ -1,17 +1,28 @@
-//! Grok's first agent, which T3 retired for Grok Build (docs/adr/0088-grok-through-t3s-grok-build.md):
-//! a thread on it can still be read, its composer says why it cannot go on, and no turn starts on
-//! it from anywhere else.
+//! The agents a server no longer drives: Grok's first one, which T3 retired for Grok Build
+//! (docs/adr/0088-grok-through-t3s-grok-build.md), Kimi Code and Z Code, which Pluto dropped
+//! (docs/adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md). A thread on one can still be read,
+//! its composer says why it cannot go on, and no turn starts on it from anywhere else.
 use crate::app::App;
-use crate::model::{RETIRED_DRIVER, is_retired};
+use crate::model::is_retired;
 
-/// What the server answers a message to the agent with (`ProviderAdapterRegistryLookupError`), for
-/// one that lists the agent no more.
-const NOT_LISTED: &str =
-    "The legacy Grok Build ACP integration was retired. Choose another provider to continue.";
+/// Why the retired agent whose default instance is `id` takes no message, for a server that lists
+/// it no more. Grok's words are the server's own (`ProviderAdapterRegistryLookupError`).
+fn not_listed(id: &str) -> Option<&'static str> {
+    match id {
+        "grok" => Some(
+            "The legacy Grok Build ACP integration was retired. Choose another provider to continue.",
+        ),
+        "kimiCode" => {
+            Some("Pluto no longer drives Kimi Code. Choose another provider to continue.")
+        }
+        "zcode" => Some("Pluto no longer drives Z Code. Choose another provider to continue."),
+        _ => None,
+    }
+}
 
 impl App {
     /// Why the agent `instance_id` takes no message any more, in the server's words; none for one
-    /// that T3 did not retire, or that the server still runs.
+    /// that is not retired, or that the server still runs.
     pub(crate) fn retired_agent(&self, instance_id: &str) -> Option<&str> {
         let providers = self.providers();
         match providers.iter().find(|p| p["instanceId"] == instance_id) {
@@ -20,11 +31,13 @@ impl App {
                     .iter()
                     .filter_map(|key| provider[*key].as_str())
                     .find(|reason| !reason.trim().is_empty())
-                    .unwrap_or(NOT_LISTED)
+                    .or_else(|| not_listed(provider["driver"].as_str()?))
+                    .unwrap_or_default()
             }),
             // The server lists nothing for an agent that was never set up. Its id is then all
             // that tells it.
-            None => (instance_id == RETIRED_DRIVER && !providers.is_empty()).then_some(NOT_LISTED),
+            None if providers.is_empty() => None,
+            None => not_listed(instance_id),
         }
     }
 
@@ -52,6 +65,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use eframe::egui::{self, Key, Modifiers, Vec2};
+    use egui_kittest::kittest::Queryable as _;
     use serde_json::{Value, json};
 
     use crate::protocol::Action;
@@ -124,6 +138,97 @@ mod tests {
         assert_eq!(app.composer, "Go on", "the message is lost");
         let titles = app.toasts.titles();
         assert_eq!(titles, [RETIRED], "the message left, or nothing was said");
+    }
+
+    /// The two agents Pluto dropped: a server without them lists a saved instance as unavailable,
+    /// and nothing for one that was never set up.
+    #[test]
+    fn a_thread_on_an_agent_pluto_dropped_is_read_and_says_why_it_cannot_go_on() {
+        for (driver, name) in [("kimiCode", "Kimi Code"), ("zcode", "Z Code")] {
+            let reason = format!("Pluto no longer drives {name}. Its threads can still be read.");
+            let listed = json!({"instanceId": driver, "driver": driver, "displayName": name,
+                "enabled": false, "installed": false, "status": "disabled", "models": [],
+                "availability": "unavailable", "unavailableReason": reason, "message": reason});
+            let unlisted =
+                format!("Pluto no longer drives {name}. Choose another provider to continue.");
+            for (providers, said) in [
+                (json!([codex(), listed]), &reason),
+                (json!([codex()]), &unlisted),
+            ] {
+                let mut client = Client::new(json!({}), providers, driver);
+                client.assert_shows("Read the notes");
+                client.assert_shows(said);
+                client.say("Go on");
+                assert_eq!(client.turns(), Vec::<String>::new());
+                let app = client.harness.state();
+                assert_eq!(app.composer, "Go on", "the message is lost");
+                assert_eq!(app.toasts.titles(), [said.as_str()]);
+                assert_eq!(app.provider_driver(driver).as_deref(), Some(driver));
+            }
+        }
+    }
+
+    /// Their saved instances stay on the page, off, to be read or deleted; no new one is offered.
+    #[test]
+    fn an_agent_pluto_dropped_is_not_offered_and_its_instance_stays_off() {
+        let settings = json!({"providerInstances": {"kimiCode": {"driver": "kimiCode",
+            "enabled": true, "config": {}}}});
+        let gone = json!({"instanceId": "kimiCode", "driver": "kimiCode", "enabled": false,
+            "installed": false, "status": "disabled", "models": [], "availability": "unavailable",
+            "unavailableReason": "gone", "message": "gone"});
+        let client = Client::new(settings, json!([codex(), gone.clone()]), "codex");
+        let app = client.harness.state();
+        let rows = app.provider_rows();
+        let row = rows
+            .iter()
+            .find(|row| row.id == "kimiCode")
+            .expect("its row");
+        assert!(!row.enabled(Some(&gone)));
+        for driver in ["kimiCode", "zcode"] {
+            assert!(
+                super::super::driver_meta(driver).is_none(),
+                "{driver} is offered"
+            );
+        }
+    }
+
+    /// Its line would otherwise stay for ever: a default instance has no other way to go.
+    #[test]
+    fn the_instance_of_an_agent_that_is_gone_can_be_deleted_and_one_that_runs_cannot() {
+        let settings = json!({"providerInstances": {"kimiCode": {"driver": "kimiCode",
+            "enabled": true, "config": {}}}});
+        let open = |provider: Value| {
+            let providers = json!([codex(), provider]);
+            let mut client = Client::new(settings.clone(), providers, "codex");
+            client.open_page("kimiCode");
+            client.sent();
+            client
+        };
+        let mut client = open(json!({"instanceId": "kimiCode", "driver": "kimiCode",
+            "enabled": false, "availability": "unavailable"}));
+        // The bin at the right of the title is a picture: only its name says what it is.
+        let bin = |client: &Client| {
+            let bin = client.harness.query_by_label("Delete Kimi Code");
+            bin.map(|node| node.rect().center())
+        };
+        let at = bin(&client).expect("a way to delete it");
+        client.click_at(at);
+        let sent = client.sent().into_iter().find_map(|action| match action {
+            Action::Request {
+                method: "server.updateSettings",
+                payload,
+                ..
+            } => Some(payload["providerInstanceMutation"].clone()),
+            _ => None,
+        });
+        assert_eq!(
+            sent,
+            Some(json!({"operation": "remove", "instanceId": "kimiCode"}))
+        );
+
+        let runs = open(ready("kimiCode", "k3", "K3"));
+        runs.assert_shows("Kimi Code");
+        assert_eq!(bin(&runs), None);
     }
 
     /// The thread as one of the chats, whose messages can be sent again.

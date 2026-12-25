@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 pub(crate) use pluto_core::commands::{launch_input, message_dispatch};
 
 use crate::app::App;
-use crate::model::{ModelSelection, RETIRED_DRIVER, is_retired};
+use crate::model::{ModelSelection, RETIRED_DRIVERS, is_retired};
 use crate::requests::{PendingApproval, PendingUserInput};
 use crate::theme::{self, Weight, font};
 use crate::ui::requests_panel::OVERLAP;
@@ -1942,7 +1942,7 @@ impl App {
     }
 
     /// The driver whose mark shows for `instance_id`: Ollama's for its
-    /// OpenCode companion. The retired agent's default instance keeps its own
+    /// OpenCode companion. A retired agent's default instance keeps its own
     /// where the server lists it no more.
     pub(crate) fn provider_driver(&self, instance_id: &str) -> Option<String> {
         let provider = self
@@ -1950,7 +1950,9 @@ impl App {
             .iter()
             .find(|p| p["instanceId"] == instance_id);
         let Some(provider) = provider else {
-            return (instance_id == RETIRED_DRIVER).then(|| instance_id.to_owned());
+            return RETIRED_DRIVERS
+                .contains(&instance_id)
+                .then(|| instance_id.to_owned());
         };
         if crate::ui::pickers::is_ollama_companion(self.providers(), provider) {
             return Some("ollama".into());

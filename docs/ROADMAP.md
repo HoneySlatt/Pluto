@@ -142,8 +142,6 @@ out, and Pluto keeps what T3 lacks.
 - Of these rows only 1Password and guest links are left out, and none waits for uwui
   ([ADR-0092](adr/0092-workflows-issues-and-webhooks-before-uwui.md),
   [ADR-0093](adr/0093-no-guest-links.md)).
-- The client stops offering Kimi Code and Z Code, and keeps their names and marks for old threads
-  ([ADR-0100](adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md)).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
 **Exit.** The owner has not opened T3's client for two weeks.

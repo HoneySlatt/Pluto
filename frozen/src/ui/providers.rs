@@ -18,7 +18,7 @@
 //! Not ported: installing or updating a provider's program, and the ChatGPT
 //! accounts Codex keeps itself.
 //! Credential fields (`control: "password"`) are write-only where
-//! `driver_secrets` lists them (Z Code's API key): the server sends only a
+//! `driver_secrets` lists them (Ollama's Brave Search key): the server sends only a
 //! redaction, and a typed value is saved, then dropped. The others (the
 //! Antigravity API key, the OpenCode server password) are not editable here.
 //! None is ever read or shown.
@@ -31,7 +31,7 @@ use pluto_core::usage_access::{DEFAULT_DISABLED_DRIVERS, saved_instance};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::model::{RETIRED_DRIVER, is_retired};
+use crate::model::{RETIRED_DRIVERS, is_retired};
 use crate::theme::{self, Weight, font};
 use crate::ui::accent_picker::{self, AccentPicker, PickerEvent};
 use crate::ui::custom_model_editor::{CustomModelEditor, EditorEvent};
@@ -85,13 +85,6 @@ type SelectField = (
 
 fn driver_selects(driver: &str) -> &'static [SelectField] {
     match driver {
-        "zcode" => &[(
-            "platform",
-            "Platform",
-            "Where your GLM Coding Plan is: Z.ai, or BigModel in mainland China.",
-            &[("zai", "Z.ai"), ("bigmodel", "BigModel")],
-            "zai",
-        )],
         "ollama" => &[
             (
                 "contextLength",
@@ -134,12 +127,6 @@ fn driver_selects(driver: &str) -> &'static [SelectField] {
 /// sends only a redaction, so the client writes it and never reads it.
 fn driver_secrets(driver: &str) -> &'static [Field] {
     match driver {
-        "zcode" => &[(
-            "apiKey",
-            "API key",
-            "GLM Coding Plan API key. Stored separately on the host.",
-            "Required",
-        )],
         "ollama" => &[(
             "braveApiKey",
             "Brave Search API key",
@@ -151,16 +138,14 @@ fn driver_secrets(driver: &str) -> &'static [Field] {
 }
 
 /// `PROVIDER_CLIENT_DEFINITIONS`: driver, label, mark, early-access badge.
-const DRIVERS: [(&str, &str, &str, Option<&str>); 10] = [
+const DRIVERS: [(&str, &str, &str, Option<&str>); 8] = [
     ("codex", "Codex", "openai", None),
     ("claudeAgent", "Claude", "claude", None),
     // T3's own name for its `cursor` driver, which runs Grok (ADR-0088).
     ("cursor", "Grok Build", "provider-cursor", None),
     ("opencode", "OpenCode", "opencode", None),
     ("antigravity", "Antigravity", "provider-antigravity", None),
-    // Pluto's own drivers (packages/provider-kimi-code, provider-mistral-vibe,
-    // provider-zcode).
-    ("kimiCode", "Kimi Code", "provider-kimi-dark", Some("Beta")),
+    // Pluto's own drivers.
     (
         "deepseekHarness",
         "DeepSeek Harness",
@@ -173,7 +158,6 @@ const DRIVERS: [(&str, &str, &str, Option<&str>); 10] = [
         "provider-mistral-vibe",
         Some("Beta"),
     ),
-    ("zcode", "Z Code", "provider-zcode", Some("Beta")),
     // packages/provider-ollama: local models, chats only for now.
     ("ollama", "Ollama", "provider-ollama", Some("Beta")),
 ];
@@ -270,12 +254,6 @@ fn driver_fields(driver: &str) -> &'static [Field] {
                 "Automatic",
             ),
         ],
-        "kimiCode" => &[(
-            "binaryPath",
-            "Binary path",
-            "Path to the Kimi Code binary on this environment. Sign in by running kimi and /login on that host.",
-            "kimi",
-        )],
         "deepseekHarness" => &[(
             "binaryPath",
             "Binary path",
@@ -287,12 +265,6 @@ fn driver_fields(driver: &str) -> &'static [Field] {
             "Binary path",
             "Path to Mistral Vibe's vibe-app-server on this environment. It ships with the vibe CLI.",
             "vibe-app-server",
-        )],
-        "zcode" => &[(
-            "binaryPath",
-            "Binary path",
-            "Path to the Z Code desktop app on this environment. Pluto runs the agent it bundles.",
-            "zcode",
         )],
         "ollama" => &[
             (
@@ -335,7 +307,7 @@ struct InstanceRow {
 impl InstanceRow {
     /// `resolveReportedProviderEnabled`: an explicit false on the envelope
     /// or the config wins, then the envelope, the config, and the driver's
-    /// default. The retired driver is on only where the server, as `live`
+    /// default. A retired driver is on only where the server, as `live`
     /// tells, still runs it.
     fn enabled(&self, live: Option<&Value>) -> bool {
         let envelope = self.instance["enabled"].as_bool();
@@ -343,7 +315,7 @@ impl InstanceRow {
         if envelope == Some(false) || config == Some(false) {
             return false;
         }
-        if self.driver == RETIRED_DRIVER {
+        if RETIRED_DRIVERS.contains(&self.driver.as_str()) {
             return live.is_some_and(|provider| !is_retired(provider));
         }
         envelope
@@ -796,7 +768,7 @@ impl App {
     /// synthesized from the legacy `providers` blob, or, for Codex and
     /// Claude, which run unconfigured, the driver's default config), its
     /// custom instances, then instances of drivers this build does not know,
-    /// the retired one among them.
+    /// the retired ones among them.
     fn provider_rows(&self) -> Vec<InstanceRow> {
         let settings = &self.state.config["settings"];
         let instances = settings["providerInstances"].as_object();
@@ -832,19 +804,21 @@ impl App {
                 });
             }
         }
-        // An older server that still runs the retired agent may hold its
+        // An older server that still runs a retired agent may hold its
         // settings where they were before instances.
-        let listed = rows.iter().any(|row| row.id == RETIRED_DRIVER);
-        let live = self.live_provider(RETIRED_DRIVER);
-        if !listed
-            && live.is_some_and(|provider| !is_retired(&provider))
-            && let Some(instance) = saved_instance(settings, RETIRED_DRIVER)
-        {
-            rows.push(InstanceRow {
-                id: RETIRED_DRIVER.into(),
-                driver: RETIRED_DRIVER.into(),
-                instance,
-            });
+        for driver in RETIRED_DRIVERS {
+            let listed = rows.iter().any(|row| row.id == driver);
+            let live = self.live_provider(driver);
+            if !listed
+                && live.is_some_and(|provider| !is_retired(&provider))
+                && let Some(instance) = saved_instance(settings, driver)
+            {
+                rows.push(InstanceRow {
+                    id: driver.into(),
+                    driver: driver.into(),
+                    instance,
+                });
+            }
         }
         rows
     }
@@ -1196,10 +1170,10 @@ impl App {
             ),
             theme::muted_foreground(),
         );
-        // Nothing turns the retired agent on; an instance keeps what it held.
+        // Nothing turns a retired agent on; an instance keeps what it held.
         let place = egui::UiBuilder::new().max_rect(rect).id_salt(&row.id);
         let mut control = ui.new_child(place);
-        if row.driver == RETIRED_DRIVER {
+        if RETIRED_DRIVERS.contains(&row.driver.as_str()) {
             control.disable();
         }
         if switch(
@@ -1253,8 +1227,9 @@ impl App {
         // Title: mark, name and version.
         self.paint_provider_mark(ui, &row.driver, Pos2::new(left + 16.0, top + 4.0), 1.0);
         let mut x = right - 16.0;
-        // Custom instances can be deleted (`Trash2Icon`, ghost-destructive).
-        if row.id != row.driver {
+        // Custom instances can be deleted (`Trash2Icon`, ghost-destructive), and what is left of an
+        // agent that is gone.
+        if row.id != row.driver || live.as_ref().is_some_and(is_retired) {
             let button =
                 Rect::from_min_size(Pos2::new(x + 6.0 - 24.0, top + 2.0), Vec2::splat(24.0));
             let response = ui.interact(
@@ -2469,11 +2444,13 @@ mod tests {
         };
         let on = |instance: Value| row(instance).enabled(None);
         assert!(on(json!({"driver": "codex"})));
-        assert!(!on(json!({"driver": "kimiCode"})));
+        assert!(!on(json!({"driver": "mistralVibe"})));
+        // Without the server's word that it still runs it, a retired one is off.
+        assert!(!on(json!({"driver": "kimiCode", "enabled": true})));
         assert!(!on(json!({"driver": "deepseekHarness"})));
         assert!(on(json!({"driver": "deepseekHarness", "enabled": true})));
         assert!(on(
-            json!({"driver": "kimiCode", "config": {"enabled": true}})
+            json!({"driver": "mistralVibe", "config": {"enabled": true}})
         ));
         assert!(!on(
             json!({"driver": "codex", "enabled": true, "config": {"enabled": false}})

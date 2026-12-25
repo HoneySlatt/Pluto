@@ -148,6 +148,8 @@ fn grok_build_s_key_has_a_field_of_its_own_and_is_never_shown() {
 
 const TYPED: &str = "k3y-value";
 const EMPTY_KEY: &str = "Paste API key";
+/// Ollama's own field, while it is empty.
+const BRAVE_KEY: &str = "For Brave Search";
 const DOTS: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 /// The answer to a save of Grok Build's instance.
 const SAVE: &str = "settings:providerInstances:cursor";
@@ -174,14 +176,14 @@ fn undo_in(client: &mut Client, label: &str) {
     client.click("Environment");
 }
 
-/// Z Code's page, whose key is in its configuration.
-fn z_code(api_key: Value) -> Client {
-    let provider = json!({"instanceId": "zcode", "driver": "zcode", "enabled": true,
+/// Ollama's page, whose key is in its configuration.
+fn ollama(api_key: Value) -> Client {
+    let provider = json!({"instanceId": "ollama", "driver": "ollama", "enabled": true,
         "installed": true, "status": "ready", "auth": {"status": "unknown"}, "models": []});
-    let instance = json!({"driver": "zcode", "enabled": true, "config": {"apiKey": api_key}});
-    let settings = json!({"providerInstances": {"zcode": instance}});
+    let instance = json!({"driver": "ollama", "enabled": true, "config": {"braveApiKey": api_key}});
+    let settings = json!({"providerInstances": {"ollama": instance}});
     let mut client = Client::new(settings, json!([codex(), provider]), "codex");
-    client.open_page("zcode");
+    client.open_page("ollama");
     client.sent();
     client
 }
@@ -206,7 +208,7 @@ fn a_key_half_typed_dies_with_its_page_instance_connection_and_server() {
     let grok = || with_environment(json!([]), grok_build(true));
     let pages: [(&str, &str, &dyn Fn() -> Client); 2] = [
         ("cursor", EMPTY_KEY, &grok),
-        ("zcode", "Required", &|| z_code(json!(""))),
+        ("ollama", BRAVE_KEY, &|| ollama(json!(""))),
     ];
     for (instance, label, open) in pages {
         for (what, leave) in LEAVES {
@@ -244,15 +246,15 @@ fn undoing_brings_back_no_key_that_was_sent_or_removed() {
     undo_in(&mut client, EMPTY_KEY);
     assert_eq!(saved(&mut client), []);
 
-    let mut client = z_code(json!(""));
-    client.type_in("Required", TYPED);
+    let mut client = ollama(json!(""));
+    client.type_in(BRAVE_KEY, TYPED);
     client.press(Modifiers::NONE, Key::Enter);
     assert_eq!(
         saved(&mut client)[0].1["config"],
-        json!({"apiKey": TYPED}),
+        json!({"braveApiKey": TYPED}),
         "the key itself goes to the server"
     );
-    client.answer("settings:providerInstances:zcode", Ok(Value::Null));
+    client.answer("settings:providerInstances:ollama", Ok(Value::Null));
     undo_in(&mut client, DOTS);
     assert_eq!(saved(&mut client), []);
     assert!(!holds(&client, TYPED));
@@ -306,14 +308,14 @@ fn a_key_shows_as_saved_only_once_the_server_has_it() {
     client.assert_shows(EMPTY_KEY);
     client.assert_hides(DOTS);
 
-    let mut client = z_code(json!(""));
-    client.type_in("Required", TYPED);
+    let mut client = ollama(json!(""));
+    client.type_in(BRAVE_KEY, TYPED);
     client.press(Modifiers::NONE, Key::Enter);
     client.assert_hides(DOTS);
     assert!(!holds(&client, TYPED), "the settings keep the plain key");
-    client.fail("settings:providerInstances:zcode", refusal);
+    client.fail("settings:providerInstances:ollama", refusal);
     client.assert_shows("The secret store is locked.");
-    client.assert_shows("Required");
+    client.assert_shows(BRAVE_KEY);
     client.assert_hides(DOTS);
 }
 

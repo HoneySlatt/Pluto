@@ -1595,15 +1595,19 @@ pub fn command(kind: &str, thread_id: &str) -> Value {
     json!({"type":kind,"commandId":uuid::Uuid::new_v4().to_string(),"threadId":thread_id})
 }
 
-/// The driver T3 retired for Grok Build, whose own driver is `cursor` (ADR-0088).
-pub const RETIRED_DRIVER: &str = "grok";
+/// The drivers a server no longer has: the one T3 retired for Grok Build, whose own driver is
+/// `cursor` (ADR-0088), and the two Pluto dropped (ADR-0100). Their default instances have the
+/// same names.
+pub const RETIRED_DRIVERS: [&str; 3] = ["grok", "kimiCode", "zcode"];
 
-/// Whether a provider instance is of the retired driver, and the server does
+/// Whether a provider instance is of a retired driver, and the server does
 /// not run it (`reportedLegacyGrokStillRuns`): the clients then offer it for
 /// no choice. An older server can still have it signed in and ready. What a
 /// snapshot leaves out counts for it.
 pub fn is_retired(provider: &Value) -> bool {
-    provider["driver"] == RETIRED_DRIVER
+    provider["driver"]
+        .as_str()
+        .is_some_and(|driver| RETIRED_DRIVERS.contains(&driver))
         && (provider["enabled"] == false
             || provider["installed"] == false
             || provider["availability"] == "unavailable"
@@ -1660,6 +1664,13 @@ mod tests {
         assert!(!is_retired(
             &json!({"driver": "grok", "enabled": "no", "installed": null, "auth": []})
         ));
+        // The two Pluto dropped, by the same rule.
+        for driver in ["kimiCode", "zcode"] {
+            let mut provider = json!({"driver": driver, "enabled": true, "installed": true});
+            assert!(!is_retired(&provider), "{driver} on a server that has it");
+            provider["availability"] = json!("unavailable");
+            assert!(is_retired(&provider), "{driver}");
+        }
         // The other drivers have their own switches.
         assert!(!is_retired(&json!({"driver": "cursor", "enabled": false})));
         assert!(!is_retired(&json!({"driver": 4, "enabled": false})));
