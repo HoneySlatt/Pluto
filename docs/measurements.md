@@ -278,10 +278,12 @@ blinks twice a second while it has the keyboard, is left out: the page has it.
 |---|---|---|---|
 | A page of 13,000 pixels in the chat | 0 in 15 s | 3.7 a second: AccessKit 2.2, the connection 1.2, others 0.3 | 14 a second |
 | The same page and a tab of the server's browser | 1 in 20 s | 5.2 a second: AccessKit 3.3, the connection 1.7, others 0.3 | 4 a second |
+| The same, the tab on an animated page and its panel closed | 0 in 10 s | 1.2 a second: the connection | 6.5 a second |
 
 Neither the page nor the tab adds a wake-up: the client's are those of [the client at
 rest](#the-client-at-rest), more on a loaded machine, and the threads that follow Chromium and the
-server's browser have none. The one frame is the age of the threads in the sidebar. Chromium's are
+server's browser have none. On screen, that animated page draws 7.6 frames a second, as many as the
+server sends; closed, its stream is paused. The one frame is the age of the threads in the sidebar. Chromium's are
 its own timers.
 
 ## The fork
