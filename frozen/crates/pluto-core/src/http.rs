@@ -193,15 +193,20 @@ fn exchange(
     let split = response.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&response[..split]).to_string();
     let status = head.split_whitespace().nth(1)?.parse().ok()?;
-    // Half a request earns no success, and half an answer is none.
-    if !whole && status < 400 {
-        return None;
-    }
     // The body stays in the response's buffer: an image is never held twice.
     let mut body = response;
     body.drain(..split + 4);
-    if header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        dechunk(&mut body);
+    // A link that is cut may close as an answer that ended does: the answer says its own size.
+    let ended =
+        if header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+            dechunk(&mut body)
+        } else {
+            let length = header(&head, "content-length").and_then(|length| length.parse().ok());
+            length.is_none_or(|length: u64| body.len() as u64 >= length)
+        };
+    // Half a request earns no success, and half an answer is none.
+    if !(whole && ended) && status < 400 {
+        return None;
     }
     Some((status, head, body))
 }
@@ -598,22 +603,26 @@ pub(crate) fn fuzz(response: &[u8]) {
     assert!(body.len() <= response.len());
 }
 
-/// Joins a chunked body in place.
-fn dechunk(body: &mut Vec<u8>) {
+/// Joins a chunked body in place. False when its last chunk did not come.
+fn dechunk(body: &mut Vec<u8>) -> bool {
     // Each chunk moves left, over the size lines already read, so `written <= start` holds.
     let (mut read, mut written) = (0, 0);
+    let mut ended = false;
     while let Some(line) = body[read..].windows(2).position(|w| w == b"\r\n") {
         let line = read + line;
         // The size, before any chunk extension (`1a;name=value`).
         let head = String::from_utf8_lossy(&body[read..line]);
-        let size =
-            usize::from_str_radix(head.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
+        let size = head.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size, 16) else {
+            break;
+        };
         // The size comes from the server: one past the body, or past `usize`, ends the body.
         let start = line + 2;
         let Some(end) = start.checked_add(size).filter(|&end| end <= body.len()) else {
             break;
         };
         if size == 0 {
+            ended = true;
             break;
         }
         body.copy_within(start..end, written);
@@ -621,6 +630,7 @@ fn dechunk(body: &mut Vec<u8>) {
         read = (end + 2).min(body.len());
     }
     body.truncate(written);
+    ended
 }
 
 #[cfg(test)]
@@ -965,6 +975,32 @@ mod tests {
                 Some(status) => assert_eq!(answer, Ok((status, b"too long".to_vec()))),
                 None => assert!(answer.is_err(), "{answer:?}"),
             }
+        }
+    }
+
+    /// A link cut on the way closes as an answer that ended does: what came is not taken for the
+    /// whole.
+    #[test]
+    fn half_an_answer_is_none() {
+        for (answer, expected) in [
+            ("Content-Length: 5\r\n\r\nabcde", Some("abcde")),
+            ("Content-Length: 6\r\n\r\nabcde", None),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+                Some("abc"),
+            ),
+            ("Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n", None),
+            ("Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4\r\nd", None),
+            ("Connection: close\r\n\r\nabcde", Some("abcde")),
+        ] {
+            let url = serve_after(b"\r\n\r\n", format!("HTTP/1.1 200 OK\r\n{answer}"));
+            let patience = Patience {
+                time: Duration::from_secs(20),
+                bytes: 4096,
+            };
+            let got = call(&url, "", None, patience, &Cancel::default());
+            let got = got.ok().map(|(_, body)| String::from_utf8(body).unwrap());
+            assert_eq!(got.as_deref(), expected, "{answer:?}");
         }
     }
 

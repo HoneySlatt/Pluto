@@ -59,6 +59,8 @@ pub(crate) enum Action {
     Copy(String),
     /// Saves what a page of the server's browser downloaded: its tab, and the download's id.
     SaveDownload(u64, String),
+    /// Closes what a tab offers to save.
+    DropDownloads(u64),
     /// Closes the toast and nothing else.
     Dismiss,
 }

@@ -19,7 +19,7 @@ use crate::ui::widgets;
 
 mod asks;
 
-pub(crate) use asks::OpenList;
+pub(crate) use asks::{Offer, OpenList};
 
 const EVENTS: &str = "preview-events";
 const LIST: &str = "preview-list:";
@@ -328,6 +328,7 @@ impl App {
                     tab.snapshot["navStatus"] = json!({
                         "_tag": "LoadFailed", "url": event["url"], "title": event["title"],
                         "code": event["code"], "description": event["description"],
+                        "download": event["download"],
                     });
                 }
             }

@@ -1,12 +1,16 @@
 //! What a page of the server's browser asks of the owner, over the page: its open list, the files
 //! it wants, and what it downloaded (`ServerBrowserSurface.tsx`).
 
+use std::path::PathBuf;
+
 use eframe::egui::{
     self, CornerRadius, Event, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use crate::app::App;
-use crate::server_browser::asks::{Download, SelectMenu, SelectOption, endings};
+use crate::server_browser::asks::{
+    DOWNLOADS_KEPT, Download, Place, SelectMenu, SelectOption, endings,
+};
 use crate::theme::{self, Weight, font};
 use crate::ui::toasts::{Action, Kind, Toast};
 use crate::ui::widgets;
@@ -369,43 +373,151 @@ impl App {
         let place = self
             .server_browser
             .place(tab, &self.connect.server, &self.connect.token);
-        let Some(place) = place else {
-            return;
+        if let Some(place) = place {
+            self.offer(Offer {
+                tab,
+                place,
+                download,
+                refused: None,
+            });
+        }
+    }
+
+    fn offer(&mut self, offer: Offer) {
+        let name = &offer.download.name;
+        let mut toast = match &offer.refused {
+            Some(reason) => {
+                Toast::new(Kind::Error, format!("Could not save {name}")).description(reason)
+            }
+            None => Toast::new(Kind::Info, format!("Downloaded {name}")),
         };
-        let mut toast = Toast::new(Kind::Info, format!("Downloaded {}", download.name));
-        let key = (tab, download.id.clone());
-        toast.action = Some(("Save".into(), Action::SaveDownload(key.0, key.1.clone())));
+        let action = Action::SaveDownload(offer.tab, offer.download.id.clone());
+        toast.action = Some(("Save".into(), action));
         toast.timeout = None;
-        let id = self.toasts.add(toast);
         // Those whose toast was closed are given up.
-        let toasts = &self.toasts;
-        let downloads = &mut self.preview.downloads;
-        downloads.retain(|_, (toast, ..)| toasts.holds(*toast));
-        downloads.insert(key, (id, place, download));
+        let toasts = &mut self.toasts;
+        let offers = &mut self.preview.downloads;
+        offers.retain(|(toast, _)| toasts.holds(*toast));
+        // The server has the last ones only, and a page may download without end by itself.
+        let of_tab = |(_, other): &&(u64, Offer)| other.tab == offer.tab;
+        let count = offers.iter().filter(of_tab).count();
+        if count >= DOWNLOADS_KEPT
+            && let Some(oldest) = offers.iter().position(|(_, other)| other.tab == offer.tab)
+        {
+            toasts.close(offers.remove(oldest).0);
+        }
+        if count > 0 {
+            let all = Action::DropDownloads(offer.tab);
+            toast.secondary.push(("Dismiss all".into(), all));
+        }
+        offers.push((toasts.add(toast), offer));
+    }
+
+    /// Closes what the tab `tab` offers to save.
+    pub(crate) fn drop_downloads(&mut self, tab: u64) {
+        for (toast, offer) in &self.preview.downloads {
+            if offer.tab == tab {
+                self.toasts.close(*toast);
+            }
+        }
+        self.preview.downloads.retain(|(_, offer)| offer.tab != tab);
+    }
+
+    /// Offers again what was to be saved and was not.
+    pub(crate) fn offer_unsaved(&mut self) {
+        let unsaved = self
+            .preview
+            .unsaved
+            .lock()
+            .map(|mut u| std::mem::take(&mut *u));
+        for offer in unsaved.unwrap_or_default() {
+            self.offer(offer);
+        }
     }
 
     /// Asks where the download `id` of the tab `tab` goes, and writes it there.
-    pub(crate) fn save_download(&mut self, tab: u64, id: String, ctx: &egui::Context) {
-        let Some((toast, place, download)) = self.preview.downloads.remove(&(tab, id)) else {
+    pub(crate) fn save_download(&mut self, tab: u64, id: &str, ctx: &egui::Context) {
+        let offers = &mut self.preview.downloads;
+        let asked = |(_, offer): &(u64, Offer)| offer.tab == tab && offer.download.id == id;
+        let Some(index) = offers.iter().position(asked) else {
             return;
         };
+        let (toast, offer) = offers.remove(index);
         self.toasts.close(toast);
+        self.save_offer(offer, ctx);
+    }
+
+    fn save_offer(&mut self, mut offer: Offer, ctx: &egui::Context) {
         let ctx = ctx.clone();
+        let unsaved = self.preview.unsaved.clone();
         std::thread::spawn(move || {
-            let name = &download.name;
-            let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
-                return;
+            let name = &offer.download.name;
+            let chosen = rfd::FileDialog::new().set_file_name(name).save_file();
+            offer.refused = match chosen.map(|path| write_to(&offer, path)) {
+                Some(Ok(path)) => {
+                    let told = format!("Saved to {}", path.display());
+                    crate::ui::media::notify(told, &ctx);
+                    return;
+                }
+                Some(Err(reason)) => Some(reason),
+                // The dialog was closed.
+                None => None,
             };
-            let written = place.fetch(&download).and_then(|bytes| {
-                pluto_core::durable::write(&path, &bytes).map_err(|error| error.to_string())
-            });
-            let told = match written {
-                Ok(()) => format!("Saved to {}", path.display()),
-                Err(reason) => format!("Could not save {name}: {reason}"),
-            };
-            crate::ui::media::notify(told, &ctx);
+            if let Ok(mut unsaved) = unsaved.lock() {
+                unsaved.push(offer);
+            }
+            ctx.request_repaint();
         });
     }
+
+    /// The address of a tab led to a file, which the server downloaded instead of showing it. False
+    /// for any other failure.
+    pub(crate) fn file_instead_of_page(&mut self, ui: &mut Ui, page: Rect, tab: u64) -> bool {
+        let Some(download) = self.server_browser.file_instead(tab) else {
+            return false;
+        };
+        let title = "This file can't be shown here";
+        let line = |ui: &Ui, y: f32, text: &str, font: egui::FontId, color| {
+            let width = widgets::text_width(ui, text, font.clone()).min(page.width() - 32.0);
+            let at = Pos2::new(page.center().x, page.center().y + y);
+            let rect = Rect::from_center_size(at, Vec2::new(width + 1.0, 24.0));
+            widgets::text_in(ui, rect, text, font, color);
+        };
+        let (strong, plain) = (font(16.0, Weight::SemiBold), font(14.0, Weight::Regular));
+        line(ui, -44.0, title, strong, theme::foreground());
+        let told = format!("{} was downloaded instead.", download.name);
+        line(ui, -14.0, &told, plain, theme::muted_foreground());
+        let at = Pos2::new(page.center().x, page.center().y + 28.0);
+        let button = Rect::from_center_size(at, Vec2::new(72.0, 28.0));
+        if widgets::primary_button(ui, button, ("page-is-a-file", tab), "Save", true).clicked()
+            && let Some(place) =
+                self.server_browser
+                    .place(tab, &self.connect.server, &self.connect.token)
+        {
+            let offer = Offer {
+                tab,
+                place,
+                download,
+                refused: None,
+            };
+            self.save_offer(offer, ui.ctx());
+        }
+        true
+    }
+}
+
+/// A download that the owner may save: its tab, where it is, and why it could not be saved last.
+pub(crate) struct Offer {
+    tab: u64,
+    place: Place,
+    download: Download,
+    refused: Option<String>,
+}
+
+fn write_to(offer: &Offer, path: PathBuf) -> Result<PathBuf, String> {
+    let bytes = offer.place.fetch(&offer.download)?;
+    pluto_core::durable::save(&path, &bytes).map_err(|error| error.to_string())?;
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -596,6 +708,60 @@ mod tests {
             client.app().toasts.titles(),
             ["Downloaded one.csv", "Downloaded two.csv"]
         );
-        assert_eq!(client.app().preview.downloads.len(), 2);
+        client.click("Dismiss all");
+        assert_eq!(client.app().toasts.titles(), [""; 0]);
+    }
+
+    /// A page may download by itself, without end: what the server still holds is offered.
+    #[test]
+    fn a_page_offers_no_more_than_the_server_keeps() {
+        let (mut client, id, _sent) = on_a_page();
+        for number in 0..25 {
+            let name = format!("{number}.csv");
+            let done = json!({"type": "download", "id": name, "fileName": name, "sizeBytes": 3});
+            hear(&mut client, id, &done);
+        }
+        let titles = client.app().toasts.titles();
+        assert_eq!(titles.len(), 20);
+        assert_eq!(titles[0], "Downloaded 5.csv");
+    }
+
+    #[test]
+    fn a_download_that_was_not_saved_is_offered_again() {
+        let (mut client, id, _sent) = on_a_page();
+        let done = json!({"type": "download", "id": "d", "fileName": "a.csv", "sizeBytes": 3});
+        hear(&mut client, id, &done);
+        for (refused, title) in [
+            (None, "Downloaded a.csv"),
+            (Some("No space left".to_owned()), "Could not save a.csv"),
+        ] {
+            let app = client.app();
+            let (toast, mut offer) = app.preview.downloads.pop().expect("an offer");
+            app.toasts.close(toast);
+            offer.refused = refused;
+            app.preview.unsaved.lock().unwrap().push(offer);
+            client.steps(3);
+            assert_eq!(client.app().toasts.titles(), [title]);
+            assert_eq!(client.app().preview.downloads.len(), 1);
+        }
+        assert!(client.shows("Save"));
+    }
+
+    /// An address typed in a tab may lead to a file that the browser does not show.
+    #[test]
+    fn an_address_that_is_a_file_offers_it() {
+        let (mut client, id, _sent) = on_a_page();
+        let event = json!({"type": "failed", "threadId": "a", "tabId": "tab", "serverEpoch": "e1",
+            "revision": 9, "createdAt": "2026-01-01T00:00:01Z", "code": -3, "title": "",
+            "url": "http://localhost:5173/a.zip", "description": "ERR_ABORTED",
+            "download": {"id": "d", "fileName": "a.zip"}});
+        client
+            .app()
+            .server_preview_result("preview-events", &Ok(event));
+        client.steps(3);
+        assert!(client.shows("a.zip was downloaded instead."));
+        assert!(client.shows("Save") && !client.shows("ERR_ABORTED"));
+        let file = client.app().server_browser.file_instead(id);
+        assert_eq!(file.expect("a file").bytes, None);
     }
 }

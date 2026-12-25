@@ -42,7 +42,8 @@ pub struct FileChooser {
 pub struct Download {
     pub id: String,
     pub name: String,
-    pub bytes: u64,
+    /// None when the server did not say.
+    pub bytes: Option<u64>,
 }
 
 pub(super) fn select_menu(message: &Value) -> Option<SelectMenu> {
@@ -78,11 +79,11 @@ pub(super) fn file_chooser(message: &Value) -> Option<FileChooser> {
     })
 }
 
-pub(super) fn download(message: &Value) -> Option<Download> {
+pub fn download(message: &Value) -> Option<Download> {
     Some(Download {
         id: message["id"].as_str()?.to_owned(),
         name: message["fileName"].as_str()?.to_owned(),
-        bytes: message["sizeBytes"].as_u64()?,
+        bytes: message["sizeBytes"].as_u64(),
     })
 }
 
@@ -122,6 +123,8 @@ const MOST_BYTES: u64 = 100 * 1024 * 1024;
 const MOST_FILES: usize = 20;
 /// The largest download saved from here: it is held in memory on its way.
 const MOST_SAVED: u64 = 1024 * 1024 * 1024;
+/// How many downloads of a tab the server keeps: an older one is gone.
+pub const DOWNLOADS_KEPT: usize = 20;
 
 /// A tab on its server, as the requests beside its stream name it.
 #[derive(Clone)]
@@ -170,17 +173,24 @@ impl Place {
 
     /// The bytes of `download`.
     pub fn fetch(&self, download: &Download) -> Result<Vec<u8>, String> {
-        if download.bytes > MOST_SAVED {
+        let most = download.bytes.unwrap_or(MOST_SAVED);
+        if most > MOST_SAVED {
             return Err("It is larger than 1 GB.".into());
         }
         let url = self.address("download", "id", &download.id)?;
         let patience = Patience {
             time: Duration::from_secs(30),
-            bytes: download.bytes + 64 * 1024,
+            bytes: most + 64 * 1024,
         };
         let (status, body) =
             crate::http::call(&url, &self.token, None, patience, &Cancel::default())?;
         told(status, &body)?;
+        if download
+            .bytes
+            .is_some_and(|bytes| bytes != body.len() as u64)
+        {
+            return Err("It did not come whole.".into());
+        }
         Ok(body)
     }
 }
@@ -335,14 +345,23 @@ mod tests {
         let mut download = Download {
             id: "d 1".into(),
             name: "report.csv".into(),
-            bytes: 3,
+            bytes: Some(3),
         };
         assert_eq!(place.fetch(&download).as_deref(), Ok(&b"abc"[..]));
         let asked = asked.join().unwrap();
         assert!(asked.starts_with(
             "GET /api/preview-stream/download?threadId=a+thread&tabId=tab&id=d+1 HTTP/1.1"
         ));
-        download.bytes = MOST_SAVED + 1;
+        // The link is cut on the way, or what comes is not what was offered.
+        for answer in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nab"[..],
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nab",
+        ] {
+            let (place, asked) = once(answer);
+            assert!(place.fetch(&download).is_err());
+            asked.join().unwrap();
+        }
+        download.bytes = Some(MOST_SAVED + 1);
         assert!(place.fetch(&download).is_err());
     }
 

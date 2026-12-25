@@ -329,6 +329,12 @@ impl ServerBrowser {
         state.map_or_else(Vec::new, |mut state| std::mem::take(&mut state.downloads))
     }
 
+    /// The file that the tab's address led to, when the browser cannot show it.
+    pub fn file_instead(&self, id: u64) -> Option<Download> {
+        let status = &self.tabs.get(&id)?.snapshot["navStatus"];
+        (status["_tag"] == "LoadFailed").then(|| asks::download(&status["download"]))?
+    }
+
     /// Where the tab's files are asked for and given.
     pub fn place(&self, id: u64, server: &str, token: &str) -> Option<Place> {
         let tab = self.tabs.get(&id)?;

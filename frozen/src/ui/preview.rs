@@ -11,6 +11,7 @@
 //! system clipboard inside pages (the headless browser has its own).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -18,7 +19,6 @@ use eframe::egui::{
 
 use crate::app::{App, PanelTab};
 use crate::preview::{KeyStroke, Pointer, Preview};
-use crate::server_browser::asks::{Download, Place};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
@@ -54,10 +54,11 @@ pub(crate) struct PreviewUi {
     pub(super) links: HashMap<u64, String>,
     /// What is drawn over the page about to be drawn, whose presses are not the page's.
     pub(super) over: Vec<Rect>,
-    /// The open list of a page of the server's browser, and the downloads offered, by tab and id,
-    /// each with its toast.
+    /// The open list of a page of the server's browser, the downloads offered, each after its
+    /// toast, from the oldest, and those that were not saved, to be offered again.
     pub(super) list: super::server_browser::OpenList,
-    pub(crate) downloads: HashMap<(u64, String), (u64, Place, Download)>,
+    pub(super) downloads: Vec<(u64, super::server_browser::Offer)>,
+    pub(super) unsaved: Arc<Mutex<Vec<super::server_browser::Offer>>>,
     /// The tabs being opened again on a restarted server.
     pub(crate) reopening: std::collections::HashSet<u64>,
     /// The page that last had the keyboard, its tab, and the keys down on it.
@@ -161,6 +162,7 @@ impl App {
     /// Pauses the page of a Browser tab that was not drawn this frame, and lets go of the keys of a
     /// page that lost the keyboard.
     pub(crate) fn preview_end_frame(&mut self, ctx: &egui::Context) {
+        self.offer_unsaved();
         let focused = self.web_page_focused(ctx);
         // Ctrl with +, - or 0 is the page's too: egui would change the window's size after it.
         if ctx.options(|options| options.zoom_with_keyboard) == focused {
@@ -222,6 +224,9 @@ impl App {
         );
         if let Some(error) = failure.or(state.error.clone()) {
             self.close_page_find();
+            if server && self.file_instead_of_page(ui, page, tab) {
+                return;
+            }
             centered_note(ui, page, &error);
             return;
         }
