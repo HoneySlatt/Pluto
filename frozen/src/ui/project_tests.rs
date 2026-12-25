@@ -1791,6 +1791,7 @@ fn nothing_is_sent_to_a_thread_whose_folder_is_gone() {
             message: message_dispatch("lost", "/compact", &model, "auto"),
             launch: false,
             uploads: Vec::new(),
+            redirect: None,
         })
     };
     assert!(!send(&mut client));

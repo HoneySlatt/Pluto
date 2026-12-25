@@ -55,6 +55,11 @@ impl TypingGuard {
         &self.held
     }
 
+    /// Whether the request `id` waits for the end of the typing: it is not on screen.
+    pub(crate) fn holds(&self, id: &str) -> bool {
+        self.held.contains(id)
+    }
+
     pub(crate) fn typed(&mut self, now: Instant) {
         self.last_typed = Some(now);
     }

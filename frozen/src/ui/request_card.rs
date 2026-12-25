@@ -8,10 +8,30 @@ use eframe::egui::{
     Color32, CornerRadius, FontId, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::theme;
+use crate::theme::{self, Weight};
 use crate::ui::{undrawn, widgets};
 
 const CARD_PADDING: f32 = 16.0;
+/// The height of the row of a request that ended.
+pub(crate) const OUTCOME_ROW: f32 = 28.0;
+
+/// The row of a request answered, ended, or asked in another thread: what became of it, whole on
+/// hover when the row is too narrow.
+pub(crate) fn outcome_row(ui: &mut Ui, icon: &str, text: &str, width: f32) {
+    let size = Vec2::new(width, OUTCOME_ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let color = theme::muted_foreground();
+    let center = Pos2::new(rect.left() + 8.0, rect.center().y);
+    let glyph = Rect::from_center_size(center, Vec2::splat(14.0));
+    theme::paint_icon(ui, icon, glyph, 14.0, color);
+    let line = rect.with_min_x(rect.left() + 24.0);
+    let font = theme::font(14.0, Weight::Regular);
+    if widgets::text_width(ui, text, font.clone()) > line.width() {
+        response.on_hover_text(text);
+    }
+    widgets::text_in(ui, line, text, font, color);
+}
+
 /// A field's label past this width is cut, so that its value keeps the room.
 const MAX_LABEL: f32 = 160.0;
 

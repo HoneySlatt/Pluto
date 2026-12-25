@@ -275,6 +275,37 @@ pub fn agent_server_patch(settings: &Value, one_by_one: bool, name: &str, off: b
     json!({"disabledAgentMcpServers": names})
 }
 
+/// How the user can refuse the sign-in that a server asks for (`McpSignInAction`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The agent's own server: sessions skip it, and its config stays as it is.
+    TurnOff,
+    /// A server that the environment gives, which has its switch in the settings: its notice stops
+    /// until it is signed in.
+    StopAsking,
+}
+
+/// None when it was refused already, or by a server that has no such setting.
+pub fn sign_in_refusal(settings: &Value, server: &str) -> Option<Refusal> {
+    // Codex's config splits a key at its dots: a name that has one cannot be turned off there.
+    if !is_own_server(settings, server) && !server.contains('.') {
+        let known = settings["disabledAgentMcpServers"].is_array();
+        return (known && !is_agent_server_off(settings, server)).then_some(Refusal::TurnOff);
+    }
+    let dismissed = settings["dismissedMcpSignIns"].as_array()?;
+    let asked = !dismissed.iter().any(|name| name == server);
+    asked.then_some(Refusal::StopAsking)
+}
+
+/// The settings' patch that stops the notice of `server`. The list goes whole, with what is in it.
+pub fn stop_asking_patch(settings: &Value, server: &str) -> Value {
+    let dismissed = settings["dismissedMcpSignIns"].as_array();
+    let mut dismissed = dismissed.cloned().unwrap_or_default();
+    dismissed.retain(|name| name != server);
+    dismissed.push(server.into());
+    json!({"dismissedMcpSignIns": dismissed})
+}
+
 /// The settings' patch that writes a server of the environment, or removes it with none.
 pub fn server_patch(name: &str, config: Option<Value>) -> Value {
     json!({"mcpServers": {name: config}})
@@ -1299,5 +1330,45 @@ mod tests {
         assert_eq!(failures[2].defined_by, DefinedBy::Unknown);
         assert_eq!(failures[2].sign_in, None);
         assert!(super::failures(&Value::Null).is_empty());
+    }
+
+    /// What a notice offers depends on whose server it is, and on what the settings hold.
+    #[test]
+    fn a_sign_in_is_refused_by_whoever_gave_the_server() {
+        let settings = json!({
+            "mcpServers": {"given": {"enabled": true}, "asked-no-more": {}},
+            "projectSettingsOverrides": {"p": {"mcpServers": {"project": {"transport": {}}}}},
+            "disabledAgentMcpServers": ["skipped", "given"],
+            "dismissedMcpSignIns": ["asked-no-more", 7]});
+        for (server, refusal) in [
+            ("own", Some(Refusal::TurnOff)),
+            ("skipped", None),
+            // The environment's: the agents' list does not reach it.
+            ("given", Some(Refusal::StopAsking)),
+            ("project", Some(Refusal::StopAsking)),
+            ("asked-no-more", None),
+            // Codex could not turn it off.
+            ("own.dotted", Some(Refusal::StopAsking)),
+        ] {
+            assert_eq!(sign_in_refusal(&settings, server), refusal, "{server}");
+        }
+        // An older server has neither setting; a malformed one is none.
+        for settings in [
+            json!({}),
+            Value::Null,
+            json!({"disabledAgentMcpServers": "own", "dismissedMcpSignIns": {}}),
+        ] {
+            for server in ["own", "own.dotted"] {
+                assert_eq!(sign_in_refusal(&settings, server), None, "{settings}");
+            }
+        }
+        // What the list holds goes back with it, read or not.
+        let patch = stop_asking_patch(&settings, "given");
+        let whole = json!({"dismissedMcpSignIns": ["asked-no-more", 7, "given"]});
+        assert_eq!(patch, whole);
+        let mut settings = settings;
+        apply(&mut settings, &patch);
+        assert_eq!(sign_in_refusal(&settings, "given"), None);
+        assert_eq!(stop_asking_patch(&settings, "given"), whole);
     }
 }

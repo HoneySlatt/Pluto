@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::forge::one_line;
 use crate::model::{Detail, TurnItem};
 use crate::peer_links::{access_label, origin};
 
@@ -70,23 +71,103 @@ pub fn pending(detail: &Detail) -> Vec<Arc<TurnItem>> {
     detail
         .turn_items
         .iter()
-        .filter(|item| is_pending(item) && item.thread_id == detail.id())
+        .filter(|item| waits_in(item, detail.id()))
         .cloned()
         .collect()
 }
 
-fn is_pending(item: &TurnItem) -> bool {
-    let status = match item.kind.as_str() {
+/// Whether `item` is a request that `thread` answers with a card.
+pub fn waits_in(item: &TurnItem, thread: &str) -> bool {
+    status(item) == Some("pending") && item.thread_id == thread
+}
+
+/// Where a request stands, as the server names it. `None` for anything else, and for one that does
+/// not say.
+fn status(item: &TurnItem) -> Option<&str> {
+    let field = match item.kind.as_str() {
         "link_request" => "linkStatus",
         "handoff_request" => "handoffStatus",
         "feedback_request" => "feedbackStatus",
-        _ => return false,
+        _ => return None,
     };
-    match item.str(status) {
-        Some(status) => status == "pending",
-        // The item's own status, which every item has.
-        None => item.status == "waiting",
+    // The item's own status, which every item has.
+    let waits = || (item.status == "waiting").then_some("pending");
+    item.str(field).or_else(waits)
+}
+
+/// Said of a request whose end this client does not know.
+pub(crate) const UNKNOWN_END: &str = "Unknown status";
+
+/// The row of a request answered, ended, or asked in another thread: its icon, what was asked and
+/// what became of it (`linkRequestDisplay`, `handoffRequestDisplay`, `feedbackRequestDisplay`).
+/// A machine names itself, and a failure repeats what it said: their words are held to one line.
+pub fn outcome(item: &TurnItem) -> (&'static str, String) {
+    let status = status(item).unwrap_or_default();
+    match item.kind.as_str() {
+        "link_request" => link_outcome(item, status),
+        "handoff_request" => handoff_outcome(item, status),
+        _ => {
+            let (icon, end) = match status {
+                "pending" => ("lock", "Waiting in the original thread"),
+                "sent" => ("check", "Sent"),
+                "declined" => ("minus", "Not sent"),
+                "cancelled" => ("minus", "Closed without sending"),
+                _ => ("minus", UNKNOWN_END),
+            };
+            (icon, format!("Feedback for the T3 team · {end}"))
+        }
     }
+}
+
+fn link_outcome(item: &TurnItem, status: &str) -> (&'static str, String) {
+    let asked = filled(item, "url");
+    let asked = asked.map(|url| one_line(&origin(url).unwrap_or_else(|| url.to_owned())));
+    let end = match status {
+        "linked" => {
+            let linked = filled(item, "linkedLabel").map(one_line).or(asked);
+            let target = linked.unwrap_or_else(|| "a machine".into());
+            let access = filled(item, "linkedAccess").map(|key| one_line(access_label(key)));
+            let access = access.map(|label| format!(" · {label}"));
+            return (
+                "check",
+                format!("Linked {target}{}", access.unwrap_or_default()),
+            );
+        }
+        "failed" => {
+            let failure = filled(item, "failure").map(one_line);
+            let why = failure.unwrap_or_else(|| "the other environment refused".into());
+            return ("x", format!("Could not link: {why}"));
+        }
+        "pending" => "Waiting for an answer in the original thread",
+        "declined" => "Declined",
+        "cancelled" => "Request ended",
+        _ => UNKNOWN_END,
+    };
+    let icon = if status == "pending" { "link" } else { "minus" };
+    let target = asked.unwrap_or_else(|| "a machine".into());
+    (icon, format!("Link {target} · {end}"))
+}
+
+fn handoff_outcome(item: &TurnItem, status: &str) -> (&'static str, String) {
+    let (icon, end) = match status {
+        "pending" => ("lock", "Waiting in the original thread".to_owned()),
+        "accepted" => {
+            let mut end = match filled(item, "acceptedLabel") {
+                Some(machine) => format!("Accepted for {}", one_line(machine)),
+                None => "Accepted".into(),
+            };
+            // The status stays the user's answer when the move failed after it.
+            let failure = filled(item, "failure");
+            if let Some(failure) = failure {
+                end.push_str(&format!(" · Could not move: {}", one_line(failure)));
+            }
+            (if failure.is_some() { "x" } else { "check" }, end)
+        }
+        "declined" => ("minus", "Declined".into()),
+        "cancelled" => ("minus", "Closed".into()),
+        _ => ("minus", UNKNOWN_END.into()),
+    };
+    (icon, format!("Move this thread · {end}"))
 }
 
 pub fn card(item: &TurnItem) -> Card {
@@ -454,6 +535,137 @@ mod tests {
             )
             .unwrap();
         (**state.detail.as_ref().unwrap()).clone()
+    }
+
+    /// The row of a request.
+    fn row(kind: &str, fields: Value) -> (&'static str, String) {
+        outcome(&item(kind, fields))
+    }
+
+    #[test]
+    fn a_link_says_how_it_ended() {
+        let ended = |fields: Value| row("link_request", fields);
+        let url = "https://studio.example:3773/pair?code=1234";
+        for (fields, icon, text) in [
+            (
+                json!({"linkStatus": "linked", "url": url, "linkedLabel": "Studio",
+                    "linkedAccess": "approval-required"}),
+                "check",
+                "Linked Studio · Supervised",
+            ),
+            (
+                json!({"linkStatus": "linked", "url": url}),
+                "check",
+                "Linked https://studio.example:3773",
+            ),
+            (
+                json!({"linkStatus": "linked", "linkedAccess": "later"}),
+                "check",
+                "Linked a machine · later",
+            ),
+            (
+                json!({"linkStatus": "failed", "failure": "wrong\ncode"}),
+                "x",
+                "Could not link: wrong code",
+            ),
+            (
+                json!({"linkStatus": "failed"}),
+                "x",
+                "Could not link: the other environment refused",
+            ),
+            (
+                json!({"linkStatus": "declined", "url": url}),
+                "minus",
+                "Link https://studio.example:3773 · Declined",
+            ),
+            (
+                json!({"linkStatus": "cancelled"}),
+                "minus",
+                "Link a machine · Request ended",
+            ),
+            (
+                json!({"linkStatus": "pending"}),
+                "link",
+                "Link a machine · Waiting for an answer in the original thread",
+            ),
+            (
+                json!({"linkStatus": "postponed"}),
+                "minus",
+                "Link a machine · Unknown status",
+            ),
+            (
+                json!({"linkStatus": ["linked"], "status": "completed"}),
+                "minus",
+                "Link a machine · Unknown status",
+            ),
+        ] {
+            assert_eq!(ended(fields), (icon, text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_move_and_a_report_say_how_they_ended() {
+        for (fields, icon, text) in [
+            (json!({"handoffStatus": "accepted"}), "check", "Accepted"),
+            (
+                json!({"handoffStatus": "accepted", "acceptedLabel": "Studio"}),
+                "check",
+                "Accepted for Studio",
+            ),
+            (
+                json!({"handoffStatus": "accepted", "acceptedLabel": "Studio",
+                    "failure": "No room."}),
+                "x",
+                "Accepted for Studio · Could not move: No room.",
+            ),
+            (json!({"handoffStatus": "declined"}), "minus", "Declined"),
+            (json!({"handoffStatus": "cancelled"}), "minus", "Closed"),
+            (
+                json!({"handoffStatus": "pending"}),
+                "lock",
+                "Waiting in the original thread",
+            ),
+            (json!({"handoffStatus": "x"}), "minus", "Unknown status"),
+        ] {
+            let text = format!("Move this thread · {text}");
+            assert_eq!(row("handoff_request", fields), (icon, text));
+        }
+        for (status, icon, text) in [
+            ("sent", "check", "Sent"),
+            ("declined", "minus", "Not sent"),
+            ("cancelled", "minus", "Closed without sending"),
+            ("pending", "lock", "Waiting in the original thread"),
+            ("x", "minus", "Unknown status"),
+        ] {
+            let text = format!("Feedback for the T3 team · {text}");
+            let fields = json!({"feedbackStatus": status});
+            assert_eq!(row("feedback_request", fields), (icon, text));
+        }
+    }
+
+    /// The other machine chooses its name and its failure: neither draws more than a line, nor
+    /// hides anything in it.
+    #[test]
+    fn a_machine_s_words_are_held_to_one_line() {
+        let name = format!("Studio\n\u{202e}{}", "x".repeat(100_000));
+        for (kind, fields) in [
+            (
+                "link_request",
+                json!({"linkStatus": "linked", "linkedLabel": name}),
+            ),
+            (
+                "link_request",
+                json!({"linkStatus": "failed", "failure": name}),
+            ),
+            (
+                "handoff_request",
+                json!({"handoffStatus": "accepted", "acceptedLabel": name, "failure": name}),
+            ),
+        ] {
+            let (_, text) = row(kind, fields);
+            assert!(text.contains("Studio U+202Exxx"), "{}", &text[..80]);
+            assert!(!text.contains('\n') && text.chars().count() < 1100);
+        }
     }
 
     #[test]

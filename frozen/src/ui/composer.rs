@@ -10,7 +10,7 @@ pub(crate) use pluto_core::commands::{launch_input, message_dispatch};
 
 use crate::app::App;
 use crate::model::{ModelSelection, RETIRED_DRIVERS, is_retired};
-use crate::requests::{PendingApproval, PendingUserInput, Question};
+use crate::requests::{PendingApproval, PendingUserInput, Question, approval_answer};
 use crate::theme::{self, Weight, font};
 use crate::ui::composer_fold::LINE;
 use crate::ui::requests_panel::OVERLAP;
@@ -18,9 +18,11 @@ use crate::ui::{cite, widgets};
 
 mod commands;
 pub(crate) mod fresh_session;
+mod redirect;
 mod suggestion;
 
 pub(crate) use fresh_session::FreshSessions;
+use redirect::Step;
 pub(crate) use suggestion::PromptSuggestions;
 
 pub(crate) const MIN_TEXT_HEIGHT: f32 = 70.0;
@@ -233,6 +235,9 @@ pub(crate) struct TurnSend {
     pub(crate) launch: bool,
     /// `UploadChatImageAttachment`s still to persist.
     pub(crate) uploads: Vec<Value>,
+    /// The approvals it declines, once its images are persisted and before
+    /// anything else goes (`composer/redirect.rs`).
+    pub(crate) redirect: Option<redirect::Redirect>,
 }
 
 impl TurnSend {
@@ -398,9 +403,8 @@ impl App {
         };
         let text = self.composer_text_height(ui, width, mode);
         match mode {
-            Mode::Normal | Mode::Plan(_) => 17.0 + strip + text + alert + 10.0 + 28.0 + 19.0,
             Mode::Question(_) => 17.0 + strip + text + 16.0 + 28.0 + 17.0,
-            Mode::Approval(..) => 17.0 + 32.0 + 17.0,
+            _ => 17.0 + strip + text + alert + 10.0 + 28.0 + 19.0,
         }
     }
 
@@ -479,10 +483,7 @@ impl App {
             self.timeline_view.fold.shown
         };
         let folded_to = |open: f32, line: f32| egui::lerp(open..=line, fold);
-        let text_height = match mode {
-            Mode::Approval(..) => 32.0,
-            _ => folded_to(self.composer_text_height(ui, width, mode), TEXT_LINE),
-        };
+        let text_height = folded_to(self.composer_text_height(ui, width, mode), TEXT_LINE);
         let surface = Rect::from_min_size(top_left, Vec2::new(width, height));
         self.composer_rect = Some(surface);
         let thread_id = self.selected.clone().unwrap_or_default();
@@ -543,16 +544,15 @@ impl App {
         }
 
         // The stash's tab rides on top of everything attached above.
-        if !matches!(mode, Mode::Approval(..)) {
-            let attached = (self.banner_height(ui, width, mode) - OVERLAP).max(0.0);
-            let bottom = if attached > 0.0 {
-                surface.top() - attached
-            } else {
-                surface.top()
-            };
-            self.stash_tab(ui, surface, bottom);
-        }
+        let attached = (self.banner_height(ui, width, mode) - OVERLAP).max(0.0);
+        let bottom = if attached > 0.0 {
+            surface.top() - attached
+        } else {
+            surface.top()
+        };
+        self.stash_tab(ui, surface, bottom);
         // A dictation's state over the tab, whatever the composer is taken by meanwhile.
+        // `dictationDisabled`: words that are only heard decline no approval.
         let prompt = matches!(mode, Mode::Normal | Mode::Plan(_));
         self.dictation_pill(
             ui,
@@ -597,7 +597,8 @@ impl App {
         );
 
         self.take_incoming_images();
-        let normal = matches!(mode, Mode::Normal | Mode::Plan(_));
+        // The prompt has the field: a message answers an approval too.
+        let normal = !matches!(mode, Mode::Question(_));
         // `ChatComposer`'s placeholder, by state.
         let question = self.active_question(mode);
         let choice_only = question.is_some_and(|q| !q.allow_custom_answer);
@@ -638,8 +639,11 @@ impl App {
         // `phase === "disconnected"`: a thread that never ran (or a draft).
         let never_ran = draft || self.current_thread().is_none_or(|t| t.runtime.is_none());
         let blocked = self.composer_block(draft).map(str::to_owned);
+        let redirects = match mode {
+            Mode::Approval(..) => Self::redirect_words(&self.shown_approvals()),
+            _ => None,
+        };
         let placeholder = match mode {
-            Mode::Approval(..) => "Resolve this approval request to continue",
             Mode::Question(_) if question.is_none() => "This question cannot be answered here",
             Mode::Question(_) if choice_only => "Choose an option above",
             Mode::Question(_) if text_only => "Type your answer",
@@ -649,29 +653,29 @@ impl App {
             Mode::Normal if draft && self.draft_project().is_none() => {
                 "Choose a project above to start a thread"
             }
-            Mode::Normal | Mode::Plan(_) if let Some(reason) = &blocked => reason.as_str(),
+            Mode::Normal | Mode::Plan(_) | Mode::Approval(..) if let Some(reason) = &blocked => {
+                reason.as_str()
+            }
+            Mode::Approval(..) if let Some(words) = &redirects => words.as_str(),
             // The plan's buttons are gone with its session (below): nothing is built from here.
             Mode::Plan(_) if self.fresh_session_armed() => {
                 "Write a message to start a fresh session without this plan"
             }
             Mode::Plan(_) => "Add feedback to refine the plan, or leave this blank to implement it",
-            Mode::Normal if provider_unavailable => {
-                "Enable a provider in Settings to send a message"
-            }
+            // The prompt alone, or over an approval whose agent is gone: the message declines nothing.
+            _ if provider_unavailable => "Enable a provider in Settings to send a message",
             // Pluto: a chat asks like the chat sites do.
-            Mode::Normal if self.image_on(draft) => "Describe the image to make",
-            Mode::Normal if self.research_on(draft) => "What should I research?",
-            Mode::Normal if self.chat_context(draft) => "Ask anything",
-            Mode::Normal if never_ran => "Ask for changes, send follow-ups, or attach images",
-            Mode::Normal => "Ask anything, @tag files/folders, $use skills, or / for commands",
+            _ if self.image_on(draft) => "Describe the image to make",
+            _ if self.research_on(draft) => "What should I research?",
+            _ if self.chat_context(draft) => "Ask anything",
+            _ if never_ran => "Ask for changes, send follow-ups, or attach images",
+            _ => "Ask anything, @tag files/folders, $use skills, or / for commands",
         };
         let suggestion = self.offered_suggestion(mode);
         // Attached images count as context, which hides the placeholder.
         if let Some(suggestion) = &suggestion {
             suggestion::paint(ui, text_rect, suggestion);
-        } else if (self.composer.is_empty() && self.nothing_attached(question))
-            || matches!(mode, Mode::Approval(..))
-        {
+        } else if self.composer.is_empty() && self.nothing_attached(question) {
             let color = theme::muted_foreground();
             if fold > 0.0 {
                 let line =
@@ -683,10 +687,6 @@ impl App {
                 ui.painter().galley(text_rect.min, galley, color);
             }
         }
-        if matches!(mode, Mode::Approval(..)) {
-            self.composer_focus.follow(ui, None);
-            return;
-        }
 
         // Prompt editor.
         let editor_id = ui.id().with((
@@ -697,10 +697,18 @@ impl App {
         ));
         self.cite.editor_id = Some(editor_id);
         self.cite.holds_answer = waiting.is_some();
+        let approval = match mode {
+            Mode::Approval(approval, _) => Some(approval.request_id.clone()),
+            _ => None,
+        };
+        let holds_nothing = self.composer.is_empty() && self.nothing_attached(None);
+        self.composer_focus
+            .approval(ui, approval.as_ref(), editor_id, holds_nothing);
         if self.typed_here(ui) && !self.launcher_takes_key(ui) {
             self.composer_focus.opened();
         }
-        let field = (!locked).then_some(editor_id);
+        // Over an approval it is the reader's to take: what is typed to nobody declines nothing.
+        let field = (!locked && approval.is_none()).then_some(editor_id);
         if self.pane_has_keys() {
             self.composer_focus.follow(ui, field);
         } else {
@@ -727,11 +735,12 @@ impl App {
         if let Some(suggestion) = suggestion.as_ref().filter(|_| focused) {
             self.suggestion_keys(ui, editor_id, suggestion);
         }
-        // The Enter that chose this thread, or closed a dialog, sends nothing while it is held. The
-        // keys are the active thread's: the other one leaves them to it.
+        // The Enter that chose this thread, or closed a dialog, sends nothing while it is held, nor
+        // declines an approval that shows meanwhile. The keys are the active thread's: the other one
+        // leaves them to it.
         if self.pane_has_keys() {
             let dialog = ui.memory(|memory| memory.top_modal_layer().is_some());
-            let opened = (self.composer_key(draft), dialog);
+            let opened = (self.composer_key(draft), dialog, approval);
             let keys = egui::Id::new(("composer-keys", self.in_panel()));
             widgets::fresh_answers(ui.ctx(), keys, opened);
         }
@@ -759,7 +768,7 @@ impl App {
             || alt_enter
             || mod_enter
             || next
-            || (comment_sent && normal);
+            || (comment_sent && prompt);
         if focused && normal && self.composer_images.is_empty() && self.composer_files.is_empty() {
             self.recall_prompt(ui, editor_id, text_rect.width());
         }
@@ -921,7 +930,7 @@ impl App {
         let bar_top = folded_to(bar_top, surface.top() + (LINE - 28.0) / 2.0);
         let right = surface.right() - 17.0;
         let dictated = self.dictated_send(draft, mode);
-        let spoken = dictated.is_some() || normal && self.dictating_here(draft);
+        let spoken = dictated.is_some() || prompt && self.dictating_here(draft);
         let actions_left = match mode {
             Mode::Question(input) => {
                 self.question_actions(ui, right, bar_top, input, &thread_id, submit)
@@ -946,12 +955,13 @@ impl App {
             Pos2::new(actions_left - 8.0 - 28.0, bar_top),
             Vec2::splat(28.0),
         );
-        let actions_left = if matches!(mode, Mode::Normal) && self.context_meter(ui, meter, draft) {
+        let metered = matches!(mode, Mode::Normal | Mode::Approval(..));
+        let actions_left = if metered && self.context_meter(ui, meter, draft) {
             meter.left() + 4.0
         } else {
             actions_left
         };
-        let actions_left = if normal {
+        let actions_left = if prompt {
             self.dictation_button(ui, actions_left, bar_top)
         } else {
             actions_left
@@ -1516,16 +1526,18 @@ impl App {
             opacity,
         );
         // `resolveComposerDispatchMode`: Ctrl flips the follow-up behavior.
-        let follow_up = if self.client_setting("followUpBehavior").as_str() == Some("steer") {
-            "steer"
-        } else {
-            "queue"
-        };
+        let follow_up = self.follow_up(draft);
         let alternate = if follow_up == "queue" {
             "steer"
         } else {
             "queue"
         };
+        let approvals = if draft || editing {
+            Vec::new()
+        } else {
+            self.shown_approvals()
+        };
+        let redirects = Self::redirect_words(&approvals);
         let queuing = running
             && !editing
             && (fresh || (follow_up == "queue") != ui.input(|i| i.modifiers.command));
@@ -1535,6 +1547,8 @@ impl App {
             ("check", "Update queued message")
         } else if compacts {
             ("send-arrow", "Compact and send")
+        } else if approvals.first().is_some_and(|a| a.supports_feedback) {
+            ("corner-up-right", "Send feedback")
         } else if queuing {
             ("list-plus", "Queue message")
         } else if running {
@@ -1551,6 +1565,8 @@ impl App {
                 "Summarize {} tokens of history, then send",
                 crate::ui::context_meter::format_tokens(tokens)
             )
+        } else if let Some(words) = redirects {
+            words
         } else if running && !editing && !fresh {
             let shortcut = crate::ui::shortcuts::effective_shortcut_label(
                 &self.state.config["keybindings"],
@@ -2375,11 +2391,21 @@ impl App {
         let mode = if draft || !self.running() {
             "auto"
         } else {
-            let default = self.client_setting("followUpBehavior");
-            let queue = default.as_str() != Some("steer");
+            let queue = self.follow_up(draft) == "queue";
             if queue != alternate { "queue" } else { "steer" }
         };
         self.send_message(draft, mode);
+    }
+
+    /// What a message does during a turn unless Ctrl or Cmd is held: the setting's choice, but the
+    /// one that declines the approvals shown redirects the turn that waits for them.
+    fn follow_up(&self, draft: bool) -> &'static str {
+        let steers = self.client_setting("followUpBehavior").as_str() == Some("steer");
+        if steers || !draft && !self.shown_approvals().is_empty() {
+            "steer"
+        } else {
+            "queue"
+        }
     }
 
     fn send_message(&mut self, draft: bool, mode: &str) {
@@ -2400,10 +2426,23 @@ impl App {
         if self.waits_for_skill_text(draft) || self.send_aside() || self.send_command(draft) {
             return;
         }
+        let approvals = if draft {
+            Vec::new()
+        } else {
+            self.shown_approvals()
+        };
+        let redirect = self.redirect(&approvals);
         self.typing_guard.idle();
         // Too long for a provider turn: refused here, the text stays.
         if let Some(error) = prompt_length_message(&text) {
             self.prompt_length_error = Some(error);
+            return;
+        }
+        if self.approvals_being_answered(&approvals) {
+            return;
+        }
+        if let Some(approval) = approvals.first().filter(|a| a.supports_feedback) {
+            self.send_approval_feedback(approval, &text);
             return;
         }
         // Pluto: files go once uploaded.
@@ -2524,6 +2563,7 @@ impl App {
                 message: input,
                 launch: true,
                 uploads,
+                redirect: None,
             }
         } else {
             let Some(thread) = self.current_thread() else {
@@ -2559,6 +2599,7 @@ impl App {
                 message: command,
                 launch: false,
                 uploads,
+                redirect,
             };
             if fresh {
                 self.send_fresh(&mut send);
@@ -2703,6 +2744,7 @@ impl App {
                 message: input,
                 launch: true,
                 uploads: uploads.clone(),
+                redirect: None,
             };
             send.set_attachments(json!(files));
             // The draft comes back if the first launch is refused.
@@ -2748,11 +2790,12 @@ impl App {
         commands
     }
 
-    /// Sends a message: persists its images, then each command it waits on,
-    /// then the message (`startThreadTurn`). False when nothing leaves, as the
-    /// thread left for another machine, its agent takes no message
-    /// (`may_start_turn`), its folder is missing or turns may not start in this
-    /// run: what was typed for it stays, or comes back.
+    /// Sends a message: persists its images, then declines the approvals that
+    /// it answers, then each command it waits on, then the message
+    /// (`startThreadTurn`). False when nothing leaves, as the thread left for
+    /// another machine, its agent takes no message (`may_start_turn`), its
+    /// folder is missing or turns may not start in this run: what was typed for
+    /// it stays, or comes back.
     pub(crate) fn start_turn(&mut self, mut send: TurnSend) -> bool {
         if !self.may_leave(&send) {
             return false;
@@ -2767,7 +2810,26 @@ impl App {
             });
             self.turn_sends.insert(key.clone(), send);
             self.send_request(key, "assets.persistChatAttachments", payload);
-        } else if !send.before.is_empty() {
+            return true;
+        }
+        if let Some(redirect) = &mut send.redirect {
+            match self.next_decline(&send.thread_id, redirect) {
+                Step::Decline(request) => {
+                    let command = approval_answer(&send.thread_id, &request, "decline", None);
+                    let id = command["commandId"].as_str().unwrap_or_default().to_owned();
+                    self.turn_sends.insert(format!("after:{id}"), send);
+                    self.dispatch_reply(command, &request);
+                    return true;
+                }
+                Step::Stop(why) => {
+                    let given_back = self.give_back(&send.send_key());
+                    self.refused(why.into(), given_back);
+                    return false;
+                }
+                Step::Go => send.redirect = None,
+            }
+        }
+        if !send.before.is_empty() {
             let command = send.before.remove(0);
             let id = command["commandId"].as_str().unwrap_or_default().to_owned();
             self.turn_sends.insert(format!("after:{id}"), send);

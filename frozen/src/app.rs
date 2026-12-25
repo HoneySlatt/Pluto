@@ -12,7 +12,7 @@ use crate::timeline::Expansion;
 use layout::{Layout, Place};
 
 mod layout;
-mod panes;
+pub(crate) mod panes;
 mod replies;
 pub(crate) use replies::not_done;
 
@@ -303,6 +303,8 @@ pub struct App {
     pub(crate) restoring_branch: Option<String>,
     /// Notices whose command is on its way ("Stopping...", "Saving...").
     pub(crate) notice_busy: std::collections::HashSet<String>,
+    /// The Stops that the threads on screen have not finished.
+    pub(crate) run_stops: panes::PerThread<Option<crate::ui::force_stop::RunStop>>,
     /// Thread errors dismissed for the run, by thread and message.
     pub(crate) dismissed_thread_errors: std::collections::HashSet<String>,
     pub(crate) favorite_models: std::collections::BTreeSet<String>,
@@ -967,6 +969,7 @@ impl App {
             background_launches: Default::default(),
             restoring_branch: None,
             notice_busy: Default::default(),
+            run_stops: Default::default(),
             dismissed_thread_errors: Default::default(),
             favorite_models: Default::default(),
             panels: panels_from_json(
@@ -1218,7 +1221,10 @@ impl App {
                         if let Some(id) = followed {
                             let unfollowed = self.state.unfollow(id);
                             self.send(unfollowed);
-                            self.thread_gone(id);
+                            // The others launched a workflow: followed only while they are listed.
+                            if self.panel_thread().as_deref() == Some(id) {
+                                self.thread_gone(id);
+                            }
                         }
                         let about = value["threadId"].as_str();
                         let about = about.or(value["thread"]["id"].as_str()).and_then(|id| {
@@ -2237,6 +2243,7 @@ impl App {
         self.panes = Default::default();
         self.recent = Default::default();
         self.subagents = Default::default();
+        self.run_stops = Default::default();
         self.thread_retry.clear();
         self.streams.clear();
         self.vcs = None;
@@ -2572,6 +2579,7 @@ impl eframe::App for App {
         // asks for them.
         self.command_outputs_end_frame();
         self.discovered_servers_end_frame();
+        crate::ui::question_previews::end_frame(ui.ctx());
         self.settle_provider_page(ui.ctx());
         self.settle_server_settings();
         // Relative times tick; repaint at least once a minute.
@@ -3173,6 +3181,9 @@ mod write_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
+        // A write still waiting would make the folder again under the removal.
+        harness.state_mut().client_settings_path = None;
+        harness.state().file_writer.wait_idle();
         std::fs::remove_dir_all(&root).unwrap();
         assert!(shown, "no toast said the visits were not saved");
     }

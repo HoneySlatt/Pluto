@@ -11,6 +11,13 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::protocol::{Action, Connection, Event, Route};
 
+mod approval_keyboard;
+mod approval_replies;
+mod force_stop;
+mod outcomes;
+mod previews;
+mod widths;
+
 const AT: &str = "2026-12-24T10:00:00.000Z";
 
 struct Scene {

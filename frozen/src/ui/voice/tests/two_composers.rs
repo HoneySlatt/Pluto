@@ -490,7 +490,7 @@ fn an_approval_in_the_side_chat_keeps_its_message() {
     desk.answer("fix it");
     assert!(desk.sent().is_empty());
     assert_eq!(desk.client.toasts(), [NOT_SENT]);
-    let why = "The composer shows it once the agent's request is answered.";
+    let why = "Sent now, it would decline the agent's request.";
     assert!(desk.client.shows(why), "{:?}", desk.client.texts());
     assert_eq!(
         (desk.text("s"), desk.text("a")),

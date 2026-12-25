@@ -50,6 +50,16 @@ pub fn outcome(item: &TurnItem) -> (&'static str, &'static str) {
     }
 }
 
+/// The same, where an end that this client does not know is said to be unknown. The phone's rows
+/// still say that such a request ended.
+pub fn outcome_or_unknown(item: &TurnItem) -> (&'static str, &'static str) {
+    let known = ["pending", "saved", "declined", "cancelled"];
+    match item.str("secretStatus") {
+        Some(status) if !known.contains(&status) => ("minus", crate::agent_requests::UNKNOWN_END),
+        _ => outcome(item),
+    }
+}
+
 /// Whether the request `id` of `thread_id` may still wait for the values
 /// typed for it: what the server last said of it, in the `open` thread or in
 /// the list of `threads`.

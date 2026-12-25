@@ -465,6 +465,18 @@ pub(super) fn in_sight(desk: &Desk) -> Vec<(String, egui::Rect, bool)> {
     texts.collect()
 }
 
+/// Draws the window in the folder `PLUTO_PANEL_SNAPSHOT_DIR`, for whoever wants to look at it.
+pub(super) fn picture(desk: &mut Desk, name: &str, width: f32) {
+    let Ok(folder) = std::env::var("PLUTO_PANEL_SNAPSHOT_DIR") else {
+        return;
+    };
+    desk.harness.event(egui::Event::PointerGone);
+    desk.steps(2);
+    let picture = desk.harness.render().expect("the picture");
+    let file = std::path::Path::new(&folder).join(format!("{name}-{width}.png"));
+    picture.save(file).expect("the file");
+}
+
 /// The two threads are side by side while there is room for both. In a narrower window the panel lies
 /// over the main one, whose left side stays in sight; in the narrowest it takes all of it.
 #[test]
@@ -476,7 +488,6 @@ fn both_threads_are_drawn_at_every_width() {
         main: &'static [&'static str],
         panel: &'static [&'static str],
     }
-    let folder = std::env::var("PLUTO_PANEL_SNAPSHOT_DIR").ok();
     let shots = [
         Shot {
             name: "subagents",
@@ -587,14 +598,7 @@ fn both_threads_are_drawn_at_every_width() {
                     .retain(|(rect, whole)| rect.left() >= edge && rect.right() <= width && *whole);
                 assert_ne!(places, [], "{at}: {label:?} is not in the panel: {texts:?}");
             }
-            let Some(folder) = &folder else {
-                continue;
-            };
-            desk.harness.event(egui::Event::PointerGone);
-            desk.steps(2);
-            let picture = desk.harness.render().expect("the picture");
-            let file = std::path::Path::new(folder).join(format!("{}-{width}.png", shot.name));
-            picture.save(file).expect("the file");
+            picture(&mut desk, shot.name, width);
         }
     }
 }

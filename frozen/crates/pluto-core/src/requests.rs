@@ -31,6 +31,9 @@ pub struct PendingApproval {
     /// The provider can still take the answer (`responseCapability` live);
     /// otherwise its process is gone.
     pub resumable: bool,
+    /// A refusal can carry the user's words to the agent, which goes on with
+    /// them (`supportsFeedback`). Older servers never say so.
+    pub supports_feedback: bool,
     pub request_kind: String,
     pub created_at: String,
     pub detail: Option<String>,
@@ -110,6 +113,23 @@ impl PendingApproval {
             other => format!("Full access skips approvals, but the agent still asks: {other}"),
         })
     }
+}
+
+/// The answer to an approval of `thread`, `feedback` being what the agent is
+/// told with a refusal (`onRespondToApproval`).
+pub fn approval_answer(
+    thread: &str,
+    request_id: &str,
+    decision: &str,
+    feedback: Option<&str>,
+) -> Value {
+    let mut command = crate::model::command("runtime-request.respond", thread);
+    command["requestId"] = json!(request_id);
+    command["decision"] = json!(decision);
+    if let Some(feedback) = feedback {
+        command["feedback"] = json!(feedback);
+    }
+    command
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -371,6 +391,8 @@ pub fn derive(detail: &Detail) -> Pending {
         pending.approvals.push(PendingApproval {
             request_id: request.id.clone(),
             resumable: capability == "live" || capability.is_empty(),
+            supports_feedback: capability == "live"
+                && request.response_capability["supportsFeedback"] == true,
             request_kind: request.kind.clone(),
             created_at: request.created_at.clone(),
             detail: field("prompt"),
@@ -555,6 +577,51 @@ mod tests {
         assert_eq!(pending.approvals[0].detail.as_deref(), Some("Edit app.rs"));
         assert_eq!(pending.user_inputs.len(), 1);
         assert_eq!(pending.user_inputs[0].questions[0].question, "Which?");
+    }
+
+    /// Only an agent that says so, and that still runs, is told more than no.
+    #[test]
+    fn words_with_a_refusal_are_for_an_agent_that_takes_them() {
+        let takes = |capability: Value| {
+            let mut detail = detail();
+            let request = detail.runtime_requests.iter_mut().find(|r| r.id == "b");
+            request.unwrap().response_capability = capability;
+            derive(&detail).approvals[0].supports_feedback
+        };
+        let with = |fields: Value| {
+            let mut capability = json!({"type": "live", "providerSessionId": "s"});
+            for (key, value) in fields.as_object().unwrap() {
+                capability[key] = value.clone();
+            }
+            capability
+        };
+        assert!(takes(with(json!({"supportsFeedback": true}))));
+        for fields in [
+            json!({}),
+            json!({"supportsFeedback": false}),
+            json!({"supportsFeedback": null}),
+            json!({"supportsFeedback": "yes"}),
+            json!({"supportsFeedback": 1}),
+            json!({"supportsFeedback": true, "type": "not_resumable"}),
+        ] {
+            assert!(!takes(with(fields.clone())), "{fields}");
+        }
+        assert!(!takes(Value::Null));
+    }
+
+    #[test]
+    fn an_answer_to_an_approval_carries_its_words_only_when_there_are_some() {
+        let sent = |feedback: Option<&str>| {
+            let mut command = approval_answer("t", "b", "decline", feedback);
+            let id = command.as_object_mut().unwrap().remove("commandId");
+            assert!(id.is_some_and(|id| id.is_string()));
+            command
+        };
+        let mut plain = json!({"type": "runtime-request.respond", "threadId": "t",
+            "requestId": "b", "decision": "decline"});
+        assert_eq!(sent(None), plain);
+        plain["feedback"] = json!("Use pnpm");
+        assert_eq!(sent(Some("Use pnpm")), plain);
     }
 
     #[test]

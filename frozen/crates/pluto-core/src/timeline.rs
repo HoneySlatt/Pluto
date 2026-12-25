@@ -582,6 +582,9 @@ fn event_presentation(item: &TurnItem) -> (String, Option<String>) {
             item.str("label").unwrap_or("Secret").to_owned(),
             item.str("reason").map(str::to_owned),
         ),
+        "link_request" | "handoff_request" | "feedback_request" => {
+            (crate::agent_requests::outcome(item).1, None)
+        }
         _ => (item.kind.replace('_', " "), message),
     }
 }
@@ -779,8 +782,11 @@ fn workspace_preparation(item: &TurnItem) -> bool {
 
 /// Item types upstream draws as lifecycle cards (`STANDALONE_V2_ITEM_TYPES`).
 const STANDALONE: &[&str] = &[
+    "feedback_request",
     "fork",
     "handoff",
+    "handoff_request",
+    "link_request",
     "run_interrupt_request",
     "run_interrupt_result",
     "secret_request",
@@ -1157,7 +1163,14 @@ fn persistent_card(entry: &WorkEntry) -> bool {
     entry.source_kind == "event"
         && matches!(
             entry.item_type.as_deref(),
-            Some("fork" | "thread_created" | "secret_request")
+            Some(
+                "fork"
+                    | "thread_created"
+                    | "secret_request"
+                    | "link_request"
+                    | "handoff_request"
+                    | "feedback_request"
+            )
         )
 }
 
@@ -1170,7 +1183,16 @@ pub fn is_card(entry: &WorkEntry) -> bool {
     entry.source_kind == "event"
         && matches!(
             entry.item_type.as_deref(),
-            Some("run_interrupt_result" | "handoff" | "fork" | "subagent" | "secret_request")
+            Some(
+                "run_interrupt_result"
+                    | "handoff"
+                    | "fork"
+                    | "subagent"
+                    | "secret_request"
+                    | "link_request"
+                    | "handoff_request"
+                    | "feedback_request"
+            )
         )
 }
 
@@ -1335,7 +1357,10 @@ fn entries(detail: &Detail) -> Vec<Entry> {
                 }));
             }
             kind if STANDALONE.contains(&kind) => {
-                if kind == "run_interrupt_request" {
+                // A request that waits here has its card, under the last row.
+                if kind == "run_interrupt_request"
+                    || crate::agent_requests::waits_in(item, detail.id())
+                {
                     continue;
                 }
                 let (label, detail) = event_presentation(item);
@@ -1901,6 +1926,16 @@ pub fn group_summary_kind(entries: &[WorkEntry]) -> &'static str {
 /// `BrowserAppIcon`.
 pub fn work_icon(entry: &WorkEntry) -> &'static str {
     let item = entry.item.as_deref();
+    let request = |item: &&TurnItem| {
+        let kind = item.kind.as_str();
+        matches!(
+            kind,
+            "link_request" | "handoff_request" | "feedback_request"
+        )
+    };
+    if let Some(item) = item.filter(request) {
+        return crate::agent_requests::outcome(item).0;
+    }
     if let Some(item) = item.filter(|i| i.kind == "notification") {
         if item.str("outcome") == Some("failed") {
             return "circle-alert";
@@ -2663,6 +2698,20 @@ pub fn rows_showing(
             cut_off.extend(fold.hidden.iter().cloned());
         }
     }
+    // An approval that waits has a row of its own, that no fold and no group hides: a message may
+    // answer all of them.
+    let pending = visibility::pending_requests(detail);
+    let waits = |entry: &WorkEntry| visibility::waiting_approval(entry, &pending);
+    if !pending.is_empty() {
+        for entry in &entries {
+            if let Entry::Work(w) = entry
+                && waits(w)
+            {
+                collapsed.remove(&w.id);
+                cut_off.remove(&w.id);
+            }
+        }
+    }
     let changes = changes_by_message(detail);
     // A steer continues the current turn: the working header stays under
     // the prompt that started it.
@@ -2679,7 +2728,8 @@ pub fn rows_showing(
         });
     let started_at = thread.working_started_at();
     let breaks_group = |entry: &WorkEntry| {
-        entry.tone == "error"
+        waits(entry)
+            || entry.tone == "error"
             || notices::failure(entry).is_some()
             || entry.question.is_some()
             || entry.source_kind == "event"
@@ -2700,7 +2750,8 @@ pub fn rows_showing(
             let Entry::Work(w) = entry else {
                 break;
             };
-            if w.tone == "error"
+            if waits(w)
+                || w.tone == "error"
                 || notices::failure(w).is_some()
                 || w.source_kind == "runtime.error"
                 || w.source_kind == "event"

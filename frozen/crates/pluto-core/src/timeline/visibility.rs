@@ -134,8 +134,7 @@ fn always_shows(entry: &WorkEntry, pending: &HashSet<&str>) -> bool {
         return !subagent(entry);
     }
     let kind = entry.item_type.as_deref();
-    let request = entry.item.as_ref().and_then(|item| item.str("requestId"));
-    (kind == Some("approval_request") && request.is_some_and(|id| pending.contains(id)))
+    waiting_approval(entry, pending)
         || entry.question.is_some()
         || kind == Some("notification")
         || matches!(
@@ -146,7 +145,14 @@ fn always_shows(entry: &WorkEntry, pending: &HashSet<&str>) -> bool {
         || (kind == Some("error") && entry.status.as_deref() != Some("completed"))
 }
 
-fn pending_requests(detail: &Detail) -> HashSet<&str> {
+/// `isPendingApproval`: the entry asks for an approval that nobody gave yet.
+pub(super) fn waiting_approval(entry: &WorkEntry, pending: &HashSet<&str>) -> bool {
+    let request = entry.item.as_ref().and_then(|item| item.str("requestId"));
+    entry.item_type.as_deref() == Some("approval_request")
+        && request.is_some_and(|id| pending.contains(id))
+}
+
+pub(super) fn pending_requests(detail: &Detail) -> HashSet<&str> {
     let requests = detail.runtime_requests.iter();
     requests
         .filter(|request| request.status == "pending")

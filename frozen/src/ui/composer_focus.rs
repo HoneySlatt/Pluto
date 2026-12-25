@@ -1,7 +1,8 @@
 //! The composer's hold on the keyboard. In T3 the prompt, a question's own answer and every thread
 //! share one editor, which takes the focus when a thread opens (`useFocusComposerOnThreadOpen.ts`).
 //! Here each has a field of its own, so the focus goes from one to the next: what is typed after a
-//! send, or once a question is answered, is never lost.
+//! send, or once a question is answered, is never lost. Not over an approval, which a message
+//! declines: its field is the reader's to take, by a click or Tab.
 
 use eframe::egui::{Event, Id, Ui};
 
@@ -17,6 +18,8 @@ const WAIT: u8 = 3;
 pub(crate) struct ComposerFocus {
     /// The field drawn last: none when it takes no text.
     field: Option<Id>,
+    /// The approval drawn last over the field.
+    approval: Option<String>,
     waits: u8,
     /// egui's time of the last input.
     last_input: f64,
@@ -36,7 +39,27 @@ impl ComposerFocus {
         self.waits = WAIT;
     }
 
-    /// Called on every frame with the field about to be drawn, none when it takes no text.
+    /// Called on every frame, before `follow` or `pass`, with the approval that shows over `field`.
+    /// As it comes, a field that `holds_nothing` gives the keyboard up: it had most likely taken it
+    /// by itself. One that holds a text is being written in, and keeps it.
+    pub(crate) fn approval(
+        &mut self,
+        ui: &Ui,
+        shown: Option<&String>,
+        field: Id,
+        holds_nothing: bool,
+    ) {
+        if self.approval.as_ref() == shown {
+            return;
+        }
+        self.approval = shown.cloned();
+        if shown.is_some() && holds_nothing {
+            ui.memory_mut(|m| m.surrender_focus(field));
+        }
+    }
+
+    /// Called on every frame with the field about to be drawn, none when it takes no text or is the
+    /// reader's to take.
     pub(crate) fn follow(&mut self, ui: &mut Ui, field: Option<Id>) {
         let before = self.field;
         if before != field {

@@ -340,6 +340,7 @@ impl App {
             message: left.launch(&thread, attempt),
             launch: true,
             uploads: Vec::new(),
+            redirect: None,
         };
         // Before its files go up for nothing.
         if !self.may_leave(&send) {

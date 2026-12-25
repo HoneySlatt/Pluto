@@ -24,6 +24,7 @@ mod opened_at_prompt;
 mod outside_the_draw;
 mod recent_threads;
 mod refusals;
+mod remote_tasks;
 mod rewound_files;
 mod sent_and_next;
 mod side_by_side;
@@ -35,6 +36,7 @@ mod tool_calls;
 mod typeset_answers;
 mod work_locally;
 mod work_locally_files;
+mod workflow_opening;
 
 const AT: &str = "2026-12-24T10:00:00.000Z";
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
@@ -1191,7 +1193,7 @@ fn a_citations_comment_answers_nobody() {
     desk.steps(3);
     assert_eq!(desk.commands(), [] as [Value; 0]);
 
-    // An approval's composer has no field.
+    // Nor does it decline an approval.
     let mut desk = Desk::new();
     desk.app().composer = "the prompt".into();
     let approval = |status: &str| {

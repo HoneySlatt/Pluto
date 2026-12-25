@@ -221,6 +221,23 @@ impl Workflow {
         phased.chain(&self.unphased)
     }
 
+    /// How its agents stand (`workflowOpeningHeadline`): one that can be woken still works for it.
+    /// None when it has none.
+    pub(crate) fn summary(&self) -> Option<String> {
+        let statuses = self.members().map(|member| match member.status {
+            "idle" => "running",
+            status => status,
+        });
+        let statuses: Vec<&str> = statuses.collect();
+        let noun = match statuses.len() {
+            0 => return None,
+            1 => "agent",
+            _ => "agents",
+        };
+        let standing = crate::ui::lifecycle::summarize(&statuses);
+        Some(format!("{} {noun} \u{b7} {standing}", statuses.len()))
+    }
+
     /// `projectedSubagentsToRuntime` then `deriveWorkflowGroups`, of the coordinator's value.
     fn read(value: &Value, coordinator: &'static str) -> Self {
         let mut titles: HashMap<i64, String> = HashMap::new();
@@ -482,6 +499,35 @@ pub(crate) fn record_of<'a>(detail: &'a Detail, child: &str) -> Option<&'a Subag
     let of_it = |agent: &&Subagent| agent.child_thread_id.as_deref() == Some(child);
     let records = detail.subagents.iter().filter(of_it);
     records.reduce(|last, agent| if is_later(agent, last) { agent } else { last })
+}
+
+/// What opens a workflow's own thread, over its script.
+#[derive(Debug)]
+pub(crate) struct Opening {
+    /// Its name, else what it is for; none when neither is said.
+    pub title: Option<String>,
+    /// What it is for, when that is not its title.
+    pub description: Option<String>,
+    /// The workflow itself, as a subagent.
+    pub row: Row,
+}
+
+/// `resolveWorkflowOpening`: the workflow that runs in the thread `child`, as the `parent` that
+/// launched it recorded it.
+pub(crate) fn opening(parent: &Detail, child: &str) -> Option<Opening> {
+    let agent = record_of(parent, child).filter(|agent| agent.workflow.is_some())?;
+    let said = |text: Option<&str>| {
+        let text = text.map(str::trim).filter(|text| !text.is_empty());
+        text.map(str::to_owned)
+    };
+    let name = said(agent.workflow.as_ref().and_then(|w| w["name"].as_str()));
+    let purpose = said(agent.title.as_deref());
+    let title = name.or_else(|| purpose.clone());
+    Some(Opening {
+        description: purpose.filter(|purpose| Some(purpose) != title.as_ref()),
+        title,
+        row: describe(Some(parent), Some(agent), Some(child), None, None).0,
+    })
 }
 
 /// How a subagent stops, when it can: what its parent `detail` recorded says it, else its own

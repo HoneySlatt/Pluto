@@ -370,5 +370,6 @@ fn what_is_written_reaches_the_disk_a_moment_later() {
     client.type_text("// more");
     client.wait(written("// more"));
     client.app().client_settings_path = None;
+    client.app().file_writer.wait_idle();
     std::fs::remove_dir_all(folder).expect("the folder goes");
 }

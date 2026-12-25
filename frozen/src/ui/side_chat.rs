@@ -430,6 +430,7 @@ impl App {
             message,
             launch: false,
             uploads: crate::ui::attachments::upload_payload(images),
+            redirect: None,
         };
         send.set_attachments(json!(files));
         Some(send)

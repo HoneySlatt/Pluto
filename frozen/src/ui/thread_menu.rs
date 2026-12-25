@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Color32, CornerRadius, Galley, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
 };
 use pluto_core::thread_groups::{self, ThreadGroup};
 use pluto_core::{snooze_presets, thread_tags};
@@ -26,6 +27,40 @@ pub struct Confirm {
     pub command: Value,
     /// Further commands sent with `command` (bulk actions).
     pub more: Vec<Value>,
+}
+
+/// The height of a line of a confirmation's message.
+const MESSAGE_LINE: f32 = 20.0;
+
+/// The `message` of a confirmation in `place`, where it scrolls when it is longer, the keys that do
+/// nothing else in the dialog included. It starts from its first line each time the dialog opens.
+fn confirm_message(ui: &mut Ui, place: Rect, message: Arc<Galley>) {
+    let (page, whole) = (place.height() - MESSAGE_LINE, message.size().y);
+    let moves = [
+        (Key::ArrowUp, 2.0 * MESSAGE_LINE),
+        (Key::ArrowDown, -2.0 * MESSAGE_LINE),
+        (Key::PageUp, page),
+        (Key::PageDown, -page),
+        (Key::Home, whole),
+        (Key::End, -whole),
+    ];
+    let mut area = egui::ScrollArea::vertical().id_salt("confirm-message");
+    let layer = ui.layer_id();
+    if !ui.memory(|memory| memory.areas().visible_last_frame(&layer)) {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    area.auto_shrink(false).show(&mut ui, |ui| {
+        for (key, by) in moves {
+            if ui.input(|i| i.key_pressed(key)) {
+                let at_once = egui::style::ScrollAnimation::none();
+                ui.scroll_with_delta_animation(Vec2::new(0.0, by), at_once);
+            }
+        }
+        let (text, _) = ui.allocate_exact_size(message.size(), Sense::hover());
+        ui.painter()
+            .galley(text.min, message, theme::muted_foreground());
+    });
 }
 
 /// An item with an icon of the whole Lucide set, painted as a project's icon is: the interface's
@@ -572,7 +607,7 @@ impl App {
                     &confirm.message,
                     font(14.0, Weight::Regular),
                     theme::muted_foreground(),
-                    20.0,
+                    MESSAGE_LINE,
                     width - 48.0,
                 );
                 let title = widgets::galley(
@@ -583,7 +618,11 @@ impl App {
                     24.0,
                     width - 48.0,
                 );
-                let height = 24.0 + title.size().y + 8.0 + message.size().y + 24.0 + 32.0 + 24.0;
+                // All that is asked is in the window, and so are its buttons: the message scrolls.
+                let around = 24.0 + title.size().y + 8.0 + 24.0 + 32.0 + 24.0;
+                let room = (screen.height() - 32.0 - around).max(MESSAGE_LINE);
+                let shown = message.size().y.min(room);
+                let height = around + shown;
                 let dialog = Rect::from_center_size(backdrop.center(), Vec2::new(width, height));
                 ui.painter().rect(
                     dialog,
@@ -598,11 +637,12 @@ impl App {
                     title,
                     theme::foreground(),
                 );
-                ui.painter().galley(
+                // Its bar is in the margin, beside the text.
+                let place = Rect::from_min_size(
                     dialog.min + Vec2::new(24.0, 24.0 + title_height + 8.0),
-                    message,
-                    theme::muted_foreground(),
+                    Vec2::new(width - 36.0, shown),
                 );
+                confirm_message(ui, place, message);
                 let confirm_width =
                     (widgets::text_width(ui, confirm.confirm_label, font(14.0, Weight::Medium))
                         + 24.0)

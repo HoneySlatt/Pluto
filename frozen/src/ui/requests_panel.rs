@@ -11,7 +11,7 @@ use crate::requests::{self, ApprovalOption, PendingApproval, PendingUserInput, Q
 use crate::theme::{self, Weight, font};
 use crate::ui::request_card::Stack;
 use crate::ui::toasts::Kind;
-use crate::ui::widgets;
+use crate::ui::{in_view, question_previews, widgets};
 
 pub(crate) use crate::requests::ANSWER_LOST;
 
@@ -40,22 +40,22 @@ fn max_body_height(ui: &Ui) -> f32 {
 }
 
 /// One option's wrapped label and description (`px-2.5 py-2`, the text
-/// column beside the shortcut slot) and its row height, then what
-/// choosing it would give, under the row.
+/// column beside the shortcut slot) and its row height, then the room that
+/// what choosing it would give takes under the row.
 struct OptionLayout {
     label: std::sync::Arc<egui::Galley>,
     description: Option<std::sync::Arc<egui::Galley>>,
     height: f32,
-    preview: Option<std::sync::Arc<egui::Galley>>,
+    preview: f32,
 }
 
 impl OptionLayout {
     fn height_with_preview(&self) -> f32 {
-        self.height + self.preview.as_ref().map_or(0.0, |p| p.size().y + 8.0)
+        self.height + self.preview
     }
 }
 
-fn option_layouts(ui: &Ui, question: &Question, width: f32) -> Vec<OptionLayout> {
+fn option_layouts(ui: &Ui, request_id: &str, question: &Question, width: f32) -> Vec<OptionLayout> {
     // `Alt+1` is wider than the check mark and the digit alone.
     let slot = if question.allow_custom_answer {
         30.0
@@ -66,7 +66,8 @@ fn option_layouts(ui: &Ui, question: &Question, width: f32) -> Vec<OptionLayout>
     question
         .options
         .iter()
-        .map(|option| {
+        .enumerate()
+        .map(|(index, option)| {
             let label = widgets::galley(
                 ui,
                 &option.label,
@@ -91,17 +92,11 @@ fn option_layouts(ui: &Ui, question: &Question, width: f32) -> Vec<OptionLayout>
                 });
             let height =
                 8.0 + label.size().y + description.as_ref().map_or(0.0, |d| 2.0 + d.size().y) + 8.0;
-            // Monospace: agents draw layouts and code there.
-            let preview = option.preview.as_ref().map(|preview| {
-                widgets::galley(
-                    ui,
-                    preview.trim_end(),
-                    theme::mono(12.0),
-                    theme::alpha(theme::foreground(), 0.7),
-                    16.0,
-                    width - 20.0,
-                )
-            });
+            let choice = question_previews::choice(request_id, question, index);
+            let preview = match option.preview {
+                Some(_) => question_previews::height(ui, choice),
+                None => 0.0,
+            };
             OptionLayout {
                 label,
                 description,
@@ -180,7 +175,7 @@ fn take_option_key(ui: &Ui, options: usize, keys: OptionKeys) -> Option<usize> {
 
 /// The question body's full height at `width`: the question, the
 /// multi-select hint, the options (`mt-2 space-y-0.5`) and `pb-1`.
-fn body_height(ui: &Ui, question: &Question, width: f32) -> f32 {
+fn body_height(ui: &Ui, request_id: &str, question: &Question, width: f32) -> f32 {
     let text = widgets::galley(
         ui,
         &question.question,
@@ -189,7 +184,7 @@ fn body_height(ui: &Ui, question: &Question, width: f32) -> f32 {
         20.0,
         width,
     );
-    let options: f32 = option_layouts(ui, question, width)
+    let options: f32 = option_layouts(ui, request_id, question, width)
         .iter()
         .map(OptionLayout::height_with_preview)
         .sum::<f32>()
@@ -199,14 +194,14 @@ fn body_height(ui: &Ui, question: &Question, width: f32) -> f32 {
 
 /// The body's visible height and text width: past the scroll limit the
 /// content clears the scrollbar (`pe-2`).
-fn body_metrics(ui: &Ui, question: &Question, width: f32) -> (f32, f32, f32) {
+fn body_metrics(ui: &Ui, request_id: &str, question: &Question, width: f32) -> (f32, f32, f32) {
     let max = max_body_height(ui);
-    let full = body_height(ui, question, width);
+    let full = body_height(ui, request_id, question, width);
     if full <= max {
         return (full, full, width);
     }
     let narrow = width - 8.0;
-    (max, body_height(ui, question, narrow), narrow)
+    (max, body_height(ui, request_id, question, narrow), narrow)
 }
 
 thread_local! {
@@ -384,7 +379,7 @@ impl App {
         if let Some(question) = input.questions.get(self.question_index)
             && self.question_collapsed.as_deref() != Some(question.id.as_str())
         {
-            height += body_metrics(ui, question, width - 2.0 * INSET - 40.0).0;
+            height += body_metrics(ui, &input.request_id, question, width - 2.0 * INSET - 40.0).0;
         }
         height + 4.0 + OVERLAP
     }
@@ -559,10 +554,9 @@ impl App {
             });
 
         if let Some(decision) = decision {
-            let mut command = crate::model::command("runtime-request.respond", thread_id);
-            command["requestId"] = json!(approval.request_id);
-            command["decision"] = json!(decision);
-            self.dispatch_reply(command, &approval.request_id);
+            let id = &approval.request_id;
+            let command = crate::requests::approval_answer(thread_id, id, &decision, None);
+            self.dispatch_reply(command, id);
         }
     }
 
@@ -700,8 +694,10 @@ impl App {
 
         let mut selected_value = None;
         if !collapsed {
+            let full_width = rect.right() - 8.0 - content_left;
+            let request_id = input.request_id.as_str();
             let (visible, content_height, body_width) =
-                body_metrics(ui, &question, rect.right() - 8.0 - content_left);
+                body_metrics(ui, request_id, &question, full_width);
             let body = Rect::from_min_size(
                 Pos2::new(content_left, header.bottom()),
                 Vec2::new(rect.right() - 4.0 - content_left, visible),
@@ -709,127 +705,140 @@ impl App {
             self.request_scroll = (content_height > visible).then_some(body);
             let draft = self.question_draft(&question);
             let custom_active = !draft.custom.trim().is_empty();
-            let layouts = option_layouts(ui, &question, body_width);
+            let layouts = option_layouts(ui, request_id, &question, body_width);
             let keys = self.option_keys(ui, &question).filter(|_| !responding);
             let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-            egui::ScrollArea::vertical()
+            let shown = egui::ScrollArea::vertical()
                 .id_salt(("question-body", &question.id))
                 .max_height(visible)
                 .auto_shrink([false, true])
                 .show(&mut body_ui, |ui| {
-                    let (content, _) = ui
-                        .allocate_exact_size(Vec2::new(body_width, content_height), Sense::hover());
-                    let mut y = content.top();
-                    let text = widgets::galley(
-                        ui,
-                        &question.question,
-                        font(14.0, Weight::Regular),
-                        theme::alpha(theme::foreground(), 0.85),
-                        20.0,
-                        body_width,
-                    );
-                    let text_height = text.size().y;
-                    ui.painter()
-                        .galley(Pos2::new(content_left, y), text, theme::foreground());
-                    y += text_height;
-                    if let Some(hint) = question.selection_hint() {
-                        widgets::text(
+                    in_view::follow(ui, |ui| {
+                        let (content, _) = ui.allocate_exact_size(
+                            Vec2::new(body_width, content_height),
+                            Sense::hover(),
+                        );
+                        let mut y = content.top();
+                        let text = widgets::galley(
                             ui,
-                            Pos2::new(content_left, y + 4.0),
-                            &hint,
-                            font(12.0, Weight::Regular),
-                            theme::secondary_label(),
-                            16.0,
+                            &question.question,
+                            font(14.0, Weight::Regular),
+                            theme::alpha(theme::foreground(), 0.85),
+                            20.0,
+                            body_width,
                         );
-                        y += 20.0;
-                    }
-                    y += 8.0;
-                    for (index, (option, layout)) in
-                        question.options.iter().zip(layouts).enumerate()
-                    {
-                        if index > 0 {
-                            y += 2.0;
-                        }
-                        let row = Rect::from_min_size(
-                            Pos2::new(content_left, y),
-                            Vec2::new(body_width, layout.height),
-                        );
-                        let response = ui.interact(
-                            row,
-                            ui.id().with(("question-option", &question.id, index)),
-                            if responding {
-                                Sense::hover()
-                            } else {
-                                Sense::click()
-                            },
-                        );
-                        let selected = !custom_active && draft.selected.contains(&option.value);
-                        if selected {
-                            ui.painter().rect_filled(
-                                row,
-                                CornerRadius::same(6),
-                                theme::overlay(0.0165),
-                            );
-                        } else if response.hovered() {
-                            ui.painter().rect_filled(
-                                row,
-                                CornerRadius::same(6),
-                                theme::overlay(0.009),
-                            );
-                        }
-                        let color = if selected {
-                            theme::foreground()
-                        } else {
-                            theme::alpha(theme::foreground(), 0.85)
-                        };
-                        let label_height = layout.label.size().y;
-                        ui.painter().galley(
-                            Pos2::new(row.left() + 10.0, row.top() + 8.0),
-                            layout.label,
-                            color,
-                        );
-                        if let Some(description) = layout.description {
-                            ui.painter().galley(
-                                Pos2::new(row.left() + 10.0, row.top() + 8.0 + label_height + 2.0),
-                                description,
-                                theme::secondary_label(),
-                            );
-                        }
-                        let slot = Rect::from_min_size(
-                            Pos2::new(row.right() - 10.0 - 20.0, row.center().y - 10.0),
-                            Vec2::splat(20.0),
-                        );
-                        if selected {
-                            theme::paint_icon(ui, "check", slot, 14.0, theme::primary());
-                        } else if index < 9 {
-                            let shortcut = match keys {
-                                Some(OptionKeys::AltDigit) => format!("Alt+{}", index + 1),
-                                _ => (index + 1).to_string(),
-                            };
-                            let width = widgets::text_width(ui, &shortcut, theme::mono(10.0));
-                            let left = slot.center().x - width / 2.0;
-                            widgets::text_in(
+                        let text_height = text.size().y;
+                        ui.painter()
+                            .galley(Pos2::new(content_left, y), text, theme::foreground());
+                        y += text_height;
+                        if let Some(hint) = question.selection_hint() {
+                            widgets::text(
                                 ui,
-                                Rect::from_min_max(
-                                    Pos2::new(left.min(slot.right() - width), slot.top()),
-                                    slot.max,
-                                ),
-                                &shortcut,
-                                theme::mono(10.0),
-                                theme::muted_foreground(),
+                                Pos2::new(content_left, y + 4.0),
+                                &hint,
+                                font(12.0, Weight::Regular),
+                                theme::secondary_label(),
+                                16.0,
                             );
+                            y += 20.0;
                         }
-                        if response.clicked() {
-                            selected_value = Some(option.value.clone());
+                        y += 8.0;
+                        for (index, (option, layout)) in
+                            question.options.iter().zip(layouts).enumerate()
+                        {
+                            if index > 0 {
+                                y += 2.0;
+                            }
+                            let row = Rect::from_min_size(
+                                Pos2::new(content_left, y),
+                                Vec2::new(body_width, layout.height),
+                            );
+                            let response = ui.interact(
+                                row,
+                                ui.id().with(("question-option", &question.id, index)),
+                                if responding {
+                                    Sense::hover()
+                                } else {
+                                    Sense::click()
+                                },
+                            );
+                            let selected = !custom_active && draft.selected.contains(&option.value);
+                            if selected {
+                                ui.painter().rect_filled(
+                                    row,
+                                    CornerRadius::same(6),
+                                    theme::overlay(0.0165),
+                                );
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(
+                                    row,
+                                    CornerRadius::same(6),
+                                    theme::overlay(0.009),
+                                );
+                            }
+                            let color = if selected {
+                                theme::foreground()
+                            } else {
+                                theme::alpha(theme::foreground(), 0.85)
+                            };
+                            let label_height = layout.label.size().y;
+                            ui.painter().galley(
+                                Pos2::new(row.left() + 10.0, row.top() + 8.0),
+                                layout.label,
+                                color,
+                            );
+                            if let Some(description) = layout.description {
+                                ui.painter().galley(
+                                    Pos2::new(
+                                        row.left() + 10.0,
+                                        row.top() + 8.0 + label_height + 2.0,
+                                    ),
+                                    description,
+                                    theme::secondary_label(),
+                                );
+                            }
+                            let slot = Rect::from_min_size(
+                                Pos2::new(row.right() - 10.0 - 20.0, row.center().y - 10.0),
+                                Vec2::splat(20.0),
+                            );
+                            if selected {
+                                theme::paint_icon(ui, "check", slot, 14.0, theme::primary());
+                            } else if index < 9 {
+                                let shortcut = match keys {
+                                    Some(OptionKeys::AltDigit) => format!("Alt+{}", index + 1),
+                                    _ => (index + 1).to_string(),
+                                };
+                                let width = widgets::text_width(ui, &shortcut, theme::mono(10.0));
+                                let left = slot.center().x - width / 2.0;
+                                widgets::text_in(
+                                    ui,
+                                    Rect::from_min_max(
+                                        Pos2::new(left.min(slot.right() - width), slot.top()),
+                                        slot.max,
+                                    ),
+                                    &shortcut,
+                                    theme::mono(10.0),
+                                    theme::muted_foreground(),
+                                );
+                            }
+                            if response.clicked() {
+                                selected_value = Some(option.value.clone());
+                            }
+                            y = row.bottom();
+                            // Out of the row, as it can hold links: a click on it picks nothing.
+                            if let Some(preview) = &option.preview {
+                                let choice =
+                                    question_previews::choice(request_id, &question, index);
+                                let at = Pos2::new(row.left() + 10.0, y);
+                                // Beside the scrollbar whether there is one or not: its height is
+                                // what tells.
+                                let width = full_width - 8.0 - 20.0;
+                                y += self.option_preview(ui, choice, preview, at, width);
+                            }
                         }
-                        y = row.bottom();
-                        if let Some(preview) = layout.preview {
-                            let at = Pos2::new(row.left() + 10.0, y);
-                            y += preview.size().y + 8.0;
-                            ui.painter().galley(at, preview, theme::foreground());
-                        }
-                    }
+                    })
                 });
+            in_view::keep_in_place(ui.ctx(), shown.id);
             let picked = keys.and_then(|keys| take_option_key(ui, question.options.len(), keys));
             if let Some(option) = picked.and_then(|index| question.options.get(index)) {
                 selected_value = Some(option.value.clone());

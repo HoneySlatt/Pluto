@@ -2,8 +2,6 @@
 //! (`TimelineWorkEntryRow.tsx`), and what a message marks besides its text: a new session, a model
 //! switch (`V2LifecycleRow.tsx`), a workflow's script (`WorkflowOpeningBlock.tsx`). The words come
 //! from `timeline::notices`.
-//!
-//! Not ported: a workflow's phases and agents, which the parent thread holds.
 use std::sync::LazyLock;
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
@@ -309,10 +307,13 @@ impl App {
         left - 8.0
     }
 
-    /// `WorkflowOpeningBlock`: the script a workflow runs, folded under its heading, in place of
-    /// a bubble: nobody wrote it as a message.
+    /// `WorkflowOpeningBlock`: the script a workflow runs, folded under its heading, its phases and
+    /// its agents, in place of a bubble: nobody wrote it as a message.
     pub(super) fn workflow_row(&mut self, ui: &mut Ui, message: &Message, width: f32) {
-        let (head, _) = ui.allocate_exact_size(Vec2::new(width, 40.0 + 12.0), Sense::hover());
+        let opening = self.workflow_opening();
+        let about = opening.as_ref().and_then(|o| o.description.as_deref());
+        let height = 40.0 + if about.is_some() { 18.0 } else { 0.0 } + 12.0;
+        let (head, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         let muted = theme::muted_foreground();
         let icon = Rect::from_min_size(head.min + Vec2::new(4.0, 2.0), Vec2::splat(14.0));
         theme::paint_icon(ui, "workflow", icon, 14.0, muted);
@@ -324,14 +325,31 @@ impl App {
         };
         let small = font(12.0, Weight::Medium);
         widgets::text_in(ui, line(0.0), "Workflow started", small, muted);
-        // The workflow's name is on its card in the parent thread; its own thread has it as title.
-        let title = self
-            .current_thread()
-            .map(|t| t.title.clone())
-            .filter(|t| !t.trim().is_empty())
+        let workflow = opening.as_ref().and_then(|o| o.row.workflow.as_ref());
+        if let Some(agents) = workflow.and_then(|workflow| workflow.summary()) {
+            let small = font(11.0, Weight::Regular);
+            let size = widgets::text_width(ui, &agents, small.clone()).ceil();
+            let first = line(0.0);
+            let title_end = first.left() + 100.0;
+            let at = first.with_min_x((first.right() - 4.0 - size).max(title_end));
+            widgets::text_in(ui, at, &agents, small, muted);
+        }
+        // Until what launched it is here, its own thread has its name as title.
+        let title = opening
+            .as_ref()
+            .and_then(|opening| opening.title.clone())
+            .or_else(|| self.current_thread().map(|t| t.title.clone()))
+            .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| "Workflow".to_owned());
         let medium = font(14.0, Weight::Medium);
         widgets::text_in(ui, line(20.0), &title, medium, theme::foreground());
+        if let Some(about) = about {
+            let small = font(12.0, Weight::Regular);
+            widgets::text_in(ui, line(38.0), about, small, muted);
+        }
+        if let Some(opening) = &opening {
+            self.workflow_agents(ui, opening, width);
+        }
 
         let script = script_markdown(&message.text);
         let full = self.user_text_size(ui, message, &script, width).y;

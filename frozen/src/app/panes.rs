@@ -15,6 +15,7 @@
 //! What comes from outside a thread's drawing (a reply, an upload, a refusal) finds its composer by
 //! its key, never by which one is drawn or active: `in_composer`.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -61,6 +62,32 @@ impl Turns {
         }
         self.taken = true;
         true
+    }
+}
+
+/// What is made from the content of each thread on screen, once for every change of it: a long one
+/// has thousands of items to look through.
+#[derive(Default)]
+pub(crate) struct PerThread<T>(RefCell<HashMap<String, (u64, T)>>);
+
+impl<T: Clone> PerThread<T> {
+    /// More than are on screen at once.
+    const MAX: usize = 4;
+
+    /// What `make` gave for the thread `id` at this `revision` (`App::detail_revision`).
+    pub(crate) fn get(&self, id: &str, revision: u64, make: impl FnOnce() -> T) -> T {
+        let kept = self.0.borrow();
+        if let Some((_, made)) = kept.get(id).filter(|(at, _)| *at == revision) {
+            return made.clone();
+        }
+        drop(kept);
+        let made = make();
+        let mut kept = self.0.borrow_mut();
+        if kept.len() >= Self::MAX && !kept.contains_key(id) {
+            kept.clear();
+        }
+        kept.insert(id.to_owned(), (revision, made.clone()));
+        made
     }
 }
 
@@ -267,9 +294,9 @@ impl App {
         }
     }
 
-    /// Follows the panel to the thread it shows now, and only that one, and gives the keys to one of
-    /// the two. Called on every frame before anything is drawn, and again once the window's own keys
-    /// did what they do.
+    /// Follows the panel to the thread it shows now, and only that one and those that launched the
+    /// workflows on screen, and gives the keys to one of the two. Called on every frame before
+    /// anything is drawn, and again once the window's own keys did what they do.
     pub(super) fn sync_panes(&mut self, ctx: &Context, window: Rect) {
         let shown = self.panel_thread();
         let parked = self.panes.parked.as_ref();
@@ -349,14 +376,25 @@ impl App {
         if panes.listed.is_some() {
             panes.gone = None;
         }
-        let wanted = shown.filter(|id| panes.gone.as_ref() != Some(id));
+        // The threads on screen, then what says how the workflow in one of them goes.
+        let main = self.selected.as_ref();
+        let parents = main.into_iter().chain(&shown);
+        let parents = parents.filter_map(|id| Some(self.workflow_parent(id)?.id.clone()));
+        let parents: Vec<String> = parents.filter(|id| Some(id) != main).collect();
+        let shown = shown.filter(|id| self.panes.gone.as_ref() != Some(id));
+        let mut wanted: Vec<String> = shown.into_iter().collect();
+        for parent in parents {
+            if !wanted.contains(&parent) {
+                wanted.push(parent);
+            }
+        }
         let followed: Vec<String> = self.state.followed().map(str::to_owned).collect();
-        for id in followed.iter().filter(|id| Some(*id) != wanted.as_ref()) {
+        for id in followed.iter().filter(|id| !wanted.contains(id)) {
             let unfollowed = self.state.unfollow(id);
             self.send(unfollowed);
         }
-        if let Some(id) = wanted.filter(|id| !followed.contains(id)) {
-            let follow = self.state.follow(&id);
+        for id in wanted.iter().filter(|id| !followed.contains(id)) {
+            let follow = self.state.follow(id);
             self.send(follow);
         }
     }
@@ -615,6 +653,13 @@ impl App {
             .filter(|detail| detail.id() == id)
     }
 
+    /// Changes with the content of the thread `id`, when `open_detail` gives one.
+    pub(crate) fn detail_revision(&self, id: &str) -> u64 {
+        // A state filled from a file has its content without a selection.
+        let open = self.state.open_thread(id);
+        open.map_or(self.state.revision, |open| open.revision)
+    }
+
     /// Whether the content of the thread being drawn comes from its current subscription.
     pub(crate) fn detail_synced(&self) -> bool {
         if !self.panes.drawing {
@@ -801,6 +846,7 @@ impl App {
             dismissed_provider_status: _,
             restoring_branch: _,
             notice_busy: _,
+            run_stops: _,
             dismissed_thread_errors: _,
             favorite_models: _,
             panels: _,

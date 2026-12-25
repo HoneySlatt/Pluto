@@ -252,6 +252,41 @@ fn approvals_questions_and_errors_always_show() {
     }
 }
 
+/// A message can answer every approval that waits: none is folded with the calls around it.
+#[test]
+fn each_approval_that_waits_has_its_own_row() {
+    let asks = |id: &str| {
+        let fields = json!({"status": "waiting", "requestId": id, "prompt": "rm"});
+        item(id, "approval_request", fields)
+    };
+    let mut turn = vec![user("u")];
+    for id in ["one", "two"] {
+        turn.extend((0..4).map(|n| command(&format!("{id}-{n}"), "completed")));
+        turn.push(asks(id));
+    }
+    turn.extend((0..4).map(|n| command(&format!("last-{n}"), "completed")));
+    let rows = |statuses: [&str; 2]| {
+        let mut detail = detail(Run::Running, &turn);
+        let requests = ["one", "two"].into_iter().zip(statuses);
+        let requests = requests.map(|(id, status)| {
+            let request = json!({"id": id, "kind": "command", "status": status});
+            serde_json::from_value(request).expect("a request")
+        });
+        detail.runtime_requests = requests.collect();
+        let rows = rows_showing(
+            &thread(Run::Running),
+            &detail,
+            &Expansion::default(),
+            &Showing::default(),
+        );
+        let mut rows = names(rows);
+        rows.retain(|row| ["one", "two"].contains(&row.as_str()));
+        rows
+    };
+    assert_eq!(rows(["pending", "pending"]), ["one", "two"]);
+    assert_eq!(rows(["resolved", "pending"]), ["two"]);
+}
+
 /// "Shows Thinking while the agent works": a running call shows only where the successful leave.
 #[test]
 fn a_hidden_call_that_runs_reads_thinking() {

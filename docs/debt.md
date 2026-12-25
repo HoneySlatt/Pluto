@@ -164,6 +164,12 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - A pull request's page still names the threads that a tag hides (`ui/pull_requests/view.rs`), and
   the link of one whose source is not known reads "Linked by you" (`ui/linked_pull_requests.rs`).
   The issues do neither.
+- Force stop: a task that begins between the press and the kill ends too, unnamed, since the
+  server's request holds only the thread and the run.
+- A task sent to a linked machine is a row that opens nothing, and does not say when work began again
+  there: the client holds one connection (inventory, 3.17). The Agents panel shows its last task
+  rather than the one at work (`ui/subagents/overview.rs`).
+- At 360 px, an approval's title and its count overlap (`ui/requests_panel.rs`).
 - Mathematics: a frame that brings 100 formulas never seen takes 5.1 ms, over the 4.2 ms of a
   240 Hz frame; of it the words take 2.2 ms ([figures](measurements.md#mathematics-in-an-answer)).
   Past 160 KB of LaTeX in one paragraph, or in all, the rest stays as it was written. One short

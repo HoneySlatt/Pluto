@@ -181,6 +181,7 @@ fn the_disk_knows_that_the_message_leaves() {
         saved = crate::ui::drafts::saved(Some(&settings));
     }
     desk.app().client_settings_path = None;
+    desk.app().file_writer.wait_idle();
     std::fs::remove_dir_all(folder).expect("the folder goes");
     assert!(leaving(&saved), "{saved}");
 }

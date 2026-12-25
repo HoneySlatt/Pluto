@@ -6,7 +6,9 @@
 //! subagents and context transfers, each opening its thread, settled
 //! subagents folded under "Previous agents", six rows at a time; and its side
 //! chats, in a section of their own. A fork pairs its parent's row with "Merge
-//! back" (`thread.merge_back` from its latest finished run).
+//! back" (`thread.merge_back` from its latest finished run). A task sent to a
+//! linked machine has no thread here: its row says where it runs and how it
+//! goes.
 //!
 //! The thread's local servers (`thread_servers.rs`), then the automations bound
 //! to it (`ThreadAutomationsPanel.tsx`) come first: each scheduled task's
@@ -18,13 +20,18 @@
 //! Not ported: the workspace section's pickers, scripts, editor and git
 //! controls (the header keeps them), the inline card beside a wide canvas,
 //! the subagent hover cards, a workflow row's phases, and
-//! "Disconnect agent session". A working subagent's row stops it on hover
+//! "Disconnect agent session"; nor, for want of a connection to that machine,
+//! opening a remote task's thread there and the work that began again in it.
+//! A working subagent's row stops it on hover
 //! (`subagent.stop`, or its thread's run), a running workflow's stops the
 //! workflow (`orchestration.stopWorkflow`).
 
 use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType,
+};
+use pluto_core::forge::one_line;
 #[cfg(test)]
 use serde_json::Value;
 use serde_json::json;
@@ -81,6 +88,31 @@ struct Related {
     stop: Option<Stop>,
     /// It is a side chat of this one.
     side_chat: bool,
+}
+
+/// A row of the lineage (`LineageRow`).
+#[derive(Clone, Copy)]
+enum Row<'a> {
+    Thread(&'a Related),
+    /// A task that a linked machine runs.
+    Remote(&'a Subagent),
+}
+
+impl Row<'_> {
+    fn status(&self) -> Option<&str> {
+        match self {
+            Row::Thread(row) => row.edge.status.as_deref(),
+            Row::Remote(task) => Some(task.display_status()),
+        }
+    }
+
+    /// `isFinishedAgentStatus`.
+    fn settled(&self) -> bool {
+        matches!(
+            self.status(),
+            Some("completed" | "failed" | "error" | "cancelled" | "interrupted" | "idle")
+        )
+    }
 }
 
 /// `canStop` and `canStopWorkflow`.
@@ -441,25 +473,25 @@ impl App {
         let merge_run = merge_back_run(&detail).map(|r| r.id.clone());
         order(&mut rows, &thread.id, merge.as_deref());
         // `groupBy`: related threads, working subagents, settled ones.
-        let settled = |row: &Related| {
-            matches!(
-                row.edge.status.as_deref(),
-                Some("completed" | "failed" | "error" | "cancelled" | "interrupted" | "idle")
-            )
-        };
         let child_agent =
             |row: &Related| row.edge.kind == Kind::Subagent && !is_parent(&row.edge, &thread.id);
-        let (side_chats, others): (Vec<&Related>, Vec<&Related>) =
+        let (aside, others): (Vec<&Related>, Vec<&Related>) =
             rows.iter().partition(|row| row.side_chat);
         let (agents, related): (Vec<&Related>, Vec<&Related>) =
             others.into_iter().partition(|row| child_agent(row));
-        let (previous, active): (Vec<&Related>, Vec<&Related>) =
-            agents.into_iter().partition(|row| settled(row));
-        let works = |row: &&&Related| row.edge.status.as_deref() == Some("running");
+        let side_chats: Vec<Row> = aside.into_iter().map(Row::Thread).collect();
+        let related: Vec<Row> = related.into_iter().map(Row::Thread).collect();
+        let mut agents: Vec<Row> = agents.into_iter().map(Row::Thread).collect();
+        if lineage_shown {
+            agents.extend(remote_tasks(&detail).into_iter().map(Row::Remote));
+        }
+        let (previous, active): (Vec<Row>, Vec<Row>) = agents.into_iter().partition(Row::settled);
+        let works = |row: &&Row| row.status() == Some("running");
         let running = detail
             .subagents
             .iter()
-            .filter(|a| lineage_shown && a.child_thread_id.is_none() && a.status == "running")
+            .filter(|a| lineage_shown && a.child_thread_id.is_none() && a.remote_child.is_none())
+            .filter(|a| a.status == "running")
             .count()
             + active.iter().filter(works).count();
         let running_aside = side_chats.iter().filter(works).count();
@@ -496,7 +528,8 @@ impl App {
             None
         };
         let automations_shown = !automations.is_empty() || automation_error.is_some();
-        let lineage = rows.len() > side_chats.len() || running > 0;
+        let listed = related.len() + active.len() + previous.len();
+        let lineage = listed > 0 || running > 0;
         // Heights: the workspace rows, then the lineage heading, its groups
         // and their "Show more" rows.
         let group_height = |len: usize, visible: usize| {
@@ -731,42 +764,49 @@ impl App {
                             );
                             *y += HEADING;
                         };
-                        let draw_group =
-                            |ui: &mut Ui, y: &mut f32, group: &'static str, list: &[&Related]| {
-                                let mut pick = None;
-                                let count = shown(state, group, list.len());
-                                for row in list.iter().take(count) {
-                                    let rect = Rect::from_min_size(
-                                        Pos2::new(left, *y),
-                                        Vec2::new(width, ROW),
-                                    );
-                                    let status = row_status(&threads, row);
-                                    let merging = merge.as_deref() == Some(row.thread_id.as_str());
-                                    if let Some(p) = lineage_row(
-                                        ui,
-                                        rect,
-                                        row,
-                                        &current,
-                                        status.as_deref(),
-                                        marks.get(&row.thread_id).copied().flatten(),
-                                        merging.then_some(merge_run.is_some()),
-                                    ) {
-                                        pick = Some(p);
+                        let draw_group = |ui: &mut Ui,
+                                          y: &mut f32,
+                                          group: &'static str,
+                                          list: &[Row]| {
+                            let mut pick = None;
+                            let count = shown(state, group, list.len());
+                            for row in list.iter().take(count) {
+                                let rect =
+                                    Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, ROW));
+                                let row = match row {
+                                    Row::Thread(row) => row,
+                                    Row::Remote(task) => {
+                                        let mark = mark_of(&task.provider_instance_id);
+                                        remote_row(ui, rect, task, mark);
+                                        *y += ROW;
+                                        continue;
                                     }
-                                    *y += ROW;
+                                };
+                                let status = row_status(&threads, row);
+                                let merging = merge.as_deref() == Some(row.thread_id.as_str());
+                                if let Some(p) = lineage_row(
+                                    ui,
+                                    rect,
+                                    row,
+                                    &current,
+                                    status.as_deref(),
+                                    marks.get(&row.thread_id).copied().flatten(),
+                                    merging.then_some(merge_run.is_some()),
+                                ) {
+                                    pick = Some(p);
                                 }
-                                if list.len() > count {
-                                    let rect = Rect::from_min_size(
-                                        Pos2::new(left, *y),
-                                        Vec2::new(width, ROW),
-                                    );
-                                    if show_more(ui, rect, group, (list.len() - count).min(PAGE)) {
-                                        pick = Some(Pick::More(group));
-                                    }
-                                    *y += ROW;
+                                *y += ROW;
+                            }
+                            if list.len() > count {
+                                let rect =
+                                    Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, ROW));
+                                if show_more(ui, rect, group, (list.len() - count).min(PAGE)) {
+                                    pick = Some(Pick::More(group));
                                 }
-                                pick
-                            };
+                                *y += ROW;
+                            }
+                            pick
+                        };
                         if lineage {
                             section(ui, &mut y, "Lineage", running);
                             pick = draw_group(ui, &mut y, "related", &related).or(pick.take());
@@ -1087,6 +1127,17 @@ fn info_row(ui: &Ui, rect: Rect, icon: &str, label: &str) {
     );
 }
 
+/// `ThreadRelationshipIcon`: what the row `rect` is of, and how it goes.
+fn lineage_icon(ui: &Ui, rect: Rect, (icon, tint): (&str, Color32), status: Option<&str>) {
+    let center = Pos2::new(rect.left() + 10.0 + 8.0, rect.center().y);
+    let square = Rect::from_center_size(center, Vec2::splat(16.0));
+    theme::paint_icon(ui, icon, square, 16.0, tint);
+    let dot = center + Vec2::new(6.0, 6.0);
+    let surface = widgets::menu_surface();
+    ui.painter().circle_filled(dot, 5.0, surface);
+    ui.painter().circle_filled(dot, 3.0, status_dot(status));
+}
+
 /// A lineage row (`ThreadDetailsControl` with `ThreadRelationshipIcon`); a
 /// merge target pairs it with the merge button (`Some(can_merge)`).
 fn lineage_row(
@@ -1120,35 +1171,17 @@ fn lineage_row(
             .rect_filled(open_rect, CornerRadius::same(8), hover_fill);
     }
     let muted = theme::muted_foreground();
-    let icon_center = Pos2::new(rect.left() + 10.0 + 8.0, rect.center().y);
-    match (subagent && !parent, mark) {
-        (true, Some((icon, tint))) => theme::paint_icon(
-            ui,
-            icon,
-            Rect::from_center_size(icon_center, Vec2::splat(16.0)),
-            16.0,
-            tint,
-        ),
-        _ => theme::paint_icon(
-            ui,
-            if parent {
-                "corner-left-up"
-            } else if row.side_chat {
-                "messages-square"
-            } else if subagent {
-                "bot"
-            } else {
-                "git-fork"
-            },
-            Rect::from_center_size(icon_center, Vec2::splat(16.0)),
-            16.0,
-            muted,
-        ),
-    }
-    let dot = icon_center + Vec2::new(6.0, 6.0);
-    ui.painter()
-        .circle_filled(dot, 5.0, widgets::menu_surface());
-    ui.painter().circle_filled(dot, 3.0, status_dot(status));
+    let kind = if parent {
+        "corner-left-up"
+    } else if row.side_chat {
+        "messages-square"
+    } else if subagent {
+        "bot"
+    } else {
+        "git-fork"
+    };
+    let mark = mark.filter(|_| subagent && !parent);
+    lineage_icon(ui, rect, mark.unwrap_or((kind, muted)), status);
     let failed = matches!(status, Some("failed" | "error"));
     let label = status_label(status);
     let label_font = font(11.0, Weight::Regular);
@@ -1289,6 +1322,116 @@ fn lineage_row(
     None
 }
 
+/// The tasks that linked machines run for `detail`. Each message sent to one is a task of its own:
+/// its thread there has one row, with the one that says how it goes now
+/// (`isPreferredRemoteSubagent`).
+fn remote_tasks(detail: &Detail) -> Vec<&Subagent> {
+    let at = |at: &str| crate::timeline::parse_time(at);
+    let place = |task: &Subagent| {
+        let working = match task.display_status() {
+            "pending" => 1,
+            status if active(status) => 2,
+            _ => 0,
+        };
+        let updated = at(&task.updated_at);
+        let started = task.started_at.as_deref().and_then(at).or(updated);
+        (working, started, updated, task.id.clone())
+    };
+    let mut tasks: Vec<&Subagent> = Vec::new();
+    let mut threads: HashMap<(&str, &str), usize> = HashMap::new();
+    for task in &detail.subagents {
+        let (None, Some(child)) = (&task.child_thread_id, &task.remote_child) else {
+            continue;
+        };
+        // One whose thread cannot be read stands alone.
+        let environment = child["environmentId"].as_str();
+        let key = environment.zip(child["threadId"].as_str());
+        match key.and_then(|key| threads.get(&key).copied()) {
+            Some(shown) if place(task) >= place(tasks[shown]) => tasks[shown] = task,
+            Some(_) => {}
+            None => {
+                threads.extend(key.map(|key| (key, tasks.len())));
+                tasks.push(task);
+            }
+        }
+    }
+    tasks
+}
+
+/// `RemoteSubagentRow`: a task that a linked machine runs, whose thread is there.
+fn remote_row(ui: &Ui, rect: Rect, task: &Subagent, mark: Option<(&'static str, Color32)>) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let muted = theme::muted_foreground();
+    let status = task.display_status();
+    let failed = matches!(status, "failed" | "error");
+    lineage_icon(ui, rect, mark.unwrap_or(("bot", muted)), Some(status));
+    // The other machine names itself.
+    let machine = one_line(task.remote_label().unwrap_or("another machine"));
+    let said = task
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty());
+    let title = said.map_or("Subagent".into(), crate::model::subagent_display_title);
+    let elapsed = crate::ui::lifecycle::elapsed(
+        status,
+        task.started_at.as_deref(),
+        task.completed_at.as_deref(),
+    );
+    if elapsed.is_some() && active(status) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    let state = elapsed.filter(|_| !failed);
+    let state = state.unwrap_or_else(|| status_label(Some(status)).to_owned());
+    // The machine's name gives way, in half of the row at most; how it goes stays whole.
+    let small = font(11.0, Weight::Regular);
+    let color = if failed {
+        Color32::from_rgb(251, 65, 74)
+    } else {
+        muted
+    };
+    let ends = format!(" · {state}");
+    let place = format!("on {machine}");
+    let right = rect.right() - 10.0;
+    let ends_width = widgets::text_width(ui, &ends, small.clone()).ceil();
+    let place_width = widgets::text_width(ui, &place, small.clone()).ceil();
+    let place_width = place_width.min(rect.width() / 2.0 - ends_width).max(0.0);
+    let column = |left: f32, width: f32| {
+        Rect::from_min_size(Pos2::new(left, rect.top()), Vec2::new(width, ROW))
+    };
+    let ends_left = right - ends_width;
+    widgets::text_in(
+        ui,
+        column(ends_left, ends_width + 1.0),
+        &ends,
+        small.clone(),
+        color,
+    );
+    let place_left = ends_left - place_width;
+    widgets::text_in(ui, column(place_left, place_width), &place, small, color);
+    let left = rect.left() + 10.0 + 16.0 + 10.0;
+    widgets::text_in(
+        ui,
+        column(left, place_left - 10.0 - left),
+        &title,
+        font(13.0, Weight::Medium),
+        theme::alpha(theme::foreground(), 0.85),
+    );
+    let response = ui.interact(rect, ui.id().with(("remote-row", &task.id)), Sense::hover());
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Label,
+            true,
+            format!("{title}, {place}, {state}"),
+        )
+    });
+    response.on_hover_text(format!(
+        "{title}\nIts thread is on {machine}: open it there"
+    ));
+}
+
 /// "Show N more" (`ThreadLineageRowList`).
 fn show_more(ui: &Ui, rect: Rect, group: &str, count: usize) -> bool {
     let response = ui
@@ -1415,6 +1558,62 @@ mod tests {
         let mut parked = agent;
         parked["parked"] = json!(true);
         assert_eq!(status(parked), ["Waiting", "Waiting"]);
+    }
+
+    #[test]
+    fn a_linked_machines_thread_has_one_row_that_says_how_it_goes_now() {
+        let task = |id: &str, status: &str, minute: u32, child: Value| {
+            json!({"id": id, "status": status, "remoteChild": child,
+                "startedAt": format!("2026-01-01T00:{minute:02}:00Z"),
+                "updatedAt": format!("2026-01-01T00:{minute:02}:30Z")})
+        };
+        let on = |thread: &str| json!({"environmentId": "e", "threadId": thread, "label": "S"});
+        let shown = |tasks: Value| -> Vec<String> {
+            let detail = json!({"thread": {"id": "me"}, "subagents": tasks});
+            let detail: Detail = serde_json::from_value(detail).unwrap();
+            remote_tasks(&detail)
+                .iter()
+                .map(|task| task.id.clone())
+                .collect()
+        };
+        // The last message sent there, unless an earlier one is still worked on.
+        assert_eq!(
+            shown(json!([
+                task("first", "completed", 1, on("a")),
+                task("other", "running", 2, on("b")),
+                task("last", "failed", 3, on("a")),
+            ])),
+            ["last", "other"]
+        );
+        let queued = task("queued", "pending", 3, on("a"));
+        let works = task("works", "running", 1, on("a"));
+        assert_eq!(shown(json!([queued, works])), ["works"]);
+        assert_eq!(shown(json!([works, queued])), ["works"]);
+        // The same thread id on another machine is another thread.
+        let mut away = on("a");
+        away["environmentId"] = json!("f");
+        assert_eq!(
+            shown(json!([works, task("away", "running", 1, away)])),
+            ["works", "away"]
+        );
+        // What cannot be read stands alone; a child that is here is not remote.
+        let mut here = task("here", "running", 1, on("a"));
+        here["childThreadId"] = json!("c");
+        assert_eq!(
+            shown(json!([
+                task("odd", "running", 1, json!(7)),
+                task("odder", "from_the_future", 1, json!({"threadId": 4})),
+                task("none", "running", 1, Value::Null),
+                here,
+            ])),
+            ["odd", "odder"]
+        );
+        let unknown = Subagent {
+            status: "from_the_future".into(),
+            ..Default::default()
+        };
+        assert!(!Row::Remote(&unknown).settled());
+        assert_eq!(status_label(Row::Remote(&unknown).status()), "Unknown");
     }
 
     #[test]

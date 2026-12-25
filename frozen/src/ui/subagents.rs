@@ -3,6 +3,7 @@
 //! phases and steps. A row opens its thread in a tab (`crate::ui::thread_pane`).
 
 pub(crate) mod card;
+mod opening;
 pub(crate) mod overview;
 
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
+use crate::app::panes::PerThread;
 use crate::app::{App, PanelTab};
 use crate::model::ModelSelection;
 use crate::theme::{self, Weight, font};
@@ -36,6 +38,8 @@ const AVATAR: f32 = 24.0;
 pub(crate) struct SubagentsPanel {
     /// The rows, the thread they are of and the revision they were made at.
     rows: Option<(String, u64, Arc<Vec<Row>>)>,
+    /// The workflows of the threads on screen, by the revision of the thread that launched each.
+    openings: PerThread<Option<Arc<overview::Opening>>>,
     /// The workflows and phases opened or folded by hand.
     folds: HashMap<String, bool>,
     /// The Stops sent, by child thread, and what the reply to each answers.
@@ -339,7 +343,7 @@ impl App {
                 phase_row(ui, rect, phase, *depth, fold, *open, now)
             }
             Line::Member { row, member, depth } => {
-                self.subagent_member_row(ui, rect, row, member, *depth)
+                self.subagent_member_row(ui, rect, row, member, *depth, Side::Left)
             }
         }
     }
@@ -526,6 +530,7 @@ impl App {
         row: &Row,
         member: &Member,
         depth: usize,
+        side: Side,
     ) -> Option<Pick> {
         // A step names its thread before the server lists it, and the thread can be gone.
         let thread = member.thread_id.as_ref();
@@ -536,7 +541,7 @@ impl App {
         let response = line_response(ui, rect, &key, thread.is_some(), &name);
         let now = self.now.timestamp_millis();
         let elapsed = member.elapsed(now);
-        self.subagent_hover_card(ui, &response, Side::Left, || Card {
+        self.subagent_hover_card(ui, &response, side, || Card {
             title: member.title.clone(),
             driver: row.driver.clone(),
             selection: ModelSelection {

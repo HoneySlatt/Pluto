@@ -1,0 +1,1 @@
+- The composer no longer takes the keyboard by itself while an approval waits: what you type to nobody cannot answer it. A click or Tab takes it.

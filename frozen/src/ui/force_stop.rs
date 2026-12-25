@@ -2,16 +2,21 @@
 //! (`useForceStopThread.ts`, `runStopNowItem` in `ThreadActivityBanners.tsx`).
 //! The server marks an interrupt request `unresponsiveAt` when the provider
 //! leaves it without an answer; the composer's Stop then asks before killing
-//! the agent's processes.
-//!
-//! Not ported: the "Stopping" line at the end of the timeline, and forcing
-//! the background work of a run that already ended.
+//! the agent's processes. So does the "Stopping" notice, for the work that a
+//! run left going when it ended as well: T3 has it as a line at the end of the
+//! timeline, where Pluto's notices are over the composer.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
 use eframe::egui::{Response, WidgetInfo, WidgetType};
+use pluto_core::forge::one_line;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::model::{Detail, Run};
+use crate::model::{Detail, Run, Thread};
+use crate::ui::composer_notices::{Notice, NoticeAction, Priority, Variant, task_label};
 use crate::ui::thread_menu::Confirm;
 use crate::ui::toasts::{Kind, Toast};
 
@@ -19,10 +24,28 @@ use crate::ui::toasts::{Kind, Toast};
 /// [`App::force_stop`]; the server has no such command.
 pub(crate) const COMMAND: &str = "pluto.thread.force-stop";
 const REQUEST: &str = "force-stop:";
+const IGNORED: &str = "Agent not responding to Stop";
+const SHORT: &str = "It may be short on memory.";
+const KILLS: &str = "It may be short on memory. Force stop kills its processes.";
+/// The characters of each name of what a Force stop kills.
+const NAME: usize = 100;
+/// The right that the server asks of who forces a stop.
+const OPERATE: &str = "orchestration:operate";
 
-/// The run whose Stop the provider left without an answer
-/// (`presentRunStop`'s `unresponsive`).
-fn unresponsive_run(detail: &Detail) -> Option<&Run> {
+/// `RunStopPresentation`: a Stop that the provider has not finished.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RunStop {
+    run: String,
+    since: Option<DateTime<Utc>>,
+    /// It was not confirmed in time.
+    unresponsive: bool,
+    /// The run had ended: the Stop was for the work that it left going.
+    background: bool,
+}
+
+/// `presentRunStop`: the last Stop of the run at work, else that of the last one that ran, which
+/// counts only once its provider left it without an answer.
+fn run_stop(detail: &Detail) -> Option<RunStop> {
     let latest = |wanted: fn(&Run) -> bool| {
         detail
             .runs
@@ -30,9 +53,9 @@ fn unresponsive_run(detail: &Detail) -> Option<&Run> {
             .filter(|run| wanted(run))
             .max_by_key(|run| run.ordinal)
     };
-    let run = latest(|run| matches!(run.status.as_str(), "preparing" | "starting" | "running"))
-        .or_else(|| latest(|run| run.status != "queued"))?;
-    let mut unresponsive = false;
+    let working = latest(|run| matches!(run.status.as_str(), "preparing" | "starting" | "running"));
+    let run = working.or_else(|| latest(|run| run.status != "queued"))?;
+    let mut request = None;
     // The kind first: hardly an item of a long thread is a Stop.
     let stops = detail.turn_items.iter().filter(|item| {
         matches!(
@@ -46,23 +69,104 @@ fn unresponsive_run(detail: &Detail) -> Option<&Run> {
             return None;
         }
         // The last request counts: asking again gives the agent its time again.
-        unresponsive = item
-            .str("unresponsiveAt")
-            .is_some_and(|at| crate::timeline::parse_time(at).is_some());
+        request = Some(item);
     }
-    unresponsive.then_some(run)
+    let request = request?;
+    let marked = request.str("unresponsiveAt");
+    let unresponsive = marked.is_some_and(|at| crate::timeline::parse_time(at).is_some());
+    let since = request.started_at.as_deref().unwrap_or(&request.updated_at);
+    (working.is_some() || unresponsive).then(|| RunStop {
+        run: run.id.clone(),
+        since: crate::timeline::parse_time(since),
+        unresponsive,
+        background: working.is_none(),
+    })
+}
+
+/// The run whose Stop the provider left without an answer.
+#[cfg(test)]
+fn unresponsive_run(detail: &Detail) -> Option<&Run> {
+    let stop = run_stop(detail).filter(|stop| stop.unresponsive)?;
+    detail.run(&stop.run)
+}
+
+/// The ids of the work in the background of `thread`.
+fn task_ids(thread: &Thread) -> Vec<&Value> {
+    let tasks = thread.pending_background_tasks.iter();
+    tasks.map(|task| &task["taskId"]).collect()
+}
+
+/// The work in the background that a Force stop kills with the agent, each on a line of its own: an
+/// agent chose the names. All of it, as nothing brings it back.
+fn named(tasks: &[Value]) -> String {
+    let name = |task: &Value| {
+        let label = one_line(&task_label(task));
+        match label.char_indices().nth(NAME) {
+            Some((end, _)) => format!("\n\u{2022} {}\u{2026}", label[..end].trim_end()),
+            None => format!("\n\u{2022} {label}"),
+        }
+    };
+    tasks.iter().map(name).collect()
+}
+
+/// Whether `stop` is of something that still goes in `thread`: the work in the background can have
+/// ended by itself.
+fn goes_on(stop: &RunStop, thread: &Thread) -> bool {
+    !stop.background || !thread.pending_background_tasks.is_empty()
 }
 
 impl App {
-    /// `thread`, one on screen, and its run to force stop: one that ignored
-    /// Stop, on a server that can.
-    fn force_stop_target(&self, thread: Option<&str>) -> Option<(String, String)> {
-        if !self.capability("threadForceStop") {
+    /// `canForceStop`: the server can, and this connection has the right to ask.
+    fn can_force_stop(&self) -> bool {
+        self.capability("threadForceStop") && self.access.may(OPERATE)
+    }
+
+    /// `thread`, one on screen, and its Stop to force: one that its provider ignored.
+    fn force_stop_target(&self, thread: Option<&str>) -> Option<(Arc<Thread>, RunStop)> {
+        if !self.can_force_stop() {
             return None;
         }
         let detail = self.open_detail(thread?)?;
-        let run = unresponsive_run(&detail)?;
-        Some((detail.id().to_owned(), run.id.clone()))
+        let listed = self.listed_thread(detail.id()).cloned();
+        let thread = listed.or_else(|| detail.shell_thread().map(Arc::new))?;
+        let stop = run_stop(&detail).filter(|stop| stop.unresponsive && goes_on(stop, &thread))?;
+        Some((thread, stop))
+    }
+
+    /// `runStopNowItem`: a Stop that the provider has not finished, how long ago it was asked, and
+    /// Force stop once it stops answering.
+    pub(crate) fn stopping_notice(&self, thread: &Thread) -> Option<Notice> {
+        let revision = self.detail_revision(&thread.id);
+        let stop = self.run_stops.get(&thread.id, revision, || {
+            run_stop(&*self.open_detail(&thread.id)?)
+        });
+        let stop = stop.filter(|stop| goes_on(stop, thread))?;
+        let id = notice_of(&thread.id);
+        let forcing = self.notice_busy.contains(&id);
+        let (variant, icon, title) = if stop.unresponsive {
+            (Variant::Warning, "triangle-alert", IGNORED)
+        } else {
+            (Variant::Default, "stop-square", "Stopping")
+        };
+        let mut notice = Notice::new(id, variant, Priority::Activity, icon, title.into());
+        notice.since = stop.since;
+        let able = self.can_force_stop();
+        if stop.unresponsive {
+            // Who cannot force stop has none to hear of.
+            let said = if able { KILLS } else { SHORT };
+            notice.description = Some(said.into());
+            // A narrow window has no room for it.
+            notice.tooltip = Some(said.into());
+        }
+        if stop.unresponsive && able {
+            let label = if forcing {
+                "Force stopping..."
+            } else {
+                "Force stop"
+            };
+            notice.actions.push((label.into(), NoticeAction::ForceStop));
+        }
+        Some(notice)
     }
 
     /// Names a Stop button of the composer after what it does now, in its
@@ -84,28 +188,48 @@ impl App {
 
     /// Asks before a Force stop; false when a plain Stop is the one to send.
     pub(crate) fn ask_force_stop(&mut self) -> bool {
-        let Some((thread, run)) = self.force_stop_target(self.selected.as_deref()) else {
+        let Some((thread, stop)) = self.force_stop_target(self.selected.as_deref()) else {
             return false;
         };
+        if self.notice_busy.contains(&notice_of(&thread.id)) {
+            return true;
+        }
+        let tasks = &thread.pending_background_tasks;
+        let mut message = KILLS.to_owned();
+        if !tasks.is_empty() {
+            message += " What still runs in the background ends too:";
+            message += &named(tasks);
+        }
         self.confirm = Some(Confirm {
-            title: "Agent not responding to Stop".into(),
-            message: "It may be short on memory. Force stop kills its processes.".into(),
+            title: IGNORED.into(),
+            message,
             confirm_label: "Force stop",
-            command: json!({"type": COMMAND, "threadId": thread, "runId": run}),
+            // `taskIds` is for `force_stop_stands` alone: the server takes none.
+            command: json!({"type": COMMAND, "threadId": thread.id, "runId": stop.run,
+                "taskIds": task_ids(&thread)}),
             more: Vec::new(),
         });
         true
     }
 
     /// Whether the run that `command` stops still ignores Stop, in a thread on
-    /// screen.
+    /// screen, and all that would die with its agent was named: work in the
+    /// background that began since was not.
     fn force_stop_stands(&self, command: &Value) -> bool {
-        self.force_stop_target(command["threadId"].as_str())
-            .is_some_and(|(thread, run)| command["threadId"] == thread && command["runId"] == run)
+        let target = self.force_stop_target(command["threadId"].as_str());
+        target.is_some_and(|(thread, stop)| {
+            let named: HashSet<&Value> = command["taskIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .collect();
+            command["runId"] == stop.run.as_str()
+                && task_ids(&thread).iter().all(|id| named.contains(id))
+        })
     }
 
-    /// Closes the confirmation once its run answered, ended or left the
-    /// screen: confirming would kill an idle agent and its background work.
+    /// Closes the confirmation once it no longer stands: confirming would kill
+    /// an idle agent, or work that the reader was not told of.
     pub(crate) fn close_outdated_force_stop(&mut self) {
         if self.confirm.as_ref().is_some_and(|confirm| {
             confirm.command["type"] == COMMAND && !self.force_stop_stands(&confirm.command)
@@ -114,12 +238,12 @@ impl App {
         }
     }
 
-    /// The confirmed Force stop, unless its run needs none any more.
+    /// The confirmed Force stop, unless its run needs none any more or one is on its way.
     pub(crate) fn force_stop(&mut self, command: &Value) {
-        if !self.force_stop_stands(command) {
+        let thread = command["threadId"].as_str().unwrap_or_default();
+        if !self.force_stop_stands(command) || !self.notice_busy.insert(notice_of(thread)) {
             return;
         }
-        let thread = command["threadId"].as_str().unwrap_or_default();
         self.notify(Kind::Info, "Force stopping...");
         self.send_request(
             format!("{REQUEST}{thread}"),
@@ -130,14 +254,20 @@ impl App {
 
     /// A Force stop's answer; true when `key` was one.
     pub(crate) fn force_stop_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
-        if !key.starts_with(REQUEST) {
+        let Some(thread) = key.strip_prefix(REQUEST) else {
             return false;
-        }
+        };
+        self.notice_busy.remove(&notice_of(thread));
         if let Some(toast) = outcome_toast(result) {
             self.toasts.add(toast);
         }
         true
     }
+}
+
+/// The notice of the Stop under way in `thread`.
+fn notice_of(thread: &str) -> String {
+    format!("run-stop:{thread}")
 }
 
 /// What a Force stop's answer says; nothing when the agent is gone, which

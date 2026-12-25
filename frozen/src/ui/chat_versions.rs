@@ -410,6 +410,7 @@ impl App {
                 message: message_dispatch(&version, text, &model, "auto"),
                 launch: false,
                 uploads: Vec::new(),
+                redirect: None,
             },
             BranchPoint::Start(root) => {
                 // Writing before the file is read would lose its links.
@@ -439,6 +440,7 @@ impl App {
                     message,
                     launch: true,
                     uploads: Vec::new(),
+                    redirect: None,
                 }
             }
         };

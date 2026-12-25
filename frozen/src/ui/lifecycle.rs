@@ -421,6 +421,10 @@ impl App {
                 "fork" => self.fork_divider(ui, first, width),
                 "handoff" => self.handoff_divider(ui, first, &detail, width),
                 "secret_request" => self.secret_request(ui, first, width),
+                "link_request" | "handoff_request" | "feedback_request" => {
+                    let (icon, text) = pluto_core::agent_requests::outcome(first);
+                    crate::ui::request_card::outcome_row(ui, icon, &text, width);
+                }
                 "thread_created" => self.created_thread_card(ui, first, width),
                 _ => {
                     // `run_interrupt_result`.

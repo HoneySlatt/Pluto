@@ -1135,11 +1135,11 @@ impl App {
     /// caret (a space before it when needed, one after), the selection
     /// clears and the comment editor opens under the quote.
     fn cite_toolbar(&mut self, ui: &Ui, toolbar: Toolbar) {
-        let accepts = matches!(
+        let asked = matches!(
             self.composer_mode(false),
-            crate::ui::composer::Mode::Normal | crate::ui::composer::Mode::Plan(_)
+            crate::ui::composer::Mode::Question(_)
         );
-        if !accepts {
+        if asked {
             self.cite.toolbar = Some(toolbar);
             return;
         }

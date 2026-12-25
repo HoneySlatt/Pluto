@@ -66,6 +66,8 @@ pub(crate) enum NoticeAction {
     /// Sends a command as its own turn (`/goal resume`), leaving the draft.
     SendCommand(&'static str),
     StopBackground,
+    /// Asks before it kills an agent that ignored Stop (`force_stop`).
+    ForceStop,
     /// Turns the usage limit's auto-resume (`true`) or snooze on or off.
     LimitRecovery {
         auto_resume: bool,
@@ -112,6 +114,8 @@ pub(crate) struct Notice {
     pub(super) description: Option<String>,
     /// The title's hover text.
     pub(super) tooltip: Option<String>,
+    /// What it tells began then: how long ago shows beside its buttons.
+    pub(super) since: Option<chrono::DateTime<chrono::Utc>>,
     pub(super) actions: Vec<(String, NoticeAction)>,
     pub(super) dismissable: bool,
     pub(super) dismiss_label: &'static str,
@@ -133,6 +137,7 @@ impl Notice {
             title,
             description: None,
             tooltip: None,
+            since: None,
             actions: Vec::new(),
             dismissable: false,
             dismiss_label: "Dismiss warning",
@@ -159,17 +164,29 @@ fn title_row(notice: Rect) -> Rect {
     )
 }
 
+/// The room of a duration, the longest being "23h 59m".
+const SINCE: f32 = 62.0;
+
 /// Where the buttons of a notice go: beside its title, or on the lines under it where they would
 /// leave it no room (`layout="wrap-actions"`).
 fn action_rects(ui: &Ui, row: Rect, notice: &Notice) -> Vec<Rect> {
     let dismiss = if notice.dismissable { 26.0 } else { 0.0 };
+    let medium = font(12.0, Weight::Medium);
+    // What goes on for a while says so whole.
+    let (since, title) = match notice.since {
+        Some(_) => (
+            SINCE,
+            widgets::text_width(ui, &notice.title, medium.clone()),
+        ),
+        None => (0.0, MIN_TITLE),
+    };
     let widths = notice
         .actions
         .iter()
-        .map(|(label, _)| widgets::text_width(ui, label, font(12.0, Weight::Medium)) + 16.0);
+        .map(|(label, _)| widgets::text_width(ui, label, medium.clone()) + 16.0);
     let widths: Vec<f32> = widths.collect();
     let of_line = |widths: &[f32]| widths.iter().map(|width| width + 2.0).sum::<f32>();
-    let beside = row.width() - dismiss - of_line(&widths) - 28.0 - 8.0 >= MIN_TITLE;
+    let beside = row.width() - dismiss - since - of_line(&widths) - 28.0 - 8.0 >= title;
     let mut rects = Vec::with_capacity(widths.len());
     let mut left = &widths[..];
     let mut top = row.top() + 2.0;
@@ -253,35 +270,45 @@ pub(crate) fn goal_title(goal: &serde_json::Value, working: bool) -> String {
     }
 }
 
+/// The kinds of work that a run leaves going, and their nouns.
+const KINDS: [(&str, &str); 4] = [
+    ("subagent", "subagent"),
+    ("command", "command"),
+    ("monitor", "monitor"),
+    ("background_task", "background task"),
+];
+
+/// What a task in the background is called: a kind this version does not know is a task.
+fn noun(task: &serde_json::Value) -> &'static str {
+    let known = KINDS.iter().find(|(kind, _)| task["kind"] == *kind);
+    known.unwrap_or(&KINDS[3]).1
+}
+
+fn description(task: &serde_json::Value) -> Option<&str> {
+    let said = task["description"].as_str().map(str::trim);
+    said.filter(|said| !said.is_empty())
+}
+
+/// What a task in the background does, else what it is.
+pub(super) fn task_label(task: &serde_json::Value) -> String {
+    description(task).unwrap_or(noun(task)).to_owned()
+}
+
 /// `presentPendingBackgroundWork`: the title, the description and whether
 /// it waits on something (not only commands).
 pub(crate) fn background_work(
     tasks: &[serde_json::Value],
 ) -> Option<(String, Option<String>, bool)> {
-    const KINDS: [(&str, &str); 4] = [
-        ("subagent", "subagent"),
-        ("command", "command"),
-        ("monitor", "monitor"),
-        ("background_task", "background task"),
-    ];
     let mut tasks: Vec<&serde_json::Value> = tasks.iter().collect();
     if tasks.is_empty() {
         return None;
     }
     let rank = |t: &serde_json::Value| KINDS.iter().position(|(k, _)| t["kind"] == *k).unwrap_or(3);
     tasks.sort_by_key(|t| rank(t));
-    let noun = |t: &serde_json::Value| KINDS[rank(t)].1;
-    let label = |t: &serde_json::Value| {
-        t["description"]
-            .as_str()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-            .map(str::to_owned)
-    };
     let waiting = tasks.iter().any(|t| t["kind"] != "command");
     let verb = if waiting { "Waiting on" } else { "Running" };
     let title = if let [task] = tasks.as_slice() {
-        match (label(task), waiting) {
+        match (description(task).map(str::to_owned), waiting) {
             (Some(label), true) if task["kind"] == "monitor" => label,
             (Some(label), true) => format!("Waiting on {} {label}", noun(task)),
             (None, true) => format!("Waiting on a {}", noun(task)),
@@ -306,7 +333,7 @@ pub(crate) fn background_work(
     let description = (!single_plain).then(|| {
         tasks
             .iter()
-            .map(|t| label(t).unwrap_or_else(|| noun(t).to_owned()))
+            .map(|task| task_label(task))
             .collect::<Vec<_>>()
             .join(", ")
     });
@@ -527,6 +554,8 @@ impl App {
         }
         if let Some(thread) = &thread {
             notices.extend(self.move_notice(thread));
+            // Before the other activities, which would hide it.
+            notices.extend(self.stopping_notice(thread));
             let children = self.child_inputs(&thread.id);
             let parent_waits = thread.has_pending_approvals || thread.has_pending_user_input;
             if let Some(first) = children.first()
@@ -859,6 +888,20 @@ impl App {
                 clicked = Some((action.clone(), intent));
             }
         }
+        if let Some(since) = notice.since {
+            let elapsed = (self.now - since).num_seconds();
+            let elapsed = crate::ui::lifecycle::elapsed_label(elapsed);
+            let small = font(12.0, Weight::Regular);
+            let width = widgets::text_width(ui, &elapsed, small.clone()).ceil();
+            let at = Rect::from_min_max(
+                Pos2::new(right - 6.0 - width, row.top()),
+                Pos2::new(right - 6.0, row.bottom()),
+            );
+            widgets::text_in(ui, at, &elapsed, small, theme::muted_foreground());
+            right = at.left();
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
         // The title, then the muted description, cut to the room left.
         let text_left = row.left() + 28.0;
         let room = (right - 8.0 - text_left).max(0.0);
@@ -997,7 +1040,11 @@ impl App {
                     message: command,
                     launch: false,
                     uploads: Vec::new(),
+                    redirect: None,
                 });
+            }
+            NoticeAction::ForceStop => {
+                self.ask_force_stop();
             }
             NoticeAction::StopBackground => {
                 if self.notice_busy.contains(&notice.id) {

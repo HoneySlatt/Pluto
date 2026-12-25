@@ -792,6 +792,33 @@ fn an_edit_that_ends_leaves_the_keyboard() {
     }
 }
 
+/// An approval waits in the thread that is not the active one: the keyboard goes there when it is
+/// sent there, as by Tab, and not when a press only makes that thread the active one.
+#[test]
+fn an_approval_beside_leaves_its_field_to_the_reader() {
+    for (thread, other) in TURNS {
+        let mut desk = two();
+        press_in(&mut desk, other);
+        command_waits_in(&mut desk, thread);
+        desk.steps(2);
+        let field = of(&mut desk, thread, |app| app.cite.editor_id).expect("a field");
+        let has_it = |desk: &Desk| desk.harness.ctx.memory(|m| m.has_focus(field));
+        desk.harness.ctx.memory_mut(|m| m.request_focus(field));
+        desk.steps(4);
+        assert!(has_it(&desk), "in {thread}");
+        // Beside its composer, on the thread itself.
+        press_in(&mut desk, other);
+        let above = box_of(&mut desk, thread).center_top() - egui::vec2(0.0, 200.0);
+        desk.click_at(above);
+        desk.steps(4);
+        assert!(!has_it(&desk), "in {thread}");
+        write(&mut desk, "Go on");
+        desk.key(egui::Key::Enter, NONE);
+        assert_eq!(desk.commands(), Vec::<Value>::new());
+        assert_eq!(text_of(&mut desk, thread), "");
+    }
+}
+
 /// The comment of a quote is written in its own composer, and its keys are its own.
 #[test]
 fn a_comment_is_written_in_its_own_composer() {

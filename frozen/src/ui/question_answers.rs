@@ -389,13 +389,10 @@ impl App {
         }
     }
 
-    /// Something joined the prompt from elsewhere: while a request has the
+    /// Something joined the prompt from elsewhere: while a question has the
     /// composer, nothing shows it, so a notice does.
     pub(crate) fn say_where_it_went(&mut self) {
-        if matches!(
-            self.composer_mode(false),
-            Mode::Question(_) | Mode::Approval(..)
-        ) {
+        if matches!(self.composer_mode(false), Mode::Question(_)) {
             self.toasts.add(
                 Toast::new(Kind::Info, "Added to your prompt")
                     .description("The composer shows it once the agent's request is answered."),

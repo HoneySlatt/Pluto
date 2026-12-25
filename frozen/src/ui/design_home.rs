@@ -967,6 +967,7 @@ impl App {
             message: input,
             launch: true,
             uploads: creating.uploads,
+            redirect: None,
         };
         send.set_attachments(Value::Array(creating.files));
         self.start_turn(send);

@@ -18,7 +18,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use pluto_core::mcp_servers::{self as mcp, AgentServer, Draft};
+use pluto_core::mcp_servers::{self as mcp, AgentServer, Draft, Refusal};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -31,7 +31,7 @@ pub const TOOLS_PAGE: usize = 13;
 
 const KEY: &str = "tools:";
 /// `AuthProvidersManageScope`: a server is a command that runs for every agent.
-const MANAGE: &str = "providers:manage";
+pub(in crate::ui) const MANAGE: &str = "providers:manage";
 /// `AuthSettingsWriteScope`.
 const WRITE: &str = "settings:write";
 
@@ -102,8 +102,13 @@ enum Change {
         server: String,
         of: Owner,
     },
-    /// An agent's own server is loaded again.
-    TurnOn {
+    /// An agent's own server is loaded again, or no more.
+    Agent {
+        server: String,
+        on: bool,
+    },
+    /// The notice that a server needs a sign-in shows no more.
+    StopAsking {
         server: String,
     },
     SignOut {
@@ -156,7 +161,7 @@ impl Change {
     fn writes_agent_servers(&self) -> bool {
         matches!(
             self,
-            Self::TurnOn { .. }
+            Self::Agent { .. }
                 | Self::Remove {
                     of: Owner::Agent,
                     ..
@@ -172,7 +177,10 @@ impl Change {
             }
             Self::Save { server, .. } => format!("Couldn't save {server}"),
             Self::Remove { server, .. } => format!("Couldn't remove {server}"),
-            Self::TurnOn { server } => format!("Couldn't turn {server} on"),
+            Self::Agent { server, on } => format!("Couldn't turn {server} {}", on_or_off(on)),
+            Self::StopAsking { server } => {
+                format!("Couldn't stop asking to sign in to {server}")
+            }
             Self::SignOut { server, .. } => format!("Couldn't sign out of {server}"),
             Self::Gateway(on) => format!("Couldn't turn the MCP gateway {}", on_or_off(on)),
             Self::Revoke(_) => "Couldn't revoke the approval".into(),
@@ -320,7 +328,8 @@ impl App {
                 }
                 Owner::Agent => agent_server(server, true),
             },
-            Change::TurnOn { server } => agent_server(server, false),
+            Change::Agent { server, on } => agent_server(server, !on),
+            Change::StopAsking { server } => mcp::stop_asking_patch(settings, server),
             Change::Gateway(on) => json!({"mcpGatewayEnabled": on}),
             Change::Revoke(approvals) => json!({"revokeCodexMcpToolApprovals": approvals}),
             Change::Save { .. } | Change::SignOut { .. } => return None,
@@ -331,6 +340,30 @@ impl App {
     fn write_tools(&mut self, change: Change) {
         if let Some(patch) = self.tools_patch(&change) {
             self.start_tools_job(change, None, Some(patch), None);
+        }
+    }
+
+    /// How the sign-in that `server` asks for can be refused from its notice, and whether it can
+    /// now: a list of the settings goes whole, so that one change waits for the last one's answer.
+    pub(crate) fn sign_in_refusal(&self, server: &str) -> Option<(Refusal, bool)> {
+        if !self.access.may(WRITE) {
+            return None;
+        }
+        let refusal = mcp::sign_in_refusal(&self.state.config["settings"], server)?;
+        let writing = |change: &Change| match refusal {
+            Refusal::TurnOff => change.writes_agent_servers(),
+            Refusal::StopAsking => matches!(change, Change::StopAsking { .. }),
+        };
+        let free = self.connected() && self.tools.job(writing).is_none();
+        Some((refusal, free))
+    }
+
+    pub(crate) fn refuse_sign_in(&mut self, server: &str) {
+        let server = server.to_owned();
+        match self.sign_in_refusal(&server) {
+            Some((Refusal::TurnOff, true)) => self.write_tools(Change::Agent { server, on: false }),
+            Some((Refusal::StopAsking, true)) => self.write_tools(Change::StopAsking { server }),
+            _ => {}
         }
     }
 

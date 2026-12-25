@@ -821,16 +821,13 @@ impl App {
 
     /// `composer`, which would have sent it, left the screen, or holds something else.
     fn dictation_out_of_reach(&mut self, composer: &str) {
-        let asked = self.in_composer(composer, |app| {
-            matches!(
-                app.composer_mode(false),
-                Mode::Question(_) | Mode::Approval(..)
-            )
-        });
-        self.dictation_not_sent(if asked == Some(true) {
-            "The composer shows it once the agent's request is answered."
-        } else {
-            "Its composer had left the screen. Send it when you are ready."
+        let mode = self.in_composer(composer, |app| app.composer_mode(false));
+        self.dictation_not_sent(match mode {
+            Some(Mode::Question(_)) => {
+                "The composer shows it once the agent's request is answered."
+            }
+            Some(Mode::Approval(..)) => "Sent now, it would decline the agent's request.",
+            _ => "Its composer had left the screen. Send it when you are ready.",
         });
     }
 

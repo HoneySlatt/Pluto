@@ -216,7 +216,7 @@ impl App {
             }
             Act::Check => self.tools.check_again(),
             Act::Find => self.find_agent_servers(),
-            Act::TurnOn(server) => self.write_tools(Change::TurnOn { server }),
+            Act::TurnOn(server) => self.write_tools(Change::Agent { server, on: true }),
             Act::Gateway(on) => self.write_tools(Change::Gateway(on)),
             Act::Revoke(approvals) => self.write_tools(Change::Revoke(approvals)),
             Act::OpenThread(thread) => {

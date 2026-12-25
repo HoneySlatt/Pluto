@@ -4,14 +4,18 @@
 //! under the notice. The pasted address holds a one-time code: it is sent once, and never goes
 //! to the drafts, toasts or logs.
 //!
-//! Not ported: "Turn off" and "Don't ask again", which change the server's settings, and the
-//! server's icon and address on the card.
+//! The notice can be refused too: "Turn off" keeps the agent's own server out of its sessions, and
+//! "Don't ask again" stops the notice of one that the environment gives (`crate::ui::tools_settings`
+//! writes both).
+//!
+//! Not ported: the server's icon and address on the card.
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use eframe::egui::{
     self, CornerRadius, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::mcp_servers::{Refusal, is_agent_server_off};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -23,6 +27,7 @@ use crate::theme::{self, Weight, font};
 use crate::timeline::{notices::web_url, parse_time};
 use crate::ui::secret_field::forget_typing;
 use crate::ui::toasts::{Kind, Toast};
+use crate::ui::tools_settings::MANAGE;
 use crate::ui::widgets;
 
 const KEY: &str = "mcp-sign-in:";
@@ -270,7 +275,8 @@ pub(crate) enum Act {
 }
 
 impl App {
-    /// "Sign in" under a notice's message, then its steps, or that it is done.
+    /// "Sign in" under a notice's message and what refuses it, then its steps, or that it is
+    /// settled. A session that may not manage the providers has the message alone.
     pub(super) fn mcp_sign_in(
         &mut self,
         ui: &mut Ui,
@@ -278,21 +284,64 @@ impl App {
         wanted: &Wanted,
         width: f32,
     ) {
-        if self.mcp_sign_ins.done(wanted) {
+        if !self.access.may(MANAGE) {
+            return;
+        }
+        let settled = |ui: &mut Ui, text: &str, color| {
             let (row, _) = ui.allocate_exact_size(Vec2::new(width, MESSAGE_LINE), Sense::hover());
-            let text = Rect::from_min_max(row.min + Vec2::new(2.0 + INDENT, 0.0), row.max);
-            let color = theme::EMERALD_500;
-            widgets::text_in(ui, text, "Signed in", font(14.0, Weight::Regular), color);
+            let at = Rect::from_min_max(row.min + Vec2::new(2.0 + INDENT, 0.0), row.max);
+            widgets::text_in(ui, at, text, font(14.0, Weight::Regular), color);
+        };
+        if self.mcp_sign_ins.done(wanted) {
+            settled(ui, "Signed in", theme::EMERALD_500);
         } else if self.signing_in(item) {
             self.mcp_sign_in_steps(ui, item, 2.0 + INDENT, width);
+        } else if is_agent_server_off(&self.state.config["settings"], &wanted.server) {
+            settled(ui, "Turned off", theme::muted_foreground());
         } else {
-            let label = "Sign in";
-            let button = button_line(ui, width, widgets::outline_button_width(ui, false, label));
-            let id = ("mcp-sign-in", &item.id);
-            if widgets::outline_button(ui, button, id, None, label, CornerRadius::same(6)).clicked()
-            {
-                self.begin_mcp_sign_in(item, wanted);
-            }
+            self.mcp_sign_in_choices(ui, item, wanted, width);
+        }
+    }
+
+    /// "Sign in", and beside it what refuses it.
+    fn mcp_sign_in_choices(&mut self, ui: &mut Ui, item: &TurnItem, wanted: &Wanted, width: f32) {
+        let server = &wanted.server;
+        let refusal = self.sign_in_refusal(server);
+        let refusal = refusal.map(|(refusal, free)| match refusal {
+            Refusal::TurnOff => (
+                "Turn off",
+                format!("Turn off {server} for agents in Pluto"),
+                free,
+            ),
+            Refusal::StopAsking => (
+                "Don't ask again",
+                format!("Don't ask to sign in to {server} again"),
+                free,
+            ),
+        });
+        let label = "Sign in";
+        let size = |ui: &Ui, label| widgets::outline_button_width(ui, false, label);
+        let first = size(ui, label);
+        let second = refusal.as_ref().map(|(label, ..)| size(ui, label));
+        let line = button_line(ui, width, first + second.map_or(0.0, |second| 8.0 + second));
+        let corners = CornerRadius::same(6);
+        let button = line.with_max_x(line.left() + first);
+        let id = ("mcp-sign-in", &item.id);
+        if widgets::outline_button(ui, button, id, None, label, corners).clicked() {
+            self.begin_mcp_sign_in(item, wanted);
+        }
+        let Some((label, meaning, free)) = refusal else {
+            return;
+        };
+        let button = line.with_min_x(button.right() + 8.0);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(button));
+        if !free {
+            ui.disable();
+        }
+        let id = ("mcp-refuse", &item.id);
+        let response = widgets::outline_button(&mut ui, button, id, None, label, corners);
+        if response.on_hover_text(meaning).clicked() {
+            self.refuse_sign_in(server);
         }
     }
 
@@ -313,6 +362,15 @@ impl App {
             let text = Rect::from_min_max(row.min + Vec2::new(2.0 + INDENT, 0.0), row.max);
             let done = format!("Signed in to {}", wanted.server);
             widgets::text_in(ui, text, &done, font(14.0, Weight::Regular), muted);
+            return;
+        }
+        if !self.access.may(MANAGE) {
+            let (row, _) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::hover());
+            let slot = Rect::from_min_size(row.min + Vec2::new(2.0, 0.0), Vec2::new(24.0, 32.0));
+            theme::paint_icon(ui, "wrench", slot, 14.0, muted);
+            let text = Rect::from_min_max(row.min + Vec2::new(2.0 + INDENT, 0.0), row.max);
+            let needs = format!("{} needs a sign-in in Pluto", wanted.server);
+            widgets::text_in(ui, text, &needs, font(14.0, Weight::Regular), muted);
             return;
         }
         // Painted last, under the content, whose height decides it.
@@ -647,6 +705,127 @@ mod tests {
         assert!(titles.contains(&"Signed in to files"), "{titles:?}");
     }
 
+    impl Client {
+        /// The notice of `files` on a server with these `settings`.
+        fn with_settings(settings: Value) -> Self {
+            let mut client = Self::new(json!({}));
+            client.harness.state_mut().state.config["settings"] = settings;
+            client.harness.run_steps(2);
+            client
+        }
+
+        /// What the session may do, as the server says it.
+        fn may(&mut self, permissions: &[&str]) {
+            let session = json!({"authenticated": true, "permissions": permissions});
+            self.answer("auth-session", Ok(session));
+        }
+
+        /// The settings' changes sent since the last look: key and patch.
+        fn patches(&mut self) -> Vec<(String, Value)> {
+            let sent = self.actions.try_iter().filter_map(|action| match action {
+                Action::Request {
+                    key,
+                    method: "server.updateSettings",
+                    payload,
+                } => Some((key, payload)),
+                _ => None,
+            });
+            sent.collect()
+        }
+    }
+
+    #[test]
+    fn an_agent_s_own_server_is_turned_off_from_its_notice() {
+        let settings = json!({"mcpServers": {}, "disabledAgentMcpServers": ["old"],
+            "dismissedMcpSignIns": []});
+        let mut client = Client::with_settings(settings);
+        assert!(!client.shows("Don't ask again"));
+        client.patches();
+        client.click("Turn off");
+        let mut sent = client.patches();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (key, payload) = sent.remove(0);
+        // An older server takes the whole list.
+        let patch = json!({"patch": {"disabledAgentMcpServers": ["old", "files"]}});
+        assert_eq!(payload, patch);
+        // Once, until it is answered.
+        client.click("Turn off");
+        assert!(client.patches().is_empty());
+        client.answer(&key, Err("Not allowed.".into()));
+        let titles = client.harness.state().toasts.titles();
+        assert!(titles.contains(&"Couldn't turn files off"), "{titles:?}");
+        assert!(client.shows("Sign in") && !client.shows("Turned off"));
+
+        client.harness.state_mut().state.config["environment"]["capabilities"] =
+            json!({"agentMcpServerUpdates": true});
+        client.click("Turn off");
+        let (key, payload) = client.patches().remove(0);
+        let one = json!({"patch": {"setAgentMcpServerOff": {"name": "files", "off": true}}});
+        assert_eq!(payload, one);
+        client.answer(&key, Ok(json!({})));
+        assert!(client.shows("Turned off"), "{:?}", texts(&client.harness));
+        assert!(!client.shows("Sign in") && !client.shows("Turn off"));
+    }
+
+    #[test]
+    fn a_server_the_environment_gives_is_asked_about_no_more() {
+        let settings = json!({"mcpServers": {"files": {"enabled": true}},
+            "disabledAgentMcpServers": [], "dismissedMcpSignIns": ["old"]});
+        let mut client = Client::with_settings(settings);
+        assert!(!client.shows("Turn off"));
+        client.patches();
+        client.click("Don't ask again");
+        let (key, payload) = client.patches().remove(0);
+        let patch = json!({"patch": {"dismissedMcpSignIns": ["old", "files"]}});
+        assert_eq!(payload, patch);
+        // The connection drops before the answer: it can be asked again.
+        client.lose_connection();
+        client.click("Don't ask again");
+        client.reconnect();
+        client.answer(&key, Ok(json!({})));
+        assert!(client.shows("Don't ask again"));
+        client.patches();
+        client.click("Don't ask again");
+        let (key, _) = client.patches().remove(0);
+        client.answer(&key, Ok(json!({})));
+        assert!(!client.shows("Don't ask again"));
+        // It can still be signed in.
+        assert!(client.shows("Sign in"));
+    }
+
+    /// A server that has neither setting refuses nothing, and is asked for nothing.
+    #[test]
+    fn an_older_server_s_notice_only_signs_in() {
+        let mut client = Client::with_settings(json!({}));
+        assert!(client.shows("Sign in"));
+        assert!(!client.shows("Turn off") && !client.shows("Don't ask again"));
+        assert!(
+            client
+                .patches()
+                .iter()
+                .all(|(key, _)| !key.starts_with("tools:"))
+        );
+    }
+
+    #[test]
+    fn a_session_is_offered_only_what_it_may_do() {
+        let settings = json!({"mcpServers": {}, "disabledAgentMcpServers": []});
+        let mut client = Client::with_settings(settings.clone());
+        client.may(&["providers:manage"]);
+        assert!(client.shows("Sign in") && !client.shows("Turn off"));
+        client.may(&["providers:manage", "settings:write"]);
+        assert!(client.shows("Sign in") && client.shows("Turn off"));
+        client.may(&["orchestration:operate", "settings:write"]);
+        assert!(client.shows("files needs a sign-in."));
+        assert!(!client.shows("Sign in") && !client.shows("Turn off"));
+
+        // The card says what is missing in its place.
+        let mut client = Client::new(json!({"mcpSignIn": {"server": "files", "requested": true}}));
+        client.may(&["orchestration:operate"]);
+        assert!(client.shows("files needs a sign-in in Pluto"));
+        assert!(!client.shows("Sign in") && !client.shows("Sign in to files"));
+    }
+
     #[test]
     fn a_requested_sign_in_is_a_card_that_settles() {
         let mut client = Client::new(json!({"mcpSignIn": {"server": "files", "requested": true}}));
@@ -796,5 +975,28 @@ mod tests {
         assert!(!all.done(&wanted("")));
         // A key or an answer that says nothing changes nothing.
         assert_eq!(all.receive("nonsense", &Ok(json!({}))), None);
+    }
+
+    /// Both choices are in the window, from the narrowest to the widest.
+    #[test]
+    fn the_choices_fit_every_width() {
+        for width in [360.0, 720.0, 1440.0] {
+            let settings = json!({"mcpServers": {}, "disabledAgentMcpServers": []});
+            let mut client = Client::with_settings(settings);
+            client.harness.set_size(egui::vec2(width, 800.0));
+            client.harness.run_steps(4);
+            for wanted in ["Sign in", "Turn off"] {
+                let (rect, _) = find(&client.harness, wanted).expect(wanted);
+                assert!(
+                    rect.left() > 0.0 && rect.right() < width,
+                    "{wanted} at {width}"
+                );
+            }
+            if let Ok(folder) = std::env::var("PLUTO_PANEL_SNAPSHOT_DIR") {
+                let picture = client.harness.render().expect("the picture");
+                let file = std::path::Path::new(&folder).join(format!("sign-in-{width}.png"));
+                picture.save(file).expect("the file");
+            }
+        }
     }
 }

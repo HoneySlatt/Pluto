@@ -435,16 +435,7 @@ impl App {
             // Mod+Z falls through when there is nothing to undo.
             "thread.undo" => return self.undo_last(),
             "view.reopenClosed" => return self.reopen_closed_view(),
-            // With an approval or a running question, the stash waits.
-            "composer.stash"
-                if self.settings_page.is_none()
-                    && !matches!(
-                        self.composer_mode(self.selected.is_none()),
-                        crate::ui::composer::Mode::Approval(..)
-                    ) =>
-            {
-                self.stash_shortcut()
-            }
+            "composer.stash" if self.settings_page.is_none() => self.stash_shortcut(),
             "threadPanel.toggle" if self.thread_details_available() => {
                 use crate::ui::thread_details::MENU;
                 let open = self.open_menu.as_deref() == Some(MENU);

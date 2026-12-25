@@ -664,6 +664,7 @@ impl App {
             message: crate::ui::composer::message_dispatch(&thread.id, "/compact", &model, "auto"),
             launch: false,
             uploads: Vec::new(),
+            redirect: None,
         };
         self.start_turn(send);
     }

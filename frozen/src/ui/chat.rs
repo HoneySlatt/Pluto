@@ -981,15 +981,16 @@ impl App {
         // `pageScrollController`: PageUp and PageDown page the timeline (from
         // the composer too), a page less 36px; Home and End go to its ends
         // when nothing editable has the focus. A terminal's keys are its own,
-        // and of two threads on screen the active one's page.
+        // and a dialog's, and of two threads on screen the active one's page.
         let composer_focused = self
             .cite
             .editor_id
             .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         let free = ui.memory(|m| m.focused().is_none());
+        let covered = self.palette.open || ui.memory(|m| m.top_modal_layer().is_some());
         let page = (viewport_height - 36.0).max(40.0);
         let key = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        let paging = if (free || composer_focused) && !self.palette.open && self.pane_has_keys() {
+        let paging = if (free || composer_focused) && !covered && self.pane_has_keys() {
             if key(egui::Key::PageUp) {
                 Some(-page)
             } else if key(egui::Key::PageDown) {
@@ -2399,6 +2400,9 @@ impl App {
             self.system_notice_row(ui, entry, width);
             return;
         }
+        // The approval that the banner shows whole is only named here.
+        let titled = self.approval_title(entry);
+        let label = titled.unwrap_or(label);
         // `formatWorkspaceRelativePath`: a read inside the workspace names
         // its path from there.
         let relative;
@@ -2423,7 +2427,7 @@ impl App {
             .item
             .clone()
             .filter(|item| crate::ui::inspector::is_tool_call(item));
-        let body = if call.is_some() {
+        let body = if call.is_some() || titled.is_some() {
             None
         } else {
             expanded_body(entry, label)

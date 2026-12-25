@@ -598,9 +598,8 @@ impl App {
             return false;
         }
         self.close_thread_find();
-        if let Some(editor) = self.cite.editor_id {
-            ctx.memory_mut(|m| m.request_focus(editor));
-        }
+        self.composer_focus.opened();
+        ctx.request_repaint();
         true
     }
 

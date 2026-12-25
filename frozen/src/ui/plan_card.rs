@@ -1002,6 +1002,7 @@ impl App {
             message: command,
             launch: false,
             uploads: Vec::new(),
+            redirect: None,
         });
         // What was written stays with a plan that nobody takes.
         if !started {
@@ -1056,6 +1057,7 @@ impl App {
             message: command,
             launch: false,
             uploads: Vec::new(),
+            redirect: None,
         });
         if started {
             self.select_thread(Some(thread_id));

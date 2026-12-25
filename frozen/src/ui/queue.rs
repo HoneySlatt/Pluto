@@ -869,6 +869,7 @@ impl App {
             message,
             launch: false,
             uploads: Vec::new(),
+            redirect: None,
         });
         if started && let Some(held) = held {
             self.queue.resume_after.insert(id, held);

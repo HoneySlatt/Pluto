@@ -1,0 +1,7 @@
+- Answer an approval with a message: it declines the request and tells the agent what to do instead.
+- A request to link a machine, move a thread or give a secret says how it ended.
+- The previews of a question's choices show their Markdown.
+- Turn off a server that asks for a sign-in, or stop being asked, from its notice.
+- A workflow's thread lists its phases and agents.
+- See that an agent is stopping, and force stop the work a finished run left behind. The question names everything the stop ends.
+- A thread's details list the tasks it sent to linked machines.

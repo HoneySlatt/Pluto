@@ -116,6 +116,7 @@ fn what_is_typed_in_either_is_saved() {
             std::thread::sleep(Duration::from_millis(5));
         }
         desk.app().client_settings_path = None;
+        desk.app().file_writer.wait_idle();
         std::fs::remove_dir_all(folder).expect("the folder goes");
     }
 }

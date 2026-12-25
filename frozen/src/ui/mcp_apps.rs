@@ -740,6 +740,7 @@ impl App {
                     message: message_dispatch(&thread.id, &text, &model, "queue"),
                     launch: false,
                     uploads: Vec::new(),
+                    redirect: None,
                 });
                 if started {
                     self.respond_mcp(entry, approval.id, json!({}));

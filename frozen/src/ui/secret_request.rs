@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::forge::one_line;
 use pluto_core::secret_requests::{self as requests, Input, Page, Values};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -15,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::app::App;
 use crate::model::TurnItem;
 use crate::theme::{self, Weight, font};
-use crate::ui::request_card::Stack;
+use crate::ui::request_card::{self, Stack};
 use crate::ui::requests_panel::ANSWER_LOST;
 use crate::ui::secret_field::forget_typing;
 use crate::ui::widgets;
@@ -258,26 +259,9 @@ impl App {
 
 /// The row of a request answered, ended, or asked in another thread.
 fn secret_outcome(ui: &mut Ui, item: &TurnItem, width: f32) {
-    let label = item.str("label").unwrap_or("Secret");
-    let (icon, outcome) = requests::outcome(item);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
-    theme::paint_icon(
-        ui,
-        icon,
-        Rect::from_center_size(
-            Pos2::new(rect.left() + 8.0, rect.center().y),
-            Vec2::splat(14.0),
-        ),
-        14.0,
-        theme::muted_foreground(),
-    );
-    widgets::text_in(
-        ui,
-        Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.top()), rect.max),
-        &format!("{label} · {outcome}"),
-        font(14.0, Weight::Regular),
-        theme::muted_foreground(),
-    );
+    let label = one_line(item.str("label").unwrap_or("Secret"));
+    let (icon, outcome) = requests::outcome_or_unknown(item);
+    request_card::outcome_row(ui, icon, &format!("{label} · {outcome}"), width);
 }
 
 /// The request's page (`HostLink`): the host it leads to, and the whole

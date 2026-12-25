@@ -354,6 +354,9 @@ fn estimate(row: &Row, width: f32) -> f32 {
                 Some("subagent") => 46.0,
                 Some("fork") => 42.0,
                 Some("thread_created") => 62.0,
+                Some("link_request" | "handoff_request" | "feedback_request") => {
+                    crate::ui::request_card::OUTCOME_ROW
+                }
                 _ => 40.0,
             };
             card + 8.0

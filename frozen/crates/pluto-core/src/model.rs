@@ -866,6 +866,13 @@ impl Detail {
         Ok(detail)
     }
 
+    /// `isWorkflowScriptMessage` of its first prompt: what runs here is a workflow.
+    pub fn opens_with_a_workflow(&self) -> bool {
+        let mut items = self.visible.iter().map(|row| &row.item);
+        let prompt = items.find(|item| item.kind == "user_message");
+        prompt.is_some_and(|prompt| prompt.flag("workflowScript"))
+    }
+
     pub fn run(&self, id: &str) -> Option<&Run> {
         self.runs.iter().find(|run| run.id == id)
     }
@@ -2515,6 +2522,34 @@ mod tests {
         // An older server says nothing; what cannot be read counts as nothing.
         for silent in [None, Some(json!(null)), Some(json!("lib"))] {
             assert_eq!(tracked(silent.clone()), None, "{silent:?}");
+        }
+    }
+
+    /// Its first prompt says so, and nothing else does.
+    #[test]
+    fn a_thread_opens_with_a_workflow_when_its_first_prompt_is_one() {
+        let opens = |prompts: &[Value]| {
+            let row = |(position, script): (usize, &Value)| {
+                let mut item = json!({"id":position.to_string(),"type":"user_message","text":"go"});
+                if !script.is_null() {
+                    item["workflowScript"] = script.clone();
+                }
+                json!({"position":position,"visibility":"local","item":item})
+            };
+            let answer = json!({"position":9,"visibility":"local","item":
+                {"id":"a","type":"assistant_message","workflowScript":true}});
+            let rows = std::iter::once(answer).chain(prompts.iter().enumerate().map(row));
+            let raw = json!({"thread":{"id":"t"},"visibleTurnItems":rows.collect::<Vec<_>>()});
+            serde_json::from_value::<Detail>(raw)
+                .unwrap()
+                .opens_with_a_workflow()
+        };
+        assert!(opens(&[json!(true)]));
+        assert!(opens(&[json!(true), Value::Null]));
+        assert!(!opens(&[Value::Null, json!(true)]));
+        assert!(!opens(&[]));
+        for odd in [json!(false), json!("true"), json!(1), json!({})] {
+            assert!(!opens(std::slice::from_ref(&odd)), "{odd}");
         }
     }
 
