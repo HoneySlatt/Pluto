@@ -12,6 +12,9 @@
 //! to it (`ThreadAutomationsPanel.tsx`) come first: each scheduled task's
 //! schedule and next run, Edit (Settings), Run now and its pause switch.
 //!
+//! Settings → Appearance chooses which of these the card has (`ui::shown_items`). One that is
+//! hidden is not worked out either, nor followed on the server.
+//!
 //! Not ported: the workspace section's pickers, scripts, editor and git
 //! controls (the header keeps them), the inline card beside a wide canvas,
 //! the subagent hover cards, a workflow row's phases, and
@@ -29,6 +32,7 @@ use serde_json::json;
 use crate::app::App;
 use crate::model::{Detail, Subagent, Thread};
 use crate::theme::{self, Weight, font};
+use crate::ui::settings_parts::show_focus;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::thread_servers::Pick as ServerPick;
 use crate::ui::widgets;
@@ -399,6 +403,7 @@ enum Pick {
     More(&'static str),
     TogglePrevious,
     Server(ServerPick),
+    ChooseItems,
 }
 
 impl App {
@@ -418,7 +423,20 @@ impl App {
             self.open_menu = None;
             return;
         };
-        let mut rows = relationships(&self.state.threads, &detail, &thread.id);
+        let (lineage_shown, side_chats_shown) =
+            (self.detail_shows("lineage"), self.detail_shows("sideChats"));
+        let mut rows = if lineage_shown || side_chats_shown {
+            relationships(&self.state.threads, &detail, &thread.id)
+        } else {
+            Vec::new()
+        };
+        rows.retain(|row| {
+            if row.side_chat {
+                side_chats_shown
+            } else {
+                lineage_shown
+            }
+        });
         let merge = merge_target(&detail);
         let merge_run = merge_back_run(&detail).map(|r| r.id.clone());
         order(&mut rows, &thread.id, merge.as_deref());
@@ -441,7 +459,7 @@ impl App {
         let running = detail
             .subagents
             .iter()
-            .filter(|a| a.child_thread_id.is_none() && a.status == "running")
+            .filter(|a| lineage_shown && a.child_thread_id.is_none() && a.status == "running")
             .count()
             + active.iter().filter(works).count();
         let running_aside = side_chats.iter().filter(works).count();
@@ -454,9 +472,13 @@ impl App {
                 .min(len)
         };
         // `ThreadAutomationsPanel`: the tasks bound to this thread.
-        self.watch_scheduled_tasks();
+        let automations_followed = self.detail_shows("automations");
+        if automations_followed {
+            self.watch_scheduled_tasks();
+        }
+        let tasks = self.scheduled_task_list();
         let (automations, automation_error): (Vec<serde_json::Value>, Option<String>) =
-            match self.scheduled_task_list() {
+            match tasks.filter(|_| automations_followed) {
                 Some(Ok(tasks)) => (
                     tasks
                         .iter()
@@ -468,7 +490,11 @@ impl App {
                 Some(Err(error)) => (Vec::new(), Some(error.clone())),
                 None => (Vec::new(), None),
             };
-        let servers = self.thread_servers(&thread.id, self.thread_details.servers);
+        let servers = if self.detail_shows("servers") {
+            self.thread_servers(&thread.id, self.thread_details.servers)
+        } else {
+            None
+        };
         let automations_shown = !automations.is_empty() || automation_error.is_some();
         let lineage = rows.len() > side_chats.len() || running > 0;
         // Heights: the workspace rows, then the lineage heading, its groups
@@ -476,8 +502,22 @@ impl App {
         let group_height = |len: usize, visible: usize| {
             (visible as f32 * ROW).min(LIST_MAX) + if len > visible { ROW } else { 0.0 }
         };
-        let workspace = 8.0 + 2.0 * ROW + 10.0;
-        let mut height = workspace + servers.as_ref().map_or(0.0, |servers| servers.height());
+        // Where the thread runs, and its branch.
+        let workspace = self.detail_shows("workspace");
+        let branch = (thread.branch.clone()).filter(|_| self.detail_shows("branch"));
+        let first_rows = usize::from(workspace) + usize::from(branch.is_some());
+        let mut height = if first_rows > 0 {
+            8.0 + first_rows as f32 * ROW + 10.0
+        } else {
+            0.0
+        };
+        // So that an emptied card can be filled again.
+        let relatives = lineage || !side_chats.is_empty();
+        let empty = first_rows == 0 && servers.is_none() && !automations_shown && !relatives;
+        if empty {
+            height = 8.0 + ROW + 8.0;
+        }
+        height += servers.as_ref().map_or(0.0, |servers| servers.height());
         if automations_shown {
             height += 1.0 + 8.0 + 32.0 + 4.0 + automations.len() as f32 * AUTOMATION_ROW + 10.0;
             if automation_error.is_some() {
@@ -519,7 +559,6 @@ impl App {
         let current = thread.id.clone();
         let threads = self.state.threads.clone();
         let now = self.now;
-        let branch = thread.branch.clone();
         let worktree = thread.worktree_path.clone();
         let mark_of = |instance: &str| {
             self.provider_driver(instance)
@@ -559,25 +598,38 @@ impl App {
                     .show(&mut child, |ui| {
                         let left = clip.left() + 8.0;
                         let width = clip.width() - 16.0;
-                        let mut y = ui.max_rect().top() + 8.0;
-                        // The workspace: where the thread runs, and its branch.
-                        let (icon, label) = match &worktree {
-                            Some(path) => (
-                                "folder-git-2",
-                                path.rsplit('/')
-                                    .find(|s| !s.is_empty())
-                                    .unwrap_or(path)
-                                    .to_owned(),
-                            ),
-                            None => ("folder", "Local checkout".to_owned()),
-                        };
-                        info_row(
-                            ui,
-                            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, ROW)),
-                            icon,
-                            &label,
-                        );
-                        y += ROW;
+                        let top = ui.max_rect().top();
+                        let mut y = top;
+                        if first_rows > 0 || empty {
+                            y += 8.0;
+                        }
+                        if empty {
+                            let row =
+                                Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, ROW));
+                            if choose_items(ui, row) {
+                                pick = Some(Pick::ChooseItems);
+                            }
+                            y += ROW + 8.0;
+                        }
+                        if workspace {
+                            let (icon, label) = match &worktree {
+                                Some(path) => (
+                                    "folder-git-2",
+                                    path.rsplit('/')
+                                        .find(|s| !s.is_empty())
+                                        .unwrap_or(path)
+                                        .to_owned(),
+                                ),
+                                None => ("folder", "Local checkout".to_owned()),
+                            };
+                            info_row(
+                                ui,
+                                Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, ROW)),
+                                icon,
+                                &label,
+                            );
+                            y += ROW;
+                        }
                         if let Some(branch) = &branch {
                             info_row(
                                 ui,
@@ -585,15 +637,25 @@ impl App {
                                 "git-branch",
                                 branch,
                             );
+                            y += ROW;
                         }
-                        y += ROW + 10.0;
+                        if first_rows > 0 {
+                            y += 10.0;
+                        }
+                        // Nothing is above the first section.
+                        let rule = |ui: &Ui, y: f32| {
+                            if y > top {
+                                section_rule(ui, clip, y);
+                            }
+                        };
                         if let Some(servers) = &servers {
-                            section_rule(ui, clip, y);
-                            pick = servers.show(ui, left, width, y).map(Pick::Server);
+                            rule(ui, y);
+                            let picked = servers.show(ui, left, width, y).map(Pick::Server);
+                            pick = picked.or(pick.take());
                             y += servers.height();
                         }
                         if automations_shown {
-                            section_rule(ui, clip, y);
+                            rule(ui, y);
                             y += 1.0 + 8.0;
                             let heading =
                                 Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 32.0));
@@ -652,7 +714,7 @@ impl App {
                         }
                         // `ThreadDetailsSection`: `border-t`, then the heading.
                         let section = |ui: &Ui, y: &mut f32, title: &str, running: usize| {
-                            section_rule(ui, clip, *y);
+                            rule(ui, *y);
                             let title = match running {
                                 0 => title.to_owned(),
                                 running => format!("{title} · {running} running"),
@@ -776,6 +838,13 @@ impl App {
                 self.open_settings();
                 self.open_settings_page(crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE);
             }
+            Some(Pick::ChooseItems) => {
+                self.open_settings();
+                self.open_settings_result(
+                    crate::ui::typography::APPEARANCE_PAGE,
+                    "thread-details-items".into(),
+                );
+            }
             Some(Pick::EditTask(id)) => {
                 self.open_menu = None;
                 self.open_settings();
@@ -856,6 +925,20 @@ impl App {
 
 /// An automation row: `py-1.5` around a 14px title and an 11px schedule.
 const AUTOMATION_ROW: f32 = 48.0;
+
+/// The only row of a card whose items are all hidden, or have nothing to say.
+fn choose_items(ui: &Ui, rect: Rect) -> bool {
+    let label = "Choose what to show";
+    let response = ui.interact(rect, ui.id().with("choose-items"), Sense::click());
+    widgets::name_button(&response, label);
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), theme::accent());
+    }
+    show_focus(ui, &response, rect, 6);
+    info_row(ui, rect, "sliders-horizontal", label);
+    response.clicked()
+}
 
 /// `ThreadDetailsSection`'s `border-t`.
 fn section_rule(ui: &Ui, clip: Rect, y: f32) {

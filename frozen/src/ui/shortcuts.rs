@@ -4,29 +4,92 @@
 //! when clauses evaluated against this window's state.
 //!
 //! Handled: the palette modes, Usage and its metric and period keys, new
-//! threads, the terminal drawer and its split, new and close, the right
-//! panel and diff toggles, closing a surface, thread traversal, jumps and
-//! the history (back, forward), settle, pin and copying the thread's
+//! threads, the terminal drawer and its split, new and close, going round
+//! the terminals, the right panel and diff toggles, closing a surface and
+//! reopening it, thread traversal, jumps and the history (back, forward),
+//! undo, settle, pin, read and unread, a new title, copying the thread's
 //! reference, steering and editing queued messages, the model picker and
-//! the composer's mode, effort, workspace, branch and previous worktree.
+//! the composer's mode, effort and its steps, workspace, branch, previous
+//! worktree, stash and dictation, and find on the browser's page.
 //! A project action's shortcut (`script.<id>.run`) runs it.
+//! The alternate sends are the composer's own (`App::composer`'s keys).
 //! A page that stands in place of the thread hides it from its keys (`App::is_out_of_sight`).
-//! Not ported yet, they fall through: reopening a closed view, undo,
-//! previews' keys, a right-panel terminal's split, new and close, themes,
-//! stash and the alternate sends.
+//! Not ported yet, they fall through: opening the browser, its refresh,
+//! address and zoom keys, a right-panel terminal's split, new and close, the
+//! composer's host, a pull request's number, stopping a thread, maximizing
+//! the panel and themes.
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde_json::{Value, json};
 
 use crate::app::{App, Page, PanelTab};
 use crate::ui::palette::View;
+use crate::ui::terminal_drawer::DrawerAction;
 
-/// The shortcut `key` a press produces (`resolveEventKeys`).
+/// The shortcut `key` a press produces (`normalizeEventKey`).
 fn event_key(key: Key) -> Option<String> {
     match crate::ui::keybindings::binding_from_key(key, Modifiers::NONE)?.as_str() {
         "space" => Some(" ".into()),
         "esc" => Some("escape".into()),
         token => Some(token.to_owned()),
     }
+}
+
+/// Every shortcut key that a press may be (`resolveEventKeys`): the character of the user's layout,
+/// and for the key of a symbol, the symbol it has on a US keyboard, which the defaults are named
+/// after. Shift turns the first into another character, and a French keyboard has it elsewhere.
+fn event_keys(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Vec<String> {
+    let Some(typed) = event_key(key) else {
+        return Vec::new();
+    };
+    // `ctrlShiftPunctuationKey`: the comma's key types "." with Shift on a French keyboard, which
+    // would step the effort the other way.
+    let shifted = modifiers.ctrl && modifiers.shift && !modifiers.alt;
+    if shifted && physical == Some(Key::Comma) && key == Key::Period {
+        return vec![",".into()];
+    }
+    let mut keys = vec![typed.clone()];
+    let mut add = |other: Option<String>| keys.extend(other.filter(|other| *other != typed));
+    if !modifiers.alt && modifiers.shift {
+        add(match key {
+            Key::OpenCurlyBracket => Some("[".into()),
+            Key::CloseCurlyBracket => Some("]".into()),
+            _ => None,
+        });
+    }
+    // An unshifted "+" is a zoom key of its own; a named key keeps its name.
+    let zoom = key == Key::Plus && !modifiers.shift && !modifiers.alt;
+    let letter = typed.chars().all(|c| c.is_ascii_lowercase());
+    if !zoom && !letter && typed.chars().count() == 1 {
+        let symbol = |key: &Key| {
+            matches!(
+                key,
+                Key::Backtick
+                    | Key::Backslash
+                    | Key::OpenBracket
+                    | Key::CloseBracket
+                    | Key::Comma
+                    | Key::Period
+                    | Key::Slash
+                    | Key::Semicolon
+                    | Key::Quote
+                    | Key::Minus
+                    | Key::Equals
+                    | Key::Num0
+                    | Key::Num1
+                    | Key::Num2
+                    | Key::Num3
+                    | Key::Num4
+                    | Key::Num5
+                    | Key::Num6
+                    | Key::Num7
+                    | Key::Num8
+                    | Key::Num9
+            )
+        };
+        add(physical.filter(symbol).and_then(event_key));
+    }
+    keys.dedup();
+    keys
 }
 
 /// `matchesShortcutModifiers` off macOS: `mod` is Ctrl and nothing maps to Meta.
@@ -57,16 +120,18 @@ fn when_matches(node: &Value, context: &[(&str, bool)]) -> bool {
 }
 
 /// `resolveShortcutCommand`: the last binding whose condition holds and
-/// whose shortcut matches the press.
+/// whose shortcut matches the press, by any of its `keys`.
 fn resolve(
     bindings: &Value,
-    key: &str,
+    keys: &[String],
     modifiers: Modifiers,
     context: &[(&str, bool)],
 ) -> Option<String> {
     bindings.as_array()?.iter().rev().find_map(|binding| {
         (when_matches(&binding["whenAst"], context)
-            && binding["shortcut"]["key"].as_str() == Some(key)
+            && keys
+                .iter()
+                .any(|key| binding["shortcut"]["key"] == key.as_str())
             && modifiers_match(&binding["shortcut"], modifiers))
         .then(|| binding["command"].as_str().unwrap_or_default().to_owned())
     })
@@ -121,6 +186,7 @@ fn of_the_active_thread(command: &str) -> bool {
     let its_own = [
         "chat.find",
         "thread.copyReference",
+        "thread.toggleRead",
         "thread.steerQueuedMessage",
         "thread.editQueuedMessage",
     ];
@@ -132,17 +198,17 @@ fn of_the_active_thread(command: &str) -> bool {
 impl App {
     /// Runs the command bound to a key pressed this frame, consuming it.
     pub(crate) fn run_shortcuts(&mut self, ui: &Ui) {
-        let presses: Vec<(Key, Modifiers)> = ui.input(|i| {
+        let presses: Vec<(Key, Option<Key>, Modifiers)> = ui.input(|i| {
             i.events
                 .iter()
                 .filter_map(|event| match event {
                     egui::Event::Key {
                         key,
+                        physical_key,
                         pressed: true,
                         repeat: false,
                         modifiers,
-                        ..
-                    } => Some((*key, *modifiers)),
+                    } => Some((*key, *physical_key, *modifiers)),
                     _ => None,
                 })
                 .collect()
@@ -151,7 +217,9 @@ impl App {
             return;
         }
         let terminal_focus = self.terminal_focused();
-        let editable = ui.memory(|m| m.focused().is_some()) && !terminal_focus;
+        let focused = ui.memory(|m| m.focused().is_some()) && !terminal_focus;
+        // A line of the sidebar or a button that has the keyboard writes nothing.
+        let editable = ui.ctx().text_edit_focused() || self.web_page_focused(ui.ctx());
         let active = self.in_active_pane(|app| {
             let menu = app.open_menu.as_deref();
             let field = app.cite.editor_id;
@@ -165,12 +233,14 @@ impl App {
         let thread = self.current_thread();
         let terminal_open = self.drawer_open();
         let panel_open = thread.is_some() && self.panel_open();
-        let preview_open =
-            panel_open && matches!(self.panel().active_tab(), Some(PanelTab::Browser { .. }));
+        let preview_open = self.browser_open();
         let context = [
             ("terminalFocus", terminal_focus),
             ("terminalOpen", terminal_open),
-            ("previewFocus", preview_open && editable),
+            (
+                "previewFocus",
+                preview_open && self.browser_focused(ui.ctx()),
+            ),
             ("previewOpen", preview_open),
             ("rightPanelOpen", panel_open),
             ("turnRunning", running),
@@ -182,25 +252,41 @@ impl App {
             ("usagePageOpen", self.page == Some(Page::Usage)),
             ("composerFocus", composer_focus),
         ];
-        for (key, modifiers) in presses {
-            let Some(token) = event_key(key) else {
-                continue;
-            };
+        for (key, physical, modifiers) in presses {
             // Plain keys only count where a binding asks for them (the usage
             // page's c/t/l) and never while typing.
-            if !modifiers.ctrl && !modifiers.alt && editable {
+            if !modifiers.ctrl && !modifiers.alt && focused {
                 continue;
             }
             let Some(command) = resolve(
                 &self.state.config["keybindings"],
-                &token,
+                &event_keys(key, physical, modifiers),
                 modifiers,
                 &context,
             ) else {
                 continue;
             };
             let handled = match command.as_str() {
+                // In the open project filter, the key is the highlighted project's.
+                "thread.pin" if self.pin_highlighted_project() => true,
                 hidden if self.is_out_of_sight(hidden) => false,
+                // What these change shows behind the menu, the dialog or the panel that is open; no
+                // command of a thread runs under the palette (`run_command`).
+                "thread.toggleRead" | "thread.regenerateTitle"
+                    if self.menu_open()
+                        || self.list_is_covered(ui)
+                        || !self.active_thread_in_sight() =>
+                {
+                    false
+                }
+                // As in T3, the thread of the panel is not given a title, nor is the other one.
+                "thread.regenerateTitle" if self.panel_thread_active() => false,
+                // The level shows in the composer.
+                "composer.increaseEffort" | "composer.decreaseEffort"
+                    if !self.panel_thread_active() && self.main_composer_covered() =>
+                {
+                    false
+                }
                 // Even where the server cannot search the thread: the diff is searched here.
                 "chat.find" if self.diff_has_focus(ui.ctx()) => {
                     self.open_diff_find();
@@ -395,7 +481,12 @@ impl App {
                         .description(value),
                 );
             }
+            "thread.toggleRead" => return self.toggle_read(),
+            "thread.regenerateTitle" => return self.regenerate_title(),
+            "preview.find" => self.find_on_page(),
             "modelPicker.toggle" => self.toggle_menu("model-picker"),
+            "composer.increaseEffort" => self.step_effort(true),
+            "composer.decreaseEffort" => self.step_effort(false),
             "composer.mode" | "composer.effort" => {
                 let menu = if command == "composer.mode" {
                     self.composer_controls.0
@@ -428,6 +519,9 @@ impl App {
                 if thread.is_some() =>
             {
                 return self.terminal_command(command);
+            }
+            "terminal.previous" | "terminal.next" if thread.is_some() => {
+                self.cycle_terminal(command == "terminal.next")
             }
             // `projectScriptIdFromCommand`: an action's shortcut runs it in
             // the open thread's project.
@@ -515,6 +609,99 @@ impl App {
         true
     }
 
+    /// `thread.toggleRead`: a finished answer not seen yet is, else the thread is unread again.
+    /// Nothing to tell of a thread that works, was stopped, or whose last run was a quiet one.
+    fn toggle_read(&mut self) -> bool {
+        let Some(thread) = self.current_thread() else {
+            return false;
+        };
+        let run = thread.latest_run.as_ref();
+        let Some(completed) = run
+            .filter(|run| !matches!(run.status.as_str(), "interrupted" | "cancelled"))
+            .and_then(|run| run.completed_at.clone())
+        else {
+            return false;
+        };
+        let working = thread.runtime.as_ref().is_some_and(|r| !r.can_archive());
+        if working || thread.latest_run_quiet == Some(true) {
+            return false;
+        }
+        if !self.is_unread(&thread) {
+            self.mark_unread(&thread);
+            return true;
+        }
+        let time = crate::timeline::parse_time;
+        let later = time(&thread.updated_at) > time(&completed);
+        let seen = if later {
+            &thread.updated_at
+        } else {
+            &completed
+        };
+        // The server has the wake and the answer seen by the same mark.
+        self.acknowledge_woke(&thread.id, seen);
+        true
+    }
+
+    /// `thread.regenerateTitle`: the server writes a new one, one at a time.
+    fn regenerate_title(&mut self) -> bool {
+        let offered = self.capability("threadTitleRegeneration");
+        let Some(thread) = self.current_thread().filter(|_| offered) else {
+            return false;
+        };
+        if thread.title_regeneration.is_none() {
+            let mut command = crate::model::command("thread.metadata.update", &thread.id);
+            command["regenerateTitle"] = json!(true);
+            self.dispatch_titled(command, "Failed to regenerate thread title");
+        }
+        true
+    }
+
+    /// `cycleThreadTerminal`: gives the keyboard to the next terminal, or the previous one, of the
+    /// drawer or of the panel, whichever has it; after the last comes the first.
+    fn cycle_terminal(&mut self, next: bool) {
+        let (Some(thread), Some(focused)) = (self.selected.clone(), self.focused_terminal()) else {
+            return;
+        };
+        let beside = |ids: &[String], active: &str| {
+            let index = ids.iter().position(|id| id == active)?;
+            let step = if next { 1 } else { ids.len() - 1 };
+            Some(ids[(index + step) % ids.len()].clone())
+        };
+        if let Some(drawer) = self.drawers.get(&thread).filter(|drawer| drawer.open) {
+            let groups = drawer.groups.iter();
+            let ids: Vec<String> = groups.flat_map(|group| group.ids.clone()).collect();
+            if ids.contains(&focused) {
+                if let Some(id) = beside(&ids, &drawer.active) {
+                    self.drawer_action(&thread, DrawerAction::Activate(id));
+                }
+                return;
+            }
+        }
+        let terminals = |tab: &PanelTab| match tab {
+            PanelTab::Terminal { id, split, .. } => {
+                std::iter::once(id).chain(split).cloned().collect()
+            }
+            _ => Vec::new(),
+        };
+        let Some(panel) = self.panel_mut().filter(|panel| panel.open) else {
+            return;
+        };
+        let ids: Vec<String> = panel.tabs.iter().flat_map(terminals).collect();
+        let Some(id) = beside(&ids, &focused) else {
+            return;
+        };
+        let holds = |tab: &PanelTab| terminals(tab).contains(&id);
+        let Some(index) = panel.tabs.iter().position(holds) else {
+            return;
+        };
+        panel.active = index;
+        let place = terminals(&panel.tabs[index]).iter().position(|t| *t == id);
+        if let (PanelTab::Terminal { active, .. }, Some(place)) = (&mut panel.tabs[index], place) {
+            *active = place;
+        }
+        self.focus_panel_terminal();
+    }
+
     /// Opens a menu, or closes it when it is the open one.
     fn toggle_menu(&mut self, menu: &str) {
         self.open_menu = if self.open_menu.as_deref() == Some(menu) {
@@ -524,6 +711,9 @@ impl App {
         };
     }
 }
+
+#[cfg(test)]
+mod command_tests;
 
 #[cfg(test)]
 mod tests {
@@ -644,17 +834,18 @@ mod tests {
             command: true,
             ..Modifiers::NONE
         };
+        let d = ["d".to_owned()];
         let typing = [("terminalFocus", false)];
         let terminal = [("terminalFocus", true)];
         assert_eq!(
-            resolve(&bindings, "d", ctrl, &typing).as_deref(),
+            resolve(&bindings, &d, ctrl, &typing).as_deref(),
             Some("diff.toggle")
         );
         assert_eq!(
-            resolve(&bindings, "d", ctrl, &terminal).as_deref(),
+            resolve(&bindings, &d, ctrl, &terminal).as_deref(),
             Some("terminal.split")
         );
-        assert_eq!(resolve(&bindings, "d", Modifiers::NONE, &typing), None);
+        assert_eq!(resolve(&bindings, &d, Modifiers::NONE, &typing), None);
         assert_eq!(event_key(Key::Space).as_deref(), Some(" "));
     }
 }

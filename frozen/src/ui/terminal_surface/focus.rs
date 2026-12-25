@@ -46,8 +46,13 @@ pub(super) fn field(key: &str) -> Id {
 }
 
 impl Terminals {
+    /// The key of the terminal that takes the keyboard as `focused`.
+    fn key_of(&self, focused: Id) -> Option<&String> {
+        self.views.keys().find(|key| field(key) == focused)
+    }
+
     fn has(&self, focused: Id) -> bool {
-        self.views.keys().any(|key| field(key) == focused)
+        self.key_of(focused).is_some()
     }
 }
 
@@ -56,6 +61,13 @@ impl App {
     pub(crate) fn terminal_focused(&self) -> bool {
         self.focused_widget()
             .is_some_and(|focused| self.terminals.has(focused))
+    }
+
+    /// The id of the open thread's terminal that has the keyboard.
+    pub(crate) fn focused_terminal(&self) -> Option<String> {
+        let key = self.terminals.key_of(self.focused_widget()?)?;
+        let (thread, id) = key.strip_prefix("term:")?.split_once('\0')?;
+        (Some(thread) == self.selected.as_deref()).then(|| id.to_owned())
     }
 
     fn focused_widget(&self) -> Option<Id> {

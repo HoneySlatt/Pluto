@@ -1190,11 +1190,17 @@ pub fn menu_aligned(
                             },
                         );
                         response.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
-                                !item.disabled,
-                                item.label,
-                            )
+                            let (enabled, label) = (!item.disabled, item.label);
+                            match item.checked {
+                                Some(on) => {
+                                    let kind = egui::WidgetType::Checkbox;
+                                    egui::WidgetInfo::selected(kind, enabled, on, label)
+                                }
+                                None => {
+                                    let kind = egui::WidgetType::Button;
+                                    egui::WidgetInfo::labeled(kind, enabled, label)
+                                }
+                            }
                         });
                         let response = match item.tooltip {
                             Some(tip) => response.on_hover_text(tip),
@@ -1210,7 +1216,7 @@ pub fn menu_aligned(
                         if item.selected {
                             ui.painter()
                                 .rect_filled(row, CornerRadius::same(6), menu_selected());
-                        } else if response.hovered() && !item.disabled {
+                        } else if (response.hovered() || response.has_focus()) && !item.disabled {
                             ui.painter()
                                 .rect_filled(row, CornerRadius::same(6), theme::accent());
                         }

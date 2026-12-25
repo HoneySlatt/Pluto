@@ -4,10 +4,13 @@
 //! where it started; its menu copies the path or branch, or discards it.
 
 use eframe::egui::{self, Pos2, Rect, Sense, Ui, Vec2};
+use pluto_core::thread_groups::Section;
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::drafts::DraftRow;
+use crate::ui::settings_parts::show_focus;
+use crate::ui::sidebar_keys::{Kind, let_go, line_id};
 use crate::ui::{project_icon, widgets};
 
 /// A row box (as a thread card's) and the divider under the block.
@@ -41,7 +44,8 @@ impl App {
                 Pos2::new(area.left() + 8.0, y + 2.0),
                 Vec2::new(area.width() - 16.0, DRAFT_SLOT - 4.0),
             );
-            if ui.is_rect_visible(rect) {
+            let held = self.holds((Kind::Draft, &row.key));
+            if ui.is_rect_visible(rect) || (held && self.keep_line(ui, Section::Pinned, rect)) {
                 self.draft_row(ui, rect, row);
             }
             y += DRAFT_SLOT;
@@ -57,7 +61,10 @@ impl App {
     }
 
     fn draft_row(&mut self, ui: &mut Ui, rect: Rect, row: &DraftRow) {
-        let response = ui.interact(rect, ui.id().with(("draft-row", &row.key)), Sense::click());
+        let line = (Kind::Draft, row.key.as_str());
+        let response = ui.interact(rect, line_id(ui, line, Section::Pinned), Sense::click());
+        self.hold(ui, &response, line);
+        self.follow_line(ui, line, rect);
         let project = row
             .session
             .project_id
@@ -82,6 +89,7 @@ impl App {
             theme::alpha(theme::warning(), if hovered { 0.08 } else { 0.04 })
         };
         ui.painter().rect_filled(rect, widgets::radius(8.0), fill);
+        show_focus(ui, &response, rect.shrink(2.0), 6);
         let x = rect.left() + 10.0;
         let top = rect.top() + 8.0;
         theme::paint_icon(
@@ -101,11 +109,11 @@ impl App {
             left += 16.0 + 6.0;
         }
         let right = rect.right() - 10.0;
-        // The discard button shows on hover.
+        // The discard button shows on hover, and with the keyboard.
         let discard = Rect::from_min_size(Pos2::new(right - 20.0, top), Vec2::splat(20.0));
         let mut discarded = false;
-        if hovered {
-            discarded = widgets::icon_button(
+        if hovered || self.holds(line) {
+            let button = widgets::icon_button(
                 ui,
                 discard,
                 ("draft-discard", &row.key),
@@ -113,8 +121,10 @@ impl App {
                 12.0,
                 theme::muted_foreground(),
                 "Discard draft",
-            )
-            .clicked();
+            );
+            show_focus(ui, &button, discard, 6);
+            self.hold(ui, &button, line);
+            discarded = self.pressed(ui, &button);
         }
         widgets::text_in(
             ui,
@@ -143,8 +153,9 @@ impl App {
                 .input(|i| i.pointer.interact_pos())
                 .unwrap_or(rect.left_bottom());
             self.draft_menu = Some((row.key.clone(), crate::ui::context_menu::State::new(at)));
-        } else if response.clicked() {
+        } else if self.pressed(ui, &response) {
             self.open_draft_session(&row.key);
+            let_go(ui, &response);
         }
     }
 

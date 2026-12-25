@@ -555,6 +555,8 @@ impl App {
         let Some(confirm) = &self.confirm else {
             return;
         };
+        // An answer can lead to another question (`restart_confirmed`).
+        widgets::fresh_answers(ui.ctx(), egui::Id::new("confirm-keys"), &confirm.message);
         let mut decision = None;
         egui::Area::new(ui.id().with("confirm-dialog"))
             .order(egui::Order::Foreground)
@@ -682,6 +684,10 @@ impl App {
                     }
                     if confirm.command["type"] == crate::ui::side_chat::DELETE_COMMAND {
                         self.delete_side_chat(&confirm.command);
+                        return;
+                    }
+                    if confirm.command["type"] == crate::ui::session_restart::COMMAND {
+                        self.restart_confirmed(&confirm);
                         return;
                     }
                     if confirm.command["type"] == crate::ui::memory_settings::CLEAR_COMMAND {

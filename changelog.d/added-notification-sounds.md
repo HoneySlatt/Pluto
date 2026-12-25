@@ -1,0 +1,1 @@
+- A notification can play your desktop's sound, off at first (Settings).

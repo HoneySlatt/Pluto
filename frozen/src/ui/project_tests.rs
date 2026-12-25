@@ -1274,6 +1274,70 @@ fn a_project_is_pinned_from_the_sidebars_list() {
     assert!(!client.has_icon("Unpin Docs"));
 }
 
+#[test]
+fn a_projects_pin_and_settings_are_reached_from_the_highlighted_row() {
+    let mut config = config();
+    config["environment"]["capabilities"]["threadPinning"] = json!(true);
+    config["keybindings"] = json!([{"command": "thread.pin",
+        "shortcut": {"key": "p", "modKey": true, "shiftKey": true}}]);
+    let mut client = Client::with(Vec2::new(1440.0, 900.0), config);
+    client.app().toggle_project_scope_menu();
+    client.harness.run_steps(3);
+    let pin = Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT;
+    let chord = |client: &mut Client, modifiers, key| {
+        client.harness.key_press_modifiers(modifiers, key);
+        client.harness.run_steps(3);
+    };
+    // "All projects" has neither.
+    chord(&mut client, pin, Key::P);
+    chord(&mut client, Modifiers::SHIFT, Key::F10);
+    assert!(client.requests().is_empty());
+    assert_eq!(client.app().settings_page, None);
+
+    client.press(Key::ArrowDown);
+    chord(&mut client, pin, Key::P);
+    let (_, payload) = client.command();
+    let unpin = json!({"type": "project.update", "projectId": "docs", "pinned": false});
+    assert_eq!(payload, unpin);
+    // The highlight is on the project: another that comes first does not take the next key.
+    client.app().scope_menu.order.insert(0, "demo".into());
+    client.harness.run_steps(2);
+    chord(&mut client, pin, Key::P);
+    assert_eq!(client.command().1, unpin);
+    chord(&mut client, Modifiers::SHIFT, Key::F10);
+    assert!(client.app().open_menu.is_none());
+    assert!(
+        client.shows("Project icon"),
+        "its settings: {:?}",
+        client.texts()
+    );
+
+    // A server that keeps no pins is not asked for one.
+    client.app().settings_page = None;
+    let known = client.app().state.config["environment"]["capabilities"].take();
+    client.app().state.config["environment"]["capabilities"] = json!({"threadPinning": true});
+    client.app().toggle_project_scope_menu();
+    client.harness.run_steps(3);
+    client.press(Key::ArrowDown);
+    client.requests();
+    chord(&mut client, pin, Key::P);
+    assert!(client.requests().is_empty());
+    client.app().state.config["environment"]["capabilities"] = known;
+    client.app().open_menu = None;
+
+    // Once the list is closed, the key is the thread's again.
+    client.app().settings_page = None;
+    client.select("tree");
+    client.requests();
+    chord(&mut client, pin, Key::P);
+    assert!(
+        client
+            .sent_to_thread()
+            .iter()
+            .any(|sent| sent == "thread.pin")
+    );
+}
+
 /// A server's answer that nothing stands at the path it was asked about.
 fn nothing() -> Value {
     json!({"entries": [null]})

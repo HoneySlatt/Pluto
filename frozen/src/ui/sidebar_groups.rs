@@ -16,9 +16,11 @@ use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::{self, Item};
 use crate::ui::park::Park;
 use crate::ui::settings_parts::show_focus;
+use crate::ui::shown_items::RowItems;
 use crate::ui::sidebar::{RowState, Status, status, status_look};
 use crate::ui::sidebar_drag::{Drag, Dragged};
 use crate::ui::sidebar_drop::{pin_at, top_keys};
+use crate::ui::sidebar_keys::{Kind, line_id};
 use crate::ui::sidebar_layout::{FOLDS, Heading, is_shelf};
 use crate::ui::thread_menu::{lucide_item, snooze_items};
 use crate::ui::{project_icon, widgets};
@@ -115,11 +117,9 @@ impl App {
             };
             ui.painter().rect_filled(rect, corners, tint);
         }
-        let response = ui.interact(
-            rect,
-            ui.id().with(("group-heading", salt)),
-            Sense::click_and_drag(),
-        );
+        let line = (Kind::Heading(heading.section), group.id.as_str());
+        let id = line_id(ui, line, heading.section);
+        let response = ui.interact(rect, id, Sense::click_and_drag());
         response.widget_info(|| {
             let kind = egui::WidgetType::CollapsingHeader;
             egui::WidgetInfo::selected(kind, ui.is_enabled(), !heading.folded, &group.name)
@@ -137,6 +137,8 @@ impl App {
                 .rect_filled(rect, widgets::radius(8.0), theme::accent());
         }
         show_focus(ui, &response, rect.shrink(2.0), 6);
+        self.hold(ui, &response, line);
+        self.follow_line(ui, line, slot);
         let right = self.heading_end(ui, rect, heading, hovered, salt);
         let middle = rect.center().y;
         let mut x = rect.left() + 6.0;
@@ -175,11 +177,11 @@ impl App {
         } else {
             response
         };
-        self.heading_clicked(&response, heading);
+        self.heading_clicked(ui, &response, heading);
     }
 
-    fn heading_clicked(&mut self, response: &Response, heading: &Heading) {
-        if response.clicked() {
+    fn heading_clicked(&mut self, ui: &Ui, response: &Response, heading: &Heading) {
+        if self.pressed(ui, response) {
             let folds = heading
                 .section
                 .turn(&heading.group.id, &self.thread_group_folds());
@@ -254,7 +256,9 @@ impl App {
             hidden
         };
         show_focus(ui, &actions, button, 8);
-        if actions.clicked() {
+        let line = (Kind::Heading(heading.section), heading.group.id.as_str());
+        self.hold(ui, &actions, line);
+        if self.pressed(ui, &actions) {
             let below = Pos2::new(button.right(), button.bottom() + 4.0);
             self.open_heading_menu(heading, context_menu::State::new(below).aligned_end());
         }
@@ -299,6 +303,7 @@ impl App {
         thread: &Thread,
         heading: &Heading,
         last: bool,
+        items: RowItems,
     ) {
         // It crosses the gap above the row.
         let top = slot.top() - 1.0;
@@ -318,20 +323,27 @@ impl App {
             let tells_wake = heading.wake.is_none();
             self.slim_row(ui, rect, thread, heading.section, tells_wake);
         } else {
-            self.member_row(ui, rect, thread, heading.section);
+            self.member_row(ui, rect, thread, heading.section, items);
         }
     }
 
     /// A member in Pinned or Active: its title over what a card shows last. The status shows by
     /// its icon alone, to leave the title its room.
-    fn member_row(&mut self, ui: &mut Ui, rect: Rect, thread: &Thread, section: Section) {
+    fn member_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        thread: &Thread,
+        section: Section,
+        items: RowItems,
+    ) {
         let response = ui.interact(
             rect,
-            ui.id().with(("thread-card", &thread.id)),
+            line_id(ui, (Kind::Thread, &thread.id), section),
             Sense::click_and_drag(),
         );
         self.sidebar_row_drag(&response, thread, section);
-        let row = self.row_state(&response, thread);
+        let row = self.row_state(ui, &response, thread);
         self.row_surface(ui, rect, thread, &row);
         let line = Rect::from_min_max(
             Pos2::new(rect.left() + 12.0, rect.top() + 6.0),
@@ -368,16 +380,18 @@ impl App {
                 self.pin_glyph(ui, at, thread);
             }
         }
-        let details = Rect::from_min_max(
-            Pos2::new(line.left(), line.bottom()),
-            Pos2::new(line.right(), line.bottom() + 16.0),
-        );
-        self.row_details(ui, details, thread);
+        if items.any_details() {
+            let details = Rect::from_min_max(
+                Pos2::new(line.left(), line.bottom()),
+                Pos2::new(line.right(), line.bottom() + 16.0),
+            );
+            self.row_details(ui, details, thread, items);
+        }
         self.row_end(ui, rect, &response, thread, row.hovered);
     }
 
-    /// The end of a member's title line: its actions while it is hovered, else its status. Returns
-    /// where it starts.
+    /// The end of a member's title line: its actions while the pointer or the keyboard is on it, else
+    /// its status. Returns where it starts.
     fn member_end(
         &mut self,
         ui: &mut Ui,
@@ -391,7 +405,7 @@ impl App {
             let min = Pos2::new(right - 24.0, line.center().y - 10.0);
             Rect::from_min_size(min, Vec2::new(24.0, 20.0))
         };
-        let acting = row.hovered || self.card_snooze_open(thread);
+        let acting = row.acting || self.card_snooze_open(thread);
         if acting && self.capability("threadSettlement") {
             let settle = slot(right + 5.0);
             let response = ui
@@ -402,13 +416,14 @@ impl App {
                 )
                 .on_hover_text("Settle thread");
             self.sweep_button(&response, thread, "settle", section);
+            self.thread_button(ui, &response, settle, "Settle thread", thread);
             let color = if response.hovered() {
                 theme::foreground()
             } else {
                 theme::sidebar_muted()
             };
             theme::paint_icon(ui, "check", settle, 14.0, color);
-            if response.clicked() {
+            if self.pressed(ui, &response) {
                 let settle = command("thread.settle", &thread.id);
                 self.park(&thread.id, settle, Park::Settle, &[]);
             }
@@ -431,11 +446,15 @@ impl App {
                 Some(_) if label == "Woke" => ("woke", Sense::click(), "Dismiss Woke notification"),
                 _ => ("status", Sense::hover(), label),
             };
-            let clicked = ui
+            let response = ui
                 .interact(status, ui.id().with((salt, &thread.id)), sense)
-                .on_hover_text(tip)
-                .clicked();
-            if clicked && let Some(at) = &row.woke {
+                .on_hover_text(tip);
+            if salt == "woke" {
+                self.thread_button(ui, &response, status, "Woke from snooze", thread);
+            }
+            if self.pressed(ui, &response)
+                && let Some(at) = &row.woke
+            {
                 self.acknowledge_woke(&thread.id, at);
             }
             right = status.left();

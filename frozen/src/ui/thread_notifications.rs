@@ -4,9 +4,17 @@
 //! in-app notifications are on. Pluto, after Claude Code: a system
 //! notification also comes while Pluto has focus on another thread, not only
 //! while it is in the background. They go through `notify-send` (libnotify),
-//! and clicking one opens its thread. Not ported: the sounds, the dock badge,
-//! and closing the notifications when the window gets focus.
+//! and clicking one opens its thread.
+//!
+//! The sounds are the desktop's: the notification names one of its sound theme, and its server
+//! plays it, once, or keeps quiet in "do not disturb". A player started by Pluto could not know of
+//! that. So a sound always has a notification to carry it: a passing one where T3 only plays (a
+//! toast, "Sound only"), and none for the thread on screen.
+//!
+//! Not ported: the dock badge, and closing the notifications when the window gets focus.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc;
 
 use eframe::egui;
@@ -19,10 +27,50 @@ use crate::ui::toasts;
 /// The icon the notifications show: Pluto's logo, written once to the cache.
 const ICON: &[u8] = include_bytes!("../../../assets/logo/pluto.png");
 
+/// The two sounds, by their names in the freedesktop sound naming specification: a thread that
+/// finished, and one that needs the user (`notification-completion`, `notification-input`).
+const COMPLETION_SOUND: &str = "complete";
+const INPUT_SOUND: &str = "window-attention";
+
+/// How long a sound is taken to last, in seconds: the same one is not asked again meanwhile, so
+/// threads that finish together are heard once. T3's last 0.6 and 0.7.
+const SOUND_LENGTH: f64 = 1.0;
+
+/// How long a notification that only carries its sound stays, in milliseconds.
+const PASSING: u32 = 2000;
+
+/// How the desktop is asked to tell an event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Alert {
+    /// The notification is there to be read, and the desktop may keep it in its list. Otherwise it
+    /// only carries the sound, and passes.
+    lasting: bool,
+    sound: Option<&'static str>,
+}
+
+/// What the desktop is asked in `mode` (`notificationMode`), if anything: `toast` tells that Pluto
+/// shows the event itself, `sound` is the one to play unless the same is being played. An unknown
+/// mode asks nothing.
+fn alert(mode: Option<&str>, toast: bool, sound: Option<&'static str>) -> Option<Alert> {
+    let (shown, heard) = match mode {
+        Some("notifications") => (true, false),
+        Some("sound") => (false, true),
+        Some("notifications-and-sound") => (true, true),
+        _ => (false, false),
+    };
+    let alert = Alert {
+        lasting: shown && !toast,
+        sound: sound.filter(|_| heard),
+    };
+    (alert.lasting || alert.sound.is_some()).then_some(alert)
+}
+
 pub(crate) struct ThreadNotifications {
     scanner: Scanner,
     /// The thread list's revision last scanned; `None` before the first scan.
     revision: Option<u64>,
+    /// When each sound was last asked, on egui's clock.
+    played: HashMap<&'static str, f64>,
     /// Threads whose notification was clicked.
     opened: (mpsc::Sender<String>, mpsc::Receiver<String>),
 }
@@ -32,22 +80,47 @@ impl Default for ThreadNotifications {
         Self {
             scanner: Scanner::default(),
             revision: None,
+            played: HashMap::new(),
             opened: mpsc::channel(),
         }
     }
 }
 
-/// Shows `event` as a system notification; a click sends its thread to `opened`.
-fn notify_desktop(event: Event, opened: mpsc::Sender<String>, ctx: egui::Context) {
-    let icon = icon_path();
+/// What `notify-send` is started with for `event`.
+fn notification_arguments(event: &Event, alert: Alert, icon: Option<&Path>) -> Vec<String> {
+    let mut arguments = vec![
+        "--app-name=Pluto".to_owned(),
+        "--action=default=Open thread".to_owned(),
+        match alert.sound {
+            Some(sound) => format!("--hint=string:sound-name:{sound}"),
+            // Else the server may play its own for any notification.
+            None => "--hint=boolean:suppress-sound:true".to_owned(),
+        },
+    ];
+    if !alert.lasting {
+        arguments.extend(["--transient".to_owned(), format!("--expire-time={PASSING}")]);
+    }
+    if let Some(icon) = icon {
+        arguments.push(format!("--icon={}", icon.display()));
+    }
+    arguments.extend([
+        "--".to_owned(),
+        event.title.to_owned(),
+        notification_body(&event.body),
+    ]);
+    arguments
+}
+
+/// Tells `event` through a system notification; a click sends its thread to `opened`. The program
+/// waits for that click, on a thread of its own.
+fn notify_desktop(event: Event, alert: Alert, opened: mpsc::Sender<String>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let mut command = std::process::Command::new("notify-send");
-        command.args(["--app-name=Pluto", "--action=default=Open thread"]);
-        if let Some(icon) = &icon {
-            command.arg(format!("--icon={}", icon.display()));
-        }
-        command.args(["--", event.title, &notification_body(&event.body)]);
-        let Ok(output) = command
+        let Ok(output) = std::process::Command::new("notify-send")
+            .args(notification_arguments(
+                &event,
+                alert,
+                icon_path().as_deref(),
+            ))
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()
@@ -97,33 +170,51 @@ impl App {
             self.select_thread(Some(thread_id));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        for (event, alert) in self.thread_alerts(ctx) {
+            let opened = self.thread_notifications.opened.0.clone();
+            notify_desktop(event, alert, opened, ctx.clone());
+        }
+    }
+
+    /// Shows a toast for the events since the last call that Pluto tells itself, and gives those
+    /// the desktop is to tell.
+    fn thread_alerts(&mut self, ctx: &egui::Context) -> Vec<(Event, Alert)> {
+        let mut alerts = Vec::new();
         let revision = self.state.revision;
         if self.thread_notifications.revision == Some(revision) {
-            return;
+            return alerts;
         }
         self.thread_notifications.revision = Some(revision);
         // The scan sees every thread: one whose tag is shown again tells what it does from then on,
         // not what it did meanwhile.
         let mut events = self.thread_notifications.scanner.scan(&self.state.threads);
         if events.is_empty() {
-            return;
+            return alerts;
         }
         let hidden = self.tag_hidden_threads();
         events.retain(|event| !hidden.contains(event.thread_id.as_str()));
         let mode = self.client_setting("notificationMode");
-        let desktop = matches!(
-            mode.as_str(),
-            Some("notifications" | "notifications-and-sound")
-        );
         let in_app = self.client_setting("inAppNotificationsEnabled") == true;
-        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        let (focused, now) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.time));
         for event in events {
             let viewing =
                 self.settings_page.is_none() && self.selected.as_deref() == Some(&event.thread_id);
             if focused && viewing {
                 continue;
             }
-            if in_app && focused {
+            let toast = in_app && focused;
+            let sound = if event.completion {
+                COMPLETION_SOUND
+            } else {
+                INPUT_SOUND
+            };
+            let played = &mut self.thread_notifications.played;
+            let playing = (played.get(sound)).is_some_and(|at| now < at + SOUND_LENGTH);
+            let alert = alert(mode.as_str(), toast, (!playing).then_some(sound));
+            if alert.is_some_and(|alert| alert.sound.is_some()) {
+                played.insert(sound, now);
+            }
+            if toast {
                 let kind = if event.completion {
                     toasts::Kind::Success
                 } else if event.title == "Thread failed" {
@@ -131,26 +222,239 @@ impl App {
                 } else {
                     toasts::Kind::Info
                 };
-                let mut toast = toasts::Toast::new(kind, event.title).description(event.body);
+                let mut toast =
+                    toasts::Toast::new(kind, event.title).description(event.body.clone());
                 toast.action = Some((
                     "Open thread".into(),
-                    toasts::Action::OpenThread(event.thread_id),
+                    toasts::Action::OpenThread(event.thread_id.clone()),
                 ));
                 self.toasts.add(toast);
-            } else if desktop {
-                notify_desktop(
-                    event,
-                    self.thread_notifications.opened.0.clone(),
-                    ctx.clone(),
-                );
             }
+            alerts.extend(alert.map(|alert| (event, alert)));
         }
+        alerts
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::{RawInput, ViewportId};
+    use serde_json::{Value, json};
+
     use super::*;
+
+    /// A client told of `rows`, threads that run, on a server that is not there. Its frames are
+    /// never drawn, which would start `notify-send`: [`Client::told`] only asks what it would be.
+    struct Client {
+        harness: egui_kittest::Harness<'static, App>,
+        rows: Vec<Value>,
+        sequence: u32,
+    }
+
+    impl Client {
+        fn new(mode: Value, in_app: bool, threads: &[&str]) -> Self {
+            let mut client = Self {
+                harness: crate::app::offline_harness(),
+                rows: threads.iter().map(|id| thread(id)).collect(),
+                sequence: 0,
+            };
+            let app = client.harness.state_mut();
+            app.client_settings["notificationMode"] = mode;
+            app.client_settings["inAppNotificationsEnabled"] = json!(in_app);
+            assert_eq!(client.told(true, 0.0), [], "a first look tells nothing");
+            client
+        }
+
+        /// The thread's run ends at `minute`, or fails, or the agent asks something.
+        fn becomes(&mut self, id: &str, change: &Value) {
+            let row = self.rows.iter_mut().find(|row| row["id"] == id);
+            let row = row.expect("the thread").as_object_mut().unwrap();
+            row.extend(change.as_object().unwrap().clone());
+        }
+
+        fn finishes(&mut self, id: &str, minute: u32) {
+            let at = format!("2026-12-01T10:{minute:02}:00Z");
+            self.becomes(
+                id,
+                &json!({"status": "completed", "latestRunCompletedAt": at}),
+            );
+        }
+
+        /// What the desktop is asked at `time`, in seconds: each event's thread, and how.
+        fn told(&mut self, focused: bool, time: f64) -> Vec<(String, Alert)> {
+            self.sequence += 1;
+            let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": self.sequence,
+                "projects": [{"id": "p", "title": "App", "workspaceRoot": "/srv/app"}],
+                "threads": self.rows}});
+            let config = json!({"type": "snapshot", "config": {"settings": {}, "providers": []}});
+            let app = self.harness.state_mut();
+            app.load_offline(&config, &shell).expect("the shell loads");
+            let ctx = egui::Context::default();
+            let mut input = RawInput {
+                time: Some(time),
+                ..RawInput::default()
+            };
+            input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(focused);
+            let mut told = Vec::new();
+            let mut frame = ctx.run_ui(input, |ui| told.extend(app.thread_alerts(ui.ctx())));
+            frame.textures_delta.clear();
+            let told = told
+                .into_iter()
+                .map(|(event, alert)| (event.thread_id, alert));
+            told.collect()
+        }
+    }
+
+    fn thread(id: &str) -> Value {
+        json!({"id": id, "projectId": "p", "title": format!("Thread {id}"), "status": "running",
+            "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z",
+            "latestRunId": "r", "latestRunCompletedAt": null})
+    }
+
+    const READ: Alert = Alert {
+        lasting: true,
+        sound: None,
+    };
+
+    fn heard(lasting: bool, sound: &'static str) -> Alert {
+        Alert {
+            lasting,
+            sound: Some(sound),
+        }
+    }
+
+    /// What the desktop is asked once "a" finishes behind the window, then in front of it.
+    fn finished(mode: Value, in_app: bool) -> [Option<Alert>; 2] {
+        [false, true].map(|focused| {
+            let mut client = Client::new(mode.clone(), in_app, &["a", "b"]);
+            client.finishes("a", 5);
+            let told = client.told(focused, 10.0);
+            assert!(told.iter().all(|(id, _)| id == "a") && told.len() < 2);
+            told.first().map(|(_, alert)| *alert)
+        })
+    }
+
+    #[test]
+    fn each_mode_shows_and_plays_what_it_says() {
+        let default = crate::ui::settings::default_client_settings();
+        assert_eq!(default["notificationMode"], "off");
+        let sounding = Some(heard(true, "complete"));
+        let passing = Some(heard(false, "complete"));
+        for (mode, asked) in [
+            (json!("off"), None),
+            (json!("notifications"), Some(READ)),
+            (json!("sound"), passing),
+            (json!("notifications-and-sound"), sounding),
+            // What a later version may write.
+            (json!("vibrate"), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(finished(mode.clone(), false), [asked; 2], "{mode}");
+        }
+        // Pluto in front shows a toast itself: the desktop only plays.
+        for (mode, behind, front) in [
+            ("off", None, None),
+            ("notifications", Some(READ), None),
+            ("sound", passing, passing),
+            ("notifications-and-sound", sounding, passing),
+        ] {
+            assert_eq!(finished(json!(mode), true), [behind, front], "{mode}");
+        }
+    }
+
+    #[test]
+    fn what_needs_the_user_has_a_sound_of_its_own() {
+        let ask = json!({"pendingRuntimeRequest": {"id": "q", "kind": "command",
+            "createdAt": "2026-12-01T10:05:00Z"}});
+        for change in [ask, json!({"status": "failed"})] {
+            let mut client = Client::new(json!("notifications-and-sound"), false, &["a"]);
+            client.becomes("a", &change);
+            let asked = [("a".to_owned(), heard(true, "window-attention"))];
+            assert_eq!(client.told(false, 10.0), asked, "{change}");
+        }
+    }
+
+    /// Threads that finish together are all shown, and heard once; a thread that asks meanwhile is
+    /// heard too.
+    #[test]
+    fn the_same_sound_is_not_asked_while_it_plays() {
+        let mut client = Client::new(json!("notifications-and-sound"), false, &["a", "b", "c"]);
+        client.finishes("a", 5);
+        client.finishes("b", 5);
+        client.becomes("c", &json!({"status": "failed"}));
+        let told = client.told(false, 10.0);
+        let alerts: Vec<Alert> = told.iter().map(|(_, alert)| *alert).collect();
+        let first = heard(true, "complete");
+        assert_eq!(alerts, [first, READ, heard(true, "window-attention")]);
+        client.finishes("a", 6);
+        assert_eq!(client.told(false, 10.5), [("a".to_owned(), READ)]);
+        client.finishes("a", 7);
+        assert_eq!(client.told(false, 11.5), [("a".to_owned(), first)]);
+
+        // A notification that would carry no sound has nothing to say.
+        let mut client = Client::new(json!("sound"), false, &["a", "b"]);
+        client.finishes("a", 5);
+        client.finishes("b", 5);
+        let passing = heard(false, "complete");
+        assert_eq!(client.told(false, 10.0), [("a".to_owned(), passing)]);
+    }
+
+    #[test]
+    fn the_thread_on_screen_says_nothing() {
+        let mode = || json!("notifications-and-sound");
+        let mut client = Client::new(mode(), true, &["a"]);
+        client.harness.state_mut().selected = Some("a".into());
+        client.finishes("a", 5);
+        assert_eq!(client.told(true, 10.0), []);
+        // The same thread, once another window is in front.
+        client.finishes("a", 6);
+        let told = client.told(false, 20.0);
+        assert_eq!(told, [("a".to_owned(), heard(true, "complete"))]);
+    }
+
+    /// Nothing here plays: the desktop's server does, if it is not in "do not disturb".
+    #[test]
+    fn the_sound_goes_with_the_notification() {
+        let event = |body: &str| Event {
+            thread_id: "a".into(),
+            completion: true,
+            title: "Thread completed",
+            body: body.into(),
+        };
+        let icon = Path::new("/cache/icon.png");
+        assert_eq!(
+            notification_arguments(&event("Fix <b>"), heard(true, "complete"), Some(icon)),
+            [
+                "--app-name=Pluto",
+                "--action=default=Open thread",
+                "--hint=string:sound-name:complete",
+                "--icon=/cache/icon.png",
+                "--",
+                "Thread completed",
+                "Fix &lt;b&gt;",
+            ]
+        );
+        assert_eq!(
+            notification_arguments(&event("--hint"), heard(false, "complete"), None),
+            [
+                "--app-name=Pluto",
+                "--action=default=Open thread",
+                "--hint=string:sound-name:complete",
+                "--transient",
+                "--expire-time=2000",
+                "--",
+                "Thread completed",
+                "--hint",
+            ]
+        );
+        let silent = notification_arguments(&event("Fix"), READ, None);
+        assert_eq!(silent[2], "--hint=boolean:suppress-sound:true");
+        assert!(
+            !silent
+                .iter()
+                .any(|argument| argument.contains("sound-name"))
+        );
+    }
 
     /// Notification servers read the body as markup: a thread's title is shown as written,
     /// never taken for a tag, a link or an image.

@@ -680,6 +680,8 @@ impl App {
             let rect = segment(index as f32);
             let active = (index == 1) == chat;
             let response = ui.interact(rect, ui.id().with(("mode", index)), Sense::click());
+            widgets::name_button(&response, label);
+            crate::ui::settings_parts::show_focus(ui, &response, rect.shrink(1.0), 6);
             let color = if active || response.hovered() {
                 theme::sidebar_foreground()
             } else {

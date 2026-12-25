@@ -275,6 +275,37 @@ fn the_badge_of_the_sidebar_opens_its_thread_and_the_tab() {
     assert_eq!(forge.browsed(), [url]);
 }
 
+/// The badge is a button of its row: pressed with the pointer or the keyboard, it opens the tab and
+/// not the thread alone.
+#[test]
+fn the_badge_of_a_row_is_pressed_from_the_list() {
+    const ROW: &str = "Mend the mill, Engine";
+    const BADGE: &str = "PR #12 - Open: Turn the mill 12";
+    for keyboard in [false, true] {
+        let links = json!({"pullRequests": [link(Kind::GitHub, 12, "open")]});
+        let mut forge = Forge::with(Kind::GitHub, WIDE, capabilities(), links);
+        forge.app().select_thread(Some("other".into()));
+        forge.client.steps(3);
+        if keyboard {
+            forge.reach(ROW);
+            forge.enter_on(BADGE);
+        } else {
+            forge.client.click_named(BADGE);
+        }
+        forge.serve();
+        assert_eq!(forge.app().selected_thread_id(), Some("t"));
+        assert_eq!(forge.tabs(), (vec![12], Some(12)));
+    }
+    // A menu over the list has the key.
+    let links = json!({"pullRequests": [link(Kind::GitHub, 12, "open")]});
+    let mut forge = Forge::with(Kind::GitHub, WIDE, capabilities(), links);
+    forge.reach(ROW);
+    forge.reach(BADGE);
+    forge.app().open_menu = Some("scope".into());
+    forge.client.press(Key::Enter);
+    assert_eq!(forge.tabs(), (vec![], None));
+}
+
 #[test]
 fn the_word_of_a_push_opens_the_tab() {
     let mut forge = Forge::new(Kind::Forgejo, WIDE);

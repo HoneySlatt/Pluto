@@ -25,6 +25,7 @@ use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::secret_field::{REDACTED, field_id};
 use crate::ui::server_settings::Place;
 use crate::ui::settings_parts::{follow_keyboard, paint_text, told};
+use crate::ui::shown_items::{Choice, DETAILS, ROW_LAYOUT};
 use crate::ui::tools_settings::TOOLS_PAGE;
 use crate::ui::voice_settings::VOICE_PAGE;
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
@@ -85,6 +86,9 @@ pub fn default_client_settings() -> Value {
         "favorites": [],
         "providerModelPreferences": {},
         "sidebarThreadGroupTint": false,
+        // What the sidebar's cards and the details card show (Settings → Appearance).
+        "sidebarRowLayout": {},
+        "threadDetailsItems": {},
         // Typography (Settings → Appearance).
         "fontFamilySans": "",
         "fontSizeInterface": 16,
@@ -310,6 +314,12 @@ pub(crate) enum Control {
         options: Vec<(String, String)>,
         width: f32,
         icon: Option<&'static str>,
+    },
+    /// The items to show or not, chosen in a menu that stays open (`ThreadDetailsItemsRow`):
+    /// `Select` tells the one that changes.
+    Choices {
+        heading: &'static str,
+        choices: Vec<Choice>,
     },
     Number(i64),
     /// A text input (`Input size="sm"`) committing on blur.
@@ -771,7 +781,7 @@ impl App {
             Row {
                 id: "thread-notifications".into(),
                 title: "Thread notifications".into(),
-                description: "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Pluto is open.".into(),
+                description: "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Pluto is open. Your desktop plays the sounds, unless it is in do not disturb; with Sound only, a brief notification carries them.".into(),
                 status: None,
                 layers: false,
                 reset: false,
@@ -1173,6 +1183,8 @@ impl App {
             "chat-width" => Some("chatWidth"),
             "diff-color-scheme" => Some("diffColorScheme"),
             "thread-group-tint" => Some("sidebarThreadGroupTint"),
+            "thread-details-items" => Some(DETAILS),
+            "sidebar-row-layout" => Some(ROW_LAYOUT),
             _ => None,
         };
         let server_key = match id {
@@ -1218,6 +1230,8 @@ impl App {
                 activity["profile"] = json!(value);
                 server(self, "backgroundActivity", activity);
             }
+            ("thread-details-items", Select(item)) => self.toggle_shown(DETAILS, &item),
+            ("sidebar-row-layout", Select(item)) => self.toggle_shown(ROW_LAYOUT, &item),
             ("diagnostics", Click) => self.open_settings_page(DIAGNOSTICS_PAGE),
             ("background-activity", Reset) => {
                 let mut activity = self.state.config["settings"]["backgroundActivity"].clone();
@@ -1782,9 +1796,9 @@ impl App {
         card.bottom()
     }
 
-    /// `AppearanceSettingsPanel`'s Interface section: diff colors and chat
-    /// width (the contrast, glass opacity and environment identification
-    /// rows are not ported).
+    /// `AppearanceSettingsPanel`'s Interface section: diff colors, chat width, and what the
+    /// details card and the sidebar's cards show (the contrast, glass opacity and environment
+    /// identification rows are not ported).
     fn appearance_sections(&self) -> Vec<Section> {
         let select = |key: &str, list: &[(&str, &str)]| Control::Select {
             value: self
@@ -1800,6 +1814,18 @@ impl App {
             icon: None,
         };
         let changed = |key: &str| self.client_setting(key) != default_client_settings()[key];
+        let shown = |key: &str, id: &str, title: &str, description: &str, heading| Row {
+            id: id.into(),
+            title: title.into(),
+            description: description.into(),
+            status: None,
+            layers: false,
+            reset: changed(key),
+            control: Control::Choices {
+                heading,
+                choices: self.shown_choices(key),
+            },
+        };
         vec![Section {
             title: "Interface".into(),
             project: None,
@@ -1838,6 +1864,20 @@ impl App {
                         ],
                     ),
                 },
+                shown(
+                    DETAILS,
+                    "thread-details-items",
+                    "Thread details",
+                    "Choose what the thread details card shows.",
+                    "Show in thread details",
+                ),
+                shown(
+                    ROW_LAYOUT,
+                    "sidebar-row-layout",
+                    "Sidebar thread rows",
+                    "Choose what sidebar thread cards show. With the time hidden, a thread's status stays.",
+                    "Show in sidebar thread rows",
+                ),
             ],
         }]
     }
@@ -3060,67 +3100,9 @@ impl App {
                 let trigger = place(select_width(ui, label, *width, icon.is_some()));
                 let menu_id = format!("settings-select:{}", row.id);
                 let open = self.open_menu.as_deref() == Some(menu_id.as_str());
-                let response = ui.interact(
-                    trigger,
-                    ui.id().with(("settings-select", &row.id)),
-                    Sense::click(),
-                );
-                widgets::name_select(&response, title, label);
-                ui.painter().rect(
-                    trigger,
-                    CornerRadius::same(10),
-                    if response.hovered() || open {
-                        theme::overlay(0.05)
-                    } else {
-                        theme::control_surface()
-                    },
-                    Stroke::new(1.0, theme::input()),
-                    StrokeKind::Inside,
-                );
-                let mut text_left = trigger.left() + 10.0;
-                if let Some(icon) = icon {
-                    theme::paint_icon(
-                        ui,
-                        icon,
-                        Rect::from_min_size(
-                            Pos2::new(text_left, trigger.top()),
-                            Vec2::new(14.0, 28.0),
-                        ),
-                        14.0,
-                        theme::muted_foreground(),
-                    );
-                    text_left += 20.0;
-                }
-                let galley = widgets::galley_truncated(
-                    ui,
-                    label,
-                    font(14.0, Weight::Regular),
-                    theme::foreground(),
-                    20.0,
-                    // The value slot stops `gap-1.5` before the chevron.
-                    trigger.right() - 24.0 - text_left,
-                );
-                let cut = galley.elided;
-                ui.painter().galley(
-                    Pos2::new(text_left, trigger.center().y - 10.0),
-                    galley,
-                    theme::foreground(),
-                );
-                theme::paint_icon(
-                    ui,
-                    "chevron-down",
-                    Rect::from_min_size(
-                        Pos2::new(trigger.right() - 18.0, trigger.top()),
-                        Vec2::new(12.0, 28.0),
-                    ),
-                    12.0,
-                    theme::muted_foreground(),
-                );
+                let response = select_trigger(ui, trigger, row, label, *icon, open);
                 if response.clicked() {
                     self.open_menu = if open { None } else { Some(menu_id.clone()) };
-                }
-                if cut {
-                    response.on_hover_text(label);
                 }
                 let entries: Vec<MenuEntry> = options
                     .iter()
@@ -3141,6 +3123,38 @@ impl App {
                     &entries,
                 )
                 .map(|index| RowAction::Select(options[index].0.clone()))
+            }
+            Control::Choices { heading, choices } => {
+                let label = choices_label(choices);
+                let trigger = place(select_width(ui, &label, CHOICES_WIDTH, false));
+                let menu_id = format!("settings-choices:{}", row.id);
+                let open = self.open_menu.as_deref() == Some(menu_id.as_str());
+                if select_trigger(ui, trigger, row, &label, None, open).clicked() {
+                    self.open_menu = if open { None } else { Some(menu_id.clone()) };
+                }
+                let items = choices.iter().map(|choice| {
+                    MenuEntry::Item(MenuItem {
+                        checked: Some(choice.on),
+                        disabled: choice.fixed,
+                        ..MenuItem::new(choice.label)
+                    })
+                });
+                let mut entries = vec![MenuEntry::Header(heading)];
+                entries.extend(items);
+                entries.push(MenuEntry::Separator);
+                entries.push(MenuEntry::Item(MenuItem {
+                    disabled: !row.reset,
+                    ..MenuItem::new("Reset to default")
+                }));
+                let menu = &mut self.open_menu;
+                let clicked =
+                    widgets::menu_aligned(ui, menu, &menu_id, trigger, false, true, &entries)?;
+                // The heading comes first; what is not an item is the reset.
+                let Some(choice) = choices.get(clicked - 1) else {
+                    return Some(RowAction::Reset);
+                };
+                self.open_menu = Some(menu_id);
+                Some(RowAction::Select(choice.id.into()))
             }
             Control::Number(value) => {
                 let typed = self.settings_field(ui, place(96.0), row, &value.to_string(), "")?;
@@ -3553,6 +3567,84 @@ fn select_width(ui: &Ui, label: &str, width: f32, icon: bool) -> f32 {
     whole.ceil().max(width)
 }
 
+/// The button of a select, or of a menu of choices, which says `label`.
+fn select_trigger(
+    ui: &mut Ui,
+    trigger: Rect,
+    row: &Row,
+    label: &str,
+    icon: Option<&str>,
+    open: bool,
+) -> egui::Response {
+    let response = ui.interact(
+        trigger,
+        ui.id().with(("settings-select", &row.id)),
+        Sense::click(),
+    );
+    widgets::name_select(&response, &row.title, label);
+    ui.painter().rect(
+        trigger,
+        CornerRadius::same(10),
+        if response.hovered() || open {
+            theme::overlay(0.05)
+        } else {
+            theme::control_surface()
+        },
+        Stroke::new(1.0, theme::input()),
+        StrokeKind::Inside,
+    );
+    let mut text_left = trigger.left() + 10.0;
+    if let Some(icon) = icon {
+        theme::paint_icon(
+            ui,
+            icon,
+            Rect::from_min_size(Pos2::new(text_left, trigger.top()), Vec2::new(14.0, 28.0)),
+            14.0,
+            theme::muted_foreground(),
+        );
+        text_left += 20.0;
+    }
+    let galley = widgets::galley_truncated(
+        ui,
+        label,
+        font(14.0, Weight::Regular),
+        theme::foreground(),
+        20.0,
+        // The value slot stops `gap-1.5` before the chevron.
+        trigger.right() - 24.0 - text_left,
+    );
+    let cut = galley.elided;
+    ui.painter().galley(
+        Pos2::new(text_left, trigger.center().y - 10.0),
+        galley,
+        theme::foreground(),
+    );
+    theme::paint_icon(
+        ui,
+        "chevron-down",
+        Rect::from_min_size(
+            Pos2::new(trigger.right() - 18.0, trigger.top()),
+            Vec2::new(12.0, 28.0),
+        ),
+        12.0,
+        theme::muted_foreground(),
+    );
+    if cut {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
+/// `w-40`.
+const CHOICES_WIDTH: f32 = 160.0;
+
+/// How many of `choices` show.
+fn choices_label(choices: &[Choice]) -> String {
+    let on = choices.iter().filter(|choice| choice.on).count();
+    format!("{on} of {} on", choices.len())
+}
+
 fn note_width(ui: &Ui, words: &str) -> f32 {
     widgets::text_width(ui, words, font(12.0, Weight::Regular)).ceil()
 }
@@ -3631,6 +3723,9 @@ fn control_width(ui: &Ui, control: &Control) -> f32 {
             width,
             icon,
         } => select_width(ui, chosen(value, options), *width, icon.is_some()),
+        Control::Choices { choices, .. } => {
+            select_width(ui, &choices_label(choices), CHOICES_WIDTH, false)
+        }
         Control::Number(_) => 96.0,
         Control::Retention(None) => {
             42.0 + widgets::text_width(ui, "Off", font(12.0, Weight::Regular))
@@ -3923,8 +4018,11 @@ pub(crate) fn command_order(command: &str, label: &str) -> (String, usize) {
 }
 
 pub(crate) fn command_label(command: &str) -> String {
-    if command == "thread.copyReference" {
-        return "Pull Request: Copy Link or Thread ID".into();
+    match command {
+        "thread.copyReference" => return "Pull Request: Copy Link or Thread ID".into(),
+        "thread.toggleRead" => return "Thread: Toggle Read/Unread".into(),
+        "preview.find" => return "Preview: Find on Page".into(),
+        _ => {}
     }
     let usage = [
         ("usage.cost", "Usage: Cost"),
@@ -3976,7 +4074,7 @@ pub(crate) fn command_label(command: &str) -> String {
 }
 
 /// `whenAstToExpression`.
-fn when_expression(node: &Value) -> String {
+pub(crate) fn when_expression(node: &Value) -> String {
     let wrap = |n: &Value| match n["type"].as_str() {
         Some("identifier") | Some("not") => when_expression(n),
         _ => format!("({})", when_expression(n)),
@@ -4149,7 +4247,8 @@ impl App {
             };
             y += 28.0 + 10.0;
         } else {
-            let count = format!("{} bindings", rows.len() + usize::from(adding));
+            let bound = rows.iter().filter(|row| !row.key.is_empty()).count();
+            let count = format!("{} bindings", bound + usize::from(adding));
             let count_width = widgets::text_width(ui, &count, font(11.0, Weight::Regular));
             widgets::text_in(
                 ui,
@@ -4242,6 +4341,10 @@ impl App {
                 Vec2::new(width - 2.0, height),
             );
             top += height;
+            // Settings search lands on the first row of a command, on the screen or not.
+            if self.settings_target.is_some() && anchored.insert(command.clone()) {
+                self.settings_target_row(ui, &format!("keybinding-{command}"), row);
+            }
             // One more on each side of what shows, for the keyboard to go on to, and the last,
             // which it goes to from the first.
             let next = row.expand2(Vec2::new(0.0, height));
@@ -4256,10 +4359,6 @@ impl App {
                     0.0,
                     row_divider(),
                 );
-            }
-            // Settings search lands on the first row of a command.
-            if anchored.insert(command.clone()) {
-                self.settings_target_row(ui, &format!("keybinding-{command}"), row);
             }
             let text_left = row.left() + ROW_PAD_X;
             let label = command_label(command);

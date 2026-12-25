@@ -1,0 +1,1 @@
+- Go through the sidebar and the model picker with the arrow keys: Enter opens or chooses, F2 renames, Escape leaves.

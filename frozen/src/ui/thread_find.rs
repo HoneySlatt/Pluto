@@ -622,6 +622,7 @@ impl App {
             && !self.terminal_focused()
             && !model_picker
             && !self.diff_takes_escape(ui.ctx())
+            && !self.page_find_takes_escape()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.dismiss_thread_find(ui.ctx());

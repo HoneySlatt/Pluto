@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::sync::mpsc::Receiver;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -139,7 +140,7 @@ struct Item {
     bold: Option<String>,
     subtitle: Option<String>,
     thread: Option<ThreadMeta>,
-    shortcut: Option<&'static str>,
+    shortcut: Option<Cow<'static, str>>,
     submenu: bool,
     status: Option<(&'static str, Color32)>,
     time: Option<String>,
@@ -339,7 +340,7 @@ impl App {
                         Action::NewThreadIn(project.id.clone()),
                     );
                     item.bold = Some(project.title.clone());
-                    item.shortcut = Some("Ctrl+Shift+O");
+                    item.shortcut = Some("Ctrl+Shift+O".into());
                     item.terms.push(normalize(&project.title));
                     actions.push(item);
                 }
@@ -356,19 +357,47 @@ impl App {
                         "New thread without a project",
                         Action::Call(App::start_scratch_thread),
                     );
-                    scratch.shortcut = Some("Ctrl+Alt+N");
+                    scratch.shortcut = Some("Ctrl+Alt+N".into());
                     actions.push(scratch);
                 }
+                if self.can_restart_session() {
+                    let mut restart = Item::new(
+                        "rotate-ccw",
+                        "Restart agent session",
+                        Action::Call(App::restart_session),
+                    );
+                    let terms = [
+                        "restart", "reset", "reload", "agent", "session", "skills", "plugins",
+                        "mcp",
+                    ];
+                    restart.terms.extend(terms.map(str::to_owned));
+                    actions.push(restart);
+                }
                 let mut file = Item::new("file-search", "Go to file", Action::Push(View::Files));
-                file.shortcut = Some("Ctrl+P");
+                file.shortcut = Some("Ctrl+P".into());
                 actions.push(file);
                 let mut search = Item::new(
                     "text-search",
                     "Search project contents",
                     Action::Push(View::Content),
                 );
-                search.shortcut = Some("Ctrl+Shift+F");
+                search.shortcut = Some("Ctrl+Shift+F".into());
                 actions.push(search);
+                if self.browser_open() {
+                    let mut find = Item::new(
+                        "text-search",
+                        "Find on page in browser",
+                        Action::Call(App::find_on_page),
+                    );
+                    find.terms.extend(
+                        ["find", "search", "browser", "preview", "page"].map(str::to_owned),
+                    );
+                    let bindings = &self.state.config["keybindings"];
+                    let focused = [("previewFocus", true)];
+                    let key = crate::ui::shortcuts::effective_shortcut_label;
+                    find.shortcut = key(bindings, "preview.find", &focused).map(Cow::from);
+                    actions.push(find);
+                }
                 // `Copy prompt link` from the composer's draft, with the
                 // project's GitHub repository and the model when it has one.
                 if crate::ui::prompt_links::prompt_link_for(&self.composer).is_some() {
@@ -453,7 +482,7 @@ impl App {
                     "Open usage",
                     Action::Call(App::open_usage),
                 );
-                usage.shortcut = Some("Ctrl+U");
+                usage.shortcut = Some("Ctrl+U".into());
                 actions.push(usage);
                 actions.push(Item::new(
                     "settings",
@@ -551,7 +580,7 @@ impl App {
                         "No project",
                         Action::Call(App::start_scratch_thread),
                     );
-                    scratch.shortcut = Some("Ctrl+Alt+N");
+                    scratch.shortcut = Some("Ctrl+Alt+N".into());
                     items.push(scratch);
                 }
                 vec![Group {
@@ -1427,7 +1456,7 @@ fn paint_item(ui: &Ui, row: Rect, item: &Item) {
         );
         right -= 22.0;
     }
-    if let Some(shortcut) = item.shortcut {
+    if let Some(shortcut) = &item.shortcut {
         let mut job = egui::text::LayoutJob::default();
         let mut format =
             widgets::format(font(12.0, Weight::Medium), theme::muted_foreground(), 16.0);

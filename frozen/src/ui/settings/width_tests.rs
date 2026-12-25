@@ -77,7 +77,9 @@ const STATES: [(&str, usize, Change); 14] = [
         client.harness.state_mut().new_keybinding = Some(edit);
     }),
     ("keybindings-edit", KEYBINDINGS_PAGE, |client| {
-        // Another shortcut for the first one, which then waits for "Save".
+        // Another shortcut for the first one, which then waits for "Save". The list is where the last
+        // window left it: all of it shows for a moment.
+        resize(client, USUAL, WHOLE);
         client.click("backspace");
         client.press(Modifiers::CTRL | Modifiers::SHIFT, Key::J);
         assert!(client.harness.state().keybinding_edit.is_some());

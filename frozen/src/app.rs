@@ -1314,6 +1314,8 @@ impl App {
             self.command_outputs_lost();
             self.local_servers_lost();
             self.work_locally_lost();
+            self.session_restarts_lost();
+            self.commands_lost();
             self.connection = None;
             self.synced = false;
             if self.screen == Screen::Main && !self.connect.busy {
@@ -2199,6 +2201,8 @@ impl App {
         // What was being written stays in the composer, now a new thread's.
         self.composer_owner = self.draft_key.clone();
         self.forget_replies();
+        // What was to follow their receipts is not for another server.
+        self.commands_lost();
         self.panes = Default::default();
         self.subagents = Default::default();
         self.thread_retry.clear();
@@ -2900,6 +2904,8 @@ impl App {
             self.content_search.receive(&key, result);
         } else if key == "providers-refresh" {
             self.providers_refreshing = false;
+        } else if key == crate::ui::session_restart::REFRESH {
+            self.restart_refreshed(result);
         } else if key == "sidebar-terminal-metadata" {
             if let Ok(event) = result {
                 self.terminal_metadata_event(&event);

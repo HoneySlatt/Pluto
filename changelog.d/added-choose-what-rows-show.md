@@ -1,0 +1,1 @@
+- Choose what the sidebar's rows and a thread's details show (Settings, Appearance).

@@ -1,0 +1,1 @@
+- After a lost connection, the buttons of a notice above the prompt can be pressed again.

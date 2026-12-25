@@ -148,7 +148,31 @@ fn conflict_labels(rows: &[KbRow], id: &str, key: &str, when: &str) -> Vec<Strin
 /// rows are not shown.
 const CUT_COMMANDS: [&str; 3] = ["theme.select", "appearance.cycle", "themeEditor.toggle"];
 
-/// `buildKeybindingRows` without the query: source, defaults and conflicts.
+/// The commands that T3 added together: a server from before refuses a shortcut for them, and binds
+/// none of them.
+const LATER_COMMANDS: [&str; 7] = [
+    "terminal.previous",
+    "terminal.next",
+    "preview.find",
+    "composer.decreaseEffort",
+    "composer.increaseEffort",
+    "thread.toggleRead",
+    "thread.regenerateTitle",
+];
+
+/// The commands that the server which sent `bindings` takes a shortcut for
+/// (`STATIC_KEYBINDING_COMMANDS`).
+pub(crate) fn known_commands(bindings: &Value) -> Vec<&'static str> {
+    let mut bound = bindings.as_array().into_iter().flatten();
+    let later = |command: &str| LATER_COMMANDS.contains(&command);
+    let recent = bound.any(|binding| binding["command"].as_str().is_some_and(later));
+    let mut commands = crate::ui::settings_search::keybinding_commands();
+    commands.retain(|command| recent || !later(command));
+    commands
+}
+
+/// `buildKeybindingRows` without the query: source, defaults and conflicts, and the commands
+/// without a shortcut, to be given one in place.
 pub(crate) fn build_rows(bindings: &Value, when_expression: fn(&Value) -> String) -> Vec<KbRow> {
     let mut rows: Vec<KbRow> = bindings
         .as_array()
@@ -188,6 +212,20 @@ pub(crate) fn build_rows(bindings: &Value, when_expression: fn(&Value) -> String
             }
         })
         .collect();
+    for command in known_commands(bindings) {
+        if !rows.iter().any(|row| row.command == command) {
+            rows.push(KbRow {
+                id: format!("{command}\0\0"),
+                command: command.to_owned(),
+                key: String::new(),
+                when: String::new(),
+                custom: false,
+                default_key: None,
+                default_when: String::new(),
+                conflicts: Vec::new(),
+            });
+        }
+    }
     for index in 0..rows.len() {
         let labels = conflict_labels(&rows, &rows[index].id, &rows[index].key, &rows[index].when);
         rows[index].conflicts = labels;
@@ -237,7 +275,8 @@ pub(crate) fn binding_from_key(key: Key, modifiers: Modifiers) -> Option<String>
     Some(parts.join("+"))
 }
 
-/// `rowKeybindingTarget`: the binding a save replaces or a removal drops.
+/// `rowKeybindingTarget`: the binding a save replaces or a removal drops. A command without a
+/// shortcut has none.
 fn target(row: &KbRow) -> Value {
     let mut target = json!({"command": row.command, "key": row.key});
     if !row.when.trim().is_empty() {
@@ -286,8 +325,21 @@ pub(crate) fn new_binding_lines(ui: &Ui, room: f32) -> u8 {
     }
 }
 
+/// What stands for the shortcut of a command that has none.
+const UNASSIGNED: &str = "Unassigned";
+
 /// `KeybindingPill` chips ending at `right`; returns their left edge.
 pub(crate) fn paint_pill(ui: &Ui, key: &str, right: f32, center_y: f32) -> f32 {
+    if key.is_empty() {
+        let font = font(12.0, Weight::Regular);
+        let width = widgets::text_width(ui, UNASSIGNED, font.clone());
+        let place = Rect::from_min_max(
+            Pos2::new(right - width, center_y - 10.0),
+            Pos2::new(right, center_y + 10.0),
+        );
+        widgets::text_in(ui, place, UNASSIGNED, font, theme::muted_foreground());
+        return place.left();
+    }
     let chip_font = font(12.0, Weight::Medium);
     let parts = pill_parts(key);
     let (widths, total) = chip_widths(ui, &parts);
@@ -320,6 +372,9 @@ impl App {
         let keys = match editing {
             Some(edit) if edit.recording => CAPTURE,
             Some(edit) if edit.dirty(row) => CAPTURE + 6.0 + save_width(ui),
+            _ if row.key.is_empty() => {
+                widgets::text_width(ui, UNASSIGNED, font(12.0, Weight::Regular)) + 7.0
+            }
             _ => chip_widths(ui, &pill_parts(&row.key)).1 + 7.0,
         };
         let actions = if row.custom { 6.0 + 28.0 } else { 0.0 };
@@ -381,11 +436,10 @@ impl App {
                         theme::primary_foreground(),
                     );
                     if response.clicked() && !draft.trim().is_empty() {
-                        let mut payload = json!({
-                            "command": row.command,
-                            "key": draft,
-                            "replace": target(row),
-                        });
+                        let mut payload = json!({"command": row.command, "key": draft});
+                        if !row.key.is_empty() {
+                            payload["replace"] = target(row);
+                        }
                         if !row.when.trim().is_empty() {
                             payload["when"] = json!(row.when);
                         }
@@ -411,7 +465,10 @@ impl App {
                     ui.id().with(("keybinding-pill", &row.id)),
                     Sense::click(),
                 );
-                let keys = pill_parts(&row.key).join("+");
+                let keys = match row.key.as_str() {
+                    "" => UNASSIGNED.to_owned(),
+                    key => pill_parts(key).join("+"),
+                };
                 let name = format!("Shortcut for {}: {keys}", command_label(&row.command));
                 widgets::name_button(&response, &name);
                 if response.hovered() {
@@ -564,7 +621,7 @@ impl App {
         let (text, color) = if recording {
             ("Press shortcut", theme::muted_foreground())
         } else if draft.is_empty() {
-            ("Unassigned", theme::muted_foreground())
+            (UNASSIGNED, theme::muted_foreground())
         } else {
             (draft, theme::foreground())
         };
@@ -799,10 +856,8 @@ impl App {
     /// The command options (`buildKeybindingCommandOptions`) in a scrolling
     /// popup under the trigger.
     fn command_menu(&mut self, ui: &mut Ui, trigger: Rect, rows: &[KbRow], current: Option<&str>) {
-        let mut commands: Vec<String> = crate::ui::settings_search::keybinding_commands()
-            .iter()
-            .map(|c| (*c).to_owned())
-            .collect();
+        let known = known_commands(&self.state.config["keybindings"]);
+        let mut commands: Vec<String> = known.iter().map(|c| (*c).to_owned()).collect();
         for row in rows {
             if !commands.contains(&row.command) {
                 commands.push(row.command.clone());
@@ -956,6 +1011,9 @@ impl App {
     }
 }
 
+/// Where the keys that step the effort count, written as `when_expression` writes it.
+const EFFORT: &str = "(!terminalFocus && !previewFocus) && (!editableFocus || composerFocus)";
+
 /// `DEFAULT_KEYBINDINGS` (`shared/keybindings.ts`): key, command, when.
 const DEFAULTS: &[(&str, &str, &str)] = &[
     ("mod+b", "sidebar.toggle", ""),
@@ -973,11 +1031,14 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("mod+shift+d", "terminal.splitVertical", "terminalFocus"),
     ("mod+n", "terminal.new", "terminalFocus"),
     ("mod+w", "terminal.close", "terminalFocus"),
+    ("ctrl+alt+[", "terminal.previous", "terminalFocus && !isMac"),
+    ("ctrl+alt+]", "terminal.next", "terminalFocus && !isMac"),
     ("mod+w", "rightPanel.close", "!terminalFocus"),
     ("mod+shift+t", "view.reopenClosed", ""),
     ("mod+d", "diff.toggle", "!terminalFocus"),
     ("mod+shift+j", "preview.toggle", ""),
     ("mod+r", "preview.refresh", "previewFocus"),
+    ("mod+f", "preview.find", "previewFocus"),
     ("mod+l", "preview.focusUrl", "previewFocus"),
     ("mod+=", "preview.zoomIn", "previewFocus"),
     ("mod++", "preview.zoomIn", "previewFocus"),
@@ -1023,6 +1084,8 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("mod+shift+m", "modelPicker.toggle", "!terminalFocus"),
     ("mod+shift+h", "composer.host", "!terminalFocus"),
     ("mod+shift+e", "composer.effort", "!terminalFocus"),
+    ("ctrl+shift+,", "composer.decreaseEffort", EFFORT),
+    ("ctrl+shift+.", "composer.increaseEffort", EFFORT),
     ("mod+shift+a", "composer.mode", "!terminalFocus"),
     ("mod+shift+x", "composer.workspace", "!terminalFocus"),
     ("mod+shift+g", "composer.branch", "!terminalFocus"),
@@ -1153,7 +1216,11 @@ mod tests {
             {"command": "appearance.cycle", "shortcut": {"key": "a", "modKey": true}},
             {"command": "themeEditor.toggle", "shortcut": {"key": "t", "modKey": true}},
         ]);
-        let rows = build_rows(&bindings, |_| String::new());
+        let mut rows = build_rows(&bindings, |_| String::new());
+        let cut = |row: &KbRow| CUT_COMMANDS.contains(&row.command.as_str());
+        assert!(!rows.iter().any(cut));
+        // The other commands wait for a shortcut.
+        rows.retain(|row| !row.key.is_empty());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].command, "sidebar.toggle");
         assert!(!rows[0].custom);

@@ -1,0 +1,1 @@
+- Restart an agent's session from the palette, keeping the conversation. It asks first when something is running or waiting.

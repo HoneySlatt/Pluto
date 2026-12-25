@@ -2,12 +2,17 @@
 //! folder button opens a searchable project list under the search field and
 //! the chosen project filters the thread list. Upstream persists the scope in
 //! the UI state store; here it lives in memory.
-use eframe::egui::{self, Key, Pos2, Rect, Sense, Ui, Vec2};
+//!
+//! The search keeps the keyboard, so a row's own buttons are reached from the highlighted row: the
+//! shortcut that pins a thread pins the project (`ProjectPinButton`), and Shift+F10 opens its
+//! settings.
+use eframe::egui::{self, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::app::App;
 use crate::model::Project;
 use crate::theme::{self, Weight, font};
 use crate::timeline::parse_time;
+use crate::ui::settings_parts::bring;
 use crate::ui::{project_icon, widgets};
 
 pub const MENU_ID: &str = "project-scope";
@@ -20,10 +25,12 @@ const PROJECT_ROW: f32 = 32.0; // py-1 around the 24px settings button
 #[derive(Default)]
 pub struct ScopeMenu {
     pub query: String,
-    pub highlight: usize,
+    /// The highlighted project: the first row, "All projects" unless searching, when there is none.
+    /// Its place may change under it.
+    highlight: Option<String>,
     /// The projects as the menu opened: one pinned from its row stays under the pointer
     /// (`useOrderWhileOpen`).
-    order: Vec<String>,
+    pub(super) order: Vec<String>,
 }
 
 /// `sortLogicalProjectsForSidebar` with the default `updated_at` order, among
@@ -112,17 +119,28 @@ impl App {
         }
         let projects = sorted_projects(self);
         // The current value starts highlighted ("All projects" heads the list).
-        let highlight = self
-            .project_scope
-            .as_ref()
-            .and_then(|id| projects.iter().position(|p| &p.id == id))
-            .map_or(0, |i| i + 1);
         self.scope_menu = ScopeMenu {
             query: String::new(),
-            highlight,
+            highlight: self.project_scope.clone(),
             order: projects.into_iter().map(|project| project.id).collect(),
         };
         self.open_menu = Some(MENU_ID.into());
+    }
+
+    /// Pins the project highlighted in the open menu, or unpins it. False when no menu is open: the
+    /// shortcut is then the thread's.
+    pub(crate) fn pin_highlighted_project(&mut self) -> bool {
+        if self.open_menu.as_deref() != Some(MENU_ID) {
+            return false;
+        }
+        let highlighted = self.scope_menu.highlight.as_deref();
+        if let Some(project) = highlighted.and_then(|id| self.state.project(id))
+            && self.capability("projectOrganization")
+        {
+            let (id, pin) = (project.id.clone(), project.pinned_at.is_none());
+            self.pin_project(&id, pin);
+        }
+        true
     }
 
     /// The popup, anchored to the header search field (`anchor`).
@@ -172,16 +190,22 @@ impl App {
         let height = (2.0 + SEARCH_BLOCK + list_height).min(MAX_HEIGHT.min(available));
         let rect = Rect::from_min_size(Pos2::new(anchor.left(), top), Vec2::new(width, height));
 
+        let place = |highlight: &Option<String>| {
+            let of = |row: &Option<&Project>| row.map(|project| &project.id) == highlight.as_ref();
+            rows.iter().position(of).unwrap_or(0)
+        };
+        let mut highlight = place(&self.scope_menu.highlight);
+        let mut follow = false;
         if !rows.is_empty() {
-            let last = rows.len() - 1;
-            let highlight = self.scope_menu.highlight.min(last);
-            self.scope_menu.highlight = ui.input(|i| {
-                if i.key_pressed(Key::ArrowDown) {
-                    if highlight == last { 0 } else { highlight + 1 }
-                } else if i.key_pressed(Key::ArrowUp) {
-                    if highlight == 0 { last } else { highlight - 1 }
-                } else {
-                    highlight
+            let count = rows.len();
+            ui.input_mut(|i| {
+                if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    highlight = (highlight + 1) % count;
+                    follow = true;
+                }
+                if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    highlight = (highlight + count - 1) % count;
+                    follow = true;
                 }
             });
         }
@@ -190,13 +214,16 @@ impl App {
         let mut settings: Option<String> = None;
         // The one whose pin was, and whether it is to be pinned.
         let mut pinned: Option<(String, bool)> = None;
-        if !rows.is_empty() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            chosen = Some(rows[self.scope_menu.highlight].map(|p| p.id.clone()));
+        if let Some(row) = rows.get(highlight) {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                chosen = Some(row.map(|p| p.id.clone()));
+            } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F10)) {
+                settings = row.map(|p| p.id.clone());
+            }
         }
 
         let mut open = self.open_menu.take();
         let mut query = self.scope_menu.query.clone();
-        let mut highlight = self.scope_menu.highlight;
         let scope = self.scoped_project().map(|p| p.id.clone());
         widgets::popup(ui, &mut open, MENU_ID, rect, anchor, |ui, rect| {
             let inner = rect.shrink(1.0);
@@ -241,6 +268,9 @@ impl App {
                             ui.interact(item, ui.id().with(("scope-row", index)), Sense::click());
                         if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                             highlight = index;
+                        }
+                        if follow && index == highlight {
+                            bring(ui, item.expand(4.0));
                         }
                         let selected = row.map(|p| p.id.clone()) == scope;
                         let background = if index == highlight {
@@ -321,12 +351,12 @@ impl App {
                     }
                 });
         });
-        if query != self.scope_menu.query {
-            // A new query re-highlights the first match (`autoHighlight`).
-            highlight = 0;
-        }
+        // A new query re-highlights the first match (`autoHighlight`).
+        self.scope_menu.highlight = match query == self.scope_menu.query {
+            true => rows.get(highlight).copied().flatten().map(|p| p.id.clone()),
+            false => None,
+        };
         self.scope_menu.query = query;
-        self.scope_menu.highlight = highlight;
         self.open_menu = open;
         if let Some((id, pin)) = pinned {
             self.pin_project(&id, pin);

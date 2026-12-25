@@ -1,0 +1,1 @@
+- New shortcuts: mark a thread read or unread, write a new title, raise or lower the effort, go round the terminals, find on the browser's page. They are in Settings, Keybindings.

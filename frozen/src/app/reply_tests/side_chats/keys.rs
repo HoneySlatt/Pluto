@@ -472,3 +472,154 @@ fn the_keyboard_is_not_for_another_tabs_thread() {
     write(&mut desk, "k");
     assert_eq!(texts(&mut desk), ["kk", ""]);
 }
+
+/// Each command that left with its thread, and the threads whose level of effort changed.
+type Asked = (Vec<(String, String)>, Vec<&'static str>);
+
+/// What Ctrl+Y, Ctrl+G and Ctrl+E ask in `desk`: read or unread, a new title and more effort.
+fn asked(desk: &mut Desk) -> Asked {
+    let bound = |command: &str, key: &str| json!({"command": command, "shortcut": {"key": key, "modKey": true}});
+    let config = &mut desk.app().state.config;
+    config["keybindings"] = json!([
+        bound("thread.toggleRead", "y"),
+        bound("thread.regenerateTitle", "g"),
+        bound("composer.increaseEffort", "e"),
+    ]);
+    config["environment"]["capabilities"]["threadTitleRegeneration"] = json!(true);
+    let levels = [
+        json!({"id": "low", "isDefault": true}),
+        json!({"id": "high"}),
+    ];
+    config["providers"][0]["models"][0]["capabilities"] = json!({"optionDescriptors": [
+        {"id": "effort", "type": "select", "options": levels}]});
+    desk.steps(2);
+    desk.commands();
+    for key in [egui::Key::Y, egui::Key::G, egui::Key::E] {
+        desk.key(key, egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+    }
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let commands = desk.commands().into_iter();
+    let commands = commands.map(|c| (text(&c["type"]), text(&c["threadId"])));
+    let commands = commands.collect();
+    let chosen = &desk.app().composer_selection;
+    let changed = ["a", "s"].into_iter().filter(|id| chosen.contains_key(*id));
+    (commands, changed.collect())
+}
+
+/// `row`, whose last answer was read.
+fn answered(mut row: Value) -> Value {
+    row["latestRunId"] = json!("r");
+    row["status"] = json!("idle");
+    row["latestRunCompletedAt"] = json!(AT);
+    row["lastVisitedAt"] = json!(AT);
+    row
+}
+
+/// The panel shows the changes in place of the thread.
+fn to_changes(desk: &mut Desk) {
+    let panel = panel(desk);
+    panel.tabs.push(PanelTab::Diff);
+    panel.active = panel.tabs.len() - 1;
+    desk.steps(3);
+}
+
+/// `s` is a subagent that its provider runs, pressed.
+fn to_native(desk: &mut Desk) {
+    let mut native = answered(child("s", "a"));
+    native["creationSource"] = json!("provider");
+    list(desk, native);
+    desk.click_at(egui::pos2(1300.0, 400.0));
+}
+
+/// The commands on a thread are for the active one, and for none when it is out of sight: the
+/// other never changes behind the user's back. A new title is for the main thread alone.
+#[test]
+fn a_threads_commands_are_for_the_one_in_sight() {
+    type Way = fn(&mut Desk);
+    let read = |id: &str| ("thread.mark-unread".to_owned(), id.to_owned());
+    let title = ("thread.metadata.update".to_owned(), "a".to_owned());
+    let ways: [(&str, Way, Asked); 9] = [
+        (
+            "main",
+            Desk::click_composer,
+            (vec![read("a"), title.clone()], vec!["a"]),
+        ),
+        ("beside", click_panel_composer, (vec![read("s")], vec!["s"])),
+        (
+            "over",
+            |desk| size(desk, 640.0),
+            (vec![read("s")], vec!["s"]),
+        ),
+        (
+            "a subagent without a composer",
+            to_native,
+            (vec![read("s")], vec![]),
+        ),
+        (
+            "the changes beside",
+            to_changes,
+            (vec![read("a"), title.clone()], vec!["a"]),
+        ),
+        // Some of the main thread is in sight, its composer is not.
+        (
+            "the changes over",
+            |desk| {
+                desk.app().panel_width = 360.0;
+                size(desk, 640.0);
+                to_changes(desk);
+            },
+            (vec![read("a"), title], vec![]),
+        ),
+        (
+            "the changes alone",
+            |desk| {
+                panel(desk).maximized = true;
+                to_changes(desk);
+            },
+            (vec![], vec![]),
+        ),
+        (
+            "under a menu of the other one",
+            |desk| {
+                click_panel_composer(desk);
+                desk.app().open_menu = Some(crate::ui::thread_details::MENU.into());
+            },
+            (vec![], vec!["s"]),
+        ),
+        (
+            "beside an open menu",
+            |desk| {
+                desk.click_composer();
+                desk.app()
+                    .in_panel_pane(|app| app.open_menu = Some("model-picker".into()));
+            },
+            (vec![], vec!["a"]),
+        ),
+    ];
+    for (way, act, wanted) in ways {
+        let mut desk = two();
+        list(&mut desk, answered(row("a")));
+        list(&mut desk, answered(used("s", "a")));
+        act(&mut desk);
+        assert_eq!(asked(&mut desk), wanted, "{way}");
+    }
+}
+
+/// The panel's model picker is followed by the keyboard as the main one is, for its own thread.
+#[test]
+fn the_panels_picker_takes_the_arrows() {
+    let mut desk = two();
+    let models = json!([{"slug": "gpt", "name": "GPT"}, {"slug": "next", "name": "Next"}]);
+    desk.app().state.config["providers"][0]["models"] = models;
+    click_panel_composer(&mut desk);
+    desk.app()
+        .in_panel_pane(|app| app.open_menu = Some("model-picker".into()));
+    desk.steps(3);
+    desk.commands();
+    desk.key(egui::Key::ArrowDown, NONE);
+    desk.key(egui::Key::Enter, NONE);
+    let chosen = &desk.app().composer_selection;
+    let model = |id: &str| chosen.get(id).map(|chosen| chosen.model.as_str());
+    assert_eq!((model("a"), model("s")), (None, Some("next")));
+    assert_eq!(desk.commands(), [] as [Value; 0]);
+}

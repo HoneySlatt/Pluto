@@ -69,12 +69,7 @@ fn catalog() -> Vec<(Item, String)> {
                 id: command,
                 title: "",
                 page: 2,
-                // A command without a default binding may have no row.
-                target: if keys.is_empty() {
-                    "keybindings"
-                } else {
-                    command
-                },
+                target: command,
                 terms: "",
                 secondary: true,
                 auto_settlement: false,
@@ -171,7 +166,11 @@ impl App {
     /// [`search`] without the settings that no page shows now: this server lacks them.
     pub(crate) fn search_settings(&self, query: &str) -> Vec<Found> {
         let mut found = search(query, self.auto_settlement_available());
+        let known = crate::ui::keybindings::known_commands(&self.state.config["keybindings"]);
         found.retain(|found| match found.target.as_str() {
+            id if id.starts_with("keybinding-") => {
+                known.contains(&id.trim_start_matches("keybinding-"))
+            }
             TEXT_GENERATORS => self.has_text_generators(),
             LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
             id if SERVER.iter().any(|item| item.id == id) => {
@@ -684,6 +683,24 @@ const BEFORE: &[Item] = &[
         page: 1,
         target: "chat-width",
         terms: "wide full width column layout messages composer monitor",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "thread-details-items",
+        title: "Thread details",
+        page: 1,
+        target: "thread-details-items",
+        terms: "customize show hide panel card branch worktree servers automations lineage side chats",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
+        id: "sidebar-row-layout",
+        title: "Sidebar thread rows",
+        page: 1,
+        target: "sidebar-row-layout",
+        terms: "customize sidebar thread row card line branch worktree project pull request terminals provider hide",
         secondary: false,
         auto_settlement: false,
     },
@@ -1425,6 +1442,8 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("terminal.splitVertical", &["mod+shift+d"]),
     ("terminal.new", &["mod+n"]),
     ("terminal.close", &["mod+w"]),
+    ("terminal.previous", &["ctrl+alt+["]),
+    ("terminal.next", &["ctrl+alt+]"]),
     ("rightPanel.toggle", &["mod+alt+b"]),
     ("rightPanel.toggleMaximized", &[]),
     ("rightPanel.close", &["mod+w"]),
@@ -1432,6 +1451,7 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("diff.toggle", &["mod+d"]),
     ("preview.toggle", &["mod+shift+j"]),
     ("preview.refresh", &["mod+r"]),
+    ("preview.find", &["mod+f"]),
     ("preview.focusUrl", &["mod+l"]),
     ("preview.zoomIn", &["mod+=", "mod++"]),
     ("preview.zoomOut", &["mod+-"]),
@@ -1444,6 +1464,8 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("composer.dictation", &["mod+shift+d"]),
     ("composer.host", &["mod+shift+h"]),
     ("composer.effort", &["mod+shift+e"]),
+    ("composer.decreaseEffort", &["ctrl+shift+,"]),
+    ("composer.increaseEffort", &["ctrl+shift+."]),
     ("composer.mode", &["mod+shift+a"]),
     ("composer.workspace", &["mod+shift+x"]),
     ("composer.previousWorktree", &["mod+shift+l"]),
@@ -1478,7 +1500,9 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("thread.previous", &["mod+shift+["]),
     ("thread.next", &["mod+shift+]"]),
     ("thread.copyReference", &["mod+shift+c"]),
+    ("thread.toggleRead", &[]),
     ("thread.settle", &["mod+shift+s"]),
+    ("thread.regenerateTitle", &[]),
     ("thread.pin", &["mod+shift+p"]),
     ("thread.undo", &["mod+z"]),
     ("thread.jump.1", &["mod+1"]),

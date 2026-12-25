@@ -28,6 +28,11 @@ use base64::Engine as _;
 use eframe::egui;
 use serde_json::{Value, json};
 
+mod find;
+
+use find::Search;
+pub use find::{Found, Outcome};
+
 /// Chromium-family browsers that can run headless, by command name;
 /// `T3_PREVIEW_BROWSER` names another.
 const CANDIDATES: [&str; 9] = [
@@ -159,6 +164,11 @@ enum Request {
         tab: u64,
         expression: String,
     },
+    /// Marks the matches of a query on the page.
+    Find {
+        tab: u64,
+        search: Search,
+    },
     /// The element at a point, for the Design surface's comments.
     Inspect {
         tab: u64,
@@ -199,6 +209,8 @@ pub struct TabState {
     pub content_height: Option<f32>,
     /// Links a render tab's page opened, for the client to open elsewhere.
     pub links: Vec<String>,
+    /// What the last search of the page found.
+    pub found: Option<Found>,
     /// The element under the pointer while commenting (`ELEMENT_SCRIPT`).
     pub inspected: Option<Value>,
     /// Elements clicked while commenting, for the client to take.
@@ -296,6 +308,18 @@ impl Preview {
     pub fn evaluate(&self, tab: u64, expression: String) {
         self.send(Request::Evaluate { tab, expression });
     }
+    /// Marks the matches of `query` on the tab's page and goes `step` from the match `from`, or to
+    /// the first in view when it is 0; an empty query takes the marks away. The answer comes in the
+    /// tab's `found`, with `asked`.
+    pub fn find(&self, tab: u64, asked: u64, query: String, from: usize, step: i64) {
+        let search = Search {
+            asked,
+            query,
+            from,
+            step,
+        };
+        self.send(Request::Find { tab, search });
+    }
     /// The messages an MCP app posted since the last call.
     pub fn take_app_messages(&self, tab: u64) -> Vec<Value> {
         self.tabs
@@ -391,6 +415,37 @@ impl FakeBrowser {
     pub(crate) fn post(&self, tab: u64, message: Value) {
         let mut tabs = self.tabs.lock().expect("the tabs");
         tabs.entry(tab).or_default().app_messages.push(message);
+    }
+
+    /// Changes what the tab `tab` shows.
+    pub(crate) fn change(&self, tab: u64, change: impl FnOnce(&mut TabState)) {
+        change(self.tabs.lock().expect("the tabs").entry(tab).or_default());
+    }
+
+    /// The searches asked for since the last call (`Preview::find`), the other requests forgotten.
+    pub(crate) fn searches(&self) -> Vec<(u64, String, usize, i64)> {
+        let asked = self.inbox.try_iter().filter_map(|input| match input {
+            Input::Panel(Request::Find { search, .. }) => {
+                Some((search.asked, search.query, search.from, search.step))
+            }
+            _ => None,
+        });
+        asked.collect()
+    }
+
+    /// Whether the pointer was pressed on a page since the last call.
+    pub(crate) fn pressed(&self) -> bool {
+        let pressed = |input: &Input| {
+            matches!(
+                input,
+                Input::Panel(Request::Pointer {
+                    event: Pointer::Press { .. },
+                    ..
+                })
+            )
+        };
+        // Each is read, not only those up to the first press.
+        self.inbox.try_iter().filter(pressed).count() > 0
     }
 
     /// The addresses gone to since the last call.
@@ -633,6 +688,15 @@ enum Pending {
         tab: u64,
         pick: bool,
     },
+    /// The world that `search` runs in.
+    FindWorld {
+        tab: u64,
+        search: Search,
+    },
+    Find {
+        tab: u64,
+        asked: u64,
+    },
     Ignore,
 }
 
@@ -665,6 +729,19 @@ fn run(
     ctx: &egui::Context,
 ) -> Result<(), String> {
     let (_process, pipe, answers) = launch()?;
+    drive(pipe, answers, inbox, browser, tabs, ctx)
+}
+
+/// Carries the panel's requests to a browser that reads them on `pipe` and answers on `answers`,
+/// until either is gone.
+fn drive(
+    pipe: File,
+    answers: File,
+    inbox: Receiver<Input>,
+    browser: Sender<Input>,
+    tabs: &Mutex<HashMap<u64, TabState>>,
+    ctx: &egui::Context,
+) -> Result<(), String> {
     // The browser's messages, one per NUL-terminated chunk.
     std::thread::spawn(move || {
         let mut reader = BufReader::new(answers);
@@ -926,6 +1003,17 @@ fn run(
                             )?;
                         }
                     }
+                    Request::Find { tab, search } => {
+                        // Asked for at each search: the world of a page that left is no more.
+                        if let Some(page) = pages.get(&tab) {
+                            devtools.send(
+                                Some(&page.session),
+                                "Page.createIsolatedWorld",
+                                find::world(&page.target),
+                                Pending::FindWorld { tab, search },
+                            )?;
+                        }
+                    }
                     Request::Inspect { tab, x, y, pick } => {
                         if let Some(session) = session_of(&pages, tab) {
                             devtools.send(
@@ -983,6 +1071,30 @@ fn run(
                         }
                         state.inspected = element.clone();
                     });
+                }
+                Some(Pending::FindWorld { tab, search }) => {
+                    let Some(page) = pages.get(&tab) else {
+                        continue;
+                    };
+                    match result["executionContextId"].as_i64() {
+                        Some(world) => devtools.send(
+                            Some(&page.session),
+                            "Runtime.evaluate",
+                            find::evaluate(&search, world),
+                            Pending::Find {
+                                tab,
+                                asked: search.asked,
+                            },
+                        )?,
+                        None => {
+                            let found = find::answer(search.asked, &message);
+                            update(tab, &mut |state| state.found = Some(found));
+                        }
+                    }
+                }
+                Some(Pending::Find { tab, asked }) => {
+                    let found = find::answer(asked, &message);
+                    update(tab, &mut |state| state.found = Some(found));
                 }
                 Some(Pending::Created { tab, url, render }) => {
                     let Some(target) = result["targetId"].as_str() else {
@@ -1437,5 +1549,163 @@ mod tests {
         let missing = std::path::Path::new("/nonexistent/pluto-test-chromium");
         assert!(start(missing).is_err());
         assert!(!profile_path().exists());
+    }
+
+    /// A browser played by the test, at the other end of the pipes.
+    struct Browser {
+        requests: BufReader<File>,
+        answers: File,
+        preview: Preview,
+    }
+
+    impl Browser {
+        /// A browser with the tab 1 open on a page.
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            let (requests, pipe) = pipe().expect("a pipe");
+            let (answers, written) = super::pipe().expect("a pipe");
+            let (commands, inbox) = mpsc::channel();
+            let tabs = Arc::<Mutex<HashMap<u64, TabState>>>::default();
+            let (shared, browser) = (tabs.clone(), commands.clone());
+            let engine = std::thread::spawn(move || {
+                let _ = drive(
+                    File::from(pipe),
+                    File::from(answers),
+                    inbox,
+                    browser,
+                    &shared,
+                    &ctx,
+                );
+            });
+            let mut browser = Self {
+                requests: BufReader::new(File::from(requests)),
+                answers: File::from(written),
+                preview: Preview {
+                    commands,
+                    tabs,
+                    failure: Arc::default(),
+                    engine: Some(engine),
+                },
+            };
+            browser.preview.open(1, Some("https://a.test".into()));
+            let created = browser.until("Target.createTarget");
+            browser.answer(&created, json!({"targetId": "main-frame"}));
+            let attached = browser.until("Target.attachToTarget");
+            browser.answer(&attached, json!({"sessionId": "session"}));
+            browser.until("Page.navigate");
+            browser
+        }
+
+        fn request(&mut self) -> Value {
+            let mut chunk = Vec::new();
+            self.requests.read_until(0, &mut chunk).expect("a request");
+            chunk.pop();
+            serde_json::from_slice(&chunk).expect("a message")
+        }
+
+        /// The next request of `method`, those before it passed over.
+        fn until(&mut self, method: &str) -> Value {
+            loop {
+                let request = self.request();
+                if request["method"] == method {
+                    return request;
+                }
+            }
+        }
+
+        fn write(&mut self, message: Value) {
+            let mut bytes = message.to_string().into_bytes();
+            bytes.push(0);
+            self.answers.write_all(&bytes).expect("the client reads");
+        }
+
+        fn answer(&mut self, request: &Value, result: Value) {
+            self.write(json!({"id": request["id"], "result": result}));
+        }
+
+        fn refuse(&mut self, request: &Value, message: &str) {
+            self.write(json!({"id": request["id"], "error": {"code": -32000, "message": message}}));
+        }
+
+        /// What the search `asked` found, once the client knows.
+        fn found(&self, asked: u64) -> Found {
+            for _ in 0..500 {
+                let tab = self.preview.tab(1).expect("the tab");
+                if let Some(found) = tab.found.filter(|found| found.asked == asked) {
+                    return found;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no answer to {asked}")
+        }
+    }
+
+    /// A page's own world never has the words, and cannot change what counts them.
+    #[test]
+    fn a_page_is_searched_in_a_world_of_the_clients_own() {
+        let mut browser = Browser::new();
+        browser.preview.find(1, 7, "secret words".into(), 2, 1);
+        let asked = browser.request();
+        assert_eq!(asked["method"], "Page.createIsolatedWorld", "{asked}");
+        assert_eq!(asked["sessionId"], "session");
+        assert_eq!(asked["params"]["frameId"], "main-frame");
+        assert!(asked["params"]["grantUniveralAccess"].is_null());
+        browser.answer(&asked, json!({"executionContextId": 41}));
+        let search = browser.request();
+        assert_eq!(search["method"], "Runtime.evaluate");
+        assert_eq!(search["params"]["contextId"], 41);
+        assert!(
+            search["params"]["timeout"]
+                .as_u64()
+                .is_some_and(|ms| ms <= 2_000)
+        );
+        let expression = search["params"]["expression"].as_str().expect("a script");
+        assert!(
+            expression.ends_with(r#"("secret words",2,1)"#),
+            "{expression}"
+        );
+        let value = json!({"active": 3, "matches": 5});
+        browser.answer(
+            &search,
+            json!({"result": {"type": "object", "value": value}}),
+        );
+        let matches = Outcome::Matches {
+            active: 3,
+            matches: 5,
+        };
+        assert_eq!(browser.found(7).outcome, matches);
+
+        // The next page has a world of its own, with another number.
+        browser.write(
+            json!({"method": "Page.frameNavigated", "sessionId": "session",
+            "params": {"frame": {"id": "main-frame", "url": "https://b.test"}}}),
+        );
+        browser.until("Page.getNavigationHistory");
+        browser.preview.find(1, 8, "secret words".into(), 0, 0);
+        let asked = browser.until("Page.createIsolatedWorld");
+        browser.answer(&asked, json!({"executionContextId": 58}));
+        assert_eq!(browser.request()["params"]["contextId"], 58);
+    }
+
+    #[test]
+    fn a_search_that_does_not_end_is_not_a_page_without_a_match() {
+        let mut browser = Browser::new();
+        browser.preview.find(1, 1, "a".into(), 0, 0);
+        let asked = browser.request();
+        browser.answer(&asked, json!({"executionContextId": 41}));
+        let search = browser.request();
+        browser.refuse(&search, "Execution was terminated");
+        assert_eq!(browser.found(1).outcome, Outcome::Late);
+        // The page left before it had its world, or before it was searched.
+        browser.preview.find(1, 2, "a".into(), 0, 0);
+        let asked = browser.request();
+        browser.refuse(&asked, "No frame for given id found");
+        assert_eq!(browser.found(2).outcome, Outcome::Failed);
+        browser.preview.find(1, 3, "a".into(), 0, 0);
+        let asked = browser.request();
+        browser.answer(&asked, json!({"executionContextId": 41}));
+        let search = browser.request();
+        browser.refuse(&search, "Cannot find context with specified id");
+        assert_eq!(browser.found(3).outcome, Outcome::Failed);
     }
 }

@@ -14,10 +14,13 @@ use crate::model::Thread;
 use crate::protocol::{Action, Connection, Event, Route};
 use crate::ui::sidebar_layout::FOLDS;
 
+mod arrows;
 mod keys;
 mod lists;
 mod settings_rows;
+mod shown_rows;
 mod snoozing;
+mod thread_shortcuts;
 
 fn thread(id: &str, minute: u32, fields: Value) -> Value {
     let at = format!("2026-12-01T10:{minute:02}:00.000Z");

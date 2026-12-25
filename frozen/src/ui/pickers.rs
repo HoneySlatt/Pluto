@@ -1,12 +1,16 @@
 //! Composer pickers: model (`ProviderModelPicker.tsx`, `ModelPickerContent.tsx`),
 //! traits (`TraitsPicker.tsx`) and runtime mode (`runtimeModeConfig.ts`).
 //! Choices are composer draft state, sent with the next `thread.turn.start`.
-use eframe::egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{
+    Color32, CornerRadius, Event, FocusDirection, Id, Key, Modifiers, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
+};
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::model::{ModelSelection, is_retired};
 use crate::theme::{self, Weight, font};
+use crate::ui::settings_parts::{bring, show_focus};
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
 
 pub const RUNTIME_MODES: [(&str, &str, &str, &str); 4] = [
@@ -180,23 +184,13 @@ impl App {
             return None;
         }
         let model = self.model_entry(selection)?;
-        let option_of = |id: &str| -> Option<Value> {
-            let options = selection.options.as_ref()?;
-            match options {
-                Value::Array(list) => list
-                    .iter()
-                    .find(|o| o["id"] == id)
-                    .map(|o| o["value"].clone()),
-                _ => options.get(id).cloned(),
-            }
-        };
         let descriptors = model["capabilities"]["optionDescriptors"]
             .as_array()
             .cloned()
             .unwrap_or_default();
         let current = |descriptor: &Value| -> Value {
             let id = descriptor["id"].as_str().unwrap_or_default();
-            option_of(id).unwrap_or_else(|| descriptor_default(descriptor))
+            option_of(selection, id).unwrap_or_else(|| descriptor_default(descriptor))
         };
         // Owned strings first; menu entries borrow them.
         struct Row {
@@ -288,23 +282,26 @@ impl App {
             .collect();
         let index = widgets::menu(ui, &mut self.open_menu, menu, anchor, above, &entries)?;
         let row = &rows[index];
-        let mut next = selection.clone();
-        let options = match next.options.take() {
-            Some(Value::Array(mut list)) => {
-                match list.iter_mut().find(|o| o["id"] == row.descriptor.as_str()) {
-                    Some(entry) => entry["value"] = row.value.clone(),
-                    None => list.push(json!({"id": row.descriptor, "value": row.value})),
-                }
-                Value::Array(list)
-            }
-            Some(mut map) if map.is_object() => {
-                map[&row.descriptor] = row.value.clone();
-                map
-            }
-            _ => json!({ row.descriptor.clone(): row.value.clone() }),
-        };
-        next.options = Some(options);
-        Some(next)
+        Some(with_option(selection, &row.descriptor, &row.value))
+    }
+
+    /// `composer.increaseEffort` and `composer.decreaseEffort` (`stepReasoningEffort`): not while
+    /// a question has the composer, nor for a message of the queue, which keeps its model. A
+    /// provider's own subagent, in the panel, has no composer.
+    pub(crate) fn step_effort(&mut self, up: bool) {
+        let draft = self.selected.is_none();
+        let asked = matches!(
+            self.composer_mode(draft),
+            crate::ui::composer::Mode::Question(..)
+        );
+        if asked || self.editing_queued() || self.composer_rect.is_none() {
+            return;
+        }
+        let selection = self.composer_model_selection(draft);
+        let model = self.model_entry(&selection);
+        if let Some(next) = model.and_then(|model| reasoning_step(&model, &selection, up)) {
+            self.set_selection(draft, next);
+        }
     }
 
     pub(crate) fn runtime_menu(&mut self, ui: &mut Ui, anchor: Rect, draft: bool) {
@@ -543,7 +540,26 @@ impl App {
         let favorites = self.favorite_models.clone();
         let legacy_open = self.picker_legacy_open;
         let mut toggle_legacy = false;
+        // The Enter that opened the picker, chose a provider or unfolded a section picks no model:
+        // the one in use changes nothing but what has the keyboard.
+        let holder = ui.memory(|memory| memory.focused());
+        let step = (legacy_open, active.as_str(), holder);
+        widgets::fresh_answers(ui.ctx(), ui.id().with((menu, "keys")), step);
         widgets::popup(ui, &mut open, menu, rect, anchor, |ui, rect| {
+            let mut keys = PickerKeys::of(ui, &active);
+            let offered = |p: &&Value| {
+                ready(p) || setup.contains_key(p["instanceId"].as_str().unwrap_or_default())
+            };
+            let rail: Vec<Id> = std::iter::once(FAVORITES)
+                .chain(
+                    providers
+                        .iter()
+                        .filter(offered)
+                        .filter_map(|p| p["instanceId"].as_str()),
+                )
+                .map(|id| rail_id(ui, id))
+                .collect();
+            keys.along_rail(ui, &rail, rail_id(ui, &active), query.is_empty());
             let inner = rect.shrink(1.0);
             // Provider rail.
             let rail = Rect::from_min_size(inner.min, Vec2::new(SIDEBAR_WIDTH, inner.height()));
@@ -559,18 +575,19 @@ impl App {
             );
             let mut y = rail.top() + 12.0;
             let star = Rect::from_min_size(Pos2::new(rail.left() + 12.0, y), Vec2::splat(20.0));
-            if rail_button(
+            let response = rail_button(
                 ui,
                 star,
-                "rail-favorites",
+                FAVORITES,
                 ("star-filled", theme::foreground()),
                 active == FAVORITES,
                 true,
                 rail.right(),
             )
-            .on_hover_text("Favorites")
-            .clicked()
-            {
+            .on_hover_text("Favorites");
+            widgets::name_button(&response, "Favorites");
+            if response.clicked() {
+                back_to_search(ui, &response);
                 switch_provider = Some(FAVORITES.into());
             }
             ui.painter().rect_filled(
@@ -599,7 +616,7 @@ impl App {
                 let response = rail_button(
                     ui,
                     slot,
-                    &format!("rail-{id}"),
+                    &id,
                     (
                         icon,
                         if enabled {
@@ -633,8 +650,10 @@ impl App {
                         None => format!("{label} — {kind}."),
                     }
                 };
+                widgets::name_button(&response, &tooltip);
                 let response = response.on_hover_text(tooltip);
                 if enabled && response.clicked() {
+                    back_to_search(ui, &response);
                     switch_provider = Some(id);
                 }
                 y += 40.0;
@@ -661,7 +680,9 @@ impl App {
                 Pos2::new(content.left() + 13.0, content.top() + 9.0),
                 Vec2::new(content.width() - 25.0, 33.0),
             );
-            widgets::combobox_search(ui, search, &mut new_query, "Search models...");
+            keys.search(ui, |ui| {
+                widgets::combobox_search(ui, search, &mut new_query, "Search models...")
+            });
 
             // Models of the active provider (or favorites), legacy ones folded.
             let needle = new_query.trim().to_lowercase();
@@ -800,27 +821,43 @@ impl App {
                     content.bottom() - 8.0 - notices_height,
                 ),
             );
+            let rows: Vec<&(String, String, Value)> = current
+                .iter()
+                .chain(if legacy_open {
+                    legacy.iter()
+                } else {
+                    [].iter()
+                })
+                .collect();
+            let row_key = |(id, _, model): &(String, String, Value)| {
+                format!("{id}/{}", model["slug"].as_str().unwrap_or_default())
+            };
+            let pick = |(id, _, model): &(String, String, Value)| ModelSelection {
+                instance_id: id.clone(),
+                model: model["slug"].as_str().unwrap_or_default().to_owned(),
+                options: None,
+            };
+            let mut lines: Vec<String> = rows.iter().map(|row| row_key(row)).collect();
+            if !legacy.is_empty() {
+                lines.push(LEGACY.to_owned());
+            }
+            let selected = format!("{}/{}", selection.instance_id, selection.model);
+            let (highlight, follow) = keys.along_rows(ui, &lines, &selected, &new_query);
+            if let Some(shift) = keys.enter(ui) {
+                match rows.get(highlight) {
+                    // Shift+Enter, like Shift+click, adds or removes a model.
+                    Some(row) if fanout_picking && shift => fanout_toggle = Some(pick(row)),
+                    Some(row) => chosen = Some(pick(row)),
+                    None => toggle_legacy = !legacy.is_empty(),
+                }
+            }
             let mut list_ui = ui.new_child(eframe::egui::UiBuilder::new().max_rect(list));
             eframe::egui::ScrollArea::vertical()
                 .id_salt("model-list")
                 .show(&mut list_ui, |ui| {
-                    let rows: Vec<&(String, String, Value)> = current
-                        .iter()
-                        .chain(if legacy_open {
-                            legacy.iter()
-                        } else {
-                            [].iter()
-                        })
-                        .collect();
                     // The first nine rows answer `modelPicker.jump.N`.
-                    if let Some((provider_id, _, model)) =
-                        jump.and_then(|n| rows.get(n.wrapping_sub(1)))
-                    {
-                        chosen = Some(ModelSelection {
-                            instance_id: provider_id.clone(),
-                            model: model["slug"].as_str().unwrap_or_default().to_owned(),
-                            options: None,
-                        });
+                    if let Some(row) = jump.and_then(|n| rows.get(n.wrapping_sub(1))) {
+                        chosen = Some(pick(row));
                     }
                     if rows.is_empty() && legacy.is_empty() && notices.is_empty() {
                         widgets::text(
@@ -832,8 +869,8 @@ impl App {
                             16.0,
                         );
                     }
-                    for (index, (provider_id, provider_name, model)) in rows.into_iter().enumerate()
-                    {
+                    for (index, line) in rows.into_iter().enumerate() {
+                        let (provider_id, provider_name, model) = line;
                         let slug = model["slug"].as_str().unwrap_or_default();
                         let label = model["displayName"]
                             .as_str()
@@ -844,23 +881,19 @@ impl App {
                         let response = ui.interact(
                             row,
                             ui.id().with(("model-row", provider_id, slug)),
-                            Sense::click(),
+                            // The arrows go through the rows, from the search.
+                            Sense::click() - Sense::FOCUSABLE,
                         );
                         let is_selected =
                             selection.instance_id == *provider_id && selection.model == slug;
+                        response.widget_info(|| {
+                            let kind = eframe::egui::WidgetType::SelectableLabel;
+                            eframe::egui::WidgetInfo::selected(kind, true, is_selected, label)
+                        });
                         let fanned = fanout
                             .iter()
                             .any(|s| s.instance_id == *provider_id && s.model == slug);
-                        if is_selected {
-                            ui.painter().rect_filled(
-                                row,
-                                CornerRadius::same(6),
-                                theme::overlay(0.078),
-                            );
-                        } else if response.hovered() {
-                            ui.painter()
-                                .rect_filled(row, CornerRadius::same(6), theme::accent());
-                        }
+                        keys.row(ui, &response, &lines[index], index == highlight, follow);
                         let label_width = widgets::text(
                             ui,
                             row.min + Vec2::new(8.0, 4.0),
@@ -869,8 +902,16 @@ impl App {
                             theme::foreground(),
                             16.5,
                         );
+                        let mut after = row.min + Vec2::new(16.0 + label_width.x, 6.5);
+                        // The fill is the highlight's alone, as in T3.
+                        if is_selected {
+                            let check =
+                                Rect::from_min_size(after - Vec2::new(0.0, 1.0), Vec2::splat(14.0));
+                            theme::paint_icon(ui, "check", check, 14.0, theme::foreground());
+                            after.x += 22.0;
+                        }
                         if model["badge"] == "new" {
-                            paint_new_badge(ui, row.min + Vec2::new(16.0 + label_width.x, 6.5));
+                            paint_new_badge(ui, after);
                         }
                         let driver = providers
                             .iter()
@@ -931,7 +972,7 @@ impl App {
                         if let Some(shortcut) = shortcut {
                             paint_kbd(ui, &shortcut, star_rect.left() + 2.0, row.center().y);
                         }
-                        if widgets::icon_button(
+                        let star = widgets::icon_button(
                             ui,
                             star_rect,
                             ("favorite", &key),
@@ -947,21 +988,19 @@ impl App {
                             } else {
                                 "Add to favorites"
                             },
-                        )
-                        .clicked()
-                        {
+                        );
+                        show_focus(ui, &star, star_rect, theme::CONTROL_RADIUS);
+                        if star.gained_focus() {
+                            bring(ui, row);
+                        }
+                        if star.clicked() {
                             toggle_favorite = Some(key);
                         } else if response.clicked() {
-                            let pick = ModelSelection {
-                                instance_id: provider_id.clone(),
-                                model: slug.to_owned(),
-                                options: None,
-                            };
                             // Shift+click adds or removes a model.
                             if fanout_picking && ui.input(|i| i.modifiers.shift) {
-                                fanout_toggle = Some(pick);
+                                fanout_toggle = Some(pick(line));
                             } else {
-                                chosen = Some(pick);
+                                chosen = Some(pick(line));
                             }
                         }
                         ui.add_space(2.0);
@@ -969,12 +1008,15 @@ impl App {
                     if !legacy.is_empty() {
                         let (row, _) =
                             ui.allocate_exact_size(Vec2::new(list.width(), 45.0), Sense::hover());
-                        let response =
-                            ui.interact(row, ui.id().with("legacy-models"), Sense::click());
-                        if response.hovered() {
-                            ui.painter()
-                                .rect_filled(row, CornerRadius::same(6), theme::accent());
-                        }
+                        let id = ui.id().with("legacy-models");
+                        let response = ui.interact(row, id, Sense::click() - Sense::FOCUSABLE);
+                        response.widget_info(|| {
+                            let kind = eframe::egui::WidgetType::CollapsingHeader;
+                            let name = "Legacy models";
+                            eframe::egui::WidgetInfo::selected(kind, true, legacy_open, name)
+                        });
+                        let highlighted = highlight + 1 == lines.len();
+                        keys.row(ui, &response, LEGACY, highlighted, follow);
                         widgets::text(
                             ui,
                             row.min + Vec2::new(8.0, 4.0),
@@ -1011,6 +1053,7 @@ impl App {
                         }
                     }
                 });
+            keys.keep(ui);
         });
         self.open_menu = open;
         self.picker_query = new_query;
@@ -1099,6 +1142,87 @@ pub(crate) fn descriptor_default(descriptor: &Value) -> Value {
         .and_then(|options| options.iter().find(|o| o["isDefault"] == true))
         .map(|o| o["id"].clone())
         .unwrap_or(Value::Null)
+}
+
+/// The value `selection` gives the option `id`. Options may be a map (composer drafts) or
+/// `[{id, value}]` (server settings).
+fn option_of(selection: &ModelSelection, id: &str) -> Option<Value> {
+    match selection.options.as_ref()? {
+        Value::Array(list) => list
+            .iter()
+            .find(|option| option["id"] == id)
+            .map(|option| option["value"].clone()),
+        map => map.get(id).cloned(),
+    }
+}
+
+/// `selection` with `value` for its option `id`, its options in the shape they had.
+fn with_option(selection: &ModelSelection, id: &str, value: &Value) -> ModelSelection {
+    let mut next = selection.clone();
+    next.options = Some(match next.options.take() {
+        Some(Value::Array(mut list)) => {
+            match list.iter_mut().find(|option| option["id"] == id) {
+                Some(option) => option["value"] = value.clone(),
+                None => list.push(json!({"id": id, "value": value})),
+            }
+            Value::Array(list)
+        }
+        Some(mut map) if map.is_object() => {
+            map[id] = value.clone();
+            map
+        }
+        _ => json!({ id: value }),
+    });
+    next
+}
+
+/// `REASONING_EFFORT_OPTION_IDS`, for the agents that do not say which of their options it is.
+const EFFORT_OPTIONS: [&str; 8] = [
+    "reasoningEffort",
+    "effort",
+    "reasoning",
+    "variant",
+    "reasoning_effort",
+    "thinking_level",
+    "thought_level",
+    "thinking",
+];
+
+/// `getReasoningTraitStep`: `selection` with `model`'s next level of reasoning, or the one before;
+/// after the last comes the first. `None` when there is no other to choose.
+pub(crate) fn reasoning_step(
+    model: &Value,
+    selection: &ModelSelection,
+    up: bool,
+) -> Option<ModelSelection> {
+    let descriptor = model["capabilities"]["optionDescriptors"]
+        .as_array()?
+        .iter()
+        .find(|descriptor| {
+            let id = descriptor["id"].as_str().unwrap_or_default();
+            descriptor["type"] == "select"
+                && (descriptor["role"] == "reasoning" || EFFORT_OPTIONS.contains(&id))
+        })?;
+    let id = descriptor["id"].as_str()?;
+    // A level that only words in the message give is walked past.
+    let typed = descriptor["promptInjectedValues"].as_array();
+    let offered = |level: &Value| !typed.is_some_and(|typed| typed.contains(level));
+    let levels = descriptor["options"].as_array()?.iter();
+    let mut levels: Vec<&Value> = levels.map(|option| &option["id"]).collect();
+    if levels.iter().filter(|level| offered(level)).count() < 2 {
+        return None;
+    }
+    if !up {
+        levels.reverse();
+    }
+    let place = |value: Value| levels.iter().position(|level| **level == value);
+    let current = option_of(selection, id)
+        .and_then(place)
+        .or_else(|| place(descriptor_default(descriptor)));
+    let after = current.map_or(0, |current| current + 1);
+    let round = levels.iter().cycle().skip(after).take(levels.len());
+    let next = round.copied().find(|level| offered(level))?;
+    Some(with_option(selection, id, next))
 }
 
 /// `formatProviderDriverKindLabel`: "claudeAgent" reads "Claude Agent".
@@ -1255,22 +1379,241 @@ fn provider_status_message(provider: &Value) -> String {
     }
 }
 
+/// The row that unfolds the older models, among the keys of the models' rows.
+const LEGACY: &str = "legacy-models";
+
+fn rail_id(ui: &Ui, provider: &str) -> Id {
+    ui.id().with(format!("rail-{provider}"))
+}
+
+/// A chosen button of the rail gives the keyboard to the search, which takes it when nothing else
+/// has it. The key that chose it does not pick a model there as well.
+fn back_to_search(ui: &Ui, button: &Response) {
+    button.surrender_focus();
+    ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+}
+
+/// The keyboard in an open model picker (`ModelPickerContent.tsx`, `ModelPickerSidebar.tsx`): the
+/// search keeps it, and the arrows go through the rows from there. Left, before any search, and
+/// Shift+Tab go to the rail, where up and down change the button and Right comes back.
+#[derive(Clone, Default)]
+struct PickerKeys {
+    /// The frame that last drew the picker.
+    frame: u64,
+    provider: String,
+    query: String,
+    /// The search field.
+    search: Option<Id>,
+    /// The highlighted row, by its key: the list may change under it. Without one, the model in
+    /// use, or the first row of a search.
+    row: Option<String>,
+    /// Its row has been brought into view.
+    placed: bool,
+    /// Space was pressed out of the search, and is held: it is no word of it.
+    spaced: bool,
+}
+
+impl PickerKeys {
+    /// Those of the picker drawn in `ui`, which shows `provider`: the thread in the panel has its
+    /// own.
+    fn of(ui: &Ui, provider: &str) -> Self {
+        let known: Option<Self> = ui.data(|data| data.get_temp(ui.id().with("picker-keys")));
+        let frame = ui.ctx().cumulative_frame_nr();
+        let mut keys = known
+            .filter(|keys| keys.frame + 1 >= frame)
+            .unwrap_or_else(|| Self {
+                spaced: ui.input(|input| input.key_down(Key::Space)),
+                ..Self::default()
+            });
+        keys.frame = frame;
+        keys.leave_space(ui);
+        if keys.provider != provider {
+            keys.provider = provider.to_owned();
+            (keys.row, keys.placed) = (None, false);
+        }
+        keys
+    }
+
+    /// Takes from the search the character of a Space that pressed something else: what it presses
+    /// gives the search the keyboard, in this frame or while the key is held.
+    fn leave_space(&mut self, ui: &Ui) {
+        let searching = self.searching(ui);
+        ui.input_mut(|input| {
+            let pressed = |event: &Event| {
+                matches!(
+                    event,
+                    Event::Key {
+                        key: Key::Space,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            };
+            if input.events.iter().any(pressed) {
+                self.spaced = !searching;
+            }
+            if self.spaced {
+                let space = |event: &Event| matches!(event, Event::Text(text) if text == " ");
+                input.events.retain(|event| !space(event));
+                self.spaced = input.key_down(Key::Space);
+            }
+        });
+    }
+
+    fn keep(self, ui: &Ui) {
+        ui.data_mut(|data| data.insert_temp(ui.id().with("picker-keys"), self));
+    }
+
+    /// Moves between the search and the `rail`, whose button in use is `active`.
+    fn along_rail(&self, ui: &Ui, rail: &[Id], active: Id, before_search: bool) {
+        let holder = ui.memory(|memory| memory.focused());
+        let at = holder.and_then(|id| rail.iter().position(|button| *button == id));
+        let searching = holder.is_some() && holder == self.search;
+        if at.is_none() && !searching {
+            return;
+        }
+        let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
+        let left = (at.is_some() || before_search) && pressed(Modifiers::NONE, Key::ArrowLeft);
+        let right = at.is_some() && pressed(Modifiers::NONE, Key::ArrowRight);
+        let to = match at {
+            None if left || pressed(Modifiers::SHIFT, Key::Tab) => {
+                let button = rail.iter().find(|button| **button == active);
+                button.or(rail.first()).copied()
+            }
+            None => None,
+            Some(_) if right => self.search,
+            Some(at) if pressed(Modifiers::NONE, Key::ArrowDown) => {
+                Some(rail[(at + 1) % rail.len()])
+            }
+            Some(at) if pressed(Modifiers::NONE, Key::ArrowUp) => {
+                Some(rail[(at + rail.len() - 1) % rail.len()])
+            }
+            Some(_) => None,
+        };
+        if left || to.is_some() {
+            // egui has its own idea of what stands on that side.
+            ui.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+        }
+        if let Some(to) = to {
+            ui.memory_mut(|memory| memory.request_focus(to));
+        }
+    }
+
+    /// Draws the search, which asks for the keyboard at every frame: another control of the picker
+    /// that has it keeps it.
+    fn search(&mut self, ui: &mut Ui, field: impl FnOnce(&mut Ui) -> Response) {
+        let holder = ui.memory(|memory| memory.focused());
+        let field = field(ui);
+        self.search = Some(field.id);
+        let other = holder.filter(|id| {
+            let control = ui.ctx().read_response(*id);
+            *id != field.id && control.is_some_and(|control| control.layer_id == ui.layer_id())
+        });
+        if let Some(id) = other {
+            ui.memory_mut(|memory| memory.request_focus(id));
+            return;
+        }
+        // A field asked for anew at each frame does not keep its arrows: egui would leave it.
+        let arrows = [
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+        ];
+        if ui.input(|i| arrows.iter().any(|key| i.key_pressed(*key))) {
+            ui.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+        }
+    }
+
+    fn searching(&self, ui: &Ui) -> bool {
+        let field = self.search;
+        field.is_some_and(|id| ui.memory(|memory| memory.has_focus(id)))
+    }
+
+    /// The highlighted row among `lines`, and whether it is to be brought into view.
+    fn along_rows(
+        &mut self,
+        ui: &Ui,
+        lines: &[String],
+        selected: &str,
+        query: &str,
+    ) -> (usize, bool) {
+        if self.query != query {
+            self.query = query.to_owned();
+            (self.row, self.placed) = (None, false);
+        }
+        let place = |key: &str| lines.iter().position(|line| line == key);
+        let known = self.row.as_deref().and_then(place);
+        let known = known.or_else(|| place(selected).filter(|_| query.trim().is_empty()));
+        let mut at = known.unwrap_or(0);
+        if self.searching(ui) && !lines.is_empty() {
+            let count = lines.len();
+            let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            let (down, up) = (pressed(Key::ArrowDown), pressed(Key::ArrowUp));
+            if down != up {
+                at = (at + if down { 1 } else { count - 1 }) % count;
+                self.placed = false;
+            }
+        }
+        self.row = lines.get(at).cloned();
+        (at, !std::mem::replace(&mut self.placed, true))
+    }
+
+    /// Whether Enter answers the search, and with Shift.
+    fn enter(&self, ui: &Ui) -> Option<bool> {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let enter = self.searching(ui)
+            && ui.input_mut(|i| {
+                i.consume_key(Modifiers::NONE, Key::Enter)
+                    || i.consume_key(Modifiers::SHIFT, Key::Enter)
+            });
+        enter.then_some(shift)
+    }
+
+    /// Paints the highlight of a row, which the pointer takes as it moves over it.
+    fn row(&mut self, ui: &Ui, row: &Response, key: &str, highlighted: bool, follow: bool) {
+        if row.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+            self.row = Some(key.to_owned());
+        }
+        if highlighted {
+            ui.painter()
+                .rect_filled(row.rect, CornerRadius::same(6), highlight_fill());
+            if follow {
+                bring(ui, row.rect);
+            }
+        }
+    }
+}
+
+/// `data-highlighted:bg-foreground/[0.09]`.
+fn highlight_fill() -> Color32 {
+    theme::overlay(0.09)
+}
+
 /// Provider rail button with the active indicator pill on the rail edge.
 fn rail_button(
     ui: &mut Ui,
     slot: Rect,
-    id: &str,
+    provider: &str,
     (icon, tint): (&str, Color32),
     active: bool,
     enabled: bool,
     rail_right: f32,
-) -> eframe::egui::Response {
+) -> Response {
     let hit = slot.expand(8.0);
-    let response = ui.interact(hit, ui.id().with(id), Sense::click());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        // Inert, it still says why.
+        Sense::hover()
+    };
+    let response = ui.interact(hit, rail_id(ui, provider), sense);
     if response.hovered() && !active && enabled {
         ui.painter()
             .rect_filled(hit, CornerRadius::same(8), theme::accent());
     }
+    show_focus(ui, &response, hit.shrink(1.0), 7);
     theme::paint_icon(ui, icon, slot, 20.0, tint);
     if active {
         ui.painter().rect(
@@ -1351,6 +1694,9 @@ fn paint_kbd(ui: &Ui, label: &str, right: f32, center_y: f32) {
     );
     widgets::text_in(ui, text, label, label_font, theme::muted_foreground());
 }
+
+#[cfg(test)]
+mod key_tests;
 
 #[cfg(test)]
 mod tests {

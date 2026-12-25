@@ -27,6 +27,7 @@ pub(crate) enum Next {
 }
 
 /// What waits on a command's receipt.
+#[derive(Default)]
 pub(crate) struct Continuation {
     /// The error toast's title when the server refuses it.
     pub failure: &'static str,
@@ -35,6 +36,8 @@ pub(crate) struct Continuation {
     pub busy: Option<String>,
     /// What the undo notice offers once the server took it.
     pub undo: Option<crate::ui::undo::Undoable>,
+    /// The restart of a thread's session that goes on once the server took it.
+    pub restart: Option<crate::ui::session_restart::Restart>,
 }
 
 /// A move waiting for the shell to show the thread parked.
@@ -55,6 +58,7 @@ impl App {
                 advance: None,
                 busy: None,
                 undo: None,
+                restart: None,
             },
         );
     }
@@ -78,6 +82,7 @@ impl App {
                     commands: vec![pin],
                     failure: "Failed to undo unpin",
                 }),
+                restart: None,
             },
         );
     }
@@ -97,6 +102,7 @@ impl App {
                     commands: vec![crate::model::command("thread.unarchive", thread_id)],
                     failure: "Failed to undo archive",
                 }),
+                restart: None,
             },
         );
     }
@@ -112,11 +118,12 @@ impl App {
                 advance: None,
                 busy: Some(busy.to_owned()),
                 undo: None,
+                restart: None,
             },
         );
     }
 
-    fn dispatch_with(&mut self, command: Value, continuation: Continuation) {
+    pub(crate) fn dispatch_with(&mut self, command: Value, continuation: Continuation) {
         if let Some(id) = command["commandId"].as_str() {
             self.pending_commands.insert(id.to_owned(), continuation);
         }
@@ -192,6 +199,7 @@ impl App {
                 advance,
                 busy: None,
                 undo,
+                restart: None,
             },
         );
     }
@@ -232,6 +240,13 @@ impl App {
         Some(Next::Draft(project))
     }
 
+    /// The receipts that were waited for never come: nothing follows them, and the buttons of the
+    /// notices can be pressed again.
+    pub(crate) fn commands_lost(&mut self) {
+        self.pending_commands.clear();
+        self.notice_busy.clear();
+    }
+
     /// A command's receipt (`ok`) or refusal (`message`): true when it was
     /// one of the commands followed here.
     pub(crate) fn command_settled(&mut self, id: &str, refusal: Option<&str>) -> bool {
@@ -256,6 +271,9 @@ impl App {
             None => {
                 if let Some(undoable) = continuation.undo {
                     self.undo.push(undoable);
+                }
+                if let Some(restart) = continuation.restart {
+                    self.continue_restart(restart);
                 }
                 if let Some((thread, park, next)) = continuation.advance {
                     self.advance = Some(Advance {

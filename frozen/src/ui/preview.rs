@@ -21,6 +21,8 @@ use crate::preview::{KeyStroke, Pointer, Preview};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
+mod find;
+
 #[derive(Default)]
 pub(crate) struct PreviewUi {
     pub(crate) engine: Option<Preview>,
@@ -39,6 +41,17 @@ pub(crate) struct PreviewUi {
     last_press: Option<(f64, Pos2, u32)>,
     /// When each tab started loading (the progress bar).
     loading_since: HashMap<u64, f64>,
+    /// The find on the page, while its bar is open, and the searches asked for so far.
+    find: Option<find::Find>,
+    asks: u64,
+    surface: find::Surface,
+    /// The page that last had the keyboard.
+    focused_page: Option<egui::Id>,
+}
+
+/// What a page takes the keyboard with.
+fn page_id(ui: &Ui, tab: u64) -> egui::Id {
+    ui.id().with(("preview-page", tab))
 }
 
 /// `PreviewChromeRow` in the inline panel: `h-7` with `mb-3` below.
@@ -175,6 +188,10 @@ impl App {
                 engine.set_visible(new, true);
             }
             self.preview.shown = drawn;
+            // The bar went with its page, and its marks: the next page starts without them.
+            if self.preview.find.is_some() && drawn.is_none() {
+                self.close_page_find();
+            }
         }
     }
 
@@ -199,20 +216,25 @@ impl App {
             Pos2::new(body.left() + 8.0, body.top()),
             Vec2::new(body.width() - 16.0, CHROME),
         );
+        self.browser_drawn(ui, body, tab);
         self.preview_chrome(ui, chrome, tab, &state);
         let page = Rect::from_min_max(
             Pos2::new(body.left(), chrome.bottom() + CHROME_GAP),
             body.max,
         );
         if let Some(error) = failure.or(state.error.clone()) {
+            self.close_page_find();
             centered_note(ui, page, &error);
             return;
         }
         if idle && !state.loading {
+            self.close_page_find();
             self.preview_empty_state(ui, page, tab);
             return;
         }
+        self.page_find_room(page);
         self.preview_page(ui, page, tab, &state);
+        self.page_find_bar(ui, &state);
         if server {
             self.server_tab_overlay(ui, page, tab);
         }
@@ -679,7 +701,7 @@ impl App {
             return state.frame.is_some();
         }
         // Input.
-        let id = ui.id().with(("preview-page", tab));
+        let id = page_id(ui, tab);
         let response = ui.interact(area, id, Sense::click_and_drag());
         if response.hovered() || response.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
@@ -689,6 +711,7 @@ impl App {
         }
         let focused = ui.memory(|m| m.has_focus(id));
         if focused {
+            self.preview.focused_page = Some(id);
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,
@@ -704,6 +727,8 @@ impl App {
         let now = ui.input(|i| i.time);
         let events = ui.input(|i| i.events.clone());
         let local = |pos: Pos2| (pos.x - area.left(), pos.y - area.top());
+        let bar = self.preview.surface.bar;
+        let on_page = |pos: Pos2| area.contains(pos) && !bar.is_some_and(|bar| bar.contains(pos));
         let local_engine = self.preview.engine.as_ref().filter(|_| !server);
         let browser = &self.server_browser;
         let pointer_to = |event: Pointer, bits: u32| match local_engine {
@@ -721,7 +746,7 @@ impl App {
         for event in &events {
             match event {
                 egui::Event::PointerMoved(pos)
-                    if (area.contains(*pos) && self.preview.pressed.is_none())
+                    if (on_page(*pos) && self.preview.pressed.is_none())
                         || self.preview.pressed.is_some_and(|(t, _)| t == tab) =>
                 {
                     if self.preview.pointer != Some(*pos) {
@@ -744,7 +769,7 @@ impl App {
                     };
                     let (x, y) = local(*pos);
                     let bits = modifier_bits(*modifiers);
-                    if *pressed && area.contains(*pos) {
+                    if *pressed && on_page(*pos) {
                         let clicks = match self.preview.last_press {
                             Some((at, last, count))
                                 if now - at < 0.5 && last.distance(*pos) < 5.0 =>

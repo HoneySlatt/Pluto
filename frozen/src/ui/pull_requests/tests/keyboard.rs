@@ -217,6 +217,26 @@ fn the_page_takes_no_key_that_is_not_its_own() {
     assert!(first(&forge) > 5);
 }
 
+/// The arrows are the threads' while one of their rows has the keyboard, and the page's again once
+/// the list let go of it.
+#[test]
+fn the_list_of_the_threads_and_the_page_share_the_arrows() {
+    let mut forge = with_body(paragraphs(300), SIZE);
+    forge.open(12);
+    forge.client.click("Paragraph 5.");
+    forge.reach("Another thread, Engine");
+    forge.client.press(Key::ArrowDown);
+    assert_eq!(forge.focused(), "Mend the mill, Engine");
+    forge.client.press(Key::ArrowUp);
+    assert_eq!(forge.focused(), "Another thread, Engine");
+    let still = place(&forge, 8);
+    forge.client.press(Key::Escape);
+    assert_eq!(forge.focused(), "");
+    forge.client.press(Key::ArrowDown);
+    assert_eq!(forge.focused(), "", "no row takes it back");
+    assert_eq!(place(&forge, 8), still - 40.0);
+}
+
 #[test]
 fn tab_reaches_a_link_far_in_a_long_text() {
     let link = "[far](https://far.example/)\n\n";

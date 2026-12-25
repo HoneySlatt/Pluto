@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::app::App;
 use crate::model::Thread;
 use crate::timeline::parse_time;
+use crate::ui::shown_items::RowItems;
 use crate::ui::sidebar::{Sections, sections, sort_settled};
 
 /// The client setting that keeps which groups are turned away from how their section starts.
@@ -21,6 +22,8 @@ pub(crate) const FOLDS: &str = "plutoTurnedThreadGroups";
 
 /// A card and its margins (`py-0.5`), measured.
 pub(crate) const CARD_SLOT: f32 = 83.0;
+/// A card's last line, which folds away when it has nothing to say (`sidebarCardHeightRem`).
+pub(crate) const CARD_DETAILS: f32 = 18.0;
 /// The other rows are 1px apart (`gap-px`).
 pub(crate) const LIST_GAP: f32 = 1.0;
 /// `h-9`.
@@ -55,6 +58,28 @@ pub(crate) struct View {
     snoozed_open: bool,
     settled_open: bool,
     folds: Vec<String>,
+    /// What the rows show.
+    items: RowItems,
+    /// The threads of which a terminal runs something, in order, when the rows show it.
+    terminals: Vec<String>,
+}
+
+impl View {
+    /// The height of a row, and the gap under it.
+    fn height(&self, section: Section, row: &Row) -> (f32, f32) {
+        match (row, is_shelf(section)) {
+            (Row::Heading(_), _) | (_, true) => (SLIM_HEIGHT, LIST_GAP),
+            // A member keeps its last line, unless nothing can be there.
+            (Row::Member { .. }, false) if self.items.any_details() => (MEMBER_HEIGHT, LIST_GAP),
+            (Row::Member { .. }, false) => (SLIM_HEIGHT, LIST_GAP),
+            // A card holds its margins.
+            (Row::Thread(thread), false) => {
+                let terminal = self.terminals.binary_search(&thread.id).is_ok();
+                let folds = !self.items.has_details(thread, terminal);
+                (CARD_SLOT - if folds { CARD_DETAILS } else { 0.0 }, 0.0)
+            }
+        }
+    }
 }
 
 /// A group as one section lists it: a group with members in two sections has two headings.
@@ -109,13 +134,8 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    fn push(&mut self, section: Section, row: Row) {
-        let (height, gap) = match (&row, is_shelf(section)) {
-            (Row::Heading(_), _) | (_, true) => (SLIM_HEIGHT, LIST_GAP),
-            (Row::Member { .. }, false) => (MEMBER_HEIGHT, LIST_GAP),
-            // A card holds its margins.
-            (Row::Thread(_), false) => (CARD_SLOT, 0.0),
-        };
+    fn push(&mut self, view: &View, section: Section, row: Row) {
+        let (height, gap) = view.height(section, &row);
         self.entries.push(Entry {
             row,
             top: self.height,
@@ -252,7 +272,7 @@ impl Layout {
                 Section::Settled => sort_settled(&mut threads),
                 Section::Snoozed if !view.snoozed_open => {
                     if let Some(open) = threads.into_iter().find(|t| is_open(t)) {
-                        block.push(section, Row::Thread(shared(open)));
+                        block.push(&view, section, Row::Thread(shared(open)));
                     }
                     return block;
                 }
@@ -261,7 +281,7 @@ impl Layout {
             for unit in arrange(section, threads, &visible) {
                 let members = match unit {
                     Unit::Thread(thread) => {
-                        block.push(section, Row::Thread(shared(thread)));
+                        block.push(&view, section, Row::Thread(shared(thread)));
                         continue;
                     }
                     Unit::Group(members) => members,
@@ -287,7 +307,7 @@ impl Layout {
                     pull_requests: pull_requests(&members),
                     members: members.iter().map(|thread| shared(thread)).collect(),
                 });
-                block.push(section, Row::Heading(heading));
+                block.push(&view, section, Row::Heading(heading));
                 let shown: Vec<&Thread> = members
                     .into_iter()
                     .filter(|thread| !folded || is_open(thread))
@@ -299,7 +319,7 @@ impl Layout {
                         heading,
                         last: index + 1 == count,
                     };
-                    block.push(section, row);
+                    block.push(&view, section, row);
                 }
             }
             block
@@ -339,6 +359,10 @@ impl Layout {
                 .all(|(mine, current)| Arc::ptr_eq(mine, current))
     }
 
+    pub(crate) fn items(&self) -> RowItems {
+        self.view.items
+    }
+
     pub(crate) fn block(&self, section: Section) -> &Block {
         &self.blocks[section as usize]
     }
@@ -362,6 +386,12 @@ impl App {
     fn sidebar_view(&self, chats: bool) -> View {
         let config = &self.state.config;
         let elsewhere = self.state.projects.iter().filter(|p| self.is_chats(p));
+        let items = self.row_items();
+        let mut terminals: Vec<String> = match items.terminals {
+            true => self.running_terminals().cloned().collect(),
+            false => Vec::new(),
+        };
+        terminals.sort_unstable();
         View {
             scope: self.scoped_project().map(|project| project.id.clone()),
             elsewhere: match chats {
@@ -377,7 +407,16 @@ impl App {
             snoozed_open: self.snoozed_expanded,
             settled_open: self.settled_expanded,
             folds: self.thread_group_folds(),
+            items,
+            terminals,
         }
+    }
+
+    /// The thread of each terminal that runs something.
+    pub(crate) fn running_terminals(&self) -> impl Iterator<Item = &String> {
+        let terminals = self.terminal_metadata.iter();
+        let running = terminals.filter(|(_, terminal)| terminal["hasRunningSubprocess"] == true);
+        running.map(|((thread, _), _)| thread)
     }
 
     pub(crate) fn thread_group_folds(&self) -> Vec<String> {

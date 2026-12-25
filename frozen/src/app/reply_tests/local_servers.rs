@@ -148,6 +148,23 @@ fn a_thread_shows_its_own_servers_while_its_card_is_open() {
     assert_eq!(followed(&mut desk), [true]);
 }
 
+/// Left out of the card in Settings → Appearance, they are not asked for either.
+#[test]
+fn a_hidden_section_follows_nothing() {
+    let mut desk = opened(&[server(5173, "a")]);
+    assert!(desk.shows("Servers"));
+    desk.app().client_settings["threadDetailsItems"] = json!({"servers": false});
+    desk.steps(3);
+    assert!(!desk.shows("Servers"));
+    assert_eq!(followed(&mut desk), [false]);
+    card(&mut desk, false);
+    card(&mut desk, true);
+    assert_eq!(followed(&mut desk), UNCHANGED);
+    desk.app().client_settings["threadDetailsItems"] = json!({});
+    desk.steps(3);
+    assert_eq!(followed(&mut desk), [true]);
+}
+
 #[test]
 fn the_card_and_the_empty_browser_tab_share_one_subscription() {
     let mut desk = Desk::new();

@@ -15,8 +15,11 @@ use crate::app::App;
 use crate::model::Thread;
 use crate::theme::{self, Weight, font};
 use crate::timeline::parse_time;
+use crate::ui::settings_parts::show_focus;
+use crate::ui::shown_items::RowItems;
 use crate::ui::sidebar_drag::Dragged;
-use crate::ui::sidebar_layout::{CARD_SLOT, LIST_GAP, Layout, Row, is_shelf};
+use crate::ui::sidebar_keys::{Kind, Lines, let_go, line_id};
+use crate::ui::sidebar_layout::{CARD_SLOT, LIST_GAP, Row, is_shelf};
 use crate::ui::{project_icon, project_scope, widgets};
 
 const CARD_HEIGHT: f32 = 78.0; // h-[4.875rem]
@@ -129,13 +132,14 @@ impl App {
                 Sense::click(),
             )
             .on_hover_text("Unpin thread");
+        self.thread_button(ui, &response, rect.expand(2.0), "Unpin thread", thread);
         let (icon, color) = if response.hovered() {
             ("pin-off", theme::foreground())
         } else {
             ("pin", muted)
         };
         theme::paint_icon(ui, icon, rect, 12.0, color);
-        if response.clicked() {
+        if self.pressed(ui, &response) {
             self.unpin(thread);
         }
     }
@@ -243,6 +247,8 @@ pub(crate) struct RowState {
     pub unread: bool,
     pub woke: Option<String>,
     pub hovered: bool,
+    /// It shows its actions: the pointer or the keyboard is on it.
+    pub acting: bool,
 }
 
 impl RowState {
@@ -330,6 +336,7 @@ impl App {
             theme::muted_foreground(),
             "Toggle Sidebar",
         );
+        show_focus(ui, &toggle, toggle.rect, theme::CONTROL_RADIUS);
         // The settings sidebar does not collapse.
         if toggle.clicked() && self.settings_page.is_none() {
             self.toggle_sidebar();
@@ -373,6 +380,7 @@ impl App {
         );
         let response = ui.interact(back, ui.id().with(id), Sense::click());
         widgets::name_button(&response, "Back");
+        show_focus(ui, &response, back, 8);
         if response.hovered() {
             ui.painter().rect_filled(
                 back,
@@ -601,6 +609,7 @@ impl App {
         let scope_response = ui
             .interact(scope_button, ui.id().with("sidebar-scope"), Sense::click())
             .on_hover_text("Filter threads by project");
+        widgets::name_button(&scope_response, &label);
         let lit = scope_open || scope_response.hovered();
         if lit {
             painter.rect_filled(
@@ -609,6 +618,7 @@ impl App {
                 theme::accent(),
             );
         }
+        show_focus(ui, &scope_response, scope_button, theme::CONTROL_RADIUS);
         let icon_rect = Rect::from_min_size(
             Pos2::new(scope_button.left() + 8.0, SCOPE_TOP + 6.0),
             Vec2::splat(16.0),
@@ -646,7 +656,7 @@ impl App {
         if scope_response.clicked() {
             self.toggle_project_scope_menu();
         }
-        if widgets::icon_button(
+        let add = widgets::icon_button(
             ui,
             Rect::from_min_size(Pos2::new(rect.right() - 39.0, SCOPE_TOP), Vec2::splat(28.0)),
             "sidebar-add-project",
@@ -654,9 +664,9 @@ impl App {
             16.0,
             theme::sidebar_icon(),
             "Add project",
-        )
-        .clicked()
-        {
+        );
+        show_focus(ui, &add, add.rect, theme::CONTROL_RADIUS);
+        if add.clicked() {
             self.toggle_palette(crate::ui::palette::View::AddProject);
         }
         self.project_scope_menu(
@@ -688,10 +698,12 @@ impl App {
         let width = rect.width() - 1.0 - 16.0;
         let new_row = Rect::from_min_size(Pos2::new(left + 8.0, NEW_TOP), Vec2::new(width, 34.0));
         let response = ui.interact(new_row, ui.id().with("sidebar-new"), Sense::click());
+        widgets::name_button(&response, new_label);
         if response.hovered() {
             ui.painter()
                 .rect_filled(new_row, widgets::radius(8.0), theme::accent());
         }
+        show_focus(ui, &response, new_row, 8);
         theme::paint_icon(
             ui,
             "square-pen",
@@ -733,7 +745,7 @@ impl App {
                 Pos2::new(left + 10.0 + 36.0 * i as f32, rect.bottom() - 34.0),
                 Vec2::splat(28.0),
             );
-            if widgets::icon_button(
+            let response = widgets::icon_button(
                 ui,
                 button,
                 ("sidebar-footer", i),
@@ -741,9 +753,9 @@ impl App {
                 16.0,
                 theme::sidebar_icon(),
                 label,
-            )
-            .clicked()
-            {
+            );
+            show_focus(ui, &response, button, theme::CONTROL_RADIUS);
+            if response.clicked() {
                 if *icon == "settings" {
                     self.open_settings();
                 } else if *icon == "chart-no-axes-column" {
@@ -823,6 +835,11 @@ impl App {
                     self.empty_list(ui, area, layout.tag_hidden);
                     return;
                 }
+                let lines = Lines {
+                    drafts: &draft_rows,
+                    layout: &layout,
+                };
+                self.find_hand(ui, &lines);
                 y = self.draft_block(ui, area, y, &draft_rows);
                 // The sections a dragged row can land on.
                 let pinned_top = y;
@@ -840,9 +857,9 @@ impl App {
                         Pos2::new(area.right() - 4.0, active_top),
                     ),
                 ));
-                self.section_rows(ui, area, y, &layout, Section::Pinned);
+                self.section_rows(ui, area, y, &lines, Section::Pinned);
                 y += pinned_height;
-                self.section_rows(ui, area, y, &layout, Section::Active);
+                self.section_rows(ui, area, y, &lines, Section::Active);
                 y += active.height;
                 self.sidebar_zones.push((
                     Section::Active,
@@ -866,14 +883,17 @@ impl App {
                         Pos2::new(area.left() + 10.0, header_top),
                         Vec2::new(area.width() - 20.0, 32.0),
                     );
-                    if self
-                        .section_header(ui, header, &label, self.snoozed_expanded, true)
-                        .clicked()
-                    {
+                    if self.section_header(
+                        ui,
+                        header,
+                        &label,
+                        self.snoozed_expanded,
+                        Section::Snoozed,
+                    ) {
                         self.snoozed_expanded = !self.snoozed_expanded;
                     }
                     header_top = header.bottom() + LIST_GAP;
-                    self.section_rows(ui, area, header_top, &layout, Section::Snoozed);
+                    self.section_rows(ui, area, header_top, &lines, Section::Snoozed);
                     header_top += snoozed.height;
                 }
                 let label = if self.settled_expanded {
@@ -892,26 +912,19 @@ impl App {
                         Pos2::new(area.right() - 4.0, area.bottom()),
                     ),
                 ));
-                if self
-                    .section_header(ui, header, &label, self.settled_expanded, false)
-                    .clicked()
+                if self.section_header(ui, header, &label, self.settled_expanded, Section::Settled)
                 {
                     self.settled_expanded = !self.settled_expanded;
                 }
                 let rows = header.bottom() + LIST_GAP;
-                self.section_rows(ui, area, rows, &layout, Section::Settled);
+                self.section_rows(ui, area, rows, &lines, Section::Settled);
+                self.move_hand(ui, &lines);
             });
     }
 
     /// The rows of `section` that show, its first one at `top`.
-    fn section_rows(
-        &mut self,
-        ui: &mut Ui,
-        area: Rect,
-        top: f32,
-        layout: &Layout,
-        section: Section,
-    ) {
+    fn section_rows(&mut self, ui: &mut Ui, area: Rect, top: f32, lines: &Lines, section: Section) {
+        let layout = lines.layout;
         let block = layout.block(section);
         self.organize.tops[section as usize] = top;
         let slot = |entry: &crate::ui::sidebar_layout::Entry| {
@@ -929,7 +942,11 @@ impl App {
             self.sidebar_rows.extend(threads);
         }
         let sight = ui.clip_rect();
-        for entry in &block.entries[block.between(sight.top() - top, sight.bottom() - top)] {
+        let shown = block.between(sight.top() - top, sight.bottom() - top);
+        let held =
+            self.line_out_of_sight(ui, lines, section, &shown, |at| slot(&block.entries[at]));
+        for at in shown.chain(held) {
+            let entry = &block.entries[at];
             let slot = slot(entry);
             match &entry.row {
                 Row::Heading(heading) => self.group_heading(ui, slot, &layout.headings[*heading]),
@@ -937,16 +954,19 @@ impl App {
                     thread,
                     heading,
                     last,
-                } => self.group_member(ui, slot, thread, &layout.headings[*heading], *last),
+                } => {
+                    let heading = &layout.headings[*heading];
+                    self.group_member(ui, slot, thread, heading, *last, layout.items());
+                }
                 Row::Thread(thread) if is_shelf(section) => {
                     self.slim_row(ui, slot, thread, section, true);
                 }
                 Row::Thread(thread) => {
                     let card = Rect::from_min_size(
                         slot.min + Vec2::new(0.0, 2.0),
-                        Vec2::new(slot.width(), CARD_HEIGHT),
+                        Vec2::new(slot.width(), slot.height() - CARD_SLOT + CARD_HEIGHT),
                     );
-                    self.thread_card(ui, card, thread, section);
+                    self.thread_card(ui, card, thread, section, layout.items());
                 }
             }
         }
@@ -974,6 +994,7 @@ impl App {
                 Vec2::new(w, 24.0),
             );
             let response = ui.interact(button, ui.id().with("empty-add-project"), Sense::click());
+            widgets::name_button(&response, "Add project");
             ui.painter().rect(
                 button,
                 widgets::radius(6.0),
@@ -999,6 +1020,7 @@ impl App {
                 label_font,
                 theme::sidebar_muted(),
             );
+            show_focus(ui, &response, button, 6);
             if response.clicked() {
                 self.toggle_palette(crate::ui::palette::View::AddProject);
             }
@@ -1021,21 +1043,26 @@ impl App {
         }
     }
 
+    /// A shelf's header; returns whether it was pressed.
     fn section_header(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
         label: &str,
         expanded: bool,
-        snoozed: bool,
-    ) -> egui::Response {
-        let response = ui.interact(
-            rect,
-            ui.id().with(("section", label.split(' ').next())),
-            Sense::click(),
-        );
+        section: Section,
+    ) -> bool {
+        let line = (Kind::Shelf(section), "");
+        let response = ui.interact(rect, line_id(ui, line, section), Sense::click());
+        response.widget_info(|| {
+            let kind = egui::WidgetType::CollapsingHeader;
+            egui::WidgetInfo::selected(kind, ui.is_enabled(), expanded, label)
+        });
+        show_focus(ui, &response, rect.shrink(2.0), 6);
+        self.hold(ui, &response, line);
+        self.follow_line(ui, line, rect);
         // The snoozed shelf wears the info tone.
-        let color = if snoozed {
+        let color = if section == Section::Snoozed {
             theme::BLUE_400
         } else {
             theme::sidebar_muted()
@@ -1083,23 +1110,41 @@ impl App {
                 theme::sidebar_icon()
             },
         );
-        response
+        self.pressed(ui, &response)
     }
 
     /// What a row shows of `thread`, by the row's `response`.
-    pub(crate) fn row_state(&self, response: &egui::Response, thread: &Thread) -> RowState {
+    pub(crate) fn row_state(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        thread: &Thread,
+    ) -> RowState {
+        self.hold(ui, response, (Kind::Thread, &thread.id));
         let active = self.selected.as_deref() == Some(thread.id.as_str());
-        RowState {
+        // `group-hover`: the row stays hovered while the pointer is over its
+        // own buttons (egui's `hovered()` only reports the topmost widget).
+        // A sweep takes the hovers.
+        let hovered = response.contains_pointer() && self.sidebar_sweep.is_none();
+        let row = RowState {
             active,
             status: status(thread),
             recede: self.recedes(thread, active),
             unread: self.is_unread(thread),
             woke: self.woke_at(thread),
-            // `group-hover`: the row stays hovered while the pointer is over its
-            // own buttons (egui's `hovered()` only reports the topmost widget).
-            // A sweep takes the hovers.
-            hovered: response.contains_pointer() && self.sidebar_sweep.is_none(),
-        }
+            hovered,
+            acting: hovered || self.holds((Kind::Thread, &thread.id)),
+        };
+        // `resolveSidebarRowAccessibility`.
+        response.widget_info(|| {
+            let status = row.look(thread).map(|(label, _, _)| label);
+            let project = self.state.project(&thread.project_id);
+            let project = project.map(|project| project.title.as_str());
+            let parts = [Some(thread.title.as_str()), status, project];
+            let name: Vec<&str> = parts.into_iter().flatten().collect();
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.join(", "))
+        });
+        row
     }
 
     /// The row's surface: open, selected or swept, else hovered.
@@ -1132,8 +1177,14 @@ impl App {
         }
         self.thread_hover_card(ui, rect, hovered, thread);
         self.row_file_drop(ui, rect, thread);
-        if response.clicked() {
-            self.sidebar_row_clicked(ui, thread);
+        show_focus(ui, response, rect.shrink(2.0), 6);
+        self.follow_line(ui, (Kind::Thread, &thread.id), rect);
+        if self.pressed(ui, response) {
+            // Two presses of Enter are not a double click, which renames.
+            if !response.clicked_by(egui::PointerButton::Primary) {
+                self.last_row_click = None;
+            }
+            self.sidebar_row_clicked(ui, response, thread);
         }
         if response.secondary_clicked()
             && let Some(at) = response.interact_pointer_pos()
@@ -1149,14 +1200,21 @@ impl App {
         }
     }
 
-    fn thread_card(&mut self, ui: &mut Ui, rect: Rect, thread: &Thread, section: Section) {
+    fn thread_card(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        thread: &Thread,
+        section: Section,
+        items: RowItems,
+    ) {
         let response = ui.interact(
             rect,
-            ui.id().with(("thread-card", &thread.id)),
+            line_id(ui, (Kind::Thread, &thread.id), section),
             Sense::click_and_drag(),
         );
         self.sidebar_row_drag(&response, thread, section);
-        let row = self.row_state(&response, thread);
+        let row = self.row_state(ui, &response, thread);
         self.row_surface(ui, rect, thread, &row);
         let status_label = row.look(thread);
         let title_color = row.title_color(thread);
@@ -1166,6 +1224,7 @@ impl App {
             recede,
             woke,
             hovered,
+            acting,
             ..
         } = row;
         let x = rect.left() + 10.0;
@@ -1177,24 +1236,25 @@ impl App {
         if draft {
             self.draft_pen(ui, Pos2::new(x, top + 4.0), &thread.id);
         }
-        let lead = if draft { 18.0 } else { 0.0 };
+        let mut name_left = x + if draft { 18.0 } else { 0.0 };
         let project = self.state.project(&thread.project_id).cloned();
-        if let Some(project) = &project {
+        if let Some(project) = project.as_ref().filter(|_| items.project_icon) {
             project_icon::paint(
                 ui,
-                Rect::from_min_size(Pos2::new(x + lead, top + 2.0), Vec2::splat(16.0)),
+                Rect::from_min_size(Pos2::new(name_left, top + 2.0), Vec2::splat(16.0)),
                 project,
             );
+            name_left += 22.0;
         }
         let is_woke_status = status_label.is_some_and(|(label, _, _)| label == "Woke");
         let row1 = Rect::from_min_max(Pos2::new(x, top), Pos2::new(right, top + 20.0));
-        let snooze_open = self.card_snooze_open(thread);
+        let acting = acting || self.card_snooze_open(thread);
         let show_snooze = self.can_snooze(thread);
-        // The visible state owns the slot: actions on hover (or while the
-        // snooze menu is open), the status at rest. Woke stays beside them.
+        // The visible state owns the slot: actions on hover, with the keyboard or while the
+        // snooze menu is open, the status at rest. Woke stays beside them.
         let mut slot_right = right;
         let mut status_width = 0.0;
-        if hovered || snooze_open {
+        if acting {
             let settle = Rect::from_min_size(Pos2::new(right - 58.0, top), Vec2::new(62.0, 20.0));
             let settle_response = ui.interact(
                 settle,
@@ -1204,6 +1264,7 @@ impl App {
             if self.capability("threadSettlement") {
                 self.sweep_button(&settle_response, thread, "settle", section);
             }
+            self.thread_button(ui, &settle_response, settle, "Settle thread", thread);
             let color = if settle_response.hovered() {
                 theme::foreground()
             } else {
@@ -1223,7 +1284,7 @@ impl App {
                 font(12.0, Weight::Regular),
                 color,
             );
-            if settle_response.clicked() {
+            if self.pressed(ui, &settle_response) {
                 let settle = crate::model::command("thread.settle", &thread.id);
                 self.park(&thread.id, settle, crate::ui::park::Park::Settle, &[]);
             }
@@ -1239,7 +1300,7 @@ impl App {
             status_width = right - slot_right + 4.0;
         }
         if let Some((label, icon, color)) = status_label
-            && (!(hovered || snooze_open) || is_woke_status)
+            && (!acting || is_woke_status)
         {
             // Working and Waiting count the time (`WorkingDuration`).
             let since = match status {
@@ -1297,13 +1358,14 @@ impl App {
                 let badge_response = ui
                     .interact(badge, ui.id().with(("woke", &thread.id)), Sense::click())
                     .on_hover_text("Dismiss Woke notification");
-                if badge_response.clicked()
+                self.thread_button(ui, &badge_response, badge, "Woke from snooze", thread);
+                if self.pressed(ui, &badge_response)
                     && let Some(at) = &woke
                 {
                     self.acknowledge_woke(&thread.id, at);
                 }
             }
-        } else if !(hovered || snooze_open) {
+        } else if !acting && items.time {
             let time = widgets::relative_time(activity_at(thread), self.now);
             let width = widgets::text_width(ui, &time, font(12.0, Weight::Regular));
             widgets::text_in(
@@ -1316,9 +1378,13 @@ impl App {
             status_width = width;
         }
         let pinned = thread.pinned_at.is_some();
-        if let Some(project) = &project {
+        let name = project.as_ref().filter(|_| items.project_name);
+        if pinned && name.is_none() {
+            self.pin_glyph(ui, Pos2::new(name_left, top + 4.0), thread);
+        }
+        if let Some(project) = name {
             let name_rect = Rect::from_min_max(
-                Pos2::new(x + lead + 22.0, top),
+                Pos2::new(name_left, top),
                 Pos2::new(
                     right - status_width - 6.0 - if pinned { 16.0 } else { 0.0 },
                     top + 20.0,
@@ -1350,8 +1416,13 @@ impl App {
             );
         }
 
-        // Row 2: title.
-        let title_rect = Rect::from_min_max(Pos2::new(x, top + 24.0), Pos2::new(right, top + 44.0));
+        // Row 2: title, and the providers where the card has no last line.
+        let mut title_rect =
+            Rect::from_min_max(Pos2::new(x, top + 24.0), Pos2::new(right, top + 44.0));
+        let folded = rect.height() < CARD_HEIGHT;
+        if folded && items.provider {
+            title_rect.max.x = self.provider_stack(ui, title_rect, thread);
+        }
         if !self.rename_editor(ui, &thread.id, title_rect) {
             widgets::text_in(
                 ui,
@@ -1369,17 +1440,18 @@ impl App {
             );
         }
 
-        let row3 = Rect::from_min_max(Pos2::new(x, top + 46.0), Pos2::new(right, top + 62.0));
-        self.row_details(ui, row3, thread);
+        if !folded {
+            let row3 = Rect::from_min_max(Pos2::new(x, top + 46.0), Pos2::new(right, top + 62.0));
+            self.row_details(ui, row3, thread, items);
+        }
         self.row_end(ui, rect, &response, thread, hovered);
     }
 
-    /// A row's last line: worktree, branch, running terminals, pull request; at the
-    /// right the providers it ran on (`SidebarProviderStack`).
-    pub(crate) fn row_details(&mut self, ui: &mut Ui, row3: Rect, thread: &Thread) {
-        let center = row3.center().y;
-        // From the right: the current provider, then up to two before it.
-        let mut stack_left = row3.right();
+    /// The providers `thread` ran on, at the right of `line` (`SidebarProviderStack`): the current
+    /// one, then up to two before it. Returns where what is before them ends.
+    fn provider_stack(&self, ui: &Ui, line: Rect, thread: &Thread) -> f32 {
+        let center = line.center().y;
+        let mut stack_left = line.right();
         let current = thread.model_selection.instance_id.clone();
         if let Some((icon, tint)) = self
             .provider_driver(&current)
@@ -1415,13 +1487,30 @@ impl App {
             }
             stack_left -= 6.0;
         }
+        stack_left
+    }
+
+    /// A row's last line: worktree, branch, running terminals, pull request; at the
+    /// right the providers it ran on.
+    pub(crate) fn row_details(
+        &mut self,
+        ui: &mut Ui,
+        row3: Rect,
+        thread: &Thread,
+        items: RowItems,
+    ) {
+        let center = row3.center().y;
+        let stack_left = match items.provider {
+            true => self.provider_stack(ui, row3, thread),
+            false => row3.right(),
+        };
         let mut lx = row3.left();
         // The worktree it runs in.
         if let Some(path) = thread
             .worktree_path
             .as_deref()
             .map(str::trim)
-            .filter(|p| !p.is_empty())
+            .filter(|p| !p.is_empty() && items.branch)
         {
             let name = path
                 .trim_end_matches('/')
@@ -1443,13 +1532,16 @@ impl App {
             lx += 12.0 + 6.0;
         }
         // Running terminals and the pull request sit after the branch.
-        let terminals = self
-            .terminal_metadata
-            .iter()
-            .filter(|((t, _), m)| *t == thread.id && m["hasRunningSubprocess"] == true)
-            .count();
-        let pull_request =
-            crate::ui::thread_pull_requests::current_link(&thread.pull_requests).cloned();
+        let terminals = match items.terminals {
+            true => (self.running_terminals())
+                .filter(|id| **id == thread.id)
+                .count(),
+            false => 0,
+        };
+        let pull_request = match items.pull_request {
+            true => crate::ui::thread_pull_requests::current_link(&thread.pull_requests).cloned(),
+            false => None,
+        };
         let pr_label = pull_request.as_ref().map(|link| {
             let others = thread.pull_requests.len().saturating_sub(1);
             let number = link["number"].as_u64().unwrap_or(0);
@@ -1465,7 +1557,7 @@ impl App {
         let terminal_width = if terminals > 0 { 14.0 + 6.0 } else { 0.0 };
         let branch_right = stack_left - pr_width - terminal_width;
         let mut after_branch = lx;
-        if let Some(branch) = &thread.branch {
+        if let Some(branch) = thread.branch.as_ref().filter(|_| items.branch) {
             let width = widgets::text_in(
                 ui,
                 Rect::from_min_max(
@@ -1496,15 +1588,11 @@ impl App {
             } else {
                 format!("{terminals} terminal processes running. Open terminal")
             };
-            if ui
-                .interact(
-                    slot.expand(2.0),
-                    ui.id().with(("terminal", &thread.id)),
-                    Sense::click(),
-                )
-                .on_hover_text(label)
-                .clicked()
-            {
+            let badge = slot.expand(2.0);
+            let id = ui.id().with(("terminal", &thread.id));
+            let response = ui.interact(badge, id, Sense::click()).on_hover_text(&label);
+            self.thread_button(ui, &response, badge, &label, thread);
+            if self.pressed(ui, &response) {
                 self.select_thread(Some(thread.id.clone()));
                 self.open_terminal_drawer(&thread.id);
             }
@@ -1541,9 +1629,9 @@ impl App {
             );
             let id = ui.id().with(("pr-badge", &thread.id));
             let response = ui.interact(badge, id, Sense::click());
-            widgets::name_button(&response, &tooltip);
-            crate::ui::settings_parts::show_focus(ui, &response, badge, 4);
-            let intent = crate::ui::thread_pane::open_intent(ui, &response);
+            self.thread_button(ui, &response, badge, &tooltip, thread);
+            let pressed = response.middle_clicked() || self.pressed(ui, &response);
+            let intent = crate::ui::thread_pane::open_intent(ui, &response).filter(|_| pressed);
             response
                 .on_hover_text(tooltip)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1566,13 +1654,15 @@ impl App {
         let response = ui
             .interact(clock, ui.id().with(("snooze", &thread.id)), Sense::click())
             .on_hover_text("Snooze thread");
+        self.thread_button(ui, &response, clock, "Snooze thread", thread);
         let color = if response.hovered() || open {
             theme::foreground()
         } else {
             theme::sidebar_muted()
         };
         theme::paint_icon(ui, "clock", clock, 12.0, color);
-        if response.clicked() {
+        // Pressed again, it closes its own menu.
+        if self.pressed(ui, &response) || (open && response.clicked()) {
             self.open_menu = (!open).then(|| id.clone());
             self.open_snooze_menu();
         }
@@ -1628,17 +1718,18 @@ impl App {
         let snoozed = section == Section::Snoozed;
         let response = ui.interact(
             rect,
-            ui.id().with(("thread-slim", &thread.id)),
+            line_id(ui, (Kind::Thread, &thread.id), section),
             Sense::click_and_drag(),
         );
         self.sidebar_row_drag(&response, thread, section);
-        let row = self.row_state(&response, thread);
+        let row = self.row_state(ui, &response, thread);
         self.row_surface(ui, rect, thread, &row);
         let RowState {
             active,
             recede,
             woke,
             hovered,
+            acting,
             ..
         } = row;
         let x = rect.left() + 10.0;
@@ -1684,7 +1775,7 @@ impl App {
         // badge stays visible and the button moves in beside it.
         let action_width = if snoozed { 24.0 } else { 26.0 };
         let action_right = rect.right() - 6.0;
-        let label_right = if hovered && woke_badge {
+        let label_right = if acting && woke_badge {
             action_right - action_width
         } else {
             rect.right() - 10.0
@@ -1692,7 +1783,7 @@ impl App {
         // Settled rows dim everything at rest; snoozed rows keep the wake,
         // input and unread emphasis.
         let emphasized = snoozed && !recede && (woke.is_some() || status(thread) == Status::Input);
-        let title_color = if hovered || active || emphasized {
+        let title_color = if acting || active || emphasized {
             theme::foreground()
         } else if snoozed && !recede && self.is_unread(thread) {
             theme::muted_foreground()
@@ -1734,21 +1825,23 @@ impl App {
                 thread,
             );
         }
-        widgets::text_in(
-            ui,
-            title_rect,
-            &thread.title,
-            font(
-                14.0,
-                if recede {
-                    Weight::Regular
-                } else {
-                    Weight::Medium
-                },
-            ),
-            title_color,
-        );
-        if !hovered || woke_badge {
+        if !self.rename_editor(ui, &thread.id, title_rect) {
+            widgets::text_in(
+                ui,
+                title_rect,
+                &thread.title,
+                font(
+                    14.0,
+                    if recede {
+                        Weight::Regular
+                    } else {
+                        Weight::Medium
+                    },
+                ),
+                title_color,
+            );
+        }
+        if !acting || woke_badge {
             let left = label_right - label_width;
             if woke_badge {
                 theme::paint_icon(
@@ -1778,14 +1871,15 @@ impl App {
                 let badge_response = ui
                     .interact(badge, ui.id().with(("woke", &thread.id)), Sense::click())
                     .on_hover_text("Dismiss Woke notification");
-                if badge_response.clicked()
+                self.thread_button(ui, &badge_response, badge, "Woke from snooze", thread);
+                if self.pressed(ui, &badge_response)
                     && let Some(at) = &woke
                 {
                     self.acknowledge_woke(&thread.id, at);
                 }
             }
         }
-        if hovered {
+        if acting {
             let button = Rect::from_min_max(
                 Pos2::new(action_right - action_width, rect.center().y - 12.0),
                 Pos2::new(action_right, rect.center().y + 12.0),
@@ -1802,6 +1896,7 @@ impl App {
                     Sense::click_and_drag(),
                 )
                 .on_hover_text(tooltip);
+            self.thread_button(ui, &button_response, button, tooltip, thread);
             let capable = self.capability(if snoozed {
                 "threadSnooze"
             } else {
@@ -1826,7 +1921,7 @@ impl App {
                     theme::muted_foreground()
                 },
             );
-            if button_response.clicked() {
+            if self.pressed(ui, &button_response) {
                 let kind = if snoozed {
                     "thread.unsnooze"
                 } else {
@@ -1877,7 +1972,7 @@ impl App {
 
     /// `handleThreadClick`: Ctrl toggles the row in the selection, Shift
     /// selects from the anchor, a plain click clears it and opens the thread.
-    fn sidebar_row_clicked(&mut self, ui: &Ui, thread: &Thread) {
+    fn sidebar_row_clicked(&mut self, ui: &Ui, row: &egui::Response, thread: &Thread) {
         let modifiers = ui.input(|i| i.modifiers);
         if modifiers.command {
             if !self.selection.remove(&thread.id) {
@@ -1906,6 +2001,7 @@ impl App {
             self.selection.clear();
             self.selection_anchor = Some(thread.id.clone());
             self.thread_row_clicked(ui, thread);
+            let_go(ui, row);
         }
     }
 
@@ -1928,7 +2024,7 @@ impl App {
     /// Whether a menu or a dialog is over the list. It is drawn after the list, which would
     /// otherwise answer first to an Escape meant for it. The popups of `open_menu` are drawn
     /// before, and take theirs.
-    fn list_is_covered(&self, ui: &Ui) -> bool {
+    pub(crate) fn list_is_covered(&self, ui: &Ui) -> bool {
         self.thread_menu.is_some()
             || self.selection_menu.is_some()
             || self.draft_menu.is_some()

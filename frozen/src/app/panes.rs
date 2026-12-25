@@ -532,6 +532,18 @@ impl App {
         self.in_panel_pane(|app| app.composer_focus.opened());
     }
 
+    /// Whether some of the active thread is in sight. Once the panel takes the whole view, the main
+    /// one is not, and what is shown there may be no thread.
+    pub(crate) fn active_thread_in_sight(&self) -> bool {
+        self.panel_thread_active() || self.panes.place() != Place::Alone
+    }
+
+    /// Whether a menu is open, in either of the two threads.
+    pub(crate) fn menu_open(&self) -> bool {
+        let beside = self.panes.parked.as_ref();
+        self.open_menu.is_some() || beside.is_some_and(|pane| pane.open_menu.is_some())
+    }
+
     /// The field of the composer that is not in `App`'s fields.
     pub(crate) fn field_beside(&self) -> Option<Id> {
         self.panes.parked.as_ref()?.cite.editor_id

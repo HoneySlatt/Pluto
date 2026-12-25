@@ -16,6 +16,7 @@ use crate::snooze::Preset;
 use crate::ui::group_dialog::GroupDialog;
 use crate::ui::settings::{Control, Row};
 use crate::ui::sidebar_groups::HeadingMenu;
+use crate::ui::sidebar_keys::Hand;
 use crate::ui::sidebar_layout::Layout;
 use crate::ui::snooze_settings::{self, SnoozeOptions};
 use crate::ui::tags_dialog::TagsDialog;
@@ -34,6 +35,8 @@ pub(crate) struct Organize {
     pub layout: Option<Arc<Layout>>,
     /// Where each section's rows started on the screen, in the order of `SECTIONS`.
     pub tops: [f32; 4],
+    /// The line of the list that has the keyboard.
+    pub hand: Option<Hand>,
     pub heading_menu: Option<HeadingMenu>,
     /// The options of the open snooze menu, or of the last one.
     pub snooze_menu: Vec<Preset>,
