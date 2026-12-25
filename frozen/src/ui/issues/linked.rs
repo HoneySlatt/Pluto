@@ -13,13 +13,12 @@ use pluto_core::thread_handoff::OPERATE;
 use pluto_core::thread_tags;
 use serde_json::Value;
 
-use super::choices::{Choice, Choices, Chose, Offer};
 use super::opened::Opened;
 use super::{Lines, state_glyph};
 use crate::app::App;
 use crate::theme;
 use crate::ui::context_menu::Item;
-use crate::ui::forge::{Chosen, Menu, ago, held, paint_icon};
+use crate::ui::forge::{Choice, Choices, Choosing, Chose, Chosen, Menu, ago, held, paint_icon};
 use crate::ui::in_view::{self, Guess};
 use crate::ui::linked_pull_requests::{ROW, heading, more_button};
 use crate::ui::settings_parts::show_focus;
@@ -224,15 +223,15 @@ impl App {
         let rows = match picker.rows.take() {
             Some(rows) => rows,
             None => {
-                let found = self.threads_to_link(&picker.choices.query, issue);
+                let found = self.threads_to_link(picker.choices.query(), issue);
                 let (threads, rows): (Vec<String>, Vec<Choice>) = found.into_iter().unzip();
                 picker.threads = threads;
                 let first = rows.iter().position(|row| !row.disabled);
-                picker.choices.cursor = first.unwrap_or(0);
+                picker.choices.start_at(first.unwrap_or(0));
                 rows
             }
         };
-        let offer = Offer {
+        let offer = Choosing {
             title: "Link issue to a thread",
             hint: Some("Search threads or projects..."),
             nested: false,

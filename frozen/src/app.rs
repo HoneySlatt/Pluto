@@ -1251,7 +1251,7 @@ impl App {
                             // By the list that this one replaces.
                             self.note_kept_threads(false);
                         }
-                        let read = self.state.shell(&value);
+                        let read = self.shell_event(&value);
                         let is_read = read.is_ok();
                         if let Err(error) = read {
                             self.notify(crate::ui::toasts::Kind::Error, error);
@@ -2402,7 +2402,7 @@ impl eframe::App for App {
         self.voice.stop();
         self.rewinds_lost();
         self.save_drafts();
-        if self.prs.unsaved() {
+        if self.prs.unsaved() || self.issues.unsaved() {
             save_ui_state(self);
         }
         if let (Some(path), Some(([width, height], maximized))) = (
@@ -2750,10 +2750,20 @@ impl App {
 }
 
 impl App {
+    /// Applies an item of the shell's stream. What was worked out from the projects is dropped,
+    /// unless the item is about a thread, as nearly all of them are.
+    fn shell_event(&mut self, item: &Value) -> Result<(), String> {
+        let kind = item["kind"].as_str().unwrap_or_default();
+        if !kind.starts_with("thread.") {
+            self.issues.cache.projects_changed();
+        }
+        self.state.shell(item)
+    }
+
     /// Shows `config`/`shell` stream items without a server (tests, previews).
     pub fn load_offline(&mut self, config: &Value, shell: &Value) -> Result<(), String> {
         self.state.config_event(config);
-        self.state.shell(shell)?;
+        self.shell_event(shell)?;
         self.screen = Screen::Main;
         Ok(())
     }
@@ -2765,7 +2775,7 @@ impl App {
 
     /// Applies a shell stream item without a server (benches).
     pub fn load_offline_shell(&mut self, item: &Value) -> Result<(), String> {
-        self.state.shell(item)
+        self.shell_event(item)
     }
 
     /// Applies a thread stream item for the selected thread without a server.
@@ -3172,9 +3182,24 @@ fn read_ui_state(settings: Option<&std::path::Path>) -> serde_json::Value {
 }
 
 pub(crate) fn save_ui_state(app: &App) {
-    let Some(path) = ui_state_path(app.client_settings_path.as_deref()) else {
-        return;
-    };
+    if let Some((path, text)) = ui_state(app) {
+        let file = crate::persist::File::InterfaceState;
+        app.file_writer.write(file, path, text);
+    }
+}
+
+/// The same, for what may only happen once it is on the disk (`Writer::write_told`); `None` for an
+/// app without a settings file, which writes nothing.
+pub(crate) fn save_ui_state_told(
+    app: &App,
+) -> Option<std::sync::mpsc::Receiver<crate::persist::Ended>> {
+    let (path, text) = ui_state(app)?;
+    let file = crate::persist::File::InterfaceState;
+    Some(app.file_writer.write_told(file, path, text))
+}
+
+fn ui_state(app: &App) -> Option<(std::path::PathBuf, String)> {
+    let path = ui_state_path(app.client_settings_path.as_deref())?;
     let value = serde_json::json!({
         "lastEditor": app.last_editor,
         "renderMarkdown": app.files.render_markdown,
@@ -3186,6 +3211,7 @@ pub(crate) fn save_ui_state(app: &App) {
         "pullRequestWords": app.prs.unsent(),
         "pullRequestMergeMethod": app.prs.merge_method(),
         "issueFilters": app.issues.filters(),
+        "issueWords": app.issues.unsent(),
         // Only these are kept across runs: the server version, the permissions, and the model of
         // few languages that the person keeps for dictation.
         "dismissedNotices": app
@@ -3198,11 +3224,7 @@ pub(crate) fn save_ui_state(app: &App) {
             })
             .collect::<Vec<_>>(),
     });
-    app.file_writer.write(
-        crate::persist::File::InterfaceState,
-        path,
-        value.to_string(),
-    );
+    Some((path, value.to_string()))
 }
 
 /// The persisted thread visits (empty without a settings path).

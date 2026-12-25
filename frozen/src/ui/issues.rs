@@ -1,15 +1,19 @@
 //! The Issues page (`IssuesPage.tsx`, `IssueRow.tsx`): the issues of the projects' repositories by
-//! tracker, narrowed and searched, and beside them the one that is read (`opened`, `view`). The
-//! issues that a thread names, beside its pull requests, are in `linked`.
+//! tracker, narrowed and searched, and beside them the one that is read and written on (`opened`,
+//! `view`, `actions`, `words`, `comments`, `writing`), or a new one (`compose`, `filing`). The
+//! issues that a thread names, beside its pull requests, are in `linked`: naming one changes the
+//! thread alone.
 //!
-//! Pluto reads those of GitHub, GitLab and Forgejo (ADR-0103); one of another tracker that the
-//! server sends shows like them. Nothing here writes to a tracker: naming an issue in a thread
-//! changes the thread alone.
+//! Pluto reads and writes those of GitHub, GitLab and Forgejo (ADR-0103); one of another tracker
+//! that the server sends shows like them, to be read.
 //!
 //! What was read is in one `Cache`, for every place that shows an issue. Not ported: the saved
-//! views, the search of people on Jira.
+//! views, the search of people on Jira, what happened to an issue besides its comments.
 
-mod choices;
+mod actions;
+mod comments;
+mod compose;
+mod filing;
 mod filters;
 mod lines;
 mod linked;
@@ -17,32 +21,39 @@ mod opened;
 #[cfg(test)]
 mod tests;
 mod view;
+mod words;
+mod writing;
 
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
     Vec2,
 };
-use pluto_core::issues::cache::Cache;
+use pluto_core::issues::cache::{Cache, Request};
 use pluto_core::issues::list::{Filters, Group, Sort};
-use pluto_core::issues::{Failure, Standing, Summary, tracker_name};
+use pluto_core::issues::writes::{Filed, Writes};
+use pluto_core::issues::{Failure, Reference, Standing, Summary, tracker_name};
 use serde_json::Value;
 
 use crate::app::{App, Page, save_ui_state};
+use crate::persist::Ended;
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu::Item;
 use crate::ui::forge::{
-    AMBER, Act, Blank, Chosen, Line, Menu, Notice, acts, give_back, held, paint_icon,
+    AMBER, Act, Blank, Chosen, Drafts, Line, Menu, Notice, acts, give_back, held, paint_icon,
 };
 use crate::ui::in_view::{self, Guess};
 use crate::ui::settings_parts::{show_focus, wrapped};
 use crate::ui::thread_pane::{OpenIntent, open_intent};
 use crate::ui::widgets;
 
+use compose::Form;
 use filters::{Filtered, FiltersMenu};
 use lines::Lines;
 pub(crate) use opened::Opened;
+use view::View;
 
 /// Narrower than this, the issue that is read covers the list.
 const BESIDE: f32 = 720.0;
@@ -86,12 +97,30 @@ pub(crate) struct IssuesState {
     returns: Option<egui::Id>,
     reading: opened::Reading,
     linked: linked::Linked,
+    /// How the last issues were read and written on, the last one first.
+    views: Vec<(Reference, View)>,
+    writes: Writes,
+    /// What was typed and not sent.
+    drafts: Drafts,
+    /// The page of words of each issue that is being written to, on the server it is written on.
+    sending: Vec<(Reference, String)>,
+    /// The new issue as it is filled, beside the list. What is written in it is in `drafts`.
+    form: Option<Form>,
+    /// What came of the last try to create one, until it is dismissed or tried again.
+    filed: Option<Filed>,
+    /// The page of words that the one on its way was sent from.
+    filed_from: String,
+    /// Its request, until the file says that it was sent.
+    leaving: Option<(Request, Receiver<Ended>)>,
 }
 
 impl IssuesState {
-    /// What the list was narrowed to the last time.
+    /// What the list was narrowed to the last time, and the words that were not sent.
     pub(crate) fn read(saved: &Value) -> Self {
-        let mut state = Self::default();
+        let mut state = Self {
+            drafts: Drafts::read(&saved["issueWords"]),
+            ..Self::default()
+        };
         state.cache.narrow(Filters::read(&saved["issueFilters"]));
         state.query = state.cache.filters().query.clone();
         state
@@ -250,18 +279,22 @@ impl App {
         }
     }
 
-    /// The page in the workspace area: the list, and beside it the issue that is read.
+    /// The page in the workspace area: the list, and beside it the issue that is read or the new
+    /// one that is written.
     pub(crate) fn issues_page(&mut self, ui: &mut Ui, rect: Rect) {
         match &mut self.issues.menu {
             Some(Open::Sort(menu) | Open::Tracker(menu)) => menu.keys(ui),
             Some(Open::Filters(menu)) => menu.choices.keys(ui),
             None => {}
         }
+        if let Some(form) = &mut self.issues.form {
+            form.keys(ui);
+        }
         let opened = self.issues.opened.clone().filter(|_| self.issues.panel);
-        let Some(opened) = opened else {
+        if opened.is_none() && self.issues.form.is_none() {
             self.issues_beside(ui, rect);
             return;
-        };
+        }
         let mut panel = rect;
         if rect.width() >= BESIDE {
             let widest = (rect.width() - 360.0).max(360.0);
@@ -284,7 +317,12 @@ impl App {
         }
         // The panel's own row of buttons is level with the page's.
         let body = Rect::from_min_max(panel.min + Vec2::new(1.0, 8.0), panel.max);
-        self.issue_surface(&mut child, body, &opened, true);
+        match opened {
+            Some(opened) if self.issues.form.is_none() => {
+                self.issue_surface(&mut child, body, &opened, true);
+            }
+            _ => self.new_issue_surface(&mut child, body),
+        }
     }
 
     fn issues_beside(&mut self, ui: &mut Ui, rect: Rect) {
@@ -296,7 +334,7 @@ impl App {
         let medium = font(14.0, Weight::Medium);
         widgets::text_in(ui, title, "Issues", medium, theme::foreground());
         let offered = !self.connected() || self.reads_issues();
-        if !self.issues.panel && offered {
+        if !self.issues.panel && self.issues.form.is_none() && offered {
             let place = Pos2::new(rect.right() - 41.0, 12.0);
             let place = Rect::from_min_size(place, Vec2::splat(28.0));
             let tip = match &self.issues.opened {
@@ -392,6 +430,9 @@ impl App {
             enabled: connected && !reading,
             ..tool("refresh", "refresh-cw", "", "Refresh issues")
         });
+        if self.writes_issues() {
+            tools.push(tool("new", "plus", "New issue", "New issue"));
+        }
 
         const GAP: f32 = 8.0;
         let widths: Vec<f32> = tools.iter().map(|tool| tool.width(ui)).collect();
@@ -438,6 +479,10 @@ impl App {
             ("sort", _) => Some(Open::Sort(Menu::under(under))),
             ("tracker", _) => Some(Open::Tracker(Menu::under(under))),
             ("filters", _) => Some(Open::Filters(Box::new(FiltersMenu::under(place, id)))),
+            ("new", _) => {
+                self.write_new_issue(Some(id));
+                None
+            }
             _ => {
                 self.refresh_issues();
                 None
@@ -860,7 +905,8 @@ impl App {
         );
         widgets::name_button(&response, &name);
         show_focus(ui, &response, rect, 6);
-        let opened = self.issues.opened.as_ref().filter(|_| self.issues.panel);
+        let beside = self.issues.panel && self.issues.form.is_none();
+        let opened = self.issues.opened.as_ref().filter(|_| beside);
         let selected = opened.is_some_and(|opened| opened.reference == issue.reference);
         if response.hovered() || selected {
             let shade = theme::alpha(theme::accent(), if selected { 1.0 } else { 0.6 });

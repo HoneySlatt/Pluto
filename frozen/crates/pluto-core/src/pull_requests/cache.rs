@@ -211,6 +211,10 @@ pub struct Known {
     renewing: Option<Instant>,
     /// The reader has just done something to it: it is read again even without the focus.
     written: bool,
+    /// The connection went since its detail was asked. Nobody tells what was done to it on its
+    /// forge meanwhile, which a text that is saved would replace: it is read again once it is old,
+    /// be it over.
+    missed: bool,
     seen: Instant,
 }
 
@@ -241,6 +245,7 @@ impl Known {
             renewed_at: None,
             renewing: None,
             written: false,
+            missed: false,
             seen: now,
         }
     }
@@ -527,13 +532,14 @@ impl Cache {
         };
         let alive = known.open() || known.detail.value.is_none();
         let period = alive.then_some(PERIOD);
+        let missed = known.missed.then_some(STALE);
         let failed = |failure: &Option<Failure>| failure.is_some();
         let mut parts = vec![
             (
                 Part::Detail,
                 known
                     .detail
-                    .left(now, limit(failed(&known.detail.failure), period)),
+                    .left(now, limit(failed(&known.detail.failure), missed.or(period))),
             ),
             (
                 Part::Activity,
@@ -675,7 +681,10 @@ impl Cache {
             (Some(reference), part) => {
                 let known = self.known_mut(reference)?;
                 match part {
-                    Part::Detail => known.detail.sent(now),
+                    Part::Detail => {
+                        known.detail.sent(now);
+                        known.missed = false;
+                    }
                     Part::Activity => known.activity.sent(now),
                     Part::Checks => known.checks.sent(now),
                     Part::Breakdown => known.breakdown.sent(now),
@@ -1091,6 +1100,7 @@ impl Cache {
         self.refreshing_list = false;
         self.list.lost();
         for known in &mut self.known {
+            known.missed = known.detail.value.is_some();
             known.refreshing = false;
             known.renewing = None;
             known.people.lost();

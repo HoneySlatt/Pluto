@@ -284,18 +284,35 @@ fn fade(ui: &Ui, rect: Rect) {
 pub(crate) struct Listing {
     pub oldest_first: bool,
     shown: usize,
+    /// What one of them is called.
+    noun: &'static str,
 }
 
 impl Default for Listing {
     fn default() -> Self {
-        Self {
-            oldest_first: false,
-            shown: PAGE,
-        }
+        Self::of("conversation")
     }
 }
 
 impl Listing {
+    pub(crate) fn of(noun: &'static str) -> Self {
+        Self {
+            oldest_first: false,
+            shown: PAGE,
+            noun,
+        }
+    }
+
+    /// Whether the oldest of `count` do not show.
+    pub(crate) fn hides(&self, count: usize) -> bool {
+        count > self.shown
+    }
+
+    /// Older ones are to come: the first of them show at once.
+    pub(crate) fn go_further(&mut self) {
+        self.shown += PAGE;
+    }
+
     /// What turns the order around, at the right of a heading.
     pub(crate) fn order(oldest_first: &mut bool, ui: &mut Ui, line: &mut Line, id: Id) {
         let label = match *oldest_first {
@@ -356,12 +373,13 @@ impl Listing {
             return;
         }
         let width = ui.available_width();
+        let noun = self.noun;
         let label = match hidden {
-            0 => format!("Show only {PAGE} recent conversations"),
+            0 => format!("Show only {PAGE} recent {noun}s"),
             _ => {
                 let next = hidden.min(PAGE);
                 let s = if next == 1 { "" } else { "s" };
-                format!("Show {next} older conversation{s} ({hidden} hidden)")
+                format!("Show {next} older {noun}{s} ({hidden} hidden)")
             }
         };
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
@@ -381,10 +399,10 @@ impl Listing {
         widgets::text_in(ui, line, &label, medium, color);
         ui.add_space(8.0);
         if response.clicked() {
-            self.shown = match hidden {
-                0 => PAGE,
-                _ => self.shown + PAGE,
-            };
+            match hidden {
+                0 => self.shown = PAGE,
+                _ => self.go_further(),
+            }
         }
     }
 }

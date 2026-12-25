@@ -15,7 +15,7 @@ fn the_page_is_walked_from_its_search_to_its_rows() {
     desk.open_page();
     desk.reach("Search issues");
     // From the left to the right, then down.
-    let walked = desk.client.tabs(7);
+    let walked = desk.client.tabs(8);
     assert_eq!(
         walked,
         [
@@ -23,6 +23,7 @@ fn the_page_is_walked_from_its_search_to_its_rows() {
             "Filters",
             "Filter by tracker: All",
             "Refresh issues",
+            "New issue",
             "#12 The mill stops 12, Open",
             "#13 The mill stops 13, Open",
             "#5 The mill stops 5, Open",

@@ -95,11 +95,11 @@ impl Reader<'_> {
                 show_focus(ui, &response, chip, 12);
             }
             if response.clicked() && !held(ui) {
-                self.wishes.push(Wish::React {
+                self.wishes.push(Wish::React(Given {
                     subject: subject.map(str::to_owned),
                     feeling: reaction.feeling.clone(),
                     given: !reaction.mine,
-                });
+                }));
             }
             let who = who(reaction);
             if !who.is_empty() {
@@ -147,9 +147,44 @@ impl Reader<'_> {
     }
 }
 
+impl Reader<'_> {
+    /// The reactions that the page heard, and the one that is chosen in `open`, the list over it.
+    pub(crate) fn given(&mut self, ui: &mut Ui, open: &mut Option<Feelings>) -> Vec<Given> {
+        let mut heard = Vec::new();
+        for wish in std::mem::take(&mut self.wishes) {
+            match wish {
+                Wish::React(given) => heard.push(given),
+                Wish::Feelings(feelings) => *open = Some(feelings),
+                other => self.wishes.push(other),
+            }
+        }
+        if let Some(mut feelings) = open.take() {
+            match feelings.show(ui) {
+                Felt::Nothing => *open = Some(feelings),
+                Felt::Closed => {}
+                Felt::Chosen(feeling) => heard.push(Given {
+                    subject: feelings.subject,
+                    feeling,
+                    given: true,
+                }),
+            }
+        }
+        heard
+    }
+}
+
+/// A reaction given, or taken back, to a comment or to the text of the page.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Given {
+    /// The comment; `None` for the text of the page.
+    pub subject: Option<String>,
+    pub feeling: Feeling,
+    pub given: bool,
+}
+
 /// The reactions that one is chosen from, over the page.
 pub(crate) struct Feelings {
-    pub subject: Option<String>,
+    subject: Option<String>,
     anchor: Rect,
     /// What opened it, which gets the keyboard back.
     back: Id,
@@ -158,14 +193,14 @@ pub(crate) struct Feelings {
 
 /// What became of `Feelings`.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Felt {
+enum Felt {
     Nothing,
     Closed,
     Chosen(Feeling),
 }
 
 impl Feelings {
-    pub(crate) fn show(&mut self, ui: &mut Ui) -> Felt {
+    fn show(&mut self, ui: &mut Ui) -> Felt {
         const CELL: f32 = 32.0;
         let count = Feeling::ALL.len();
         let screen = ui.ctx().content_rect().shrink(4.0);

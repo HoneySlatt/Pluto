@@ -1,25 +1,23 @@
 //! A list to choose from that opens under a button, by the pointer or the keyboard: what narrows
-//! the issues, and the thread that one is linked to. Only the rows in view are drawn.
+//! the issues, the thread that one is linked to, and where a new one goes. A press on a row is
+//! answered at once; `picker` is for what is given to a page, several at a time.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Id, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder,
-    Vec2, WidgetInfo, WidgetType,
+    self, CornerRadius, Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
+use super::popup::{self, AROUND, Popup, ROW, SEARCH};
+use super::{Line, held};
 use crate::theme::{self, Weight, font};
-use crate::ui::forge::{Line, give_back, held};
 use crate::ui::widgets;
 
-const WIDTH: f32 = 300.0;
-const ROW: f32 = 32.0;
 const ROWS: usize = 9;
 /// The line that names the list and leads back to the one before it.
 const HEAD: f32 = 33.0;
-const SEARCH: f32 = 41.0;
 
 /// What may be chosen.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub(super) struct Choice {
+pub(crate) struct Choice {
     pub name: String,
     /// What it stands at now, or where it is.
     pub about: String,
@@ -33,7 +31,7 @@ pub(super) struct Choice {
 }
 
 /// The list as it shows now.
-pub(super) struct Offer<'a> {
+pub(crate) struct Choosing<'a> {
     pub title: &'a str,
     /// What the field that searches it says; `None` for a list too short to be searched.
     pub hint: Option<&'a str>,
@@ -46,7 +44,7 @@ pub(super) struct Offer<'a> {
 
 /// What became of the list.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Chose {
+pub(crate) enum Chose {
     Nothing,
     /// The words searched changed.
     Typed,
@@ -56,16 +54,8 @@ pub(super) enum Chose {
     Closed,
 }
 
-pub(super) struct Choices {
-    anchor: Rect,
-    /// What opened it, which gets the keyboard back.
-    back: Id,
-    pub query: String,
-    /// The row that the arrows came to.
-    pub cursor: usize,
-    offset: f32,
-    /// How much of the rows shows at once.
-    height: f32,
+pub(crate) struct Choices {
+    popup: Popup,
     shown: bool,
     /// The keys read before the page under it was drawn.
     step: isize,
@@ -76,14 +66,9 @@ pub(super) struct Choices {
 }
 
 impl Choices {
-    pub(super) fn under(anchor: Rect, back: Id) -> Self {
+    pub(crate) fn under(anchor: Rect, back: Id) -> Self {
         Self {
-            anchor,
-            back,
-            query: String::new(),
-            cursor: 0,
-            offset: 0.0,
-            height: ROW,
+            popup: Popup::under(anchor, back),
             shown: false,
             step: 0,
             go: false,
@@ -92,16 +77,32 @@ impl Choices {
         }
     }
 
+    /// The same, their left edges aligned.
+    pub(crate) fn onwards_from(anchor: Rect, back: Id) -> Self {
+        let mut choices = Self::under(anchor, back);
+        choices.popup.onwards = true;
+        choices
+    }
+
+    /// The words that are searched.
+    pub(crate) fn query(&self) -> &str {
+        &self.popup.query
+    }
+
+    /// The arrows start at this row.
+    pub(crate) fn start_at(&mut self, row: usize) {
+        self.popup.cursor = row;
+    }
+
     /// Another list takes the place of this one, `cursor` being the row it starts at.
-    pub(super) fn turn(&mut self, cursor: usize) {
-        self.query.clear();
-        self.cursor = cursor;
-        self.offset = 0.0;
+    pub(crate) fn turn(&mut self, cursor: usize) {
+        self.popup.query.clear();
+        self.popup.turn(cursor);
     }
 
     /// Takes the list's keys, before the page under it reads them: the button that opened it still
     /// has the keyboard. The press that opened it, still held, answers nothing.
-    pub(super) fn keys(&mut self, ui: &Ui) {
+    pub(crate) fn keys(&mut self, ui: &Ui) {
         let held = held(ui);
         ui.input_mut(|input| {
             let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
@@ -115,33 +116,13 @@ impl Choices {
         });
     }
 
-    fn walk(&mut self, rows: &[Choice]) {
-        let step = std::mem::take(&mut self.step);
-        if step == 0 || rows.iter().all(|row| row.disabled) {
-            return;
-        }
-        let count = rows.len() as isize;
-        let mut at = self.cursor as isize;
-        loop {
-            at = (at + step).rem_euclid(count);
-            if !rows[at as usize].disabled {
-                break;
-            }
-        }
-        self.cursor = at as usize;
-        let top = self.cursor as f32 * ROW;
-        let lowest = (top + ROW - self.height).max(0.0);
-        self.offset = self.offset.clamp(lowest, top);
-    }
-
-    pub(super) fn show(&mut self, ui: &mut Ui, offer: &Offer<'_>) -> Chose {
+    pub(crate) fn show(&mut self, ui: &mut Ui, offer: &Choosing<'_>) -> Chose {
         let first = !std::mem::replace(&mut self.shown, true);
         let rows = offer.rows;
         self.space = offer.hint.is_none();
-        self.cursor = self.cursor.min(rows.len().saturating_sub(1));
+        self.popup.cursor = self.popup.cursor.min(rows.len().saturating_sub(1));
 
-        let screen = ui.ctx().content_rect().shrink(4.0);
-        let width = WIDTH.min(screen.width());
+        let (screen, width) = Popup::room(ui);
         let muted = theme::muted_foreground();
         let note = offer.note.map(|note| {
             let small = font(12.0, Weight::Regular);
@@ -150,27 +131,19 @@ impl Choices {
         let head = if offer.nested { HEAD } else { 0.0 };
         let search = if offer.hint.is_some() { SEARCH } else { 0.0 };
         let below = note.as_ref().map_or(0.0, |note| note.size().y + 16.0);
-        let room = screen.height() - head - search - below - 12.0;
+        let room = screen.height() - head - search - below - AROUND;
         let list = (ROW * rows.len().min(ROWS) as f32).min(room.max(ROW));
-        self.height = list;
-        self.walk(rows);
-        let go = std::mem::take(&mut self.go);
-        let mut chose = match rows.get(self.cursor) {
-            Some(row) if go && !row.disabled => Chose::Row(self.cursor),
+        let step = std::mem::take(&mut self.step);
+        self.popup
+            .walk(step, rows.len(), list, |row| !rows[row].disabled);
+        let cursor = self.popup.cursor;
+        let mut chose = match rows.get(cursor) {
+            Some(row) if std::mem::take(&mut self.go) && !row.disabled => Chose::Row(cursor),
             _ => Chose::Nothing,
         };
-        let size = Vec2::new(width, head + search + list + below + 12.0);
-        let mut at = Pos2::new(self.anchor.right() - width, self.anchor.bottom() + 4.0);
-        if at.y + size.y > screen.bottom() {
-            at.y = (self.anchor.top() - 4.0 - size.y).max(screen.top());
-        }
-        at.x = at.x.min(screen.right() - width).max(screen.left());
-        let area = egui::Area::new(self.back.with("choices"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(at.round());
-        let area = area.show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::click() - Sense::FOCUSABLE);
-            widgets::popup_surface(ui, rect);
+        self.go = false;
+        let size = Vec2::new(width, head + search + list + below + AROUND);
+        let area = self.popup.show(ui, "choices", size, |popup, ui, rect| {
             let mut y = rect.top();
             if offer.nested {
                 let place = Rect::from_min_size(
@@ -186,30 +159,24 @@ impl Choices {
                 y += HEAD;
             }
             if let Some(hint) = offer.hint {
-                let field = Rect::from_min_size(
-                    Pos2::new(rect.left() + 12.0, y + 8.0),
-                    Vec2::new(width - 24.0, 33.0),
-                );
-                let before = self.query.clone();
-                let response = widgets::combobox_search(ui, field, &mut self.query, hint);
-                widgets::name_field(&response, offer.title);
-                if self.query != before {
-                    self.cursor = 0;
-                    self.offset = 0.0;
+                let rest = Rect::from_min_max(Pos2::new(rect.left(), y), rect.max);
+                if popup.search(ui, rest, offer.title, hint) {
                     chose = Chose::Typed;
                 }
                 y += SEARCH;
             } else {
-                self.told(ui, rect, offer);
+                told(ui, rect, offer, popup.cursor);
             }
             let place = Rect::from_min_size(
-                Pos2::new(rect.left() + 5.0, y + 6.0),
+                Pos2::new(rect.left() + 5.0, y + AROUND / 2.0),
                 Vec2::new(width - 10.0, list),
             );
+            let cursor = popup.cursor;
+            let draw =
+                |ui: &mut Ui, rect, index| row(ui, rect, index, &rows[index], index == cursor);
             if !rows.is_empty()
-                && let Some(clicked) = self.rows(ui, place, rows)
+                && let Some(clicked) = popup.rows(ui, place, rows.len(), draw)
             {
-                self.cursor = clicked;
                 chose = Chose::Row(clicked);
             }
             if let Some(note) = note {
@@ -237,50 +204,29 @@ impl Choices {
             self.release(ui);
             return Chose::Closed;
         }
-        if widgets::pressed_outside(ui, &area.response, self.anchor) {
+        if self.popup.left(ui, &area) {
             return Chose::Closed;
         }
         chose
     }
 
     /// Gives the keyboard back to what opened the list.
-    pub(super) fn release(&self, ui: &Ui) {
-        give_back(ui, self.back);
+    pub(crate) fn release(&self, ui: &Ui) {
+        self.popup.release(ui);
     }
+}
 
-    /// A list without a field has the keyboard itself, and says the row that it is at.
-    fn told(&self, ui: &Ui, rect: Rect, offer: &Offer<'_>) {
-        let id = ui.id().with("list");
-        let response = ui.interact(rect, id, Sense::focusable_noninteractive());
-        response.request_focus();
-        let row = offer.rows.get(self.cursor);
-        let name = row.map_or(offer.title.to_owned(), |row| match row.about.is_empty() {
-            true => format!("{}, {}", offer.title, row.name),
-            false => format!("{}, {}: {}", offer.title, row.name, row.about),
-        });
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, &name));
-    }
-
-    /// The rows in view; the one that was clicked.
-    fn rows(&mut self, ui: &mut Ui, place: Rect, rows: &[Choice]) -> Option<usize> {
-        let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt("rows"));
-        child.spacing_mut().item_spacing = Vec2::ZERO;
-        let mut clicked = None;
-        let drawn = ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .vertical_scroll_offset(self.offset)
-            .show_rows(&mut child, ROW, rows.len(), |ui, range| {
-                for index in range {
-                    let size = Vec2::new(place.width(), ROW);
-                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                    if row(ui, rect, index, &rows[index], index == self.cursor) {
-                        clicked = Some(index);
-                    }
-                }
-            });
-        self.offset = drawn.state.offset.y;
-        clicked
-    }
+/// A list without a field has the keyboard itself, and says the row that it is at.
+fn told(ui: &Ui, rect: Rect, offer: &Choosing<'_>, cursor: usize) {
+    let id = ui.id().with("list");
+    let response = ui.interact(rect, id, Sense::focusable_noninteractive());
+    response.request_focus();
+    let row = offer.rows.get(cursor);
+    let name = row.map_or(offer.title.to_owned(), |row| match row.about.is_empty() {
+        true => format!("{}, {}", offer.title, row.name),
+        false => format!("{}, {}: {}", offer.title, row.name, row.about),
+    });
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, &name));
 }
 
 /// The line that names a list which another leads to; whether it was clicked, to go back.
@@ -316,8 +262,7 @@ fn row(ui: &mut Ui, rect: Rect, index: usize, choice: &Choice, current: bool) ->
         None => WidgetInfo::labeled(WidgetType::Button, !choice.disabled, &name),
     });
     if !choice.disabled && (current || response.hovered()) {
-        let round = CornerRadius::same(6);
-        ui.painter().rect_filled(rect, round, theme::accent());
+        popup::lit(ui, rect);
     }
     let muted = theme::muted_foreground();
     let faint = theme::alpha(muted, 0.64);
@@ -326,18 +271,11 @@ fn row(ui: &mut Ui, rect: Rect, index: usize, choice: &Choice, current: bool) ->
         false => theme::foreground(),
     };
     let mut line = Line::new(rect.shrink2(Vec2::new(8.0, 0.0)));
-    if let Some(on) = choice.on
-        && let Some(mark) = line.take(14.0, 14.0, 8.0)
-        && on
-    {
-        theme::paint_icon(ui, "check", mark, 14.0, color);
+    if let Some(on) = choice.on {
+        popup::mark(ui, &mut line, on, color);
     }
-    if let Some(own) = choice.color
-        && let Some(dot) = line.take(10.0, 10.0, 8.0)
-    {
-        let own = own.map(|[r, g, b]| Color32::from_rgb(r, g, b));
-        ui.painter()
-            .circle_filled(dot.center(), 5.0, own.unwrap_or(muted));
+    if let Some(own) = choice.color {
+        popup::dot(ui, &mut line, own);
     }
     let aside = if choice.disabled { faint } else { muted };
     if choice.leads

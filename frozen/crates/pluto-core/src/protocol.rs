@@ -154,6 +154,11 @@ pub(crate) fn writes_on_a_forge(method: &str) -> bool {
             | "pullRequests.update"
             | "pullRequests.requestReviewers"
             | "pullRequests.setLabels"
+            | "issues.create"
+            | "issues.comment"
+            | "issues.update"
+            | "issues.setState"
+            | "issues.react"
     )
 }
 
@@ -1241,6 +1246,10 @@ mod tests {
         pending.insert(3, (Route::Rpc("stream".into()), None));
         assert!(!writes_on_a_forge("pullRequests.detail"));
         assert!(writes_on_a_forge("pullRequests.runAction"));
+        assert!(!writes_on_a_forge("issues.templates"));
+        for write in ["create", "comment", "update", "setState", "react"] {
+            assert!(writes_on_a_forge(&format!("issues.{write}")), "{write}");
+        }
         let late = |now| late(&pending, &BTreeMap::new(), &BTreeSet::from([2]), now);
         assert!(late(after(30)).is_empty());
         // A rebase of 30 s, then a merge of 30 s, then the reading of what came of it.

@@ -1127,6 +1127,27 @@ fn a_connection_that_comes_back_hears_what_it_missed_and_nothing_twice() {
     assert_eq!(names(&desk.look()), ["detail", "activity"]);
 }
 
+/// The server tells what it changed, and nothing of what somebody did on the forge meanwhile. One
+/// that is over is read again after a loss too, which no period does.
+#[test]
+fn what_is_open_when_the_connection_comes_back_is_read_again_once_it_is_old() {
+    let signal = json!({"revision": 4, "streamId": "s", "scope": {}});
+    let mut desk = Desk::showing(12);
+    desk.cache.followed(desk.now);
+    desk.open(with(detail(12), json!({"state": "merged"})));
+    desk.cache.changed(&signal);
+    assert_eq!(names(&desk.after(600)), [""; 0]);
+    desk.cache.lost();
+    desk.cache.followed(desk.now);
+    desk.cache.changed(&signal);
+    let asked = desk.look();
+    assert_eq!(names(&asked), ["detail"]);
+    // Once, be it refused.
+    let refused = Err("HTTP 502".to_owned());
+    assert!(desk.cache.answer(&asked[0].key, &refused, desk.now));
+    assert_eq!(names(&desk.after(600)), [""; 0]);
+}
+
 #[test]
 fn a_new_date_of_the_detail_reads_the_activity_again() {
     let mut desk = Desk::showing(12);

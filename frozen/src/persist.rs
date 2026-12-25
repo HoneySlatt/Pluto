@@ -12,6 +12,7 @@
 //! next write never replaces the owner's data with nothing kept.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// One of the client's files as JSON: None when it is missing, unreadable or does not parse. A
@@ -72,9 +73,20 @@ pub(crate) struct Failure {
     pub(crate) error: String,
 }
 
+/// How a write ended: on the disk, or why it is not.
+pub(crate) type Ended = Result<(), String>;
+
+/// A write that waits, and whom its end is told to.
+struct Write {
+    file: File,
+    path: PathBuf,
+    text: String,
+    told: Vec<Sender<Ended>>,
+}
+
 #[derive(Default)]
 struct Queue {
-    waiting: Vec<(File, PathBuf, String)>,
+    waiting: Vec<Write>,
     /// A write is under way: the queue is not idle until it ends.
     writing: bool,
     closing: bool,
@@ -100,9 +112,9 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    /// Starts the writing thread, which sleeps until a write comes; `failed` asks the
-    /// interface to redraw when one fails.
-    pub(crate) fn new(failed: impl Fn() + Send + 'static) -> Self {
+    /// Starts the writing thread, which sleeps until a write comes; `news` asks the
+    /// interface to redraw when one fails, or ends and is waited for.
+    pub(crate) fn new(news: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
             changed: Condvar::new(),
@@ -111,7 +123,7 @@ impl Writer {
             .name("pluto-files".into())
             .spawn({
                 let shared = shared.clone();
-                move || write_until_closed(&shared, &failed)
+                move || write_until_closed(&shared, &news)
             })
             .ok();
         Self { shared, thread }
@@ -119,9 +131,32 @@ impl Writer {
 
     /// Queues `text` for `path`, replacing what still waits for the same file.
     pub(crate) fn write(&self, file: File, path: PathBuf, text: String) {
+        self.queue(file, path, text, Vec::new());
+    }
+
+    /// The same, for what may only happen once `text` is on the disk, by itself or within a newer
+    /// content of the file: its end is received from what comes back.
+    pub(crate) fn write_told(&self, file: File, path: PathBuf, text: String) -> Receiver<Ended> {
+        let (tell, told) = channel();
+        if self.thread.is_none() {
+            // Nobody would ever answer.
+            let _ = tell.send(Err("The thread that writes the files did not start.".into()));
+        }
+        self.queue(file, path, text, vec![tell]);
+        told
+    }
+
+    fn queue(&self, file: File, path: PathBuf, text: String, mut told: Vec<Sender<Ended>>) {
         let mut queue = self.shared.lock();
-        queue.waiting.retain(|(waiting, ..)| *waiting != file);
-        queue.waiting.push((file, path, text));
+        if let Some(older) = queue.waiting.iter().position(|write| write.file == file) {
+            told.extend(queue.waiting.remove(older).told);
+        }
+        queue.waiting.push(Write {
+            file,
+            path,
+            text,
+            told,
+        });
         self.shared.changed.notify_all();
     }
 
@@ -167,7 +202,7 @@ impl Drop for Writer {
     }
 }
 
-fn write_until_closed(shared: &Shared, failed: &dyn Fn()) {
+fn write_until_closed(shared: &Shared, news: &dyn Fn()) {
     let mut queue = shared.lock();
     loop {
         if queue.waiting.is_empty() {
@@ -180,23 +215,36 @@ fn write_until_closed(shared: &Shared, failed: &dyn Fn()) {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             continue;
         }
-        let (file, path, text) = queue.waiting.remove(0);
+        let Write {
+            file,
+            path,
+            text,
+            told,
+        } = queue.waiting.remove(0);
         queue.writing = true;
         drop(queue);
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| pluto_core::durable::write(&path, text.as_bytes()));
+            .and_then(|()| pluto_core::durable::write(&path, text.as_bytes()))
+            .map_err(|error| error.to_string());
+        let is_news = written.is_err() || !told.is_empty();
+        for tell in told {
+            // Nobody waits for it any more, perhaps.
+            let _ = tell.send(written.clone());
+        }
         queue = shared.lock();
         queue.writing = false;
         if let Err(error) = written {
-            queue.failures.push(Failure {
-                file,
-                error: error.to_string(),
-            });
-            failed();
+            queue.failures.push(Failure { file, error });
         }
         shared.changed.notify_all();
+        if is_news {
+            // Not under the lock: the interface takes it in each of its frames.
+            drop(queue);
+            news();
+            queue = shared.lock();
+        }
     }
 }
 
@@ -257,6 +305,34 @@ mod tests {
             std::fs::read_to_string(folder.join("drafts.json")).unwrap(),
             "kept"
         );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// What must not happen before a write is on the disk waits for its end, which a newer content
+    /// of the file brings too.
+    #[test]
+    fn the_end_of_a_write_is_told_to_who_waits_for_it() {
+        let folder = folder();
+        let path = folder.join("ui-state.json");
+        std::fs::write(folder.join("not-a-folder"), "").unwrap();
+        let (news, heard) = channel();
+        let (go, gate) = channel::<()>();
+        let writer = Writer::new(move || {
+            let _ = news.send(());
+            let _ = gate.recv();
+        });
+        // Its thread is held, telling that this one failed.
+        let lost = folder.join("not-a-folder/window.json");
+        let lost = writer.write_told(File::Window, lost, "{}".into());
+        heard.recv().unwrap();
+        assert!(lost.recv().unwrap().is_err());
+        let told = writer.write_told(File::InterfaceState, path.clone(), "first".into());
+        writer.write(File::InterfaceState, path.clone(), "second".into());
+        assert!(told.try_recv().is_err() && !path.exists());
+        drop(go);
+        assert_eq!(told.recv().unwrap(), Ok(()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        writer.wait_idle();
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -9,10 +9,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
+use super::conversation::Conversation;
 use super::list::{Candidates, Cursors, Filters, Group, Held, Page, Scope, Tracker};
-use super::{Detail, Failure, LinkedThread, Offers, Reference, Summary, standings};
+use super::places::Place;
+use super::templates::Templates;
+use super::writes::Unread;
+use super::{Comments, Detail, Failure, LinkedThread, Offers, Reference, Summary, standings};
 use crate::model::Project;
 use crate::protocol::UNKNOWN_REQUEST;
 
@@ -129,12 +134,58 @@ pub struct Known {
     pub reference: Reference,
     pub detail: Read<Arc<Detail>>,
     pub threads: Read<Arc<Vec<LinkedThread>>>,
+    pub conversation: Conversation,
+    /// When the request left whose answer `detail` is.
+    read_at: Option<Instant>,
+    /// The same, when that request was for the tracker itself: the server keeps what it read.
+    fresh_at: Option<Instant>,
+    /// Nobody knows what was done to it: it is read from its tracker itself, by a request that
+    /// leaves after this.
+    doubted: Option<Instant>,
     /// What the list said of it, to show before the rest comes.
     listed: Option<Arc<Summary>>,
     seen: Instant,
 }
 
 impl Known {
+    /// Whether what a write left to be read was, by a request that left after it. What was done is
+    /// over once the server answered, even that the issue cannot be read: the page says so, and
+    /// offers to try again. A doubt stays until it was read. A change of the labels or the people
+    /// waits for more than this (`is_fresh`).
+    pub fn has_read(&self, unread: &Unread) -> bool {
+        let read = self.read_at.is_some_and(|at| at >= unread.since);
+        let answered = self.detail.asked.is_some_and(|at| at >= unread.since);
+        match unread.doubt {
+            true => self.doubted.is_none() && read,
+            false => read || answered && self.is_unreadable(),
+        }
+    }
+
+    /// Whether the issue is as its tracker had it at the last request, as far as this client knows.
+    pub fn is_current(&self) -> bool {
+        self.detail.failure.is_none() && !self.detail.waiting && !self.detail.stale
+    }
+
+    /// Whether it is as its tracker itself said to a request that left after `since`. The labels
+    /// and the people are sent back whole: made to an older read, a change of them would undo what
+    /// somebody else did meanwhile.
+    pub fn is_fresh(&self, since: Instant) -> bool {
+        self.is_current() && self.fresh_at.is_some_and(|at| at >= since)
+    }
+
+    /// Whether the last read of it failed, and no other is on its way or about to be.
+    pub fn is_unreadable(&self) -> bool {
+        self.detail.failure.is_some() && !self.detail.waiting && !self.detail.stale
+    }
+
+    /// Lets go of the comments posted from here that were read since, by an answer that left after
+    /// they were.
+    fn look_for_posted(&mut self) {
+        if self.is_current() {
+            self.conversation.look_for_posted();
+        }
+    }
+
     /// What its row or its page last said.
     pub fn summary(&self) -> Option<&Summary> {
         match self.detail.value() {
@@ -160,6 +211,10 @@ pub struct Screen<'a> {
     pub links: &'a [Reference],
     /// The filters' menu is open.
     pub filters: bool,
+    /// The repository whose labels and people are picked from.
+    pub picked_from: Option<&'a Scope>,
+    /// The one that a new issue is written for.
+    pub written_for: Option<&'a Scope>,
     /// The window is not the one that is used: what the server tells waits until it is.
     pub away: bool,
     pub projects: &'a [Project],
@@ -182,11 +237,16 @@ enum Part {
         refresh: bool,
     },
     Threads(Reference),
+    Comments {
+        issue: Reference,
+        cursor: String,
+    },
     Standings {
         issues: Vec<Reference>,
         payload: Value,
     },
     Candidates(Scope),
+    Templates(Scope),
 }
 
 impl Part {
@@ -195,9 +255,11 @@ impl Part {
             Self::First { .. } | Self::More { .. } => "issues.list",
             Self::Detail { .. } => "issues.detail",
             Self::Threads(_) => "issues.linkedThreads",
+            Self::Comments { .. } => "issues.comments",
             Self::Standings { payload, .. } if payload["keys"].is_array() => "issues.summaries",
             Self::Standings { .. } => "issues.detail",
             Self::Candidates(_) => "issues.candidates",
+            Self::Templates(_) => "issues.templates",
         }
     }
 }
@@ -218,14 +280,16 @@ struct List {
     on_screen: bool,
 }
 
-/// The labels and the people that the list can be narrowed by.
+/// The labels and the people that the list can be narrowed by, and those to give to an issue.
 #[derive(Debug, Default)]
 struct Narrowing {
-    /// The repositories they are of.
+    /// The repositories that the list is of.
     scopes: Vec<Scope>,
-    read: HashMap<Scope, Read<Candidates>>,
+    read: HashMap<Scope, Read<Arc<Candidates>>>,
     all: Arc<Candidates>,
     on_screen: bool,
+    /// The repository whose own are picked from.
+    picked_from: Option<Scope>,
 }
 
 #[derive(Debug, Default)]
@@ -236,7 +300,11 @@ pub struct Cache {
     groups: Option<Arc<Vec<Group>>>,
     /// The trackers that the last answer named, which stay while another list is read.
     trackers: Vec<Tracker>,
+    /// Where a new issue can go: there may be hundreds of projects, and a frame asks for it twice.
+    places: Option<Arc<Vec<Place>>>,
     narrowing: Narrowing,
+    /// Those of the repository that a new issue was last written for.
+    templates: Option<(Scope, Read<Arc<Templates>>)>,
     known: Vec<Known>,
     opened: Option<Reference>,
     /// By project and place.
@@ -267,6 +335,7 @@ impl Cache {
         let mut due = Vec::new();
         self.look_at_list(screen, now, &mut due);
         self.look_at_filters(screen, now, &mut due);
+        self.look_at_writing(screen, now, &mut due);
         self.look_at_issue(screen, offers, now, &mut due);
         self.look_at_links(screen, offers, now, &mut due);
         due.into_iter()
@@ -327,6 +396,32 @@ impl Cache {
         due.extend(unread.take(free).cloned().map(Part::Candidates));
     }
 
+    /// What can be given to an issue, and what a new one can start from.
+    fn look_at_writing(&mut self, screen: Screen<'_>, now: Instant, due: &mut Vec<Part>) {
+        let arriving = self.narrowing.picked_from.as_ref() != screen.picked_from;
+        if arriving {
+            self.narrowing.picked_from = screen.picked_from.cloned();
+        }
+        if let Some(scope) = screen.picked_from {
+            let read = self.narrowing.read.get(scope);
+            let part = Part::Candidates(scope.clone());
+            // The filters' menu may be asking for the same.
+            if read.is_none_or(|read| read.is_due(arriving, CANDIDATES_STALE, now))
+                && !due.contains(&part)
+            {
+                due.push(part);
+            }
+        }
+        let Some(scope) = screen.written_for else {
+            return;
+        };
+        let held = self.templates.as_ref();
+        // They seldom change: the ones of this repository serve until another is written for.
+        if held.is_none_or(|(of, read)| of != scope || read.is_due(false, STALE, now)) {
+            due.push(Part::Templates(scope.clone()));
+        }
+    }
+
     fn look_at_issue(
         &mut self,
         screen: Screen<'_>,
@@ -347,7 +442,14 @@ impl Cache {
         if known.detail.is_due(arriving, STALE, now) {
             due.push(Part::Detail {
                 issue: issue.clone(),
-                refresh: false,
+                refresh: known.doubted.is_some(),
+            });
+        } else if !known.detail.waiting
+            && let Some(cursor) = known.conversation.due()
+        {
+            due.push(Part::Comments {
+                issue: issue.clone(),
+                cursor,
             });
         }
         let waits = screen.away && known.threads.answered.is_some();
@@ -427,6 +529,10 @@ impl Cache {
                 reference: issue.clone(),
                 detail: Read::default(),
                 threads: Read::default(),
+                conversation: Conversation::default(),
+                read_at: None,
+                fresh_at: None,
+                doubted: None,
                 listed: None,
                 seen: now,
             });
@@ -496,6 +602,72 @@ impl Cache {
         self.ask(part, &[], now)
     }
 
+    /// The next comments of an issue.
+    pub fn load_comments(&mut self, issue: &Reference, now: Instant) -> Option<Request> {
+        let known = self.known(issue)?;
+        // They are asked under the answer that is on its way, which has another cursor.
+        let cursor = known
+            .conversation
+            .next()
+            .filter(|_| !known.detail.waiting)?;
+        let issue = issue.clone();
+        self.ask(Part::Comments { issue, cursor }, &[], now)
+    }
+
+    /// The labels and the people of a repository, read again.
+    pub fn refresh_candidates(&mut self, scope: &Scope) {
+        if let Some(read) = self.narrowing.read.get_mut(scope) {
+            read.stale |= !read.waiting;
+        }
+    }
+
+    /// The same of what a new issue can start from.
+    pub fn refresh_templates(&mut self) {
+        if let Some((_, read)) = &mut self.templates {
+            read.stale |= !read.waiting;
+        }
+    }
+
+    /// Something was done to an issue from here, or may have been when it is in `doubt`: what was
+    /// read of it is old, and so is the list when it shows the change.
+    pub fn written(&mut self, issue: &Reference, doubt: bool, listed: bool, now: Instant) {
+        for known in &mut self.known {
+            if known.reference.same_place(issue) {
+                known.detail.stale = true;
+                known.doubted = known.doubted.or(doubt.then_some(now));
+            }
+        }
+        if listed {
+            self.list.first.stale |= self.list.held.is_some();
+            for linked in self.links.values_mut() {
+                let shown = linked.read.value().and_then(Option::as_ref);
+                linked.read.stale |= shown.is_some_and(|one| one.reference.same_place(issue));
+            }
+        }
+    }
+
+    /// A comment was posted on an issue from here. A tracker that gives the oldest first may have it
+    /// past those that were read: it is kept until it is among them.
+    pub fn posted(&mut self, issue: &Reference, body: &str, at: DateTime<Utc>) {
+        if !reads_onwards(&issue.tracker) {
+            return;
+        }
+        for known in &mut self.known {
+            let detail = known.detail.value();
+            let viewer = detail.and_then(|detail| detail.summary.unread.get("viewer")?.as_str());
+            if known.reference.same_place(issue)
+                && let Some(viewer) = viewer
+            {
+                known.conversation.post(viewer, body, at);
+            }
+        }
+    }
+
+    /// An issue was created from here, or may have been.
+    pub fn filed(&mut self) {
+        self.list.first.stale |= self.list.held.is_some();
+    }
+
     /// A thread was linked to this issue from here, or no longer is.
     pub fn relinked(&mut self, issue: &Reference) {
         for known in &mut self.known {
@@ -555,6 +727,45 @@ impl Cache {
         (scopes.iter().any(waiting), scopes.iter().any(failed))
     }
 
+    /// The labels and the people that an issue of `scope` can be given.
+    pub fn candidates_of(&self, scope: &Scope) -> Option<&Read<Arc<Candidates>>> {
+        self.narrowing.read.get(scope)
+    }
+
+    /// What a new issue of `scope` can start from.
+    pub fn templates_of(&self, scope: &Scope) -> Option<&Read<Arc<Templates>>> {
+        let (of, read) = self.templates.as_ref()?;
+        (of == scope).then_some(read)
+    }
+
+    /// The repositories that a new issue can be written in, worked out again when the list says
+    /// others and after `projects_changed`.
+    pub fn places(&mut self, projects: &[Project]) -> Arc<Vec<Place>> {
+        let places = self.places.get_or_insert_with(|| {
+            let named = self.list.held.as_ref().map_or(&[][..], Held::named);
+            Arc::new(Place::all(projects, named, &self.trackers))
+        });
+        places.clone()
+    }
+
+    /// The projects of the server may be others from now on.
+    pub fn projects_changed(&mut self) {
+        self.places = None;
+    }
+
+    /// Whether the server said that this account may not give labels, and people, to the issues of
+    /// `scope`. It tells it with an issue that it read, and never with the repository.
+    pub fn withholds(&self, scope: &Scope) -> (bool, bool) {
+        let read = self.known.iter().filter(|known| {
+            known.detail.value.is_some() && Scope::of(&known.reference).same_place(scope)
+        });
+        let last = read.max_by_key(|known| known.read_at);
+        let last = last.and_then(|known| known.detail.value());
+        let may = last.and_then(|detail| detail.summary.unread.get("viewerPermissions"));
+        let refuses = |what: &str| may.is_some_and(|may| may[what] == false);
+        (refuses("labels"), refuses("assignees"))
+    }
+
     pub fn known(&self, issue: &Reference) -> Option<&Known> {
         self.known.iter().find(|one| one.reference == *issue)
     }
@@ -588,8 +799,13 @@ impl Cache {
                 payload
             }
             Part::Threads(issue) => issue.place()?,
+            Part::Comments { issue, cursor } => {
+                let mut payload = issue.payload();
+                payload["cursor"] = json!(cursor);
+                payload
+            }
             Part::Standings { payload, .. } => payload.clone(),
-            Part::Candidates(scope) => scope.payload(),
+            Part::Candidates(scope) | Part::Templates(scope) => scope.payload(),
         };
         match &part {
             Part::First { .. } => {
@@ -599,6 +815,7 @@ impl Cache {
             Part::More { .. } => {}
             Part::Detail { issue, .. } => self.place(issue, now).detail.sent(now),
             Part::Threads(issue) => self.place(issue, now).threads.sent(now),
+            Part::Comments { issue, .. } => self.place(issue, now).conversation.sent(),
             Part::Standings { issues, .. } => {
                 for issue in issues {
                     self.links
@@ -612,6 +829,13 @@ impl Cache {
                 let read = &mut self.narrowing.read;
                 read.entry(scope.clone()).or_default().sent(now);
             }
+            Part::Templates(scope) => match &mut self.templates {
+                Some((of, read)) if of == scope => read.sent(now),
+                held => {
+                    let (_, read) = held.insert((scope.clone(), Read::default()));
+                    read.sent(now);
+                }
+            },
         }
         let method = part.method();
         if self.missing.contains(method) {
@@ -659,8 +883,15 @@ impl Cache {
                 let page = read(result, Page::read).map_err(|why| why.words().to_owned());
                 self.take_more(&asked, deep, page);
             }
-            Part::Detail { issue, .. } => {
+            Part::Detail { issue, refresh } => {
                 let detail = read(result, Detail::read).map(Arc::new);
+                let brings = |detail: &Arc<Detail>| !detail.comments_unavailable;
+                let brings_comments = detail.as_ref().is_ok_and(brings);
+                if brings_comments {
+                    // A page of comments on its way is of the answer before this one.
+                    let of_it = |part: &Part| matches!(part, Part::Comments { issue: of, .. } if *of == issue);
+                    self.asked.retain(|_, part| !of_it(part));
+                }
                 if let Ok(detail) = &detail
                     && let Some(linked) = self.links.get_mut(&link_key(&issue))
                 {
@@ -668,7 +899,28 @@ impl Cache {
                     linked.read.settle(Ok(summary), now);
                 }
                 if let Some(known) = self.known_mut(&issue) {
+                    if let Ok(detail) = &detail {
+                        known.read_at = known.detail.asked;
+                        known.fresh_at = known.read_at.filter(|_| refresh);
+                        // One that left before the doubt says nothing of it.
+                        known.doubted = known
+                            .doubted
+                            .filter(|since| !refresh || known.read_at.is_none_or(|at| at < *since));
+                        if brings_comments {
+                            known.conversation.begin(&detail.comments);
+                        }
+                    }
                     known.detail.settle(detail, now);
+                    if brings_comments {
+                        known.look_for_posted();
+                    }
+                }
+            }
+            Part::Comments { issue, .. } => {
+                let page = read(result, Comments::read);
+                if let Some(known) = self.known_mut(&issue) {
+                    known.conversation.take(page, reads_onwards(&issue.tracker));
+                    known.look_for_posted();
                 }
             }
             Part::Threads(issue) => {
@@ -697,9 +949,16 @@ impl Cache {
             }
             Part::Candidates(scope) => {
                 if let Some(of) = self.narrowing.read.get_mut(&scope) {
-                    of.settle(read(result, Candidates::read), now);
+                    of.settle(read(result, Candidates::read).map(Arc::new), now);
                 }
                 self.gather_candidates();
+            }
+            Part::Templates(scope) => {
+                if let Some((of, templates)) = &mut self.templates
+                    && *of == scope
+                {
+                    templates.settle(read(result, Templates::read).map(Arc::new), now);
+                }
             }
         }
     }
@@ -759,6 +1018,7 @@ impl Cache {
         self.list.held = Some(held);
         self.list.loading = None;
         self.groups = None;
+        self.places = None;
         self.gather_candidates();
     }
 
@@ -767,7 +1027,7 @@ impl Cache {
         let Narrowing { scopes, read, .. } = &self.narrowing;
         let known = scopes
             .iter()
-            .filter_map(|scope| read.get(scope)?.value.as_ref());
+            .filter_map(|scope| read.get(scope)?.value.as_deref());
         self.narrowing.all = Arc::new(Candidates::all(known));
     }
 
@@ -804,12 +1064,21 @@ impl Cache {
         list.first.stale |= list.rereading.take().is_some();
         list.first.lost();
         list.loading = None;
+        // What shows once the connection is back arrives: it is read again when it is old.
+        list.on_screen = false;
         for known in &mut self.known {
             known.detail.lost();
+            // Whatever its age: what is written on it may replace what somebody wrote meanwhile.
+            known.detail.stale = true;
             known.threads.lost();
+            known.conversation.lost();
+        }
+        if let Some((_, templates)) = &mut self.templates {
+            templates.lost();
         }
         for linked in self.links.values_mut() {
             linked.read.lost();
+            linked.on_screen = false;
         }
         for read in self.narrowing.read.values_mut() {
             read.lost();
@@ -824,6 +1093,12 @@ impl Cache {
             ..Self::default()
         };
     }
+}
+
+/// Whether a tracker gives the comments of an issue from the oldest on, the next page being of
+/// newer ones; the others start with the newest (`commentsCursor`).
+pub fn reads_onwards(tracker: &str) -> bool {
+    tracker == "gitlab"
 }
 
 /// What `reader` makes of an answer, or why there is none.

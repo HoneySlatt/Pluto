@@ -8,12 +8,17 @@ use std::time::Instant;
 use eframe::egui::{self, EventFilter, Id, Key, Modifiers, Rect, Sense, Ui, scroll_area};
 use pluto_core::forge::one_line;
 use pluto_core::issues::cache::{Known, Request, Screen as InView};
+use pluto_core::issues::list::Scope;
+use pluto_core::issues::places::Place;
+use pluto_core::issues::writes::Lost;
 use pluto_core::issues::{Offers, Reference, Summary, is_linked};
 use pluto_core::thread_handoff::OPERATE;
 use serde_json::{Value, json};
 
+use super::actions::Acts;
+use super::compose::Form;
 use super::linked::ThreadPicker;
-use super::view::{self, Around, Ask, Linking};
+use super::view::{self, Around, Ask, Kept, Linking, View};
 use super::{Open, state_glyph};
 use crate::app::{App, Page, PanelTab, Screen};
 use crate::protocol::Action;
@@ -24,6 +29,8 @@ use crate::ui::forge::{Origin, Reader, Wish};
 const LINKS: &str = "issue-links";
 /// What an arrow scrolls by, as in the browsers.
 const ARROW: f32 = 40.0;
+/// How many issues keep how they were being read and written on.
+const VIEWS: usize = 16;
 
 /// An issue that is open to be read.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,8 +63,6 @@ impl Opened {
 pub(super) struct Reading {
     of: Option<(Reference, bool)>,
     origin: Option<Arc<Origin>>,
-    /// Its description is folded.
-    pub folded: bool,
     /// The thread that it is linked to is being chosen.
     pub picker: Option<ThreadPicker>,
     /// The row that the keyboard opened it from, which gets it back.
@@ -90,6 +95,12 @@ impl Reading {
             lost: self.lost,
             ..Self::default()
         };
+    }
+
+    /// The keyboard goes to the page that opens, and to no row once it closes.
+    pub(super) fn arrive(&mut self) {
+        self.arrives = true;
+        self.from = None;
     }
 
     /// Takes the keys that what is over the page answers, then those that scroll its text while
@@ -158,12 +169,14 @@ impl Reading {
 
 impl App {
     /// The issue that shows, and whether it is beside the list of them all.
-    fn issue_in_view(&self) -> Option<(Opened, bool)> {
+    pub(super) fn issue_in_view(&self) -> Option<(Opened, bool)> {
         if self.screen != Screen::Main || self.settings_page.is_some() {
             return None;
         }
         if self.page == Some(Page::Issues) {
-            let opened = self.issues.opened.clone().filter(|_| self.issues.panel);
+            // The form of a new one takes its place.
+            let shows = self.issues.panel && self.issues.form.is_none();
+            let opened = self.issues.opened.clone().filter(|_| shows);
             return opened.map(|opened| (opened, true));
         }
         if !self.panel_on_screen() {
@@ -194,6 +207,7 @@ impl App {
         let now = Instant::now();
         let offers = self.issue_offers();
         self.pause_search(ctx, now);
+        self.save_issue_words(ctx, now);
         if !list {
             self.issues.menu = None;
         }
@@ -222,11 +236,35 @@ impl App {
         if !connected {
             return;
         }
+        self.let_new_issue_leave();
+        if let Some((opened, _)) = &opened {
+            self.read_after_issue_writes(&opened.reference);
+        }
+        if offers.issues {
+            self.send_picks();
+        }
+        let new = self.new_issue_place();
+        let picks = |form: &Form| form.picks();
+        let picked_from = match &opened {
+            Some((opened, _)) => {
+                let mut views = self.issues.views.iter();
+                let view = views.find(|(of, _)| *of == opened.reference);
+                view.filter(|(_, view)| view.picker.is_some())
+                    .map(|_| Scope::of(&opened.reference))
+            }
+            None if self.issues.form.as_ref().is_some_and(picks) => {
+                new.as_ref().map(|new| new.scope.clone())
+            }
+            None => None,
+        };
+        let starts = |new: &&Place| new.tracker.as_ref().is_some_and(|one| one.templates);
         let screen = InView {
             list,
             issue: opened.as_ref().map(|(opened, _)| &opened.reference),
             links: &links,
             filters: matches!(self.issues.menu, Some(Open::Filters(_))),
+            picked_from: picked_from.as_ref(),
+            written_for: new.as_ref().filter(starts).map(|new| &new.scope),
             away: !self.focused,
             projects: &self.state.projects,
         };
@@ -253,26 +291,47 @@ impl App {
             (LINKS, Ok(signal)) => self.issues.cache.linked(signal),
             // Without it, what shows is read again when it is opened, and when the owner asks.
             (LINKS, Err(_)) => {}
+            _ if self.issue_write_result(key, result) => {}
             _ => return self.issues.cache.answer(key, result, Instant::now()),
         }
         true
     }
 
-    /// The connection is gone: what was read stays, and is said to be old.
+    /// The connection is gone: what was read stays, and is said to be old. Nobody knows any more
+    /// what became of the writes on their way.
     pub(crate) fn issues_lost(&mut self) {
         self.issues.reading.lost = true;
         self.issues.linked.lost();
+        self.new_issue_lost();
+        let lost = self.issues.writes.lost(Instant::now());
+        self.issue_writes_lost(lost, true);
         self.issues.cache.lost();
     }
 
-    /// Another server: nothing the last one said stays, but for what the list is narrowed to.
+    /// Another server: nothing the last one said stays, but for what the list is narrowed to. The
+    /// words that were not sent are kept for it.
     pub(crate) fn forget_issues(&mut self) {
+        self.new_issue_lost();
+        let lost = self.issues.writes.forget(Instant::now());
+        self.issue_writes_lost(lost, false);
         self.issues.cache.forget();
         self.issues.linked.lost();
         self.issues.reading = Reading::default();
+        self.issues.views.clear();
+        self.issues.form = None;
+        self.issues.filed = None;
         self.issues.menu = None;
         self.issues.opened = None;
         self.issues.panel = false;
+    }
+
+    fn issue_writes_lost(&mut self, lost: Lost, stays: bool) {
+        for settled in &lost.settled {
+            self.issue_write_settled(settled, stays);
+        }
+        if let Some(filed) = lost.filed {
+            self.issue_filed(filed, stays);
+        }
     }
 
     /// `#12`, as its tracker writes it.
@@ -319,6 +378,8 @@ impl App {
             .open(&reference, Some(issue.clone()), Instant::now());
         self.issues.opened = Some(Opened { reference, url });
         self.issues.panel = true;
+        // The words of a new one are kept.
+        self.issues.form = None;
         let by_key = !ui.input(|input| input.pointer.any_click());
         self.issues.reading.arrives = by_key;
         self.issues.reading.from = by_key.then_some(row);
@@ -362,6 +423,7 @@ impl App {
             left = left.max(self.titlebar_left(ui.ctx().content_rect()));
         }
         let label = self.issue_label(opened);
+        let page = self.words_of_issue(reference);
         let offers = self.issue_offers();
         // Before the server said what it can do, its issues are offered.
         let offered = !connected || offers.issues;
@@ -394,6 +456,27 @@ impl App {
             None => Arc::new(Origin::new(&reference.tracker, address)),
         };
         reading.origin = Some(origin.clone());
+        let writes = &self.issues.writes;
+        let told = writes.told(reference);
+        let acts = Acts {
+            allowed: self.prs.may_write(),
+            waits: writes.waits(reference),
+            busy: writes.busy(reference),
+            told,
+            doubt: told.is_some() && writes.unread(reference).is_some_and(|unread| unread.doubt),
+        };
+        let views = &mut self.issues.views;
+        let mut own = match views.iter().position(|(of, _)| of == reference) {
+            Some(place) => views.remove(place),
+            None => (reference.clone(), View::default()),
+        };
+        // The one seen the longest ago is the last. What was picked on one is not sent yet: it stays.
+        let mut kept = 0;
+        views.retain(|(_, view)| {
+            kept += 1;
+            kept < VIEWS || !view.picks.is_empty()
+        });
+        let mut words = self.issues.drafts.take(&page);
         let place = (&reference.project, &reference.tracker, &reference.host);
         let around = Around {
             id: Id::new((
@@ -412,6 +495,8 @@ impl App {
             beside_list,
             left,
             linking,
+            acts,
+            candidates: self.issues.cache.candidates_of(&Scope::of(reference)),
         };
         let mut reader = Reader {
             highlighter: &mut self.highlighter,
@@ -420,9 +505,27 @@ impl App {
             reacts: None,
             wishes: Vec::new(),
         };
-        let mut asks = view::show(ui, body, known, &around, &mut reader, reading);
+        let kept = Kept {
+            reading,
+            view: &mut own.1,
+            words: &mut words,
+        };
+        let mut asks = view::show(ui, body, known, &around, &mut reader, kept);
         asks.extend(leaves.then_some(Ask::Close));
-        for wish in reader.wishes {
+        let wishes = reader.wishes;
+        self.issues.views.insert(0, own);
+        self.keep_issue_words(&page, words);
+        self.hear_of_issues(wishes);
+        let thread = thread.map(|(id, _)| id);
+        for ask in asks {
+            self.answer_issue(ui, opened, thread.as_deref(), ask);
+        }
+        self.issue_thread_picker(ui, reference);
+    }
+
+    /// Does what was asked of a page beside what it is about.
+    pub(super) fn hear_of_issues(&mut self, wishes: Vec<Wish>) {
+        for wish in wishes {
             match wish {
                 Wish::Open(address) => self.browse(&address),
                 Wish::Show(source, image) => {
@@ -431,25 +534,40 @@ impl App {
                 Wish::ImageMenu(source, at) => {
                     self.markdown_media(Vec::new(), None, Some((source, at)));
                 }
-                // Nothing is offered to react to.
-                Wish::React { .. } | Wish::Feelings(_) => {}
+                // The page has made writes of them.
+                Wish::React(_) | Wish::Feelings(_) => {}
             }
         }
-        let thread = thread.map(|(id, _)| id);
-        for ask in asks {
-            self.answer_issue(ui, opened, thread.as_deref(), ask);
+    }
+
+    fn refresh_issue(&mut self, reference: &Reference) {
+        if self.connected() {
+            let request = self.issues.cache.refresh_issue(reference, Instant::now());
+            self.ask_of_issues(request);
         }
-        self.issue_thread_picker(ui, reference);
     }
 
     fn answer_issue(&mut self, ui: &Ui, opened: &Opened, thread: Option<&str>, ask: Ask) {
         let reference = &opened.reference;
         match ask {
-            Ask::Refresh => {
+            Ask::Refresh => self.refresh_issue(reference),
+            Ask::Write(write) => self.write_to_issue(reference, write),
+            Ask::Dismiss => {
+                self.issues.writes.dismiss(reference);
+                ui.ctx().request_repaint();
+            }
+            Ask::MoreComments => {
                 if self.connected() {
-                    let request = self.issues.cache.refresh_issue(reference, Instant::now());
+                    let request = self.issues.cache.load_comments(reference, Instant::now());
                     self.ask_of_issues(request);
                 }
+            }
+            Ask::Look => {
+                // The list shows what the issue has, which may be old.
+                self.refresh_issue(reference);
+                let scope = Scope::of(reference);
+                self.issues.cache.refresh_candidates(&scope);
+                ui.ctx().request_repaint();
             }
             Ask::Close => {
                 self.issues.panel = false;

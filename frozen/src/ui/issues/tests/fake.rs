@@ -1,7 +1,7 @@
 //! The client before a server whose trackers hold what a test says, at the protocol's level: it
 //! answers the reads of issues as T3's does (`IssueService.ts` for the list, its pages and its
-//! repositories, `linkedThreads.ts` for the threads), and a link of a thread by its receipt, then
-//! by the thread as it is now (`ThreadIssueService.ts`).
+//! repositories, `linkedThreads.ts` for the threads), a link of a thread by its receipt, then by the
+//! thread as it is now (`ThreadIssueService.ts`), and does what a write asks as its tracker would.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -86,6 +86,37 @@ pub fn link(project: &str, number: u64) -> Value {
     link
 }
 
+/// What `issues.detail` says of an issue that this account may do everything to, in the states of
+/// GitHub (`ISSUE_STATES`).
+pub fn open_to_all() -> Value {
+    json!({
+        "capabilities": {"create": true, "edit": true, "comment": true, "labels": true,
+            "assignees": true, "reactions": true, "candidates": true, "templates": true},
+        "viewerPermissions": {"setState": true, "comment": true, "edit": true, "labels": true,
+            "assignees": true},
+        "states": [{"category": "open", "name": "Open"},
+            {"category": "closed", "name": "Completed", "closeReason": "completed"},
+            {"category": "closed", "name": "Not planned", "closeReason": "not_planned"},
+            {"category": "closed", "name": "Duplicate", "closeReason": "duplicate"}],
+    })
+}
+
+/// What was said on an issue, at a minute of its day.
+pub fn remark(id: &str, minute: u32, body: &str) -> Value {
+    json!({"id": id, "author": {"login": "mary"}, "body": body,
+        "createdAt": format!("2026-11-21T{:02}:{:02}:00Z", minute / 60, minute % 60),
+        "url": format!("https://github.com/ada/engine/issues/12#{id}"), "reactions": []})
+}
+
+/// The methods that change something on a tracker.
+const WRITES: [&str; 5] = [
+    "issues.comment",
+    "issues.update",
+    "issues.setState",
+    "issues.react",
+    "issues.create",
+];
+
 /// What T3's next server can do.
 pub fn capabilities() -> Value {
     json!({"issues": true, "issueLinkedThreads": true, "gitLabIssueSummaries": true,
@@ -108,6 +139,9 @@ pub struct Desk {
     /// The threads that name any issue.
     pub threads: Value,
     pub candidates: Value,
+    /// The pages of comments after the first, by their cursors.
+    pub pages: HashMap<&'static str, Value>,
+    pub templates: Value,
     /// What each method is refused with.
     pub refuses: HashMap<&'static str, String>,
     /// Methods whose answers stay on their way.
@@ -177,6 +211,8 @@ impl Desk {
             errors: Vec::new(),
             threads: json!([]),
             candidates: json!({"labels": [], "assignees": [], "truncated": false}),
+            pages: HashMap::new(),
+            templates: json!({"templates": [], "blankIssuesEnabled": true}),
             refuses: HashMap::new(),
             slow: Vec::new(),
             waiting: Vec::new(),
@@ -321,7 +357,8 @@ impl Desk {
             let (id, _, tracker, host, scope) = place_of(project["id"].as_str().expect("its id"));
             let usual = json!({"tracker": tracker, "host": host, "projectCount": 1,
                 "configured": true, "detail": null,
-                "capabilities": {"search": true, "labels": true, "assignees": true}});
+                "capabilities": {"search": true, "labels": true, "assignees": true,
+                    "create": true, "templates": true}});
             let tracker = with(usual, self.trackers.get(host).cloned().unwrap_or(json!({})));
             let configured = tracker["configured"] == true;
             trackers.push(tracker);
@@ -362,9 +399,78 @@ impl Desk {
             "nextCursors": next, "scopes": scopes})
     }
 
-    fn answer_to(&self, method: &str, asked: &Value) -> Result<Value, String> {
+    /// Does what a write asks, as its tracker would.
+    fn write(&mut self, method: &str, asked: &Value) -> Value {
+        if method == "issues.create" {
+            let project = asked["projectId"].as_str().expect("a project");
+            let new = entry(project, 31);
+            let answer = json!({"key": "31", "displayKey": "#31", "url": new["url"]});
+            self.held.push(with(new, json!({"title": asked["title"]})));
+            self.details.insert("#31".into(), open_to_all());
+            return answer;
+        }
+        let label = format!("#{}", asked["key"].as_str().expect("a key"));
+        let mut held = self.held.iter_mut();
+        let issue = held.find(|issue| issue["displayKey"] == *label);
+        let issue = issue.expect("an issue of this server's");
+        let detail = self.details.entry(label).or_insert_with(|| json!({}));
+        match method {
+            "issues.comment" => {
+                let count = issue["commentCount"].as_u64().unwrap_or(0) + 1;
+                issue["commentCount"] = json!(count);
+                let body = asked["body"].as_str().expect("the words");
+                let new = remark(&format!("new-{count}"), 600, body);
+                // GitLab gives the oldest first: the last page is the one of what is new.
+                let mut pages = self.pages.values_mut();
+                let last = pages.find(|page| page["nextCursor"].is_null());
+                let last = last.filter(|_| issue["tracker"] == "gitlab");
+                if let Some(page) = last {
+                    let by = json!({"author": {"login": "ada"},
+                        "createdAt": chrono::Utc::now().to_rfc3339()});
+                    let page = page["comments"].as_array_mut().expect("the comments");
+                    page.push(with(new, by));
+                    return Value::Null;
+                }
+                match detail["comments"].as_array_mut() {
+                    Some(all) => all.push(new),
+                    None => detail["comments"] = json!([new]),
+                }
+            }
+            "issues.setState" => {
+                let states = detail["states"].as_array().expect("its states");
+                let to = states.iter().find(|state| state["name"] == asked["state"]);
+                issue["state"] = to.expect("a state of its own").clone();
+            }
+            "issues.react" => {
+                let own = json!([{"content": asked["content"], "viewerHasReacted": true,
+                    "count": u64::from(asked["reacted"] == true)}]);
+                detail["reactions"] = own;
+            }
+            _ => {
+                for (field, value) in asked.as_object().expect("the fields") {
+                    let all = value.as_array().into_iter().flatten();
+                    match field.as_str() {
+                        "title" => issue["title"] = value.clone(),
+                        "body" => detail["body"] = value.clone(),
+                        "labels" => issue["labels"] = all.map(|one| json!({"name": one})).collect(),
+                        "assignees" => {
+                            issue["assignees"] = all.map(|one| json!({"login": one})).collect();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Value::Null
+    }
+
+    /// What the server says to a request as things are now.
+    pub fn answer_to(&mut self, method: &str, asked: &Value) -> Result<Value, String> {
         if let Some(why) = self.refuses.get(method) {
             return Err(why.clone());
+        }
+        if WRITES.contains(&method) {
+            return Ok(self.write(method, asked));
         }
         let is = |issue: &&Value, key: &Value| {
             let places = ["tracker", "host", "scope"];
@@ -395,6 +501,14 @@ impl Desk {
             }
             "issues.linkedThreads" => json!({"threads": self.threads}),
             "issues.candidates" => self.candidates.clone(),
+            "issues.templates" => self.templates.clone(),
+            "issues.comments" => {
+                let cursor = asked["cursor"].as_str().expect("a cursor");
+                self.pages
+                    .get(cursor)
+                    .expect("a page of this issue's")
+                    .clone()
+            }
             _ => panic!("{method} is unknown to the server"),
         })
     }
@@ -453,6 +567,41 @@ impl Desk {
         asked.collect()
     }
 
+    /// The writes since the last look: the last part of the method, and what it says besides which
+    /// issue it is for, or which repository.
+    pub fn writes(&mut self) -> Vec<(&'static str, Value)> {
+        let mut writes = self.requests();
+        writes.retain(|(method, _)| WRITES.contains(method));
+        let writes = writes.into_iter().map(|(method, mut payload)| {
+            let own = payload.as_object_mut().expect("the fields");
+            for name in ["projectId", "tracker", "host", "scope"] {
+                assert!(own.remove(name).is_some_and(|value| value.is_string()));
+            }
+            assert_eq!(own.remove("key").is_some(), method != "issues.create");
+            (method.trim_start_matches("issues."), payload)
+        });
+        writes.collect()
+    }
+
+    /// Presses `words` again, once the press before is too old to be a double click with it.
+    pub fn confirm(&mut self, words: &str) {
+        self.client.pass(1.0);
+        self.client.click(words);
+    }
+
+    /// Opens the issue `number` beside the list, by the pointer, with these fields besides those
+    /// that let this account do everything to it.
+    pub fn open_issue(&mut self, number: u64, detail: Value) {
+        let label = format!("#{number}");
+        self.details
+            .insert(label.clone(), with(open_to_all(), detail));
+        self.open_page();
+        self.client.click(&label);
+        self.serve();
+        self.client.steps(2);
+        self.asked();
+    }
+
     /// What the last list asked for said, besides how many rows it wants.
     pub fn listed(&mut self) -> Value {
         let requests = self.requests();
@@ -496,6 +645,12 @@ impl Desk {
             self.client.steps(1);
         }
         panic!("{wanted} is never at rest: {:?}", self.client.texts());
+    }
+
+    /// What stands in the field called `name`.
+    pub fn typed(&self, name: &str) -> String {
+        let field = self.client.named(name);
+        field.accesskit_node().value().expect("a field")
     }
 
     /// Whether the button named `name` takes a press.

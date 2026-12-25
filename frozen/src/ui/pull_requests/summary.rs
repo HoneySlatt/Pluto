@@ -13,11 +13,10 @@ use pluto_core::pull_requests::{Check, Detail, Failure};
 use super::glyphs::{check_glyph, decision_glyph, outcome_glyph};
 use super::threads::{counted, estimate};
 use super::view::{Ask, Pick, Sheet};
-use super::words::EDIT_DESCRIPTION;
 use crate::theme::{self, Weight, font};
 use crate::ui::forge::{
-    AMBER, Line, Listing, Notice, Picked, Picker, Stock, bars, ghost_button, ghost_width, held,
-    label, label_width, link, nothing, paint_icon, section,
+    AMBER, EDIT_DESCRIPTION, Line, Listing, Notice, Picked, Picker, Stock, bars, ghost_button,
+    ghost_width, held, label, label_width, link, nothing, paint_icon, section,
 };
 use crate::ui::in_view::{self, Guess};
 use crate::ui::settings_parts::icon_button;
@@ -119,6 +118,7 @@ impl Sheet<'_> {
             waiting: read.waiting(),
             failure: failure.as_deref(),
             searches: pick == Pick::Reviewers && detail.rights.search_people,
+            note: None,
         };
         match picker.show(ui, &mut self.reader, &stock) {
             Picked::Done(changed) => {
@@ -263,7 +263,9 @@ impl Sheet<'_> {
     fn description(&mut self, ui: &mut Ui, detail: &Detail, width: f32) {
         let id = self.around.id.with("description");
         let open = self.view.folds.open("description", true);
-        let edits = open && self.edits_description(detail) && !self.describes(detail);
+        let own = self.own_description(detail);
+        let describes = self.fields().describes(&own);
+        let edits = open && own.edits && !describes;
         let (mut edit, mut pencil) = (false, None);
         let name = EDIT_DESCRIPTION;
         let folded = section(ui, id, width, "Description", open, |ui, line| {
@@ -277,7 +279,7 @@ impl Sheet<'_> {
             self.come_back(ui, name, pencil);
         }
         if edit {
-            self.edit_description(ui, detail);
+            self.fields().describe(ui, own.held);
         }
         if folded {
             self.view.folds.set("description", !open);
@@ -285,8 +287,8 @@ impl Sheet<'_> {
         if !open {
             return;
         }
-        if self.describes(detail) {
-            self.description_field(ui, detail, width);
+        if describes || edit {
+            self.description_field(ui, &own, width);
             return;
         }
         match &detail.body {

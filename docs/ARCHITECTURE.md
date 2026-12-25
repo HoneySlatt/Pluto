@@ -250,9 +250,14 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   says that it has the `issues` capability; without it nothing is asked and one line says why.
   `pluto-core`'s `issues/list.rs` holds the list, its filters and each project's failures,
   `issues/cache.rs` the issues that were read, bounded. The list is read when it shows, when the
-  server says that it changed, and never because time passes. The client writes nothing to a
-  tracker: a link lives in the thread, and one to a tracker that Pluto does not read (Linear, Jira)
-  is kept as it came.
+  server says that it changed, and never because time passes. What the user writes
+  (`issues/writes.rs`) is sent once, one write at a time for an issue; when an answer is lost, the
+  page says that nobody knows and reads the issue again. Labels and people are sent whole, so a
+  change of them is applied to an issue read just before. A new issue is marked as sent on the disk
+  before it leaves, so that a client that stops does not send it twice. What a tracker or the account
+  does not allow (`issues/rights.rs`) has no control. A link lives in the thread, and one to a tracker
+  that Pluto does not read (Linear, Jira) is kept as it came. The pages of issues and of pull requests
+  share their fields, pickers, menus and the words of an outcome (`ui/forge/`).
 - **Workflows run on the server**, from files in its folder. The client follows the runs only while
   their page shows. An answer names the run, the question and when it was asked: a question asked
   again is another one. After a lost connection nothing is answered, saved or deleted before the page
@@ -311,7 +316,7 @@ The screens of `frozen/src/ui/`, by group:
 | `workflows.rs` (and `workflows/`) | The workflow files, their runs, step by step, and the questions they ask |
 | `local_servers.rs` | Which of the machine's local servers belong to a thread |
 | `pull_requests.rs` (and `pull_requests/`), `forge.rs` | A pull request, its checks and its conversation as the server reads them, what is kept of them, and each forge's addresses |
-| `issues.rs` (and `issues/`) | The issues of the projects' trackers as the server reads them: the list and its filters, what is kept of each, the links between issues and threads |
+| `issues.rs` (and `issues/`) | The issues of the projects' trackers through the server: the list and its filters, what is kept of each, what is written to them and what the account may write, the links between issues and threads |
 | `peer_links.rs`, `thread_handoff.rs` | The machines linked to the server, what agents here may do there, and the states of a thread that goes to one of them |
 | `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
 | `notifications.rs` | Which events of a thread deserve a notification |
