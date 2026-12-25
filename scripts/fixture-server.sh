@@ -13,9 +13,6 @@
 # target/fixture-t3. PLUTO_SERVER names the Pluto server (default:
 # `pluto-server` on PATH).
 set -euo pipefail
-# T3's own v0.0.45 reports its use to T3 unless told not to.
-export T3CODE_TELEMETRY_ENABLED=false
-
 root=${1:-/tmp/t3-egui-fixture}
 port=${2:-3999}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -50,8 +47,21 @@ if [ ! -x "$v1" ]; then
   exit 1
 fi
 
+# The server sees none of this machine's agents nor its user's home: a message sent to one would be
+# a real turn on their account. It gets a home of its own and the few tools named here; the last
+# variable keeps NixOS' login shells, which the server asks for a PATH, from adding the system's.
+mkdir -p "$root/user" "$root/bin"
+for tool in bash sh git node cat ls ps grep sed uname printenv; do
+  ln -s "$(readlink -f "$(command -v "$tool")")" "$root/bin/$tool"
+done
+alone() {
+  # T3's own v0.0.45 reports its use to T3 unless told not to.
+  env -i HOME="$root/user" USER=fixture SHELL="$root/bin/bash" PATH="$root/bin" LANG=C.UTF-8 \
+    TMPDIR="${TMPDIR:-/tmp}" T3CODE_TELEMETRY_ENABLED=false __NIXOS_SET_ENVIRONMENT_DONE=1 "$@"
+}
+
 serve() {
-  "$1" serve --base-dir "$root/home" --port "$port" --host 127.0.0.1 "$root/demo-project" \
+  alone "$1" serve --base-dir "$root/home" --port "$port" --host 127.0.0.1 "$root/demo-project" \
     > "$root/serve.log" 2>&1 &
   # Projecting the seeded events, the 5,000-message thread among them, takes
   # the v0.0.45 server well over the half-minute it needed before.
@@ -73,7 +83,7 @@ node "$here/seed-fixture.mjs" "$root/home" "$root"
 serve "$v1"
 pkill -f "serve --base-dir $root/home"
 sleep 1
-pluto=${PLUTO_SERVER:-pluto-server}
+pluto=$(command -v "${PLUTO_SERVER:-pluto-server}")
 serve "$pluto"
 # The import's memory stays with the process that ran it, about 300 MB: a
 # restart serves the fixture as a server does day to day (docs/measurements.md).
@@ -96,7 +106,7 @@ node -e '
 ' "$root/home/userdata/settings.json" "$agent"
 serve "$pluto"
 
-"$pluto" auth session issue --base-dir "$root/home" --ttl 30d --label egui-fixture --token-only \
+alone "$pluto" auth session issue --base-dir "$root/home" --ttl 30d --label egui-fixture --token-only \
   > "$root/bearer" 2>/dev/null
 echo "url:    http://127.0.0.1:$port"
 echo "bearer: $root/bearer"
