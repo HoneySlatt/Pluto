@@ -7,6 +7,8 @@
 //!
 //! Each tab gets a local id from the Browser surface's counter so the
 //! panel and the page view treat it like a local tab.
+pub mod asks;
+
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -21,6 +23,7 @@ use tungstenite::client::IntoClientRequest;
 use zeroize::Zeroizing;
 
 use crate::preview::{KeyStroke, Pointer, TabState};
+use asks::{Download, FileChooser, Place, SelectMenu};
 
 /// What the stream told about its tab.
 #[derive(Default)]
@@ -35,6 +38,11 @@ pub struct StreamState {
     pub pointer: Option<(f32, f32, Instant)>,
     /// A tab the page opened while this client had control.
     pub popup: Option<String>,
+    /// The page's open list, and the files it asks for: both go with the connection.
+    pub menu: Option<SelectMenu>,
+    pub chooser: Option<FileChooser>,
+    /// What the page downloaded, until the owner is told.
+    pub downloads: Vec<Download>,
     /// Why the stream stopped for good (gone, host setup, unauthorized).
     pub failure: Option<String>,
     pub connected: bool,
@@ -199,6 +207,55 @@ impl ServerBrowser {
         self.tabs.get(&id)?.state.lock().ok()?.popup.take()
     }
 
+    fn state(&self, id: u64) -> Option<std::sync::MutexGuard<'_, StreamState>> {
+        self.tabs.get(&id)?.state.lock().ok()
+    }
+
+    pub fn select_menu(&self, id: u64) -> Option<SelectMenu> {
+        self.state(id)?.menu.clone()
+    }
+
+    pub fn close_select_menu(&self, id: u64) {
+        if let Some(mut state) = self.state(id) {
+            state.menu = None;
+        }
+    }
+
+    /// The owner chose the option `index` of the list `menu`.
+    pub fn choose(&self, id: u64, menu: &str, index: usize) {
+        self.close_select_menu(id);
+        self.send(
+            id,
+            json!({"type": "selectMenu", "id": menu, "index": index}),
+        );
+    }
+
+    pub fn file_chooser(&self, id: u64) -> Option<FileChooser> {
+        self.state(id)?.chooser.clone()
+    }
+
+    /// Notes that the files the page asked for are being chosen; `end_chooser` ends it.
+    pub fn busy_chooser(&self, id: u64) -> Option<Arc<Mutex<StreamState>>> {
+        self.state(id)?.chooser.as_mut()?.busy = true;
+        Some(self.tabs.get(&id)?.state.clone())
+    }
+
+    pub fn take_downloads(&self, id: u64) -> Vec<Download> {
+        let state = self.state(id);
+        state.map_or_else(Vec::new, |mut state| std::mem::take(&mut state.downloads))
+    }
+
+    /// Where the tab's files are asked for and given.
+    pub fn place(&self, id: u64, server: &str, token: &str) -> Option<Place> {
+        let tab = self.tabs.get(&id)?;
+        Some(Place {
+            server: server.to_owned(),
+            token: Zeroizing::new(token.to_owned()),
+            thread: tab.thread.clone(),
+            tab: tab.tab_id.clone(),
+        })
+    }
+
     /// The tab as the page view and chrome read it.
     pub fn tab(&self, id: u64) -> Option<TabState> {
         let tab = self.tabs.get(&id)?;
@@ -327,6 +384,19 @@ impl ServerBrowser {
     }
 }
 
+/// The choice of files for `chooser` is over: the page was answered, or is still to be.
+pub fn end_chooser(state: &Mutex<StreamState>, chooser: &str, answered: bool) {
+    let Ok(mut state) = state.lock() else {
+        return;
+    };
+    let ours = state.chooser.as_mut().filter(|asked| asked.id == chooser);
+    if answered && ours.is_some() {
+        state.chooser = None;
+    } else if let Some(asked) = ours {
+        asked.busy = false;
+    }
+}
+
 fn buttons(button: &str) -> u32 {
     match button {
         "left" => 1,
@@ -352,6 +422,8 @@ fn stream(
         let result = session(&url, &token, &state, &outgoing, wake, &ctx);
         if let Ok(mut state) = state.lock() {
             state.connected = false;
+            state.menu = None;
+            state.chooser = None;
         }
         match result {
             Ok(()) => return,
@@ -539,6 +611,16 @@ fn apply(state: &Arc<Mutex<StreamState>>, message: &Value, ctx: &egui::Context) 
                 state.pointer = Some((x as f32, y as f32, Instant::now()));
             }
         }
+        Some("selectMenu") => state.menu = asks::select_menu(message),
+        Some("selectMenuClosed") => {
+            state.menu.take_if(|menu| message["id"] == menu.id.as_str());
+        }
+        Some("fileChooser") => state.chooser = asks::file_chooser(message),
+        Some("fileChooserClosed") => {
+            let closed = |chooser: &mut FileChooser| message["id"] == chooser.id.as_str();
+            state.chooser.take_if(closed);
+        }
+        Some("download") => state.downloads.extend(asks::download(message)),
         Some("popup") => state.popup = message["tabId"].as_str().map(str::to_owned),
         Some("clipboard") => {
             if let Some(text) = message["text"].as_str() {
@@ -552,6 +634,11 @@ fn apply(state: &Arc<Mutex<StreamState>>, message: &Value, ctx: &egui::Context) 
 
 #[cfg(test)]
 impl ServerBrowser {
+    /// What the server says of the tab `id`, as its stream reads it.
+    pub(crate) fn hear(&self, id: u64, message: &Value, ctx: &egui::Context) {
+        apply(&self.tabs[&id].state, message, ctx);
+    }
+
     /// What is sent to the tab `id` from now on, without a server.
     pub(crate) fn overhear(&mut self, id: u64) -> mpsc::Receiver<String> {
         let (sender, receiver) = mpsc::channel();

@@ -15,12 +15,6 @@ const BUTTON: f32 = 28.0;
 /// The rows of the address that are shown; its host, which decides, is in the title.
 const ROWS: usize = 6;
 
-/// A page's question to the owner, and where it covers the page.
-pub(crate) struct LinkCard {
-    pub(super) url: String,
-    pub(super) rect: Rect,
-}
-
 /// The host that `url` leads to: what follows an `@`, not the name written before it.
 fn host(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
@@ -40,10 +34,9 @@ impl App {
             links.into_iter().next_back()
         });
         if let Some(url) = asked {
-            let rect = Rect::NOTHING;
-            self.preview.links.insert(tab, LinkCard { url, rect });
+            self.preview.links.insert(tab, url);
         }
-        let Some(url) = self.preview.links.get(&tab).map(|card| card.url.clone()) else {
+        let Some(url) = self.preview.links.get(&tab).cloned() else {
             return;
         };
         let Some(host) = host(&url) else {
@@ -75,9 +68,7 @@ impl App {
         let at = Rect::from_center_size(shown.center(), Vec2::new(width, height));
         let inside = (screen.max - at.size()).max(screen.min);
         let rect = Rect::from_min_size(at.min.clamp(screen.min, inside).round(), at.size());
-        if let Some(card) = self.preview.links.get_mut(&tab) {
-            card.rect = rect;
-        }
+        self.preview.over.push(rect);
         let mut answer =
             ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape).then_some(false));
         let layer = Id::new(("page-link", tab));
@@ -102,7 +93,8 @@ impl App {
                     Rect::from_min_size(Pos2::new(right - width, y), Vec2::new(width, BUTTON))
                 };
                 let open = button(rect.right() - PADDING, 72.0);
-                let cancel = button(open.left() - 8.0, 72.0);
+                let cancel = widgets::outline_button_width(ui, false, "Cancel");
+                let cancel = button(open.left() - 8.0, cancel);
                 if widgets::primary_button(ui, open, ("page-link-open", tab), "Open", true)
                     .clicked()
                 {

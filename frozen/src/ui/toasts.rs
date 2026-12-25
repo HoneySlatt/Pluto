@@ -57,6 +57,8 @@ pub(crate) enum Action {
     ReplaceDraft(String),
     /// Copies a text of the user's that has no other place left.
     Copy(String),
+    /// Saves what a page of the server's browser downloaded: its tab, and the download's id.
+    SaveDownload(u64, String),
     /// Closes the toast and nothing else.
     Dismiss,
 }
@@ -158,6 +160,10 @@ impl Toasts {
             Some((_, existing)) => *existing = toast,
             None => self.list.push((id, toast)),
         }
+    }
+
+    pub(crate) fn holds(&self, id: u64) -> bool {
+        self.list.iter().any(|(other, _)| *other == id)
     }
 
     pub(crate) fn close(&mut self, id: u64) {

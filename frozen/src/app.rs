@@ -2330,6 +2330,9 @@ impl App {
                 self.replace_draft(prompt);
             }
             Some(crate::ui::toasts::Action::Copy(text)) => ui.ctx().copy_text(text),
+            Some(crate::ui::toasts::Action::SaveDownload(tab, id)) => {
+                self.save_download(tab, id, ui.ctx());
+            }
             Some(crate::ui::toasts::Action::OpenProject(project)) => {
                 self.settings_page = None;
                 self.start_draft(Some(project));

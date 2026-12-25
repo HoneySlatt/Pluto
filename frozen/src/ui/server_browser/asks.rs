@@ -1,0 +1,601 @@
+//! What a page of the server's browser asks of the owner, over the page: its open list, the files
+//! it wants, and what it downloaded (`ServerBrowserSurface.tsx`).
+
+use eframe::egui::{
+    self, CornerRadius, Event, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
+
+use crate::app::App;
+use crate::server_browser::asks::{Download, SelectMenu, SelectOption, endings};
+use crate::theme::{self, Weight, font};
+use crate::ui::toasts::{Action, Kind, Toast};
+use crate::ui::widgets;
+
+const ROW: f32 = 28.0;
+const PADDING: f32 = 4.0;
+/// The rows of a long list seen at once.
+const ROWS: f32 = 10.0;
+/// How long the letters typed in a list make one word.
+const WORD: f64 = 1.0;
+
+/// Where the owner is in a page's open list.
+#[derive(Default)]
+pub(crate) struct OpenList {
+    menu: String,
+    at: Option<usize>,
+    typed: String,
+    typed_at: f64,
+    /// The row the keyboard went to comes into sight.
+    reveal: bool,
+}
+
+/// What a key does in an open list.
+#[derive(Debug, PartialEq)]
+enum Step {
+    To(Option<usize>),
+    Choose,
+    Close,
+    Nothing,
+}
+
+/// The option that `key` leads to from `at`. Those that are disabled are passed over.
+fn step(options: &[SelectOption], at: Option<usize>, key: Key) -> Step {
+    let open = |index: &usize| !options[*index].disabled;
+    let next = |from: usize| (from..options.len()).find(open);
+    let before = |to: usize| (0..to.min(options.len())).rev().find(open);
+    match key {
+        Key::ArrowDown => Step::To(at.map_or_else(|| next(0), |at| next(at + 1)).or(at)),
+        Key::ArrowUp => Step::To(at.map_or_else(|| before(options.len()), before).or(at)),
+        Key::Home => Step::To(next(0)),
+        Key::End => Step::To(before(options.len())),
+        Key::PageDown => {
+            let last = options.len().saturating_sub(1);
+            let to = at.map_or(0, |at| (at + ROWS as usize).min(last));
+            Step::To(next(to).or_else(|| before(to)).or(at))
+        }
+        Key::PageUp => {
+            let to = at.map_or(0, |at| at.saturating_sub(ROWS as usize));
+            Step::To(before(to + 1).or_else(|| next(to)).or(at))
+        }
+        Key::Enter | Key::Space | Key::Tab => Step::Choose,
+        Key::Escape => Step::Close,
+        _ => Step::Nothing,
+    }
+}
+
+/// The first option that starts with `typed`, from the one after `at` for a first letter: the same
+/// letter again goes to the next.
+fn starting(options: &[SelectOption], at: Option<usize>, typed: &str) -> Option<usize> {
+    let typed = typed.to_lowercase();
+    let from = at.map_or(0, |at| at + usize::from(typed.chars().count() == 1));
+    let indices = (from..options.len()).chain(0..from.min(options.len()));
+    indices.into_iter().find(|index| {
+        let option = &options[*index];
+        !option.disabled && option.label.trim_start().to_lowercase().starts_with(&typed)
+    })
+}
+
+impl App {
+    /// What the page of the tab `tab`, drawn in `page`, asks. Called before the page reads the
+    /// pointer and the keys: an open list has them.
+    pub(crate) fn server_page_asks(&mut self, ui: &mut Ui, page: Rect, tab: u64) {
+        for download in self.server_browser.take_downloads(tab) {
+            self.offer_download(tab, download);
+        }
+        if !self.server_browser.controlling(tab) {
+            return;
+        }
+        if let Some(menu) = self.server_browser.select_menu(tab) {
+            self.page_list(ui, page, tab, &menu);
+        }
+        self.file_chooser_card(ui, page, tab);
+    }
+
+    fn page_list(&mut self, ui: &mut Ui, page: Rect, tab: u64, menu: &SelectMenu) {
+        let mut list = std::mem::take(&mut self.preview.list);
+        if list.menu != menu.id {
+            list = OpenList {
+                menu: menu.id.clone(),
+                at: menu.selected.filter(|index| *index < menu.options.len()),
+                reveal: true,
+                ..Default::default()
+            };
+        }
+        let (mut chosen, mut closed) = (None, false);
+        let now = ui.input(|i| i.time);
+        let page_has_keys = self.web_page_focused(ui.ctx());
+        let mut keys = Vec::new();
+        if page_has_keys {
+            ui.input_mut(|i| {
+                i.events.retain(|event| match event {
+                    Event::Key { pressed: true, .. } | Event::Text(_) => {
+                        keys.push(event.clone());
+                        false
+                    }
+                    _ => true,
+                })
+            });
+        }
+        for event in keys {
+            match event {
+                Event::Key { key, .. } => match step(&menu.options, list.at, key) {
+                    // A word may hold a space.
+                    Step::Choose if key == Key::Space && now - list.typed_at < WORD => {}
+                    Step::To(to) => (list.at, list.reveal) = (to, true),
+                    Step::Choose => match list.at {
+                        Some(at) => chosen = Some(at),
+                        None => closed = true,
+                    },
+                    Step::Close => closed = true,
+                    Step::Nothing => {}
+                },
+                Event::Text(text) if !text.trim().is_empty() || !list.typed.is_empty() => {
+                    if now - list.typed_at > WORD {
+                        list.typed.clear();
+                    }
+                    list.typed.push_str(&text);
+                    list.typed_at = now;
+                    if let Some(at) = starting(&menu.options, list.at, &list.typed) {
+                        (list.at, list.reveal) = (Some(at), true);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let [x, y, width, height] = menu.place;
+        let anchor = Rect::from_min_size(page.min + Vec2::new(x, y), Vec2::new(width, height));
+        let anchor = anchor.intersect(page);
+        let screen = ui.ctx().content_rect().shrink(8.0);
+        let widest = menu.options.iter().take(500).map(|option| {
+            widgets::text_width(ui, &option.label, font(13.0, Weight::Regular)) + 44.0
+        });
+        let width = widest
+            .fold(width.max(120.0), f32::max)
+            .min(480.0)
+            .min(screen.width());
+        let rows = menu.options.len() as f32 * ROW;
+        let below = screen.bottom() - anchor.bottom();
+        let above = anchor.top() - screen.top();
+        let wanted = rows.min(ROWS * ROW) + 2.0 * PADDING;
+        let under = below >= wanted || below >= above;
+        let height = wanted.min(if under { below } else { above }).max(ROW);
+        let top = if under {
+            anchor.bottom()
+        } else {
+            anchor.top() - height
+        };
+        let left = anchor.left().min(screen.right() - width).max(screen.left());
+        let rect = Rect::from_min_size(Pos2::new(left, top).round(), Vec2::new(width, height));
+        // A press on the field itself closes its list, no more.
+        self.preview.over.extend([rect, anchor]);
+        let outside = ui.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))
+        });
+        egui::Area::new(Id::new(("page-list", tab)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .show(ui.ctx(), |ui| {
+                ui.allocate_rect(rect, Sense::hover());
+                widgets::popup_surface(ui, rect);
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(PADDING)));
+                let area = egui::ScrollArea::vertical()
+                    .id_salt(("page-list", &menu.id))
+                    .auto_shrink(false);
+                area.show_rows(&mut inner, ROW, menu.options.len(), |ui, shown| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    for index in shown {
+                        let option = &menu.options[index];
+                        let size = Vec2::new(ui.available_width(), ROW);
+                        let sense = if option.disabled {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        };
+                        let (row, response) = ui.allocate_exact_size(size, sense);
+                        response.widget_info(|| {
+                            let selected = menu.selected == Some(index);
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                !option.disabled,
+                                selected,
+                                &option.label,
+                            )
+                        });
+                        if response.clicked() {
+                            chosen = Some(index);
+                        }
+                        let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+                        if response.hovered() && moved && !option.disabled {
+                            list.at = Some(index);
+                        }
+                        if list.at == Some(index) {
+                            let corners = CornerRadius::same(6);
+                            ui.painter()
+                                .rect_filled(row, corners, theme::overlay(0.078));
+                        }
+                        let color = if option.disabled {
+                            theme::muted_foreground()
+                        } else {
+                            theme::foreground()
+                        };
+                        let words = Rect::from_min_max(
+                            row.min + Vec2::new(8.0, 0.0),
+                            row.max - Vec2::new(28.0, 0.0),
+                        );
+                        widgets::text_in(
+                            ui,
+                            words,
+                            &option.label,
+                            font(13.0, Weight::Regular),
+                            color,
+                        );
+                        if menu.selected == Some(index) {
+                            let at = Pos2::new(row.right() - 14.0, row.center().y);
+                            let tick = Rect::from_center_size(at, Vec2::splat(14.0));
+                            theme::paint_icon(ui, "check", tick, 14.0, theme::primary());
+                        }
+                    }
+                });
+                // The rows are drawn as they are seen: one far off is reached by its place.
+                if std::mem::take(&mut list.reveal)
+                    && let Some(at) = list.at
+                {
+                    let id = inner.make_persistent_id(("page-list", &menu.id));
+                    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), id) {
+                        let (row, seen) = (at as f32 * ROW, rect.height() - 2.0 * PADDING);
+                        state.offset.y = state.offset.y.clamp((row + ROW - seen).max(0.0), row);
+                        state.store(ui.ctx(), id);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+        if let Some(index) = chosen {
+            self.server_browser.choose(tab, &menu.id, index);
+        } else if closed || outside {
+            self.server_browser.close_select_menu(tab);
+        }
+        self.preview.list = list;
+    }
+
+    fn file_chooser_card(&mut self, ui: &mut Ui, page: Rect, tab: u64) {
+        let Some(chooser) = self.server_browser.file_chooser(tab) else {
+            return;
+        };
+        let (words, choose) = if chooser.multiple {
+            ("The page asks for files.", "Choose files")
+        } else {
+            ("The page asks for a file.", "Choose file")
+        };
+        let words = if chooser.busy {
+            "Sending what you choose…"
+        } else {
+            words
+        };
+        let size = Vec2::new((page.width() - 16.0).min(360.0), 88.0);
+        let at = Pos2::new(page.center().x - size.x / 2.0, page.top() + 8.0);
+        let rect = Rect::from_min_size(at.round(), size);
+        self.preview.over.push(rect);
+        let (mut cancel, mut open) = (false, false);
+        egui::Area::new(Id::new(("page-files", tab)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .show(ui.ctx(), |ui| {
+                ui.allocate_rect(rect, Sense::click());
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(12),
+                    theme::popover(),
+                    Stroke::new(1.0, theme::border()),
+                    StrokeKind::Inside,
+                );
+                let line = Rect::from_min_size(
+                    rect.min + Vec2::new(16.0, 14.0),
+                    Vec2::new(rect.width() - 32.0, 20.0),
+                );
+                widgets::text_in(
+                    ui,
+                    line,
+                    words,
+                    font(14.0, Weight::Medium),
+                    theme::foreground(),
+                );
+                if chooser.busy {
+                    return;
+                }
+                let button = |right: f32, width: f32| {
+                    let at = Pos2::new(right - width, rect.bottom() - 16.0 - 28.0);
+                    Rect::from_min_size(at, Vec2::new(width, 28.0))
+                };
+                let yes = button(rect.right() - 16.0, 104.0);
+                let no = widgets::outline_button_width(ui, false, "Cancel");
+                let no = button(yes.left() - 8.0, no);
+                open =
+                    widgets::primary_button(ui, yes, ("page-files", tab), choose, true).clicked();
+                let corners = CornerRadius::same(8);
+                let id = ("page-files-cancel", tab);
+                cancel = widgets::outline_button(ui, no, id, None, "Cancel", corners).clicked();
+            });
+        let place = self
+            .server_browser
+            .place(tab, &self.connect.server, &self.connect.token);
+        let (Some(place), true) = (place, open || cancel) else {
+            return;
+        };
+        let Some(state) = self.server_browser.busy_chooser(tab) else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            let mut answered = true;
+            if open {
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(endings) = endings(&chooser.accept) {
+                    dialog = dialog
+                        .add_filter("Files the page takes", &endings)
+                        .add_filter("All files", &["*"]);
+                }
+                let picked = if chooser.multiple {
+                    dialog.pick_files()
+                } else {
+                    dialog.pick_file().map(|path| vec![path])
+                };
+                paths = picked.unwrap_or_default();
+                // Nothing picked: the card asks again, and its Cancel tells the page.
+                answered = !paths.is_empty();
+            }
+            let sent = answered.then(|| place.send_files(&chooser.id, &paths));
+            if let Some(Err(reason)) = &sent
+                && open
+            {
+                let told = format!("Could not give the files to the page: {reason}");
+                crate::ui::media::notify(told, &ctx);
+            }
+            // The files refused, the owner may choose others.
+            crate::server_browser::end_chooser(
+                &state,
+                &chooser.id,
+                matches!(sent, Some(Ok(()))) || cancel,
+            );
+            ctx.request_repaint();
+        });
+    }
+
+    /// A page downloaded a file: the server holds it until the owner saves it.
+    fn offer_download(&mut self, tab: u64, download: Download) {
+        let place = self
+            .server_browser
+            .place(tab, &self.connect.server, &self.connect.token);
+        let Some(place) = place else {
+            return;
+        };
+        let mut toast = Toast::new(Kind::Info, format!("Downloaded {}", download.name));
+        let key = (tab, download.id.clone());
+        toast.action = Some(("Save".into(), Action::SaveDownload(key.0, key.1.clone())));
+        toast.timeout = None;
+        let id = self.toasts.add(toast);
+        // Those whose toast was closed are given up.
+        let toasts = &self.toasts;
+        let downloads = &mut self.preview.downloads;
+        downloads.retain(|_, (toast, ..)| toasts.holds(*toast));
+        downloads.insert(key, (id, place, download));
+    }
+
+    /// Asks where the download `id` of the tab `tab` goes, and writes it there.
+    pub(crate) fn save_download(&mut self, tab: u64, id: String, ctx: &egui::Context) {
+        let Some((toast, place, download)) = self.preview.downloads.remove(&(tab, id)) else {
+            return;
+        };
+        self.toasts.close(toast);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let name = &download.name;
+            let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
+                return;
+            };
+            let written = place.fetch(&download).and_then(|bytes| {
+                pluto_core::durable::write(&path, &bytes).map_err(|error| error.to_string())
+            });
+            let told = match written {
+                Ok(()) => format!("Saved to {}", path.display()),
+                Err(reason) => format!("Could not save {name}: {reason}"),
+            };
+            crate::ui::media::notify(told, &ctx);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::Receiver;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::app::PanelTab;
+    use crate::ui::settings_parts::testing::Client;
+
+    fn options(labels: &[&str]) -> Vec<SelectOption> {
+        let option = |label: &&str| SelectOption {
+            label: label.trim_start_matches('-').to_owned(),
+            disabled: label.starts_with('-'),
+        };
+        labels.iter().map(option).collect()
+    }
+
+    #[test]
+    fn keys_go_over_what_is_disabled() {
+        let some = options(&["-Choose", "Paris", "-Rome", "Prague"]);
+        let to = |at, key| step(&some, at, key);
+        assert_eq!(to(None, Key::ArrowDown), Step::To(Some(1)));
+        assert_eq!(to(Some(1), Key::ArrowDown), Step::To(Some(3)));
+        assert_eq!(to(Some(3), Key::ArrowDown), Step::To(Some(3)));
+        assert_eq!(to(Some(3), Key::ArrowUp), Step::To(Some(1)));
+        assert_eq!(to(Some(1), Key::ArrowUp), Step::To(Some(1)));
+        assert_eq!(to(Some(3), Key::Home), Step::To(Some(1)));
+        assert_eq!(to(Some(1), Key::PageDown), Step::To(Some(3)));
+        assert_eq!(to(Some(3), Key::PageUp), Step::To(Some(1)));
+        for key in [
+            Key::ArrowDown,
+            Key::ArrowUp,
+            Key::Home,
+            Key::End,
+            Key::PageDown,
+            Key::PageUp,
+        ] {
+            assert_eq!(step(&[], None, key), Step::To(None), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn letters_find_a_label() {
+        let some = options(&["Paris", "Rome", "-Pisa", "Prague"]);
+        assert_eq!(starting(&some, None, "p"), Some(0));
+        assert_eq!(starting(&some, Some(0), "p"), Some(3));
+        assert_eq!(starting(&some, Some(3), "p"), Some(0));
+        assert_eq!(starting(&some, Some(0), "PR"), Some(3));
+        assert_eq!(starting(&some, Some(3), "pr"), Some(3));
+        assert_eq!(starting(&some, Some(0), "x"), None);
+        assert_eq!(starting(&[], Some(4), "x"), None);
+    }
+
+    /// A page of the server's browser, under this client's control; what is sent to it.
+    fn on_a_page() -> (Client, u64, Receiver<String>) {
+        let mut client = Client::new("preview-", egui::vec2(1440.0, 900.0), None);
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2, "projects": [
+            {"id": "p", "title": "App", "workspaceRoot": "/srv/app",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z"}],
+            "threads": [{"id": "a", "projectId": "p", "title": "Fix the build",
+                "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z",
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6"}}]}});
+        let app = client.app();
+        app.state.shell(&shell).expect("the shell loads");
+        app.select_thread(Some("a".into()));
+        app.server_browser.epoch = Some("e1".into());
+        let snapshot = json!({"threadId": "a", "tabId": "tab", "runtime": "server",
+            "navStatus": {"_tag": "Success", "url": "http://localhost:5173/", "title": "Vite"}});
+        let id = app
+            .server_browser
+            .upsert(&snapshot, &mut app.preview.next_tab)
+            .expect("a tab");
+        let sent = app.server_browser.overhear(id);
+        let panel = app.panel_mut().expect("the panel");
+        panel.open = true;
+        panel.show(PanelTab::Browser { id }, |_| false);
+        hear(
+            &mut client,
+            id,
+            &json!({"type": "control", "canOperate": true, "controller": "you", "generation": 1}),
+        );
+        sent.try_iter().count();
+        (client, id, sent)
+    }
+
+    fn hear(client: &mut Client, id: u64, message: &Value) {
+        let ctx = client.harness.ctx.clone();
+        client.app().server_browser.hear(id, message, &ctx);
+        client.steps(3);
+    }
+
+    fn told(sent: &Receiver<String>, kind: &str) -> Vec<Value> {
+        let sent = sent
+            .try_iter()
+            .filter_map(|text| serde_json::from_str(&text).ok());
+        sent.filter(|message: &Value| message["type"] == kind)
+            .collect()
+    }
+
+    fn list(id: &str) -> Value {
+        json!({"type": "selectMenu", "id": id, "selectedIndex": 1, "x": 40, "y": 40, "width": 160,
+            "height": 24, "options": [{"label": "Choose", "disabled": true},
+            {"label": "Paris", "disabled": false}, {"label": "Rome", "disabled": false}]})
+    }
+
+    #[test]
+    fn a_pages_list_is_chosen_from() {
+        let (mut client, id, sent) = on_a_page();
+        hear(&mut client, id, &list("m1"));
+        client.click("Rome");
+        assert_eq!(
+            told(&sent, "selectMenu"),
+            [json!({"type": "selectMenu", "id": "m1", "index": 2})]
+        );
+        assert!(!client.shows("Rome"), "the list closes");
+
+        // With the keyboard, which the page does not see meanwhile.
+        client.click_at(egui::Pos2::new(1300.0, 700.0));
+        sent.try_iter().count();
+        hear(&mut client, id, &list("m2"));
+        client.press(Key::ArrowDown);
+        client.press(Key::Enter);
+        let all: Vec<Value> = sent
+            .try_iter()
+            .filter_map(|text| serde_json::from_str(&text).ok())
+            .collect();
+        assert_eq!(
+            all.iter().find(|message| message["type"] == "selectMenu"),
+            Some(&json!({"type": "selectMenu", "id": "m2", "index": 2}))
+        );
+        assert!(
+            !all.iter().any(|message| message["type"] == "key"),
+            "{all:?}"
+        );
+
+        // Withdrawn by the page, or closed by the owner: nothing is chosen.
+        hear(&mut client, id, &list("m3"));
+        hear(
+            &mut client,
+            id,
+            &json!({"type": "selectMenuClosed", "id": "m3"}),
+        );
+        assert!(!client.shows("Rome"));
+        hear(&mut client, id, &list("m4"));
+        client.press(Key::Escape);
+        assert!(!client.shows("Rome"));
+        assert_eq!(told(&sent, "selectMenu"), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn a_page_asks_for_files_until_it_is_answered() {
+        let (mut client, id, _sent) = on_a_page();
+        let asked = json!({"type": "fileChooser", "id": "c1", "multiple": true, "accept": ".csv"});
+        hear(&mut client, id, &asked);
+        assert!(client.shows("The page asks for files."));
+        let state = client
+            .app()
+            .server_browser
+            .busy_chooser(id)
+            .expect("a chooser");
+        client.steps(2);
+        assert!(!client.shows("Choose files"), "while they are chosen");
+        crate::server_browser::end_chooser(&state, "c1", false);
+        client.steps(2);
+        assert!(client.shows("Choose files"), "none was given");
+        crate::server_browser::end_chooser(&state, "c0", true);
+        client.steps(2);
+        assert!(client.shows("Choose files"), "another was answered");
+        hear(
+            &mut client,
+            id,
+            &json!({"type": "fileChooserClosed", "id": "c1"}),
+        );
+        assert!(!client.shows("The page asks for files."));
+    }
+
+    #[test]
+    fn each_download_is_offered() {
+        let (mut client, id, _sent) = on_a_page();
+        for name in ["one.csv", "two.csv"] {
+            let done = json!({"type": "download", "id": name, "fileName": name, "sizeBytes": 3});
+            hear(&mut client, id, &done);
+        }
+        assert_eq!(
+            client.app().toasts.titles(),
+            ["Downloaded one.csv", "Downloaded two.csv"]
+        );
+        assert_eq!(client.app().preview.downloads.len(), 2);
+    }
+}

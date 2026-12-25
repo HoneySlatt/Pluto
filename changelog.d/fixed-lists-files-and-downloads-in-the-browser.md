@@ -1,0 +1,3 @@
+- In the browser, a page's drop-down lists open, by the pointer or the keyboard.
+- A page that asks for files gets them from this computer.
+- A file that a page downloads is offered, and saved where you choose.

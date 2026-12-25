@@ -18,6 +18,7 @@ use eframe::egui::{
 
 use crate::app::{App, PanelTab};
 use crate::preview::{KeyStroke, Pointer, Preview};
+use crate::server_browser::asks::{Download, Place};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
@@ -49,7 +50,13 @@ pub(crate) struct PreviewUi {
     asks: u64,
     surface: find::Surface,
     /// The addresses that pages asked to open, by tab, until the owner answers.
-    pub(super) links: HashMap<u64, crate::ui::page_links::LinkCard>,
+    pub(super) links: HashMap<u64, String>,
+    /// What is drawn over the page about to be drawn, whose presses are not the page's.
+    pub(super) over: Vec<Rect>,
+    /// The open list of a page of the server's browser, and the downloads offered, by tab and id,
+    /// each with its toast.
+    pub(super) list: super::server_browser::OpenList,
+    pub(crate) downloads: HashMap<(u64, String), (u64, Place, Download)>,
     /// The page that last had the keyboard, its tab, and the keys down on it.
     focused_page: Option<egui::Id>,
     held_on: Option<u64>,
@@ -246,6 +253,9 @@ impl App {
             return;
         }
         self.page_find_room(page);
+        if server {
+            self.server_page_asks(ui, page, tab);
+        }
         self.preview_page(ui, page, tab, &state);
         self.page_find_bar(ui, &state);
         if server {
@@ -736,12 +746,9 @@ impl App {
         let events = ui.input(|i| i.events.clone());
         let local = |pos: Pos2| (pos.x - area.left(), pos.y - area.top());
         let bar = self.preview.surface.bar;
-        let card = self.preview.links.get(&tab).map(|card| card.rect);
+        let over = std::mem::take(&mut self.preview.over);
         let on_page = |pos: Pos2| {
-            let covered = [bar, card]
-                .into_iter()
-                .flatten()
-                .any(|over| over.contains(pos));
+            let covered = over.iter().chain(&bar).any(|over| over.contains(pos));
             area.contains(pos) && !covered
         };
         let local_engine = self.preview.engine.as_ref().filter(|_| !server);

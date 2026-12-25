@@ -105,7 +105,7 @@ pub(crate) fn url_reference(url: &str) -> Option<Reference> {
 /// Results of saves and copies, shown as the status toast.
 static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn notify(text: String, ctx: &egui::Context) {
+pub(crate) fn notify(text: String, ctx: &egui::Context) {
     if let Ok(mut notices) = NOTICES.lock() {
         notices.push(text);
     }

@@ -7,8 +7,8 @@
 //! `subscribePreviewEvents` keep them in step (a new `serverEpoch` lists
 //! again, older revisions are dropped).
 //!
-//! Not ported: file choosers, downloads, the floating mini player (a
-//! revealed tab opens in the panel), profiles.
+//! Not ported: the floating mini player (a revealed tab opens in the
+//! panel), profiles.
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
@@ -16,6 +16,10 @@ use crate::app::{App, PanelTab};
 use crate::preview::TabState;
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
+
+mod asks;
+
+pub(crate) use asks::OpenList;
 
 const EVENTS: &str = "preview-events";
 const LIST: &str = "preview-list:";
