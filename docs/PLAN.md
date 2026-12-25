@@ -22,6 +22,10 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   [roadmap](ROADMAP.md), are already being added alongside, by several agents at once. That stage
   ends when no row of the inventory waits, then its audit
   ([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-empty.md)).
+- **A design session runs beside it**, asked by the owner on 2026-12-25, on its own branch
+  `design-web`: the design projects and the web preview, whose problems it lists, compares with the
+  field and puts to the owner. It builds nothing; what comes of it enters this plan by the owner's
+  decisions.
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and moves to uwui after the desktop client
   ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the
