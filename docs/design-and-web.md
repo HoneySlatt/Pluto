@@ -75,7 +75,7 @@ A session is one agent's work on one milestone; the sizes are rough.
   from T3's in the server's `PLUTO.md`.
 - **After A3**, in the server's worktree of `pluto-0.1.17`: `git merge dw2-browser-and-pages`, then
   `apps/server/src/provider/agentContextBudget.json` set to what its test measures if both sides
-  changed a tool's text, step 4 of `PLUTO.md`'s *Taking T3's next release*, a build of the Nix
+  changed a tool's text, a Chromium named for the tests (`T3CODE_TEST_HEADLESS_SHELL`), step 4 of `PLUTO.md`'s *Taking T3's next release*, a build of the Nix
   package, and `git push backup pluto-0.1.17`. The owner's server gets it at the next switch of the
   NixOS configuration. No migration of the database comes with it. Going back is the package before
   it.

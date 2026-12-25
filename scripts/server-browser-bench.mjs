@@ -3,7 +3,8 @@
 // processes. It plays the desktop client: it opens a tab, takes the panel's size, answers each frame.
 //
 // usage: node scripts/server-browser-bench.mjs <server-url> <bearer-file> [--panel=1000x1300]
-//   [--scale=1.5] [--cap=<width>x<height>] [--seconds=6] [--pid=<the server's process>]
+//   [--scale=1.5] [--cap=<width>x<height>] [--seconds=6] [--clicks=30]
+//   [--pid=<the server's process>]
 // The panel is in points; --cap is the largest frame asked for (by default the client's).
 // Use a disposable server, on a quiet machine: the load is printed with the figures.
 import fs from "node:fs";
