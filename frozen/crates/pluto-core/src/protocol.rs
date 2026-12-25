@@ -1,11 +1,11 @@
 //! T3 v0.1.0 uses Effect RPC JSON envelopes, not JSON-RPC 2.0, and
 //! orchestration protocol 2 (`ORCHESTRATION_PROTOCOL_QUERY_PARAM`).
 use crate::Repaint;
+use crate::wake::Wake;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{TcpStream, ToSocketAddrs},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -167,34 +167,6 @@ struct Api {
     token: Zeroizing<String>,
 }
 
-/// Wakes the connection worker, which otherwise sleeps until the server
-/// writes: an action queued by the client goes out at once.
-struct Wake(OwnedFd);
-
-impl Wake {
-    fn new() -> Result<Self, String> {
-        // SAFETY: `eventfd` takes two integers and touches no memory of ours.
-        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if fd < 0 {
-            return Err("Could not start the connection worker".into());
-        }
-        // SAFETY: `eventfd` just opened `fd`, and nothing else owns it.
-        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
-    }
-
-    fn notify(&self) {
-        let one = 1_u64;
-        // SAFETY: `one` is the 8 bytes `write` reads, alive for the call; the descriptor is ours.
-        unsafe { libc::write(self.0.as_raw_fd(), (&raw const one).cast(), 8) };
-    }
-
-    fn clear(&self) {
-        let mut count = 0_u64;
-        // SAFETY: `count` is the 8 bytes `read` writes, alive for the call; the descriptor is ours.
-        unsafe { libc::read(self.0.as_raw_fd(), (&raw mut count).cast(), 8) };
-    }
-}
-
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 impl Connection {
@@ -206,7 +178,7 @@ impl Connection {
         });
         let (actions, inbox) = mpsc::channel();
         let (outbox, events) = mpsc::sync_channel(128);
-        let wake = Arc::new(Wake::new()?);
+        let wake = Arc::new(Wake::new().map_err(|_| "Could not start the connection worker")?);
         let worker_wake = wake.clone();
         let worker_outbox = outbox.clone();
         let worker_repaint = repaint.clone();
@@ -539,24 +511,7 @@ fn wait(socket: &Socket, wake: &Wake, timeout: Duration) {
         std::thread::sleep(timeout.min(Duration::from_millis(100)));
         return;
     };
-    let mut fds = [
-        libc::pollfd {
-            fd: tcp.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: wake.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
-    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-    // SAFETY: `fds` is the array of two `pollfd` that `poll` reads and writes, alive for the call.
-    unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };
-    if fds[1].revents != 0 {
-        wake.clear();
-    }
+    wake.sleep(tcp, Some(timeout));
 }
 
 fn connect(url: &url::Url, token: &str) -> Result<Socket, String> {

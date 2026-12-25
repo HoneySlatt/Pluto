@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use pluto_core::wake::Wake;
 use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use zeroize::Zeroizing;
@@ -45,9 +46,31 @@ pub struct ServerTab {
     pub tab_id: String,
     pub snapshot: Value,
     state: Arc<Mutex<StreamState>>,
-    outgoing: Option<mpsc::Sender<String>>,
+    outgoing: Option<Outgoing>,
     /// The size last asked for.
     size: Option<(u32, u32)>,
+}
+
+/// What goes to a tab's stream, whose thread sleeps meanwhile; the stream ends once it is dropped.
+struct Outgoing {
+    messages: Option<mpsc::Sender<String>>,
+    wake: Arc<Wake>,
+}
+
+impl Outgoing {
+    fn send(&self, message: String) {
+        if let Some(messages) = &self.messages {
+            let _ = messages.send(message);
+            self.wake.notify();
+        }
+    }
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        self.messages = None;
+        self.wake.notify();
+    }
 }
 
 /// The server tabs this client knows, by local id.
@@ -131,17 +154,23 @@ impl ServerBrowser {
             .append_pair("tabId", &tab.tab_id)
             .append_pair("maxWidth", "3840")
             .append_pair("maxHeight", "2160");
+        let Ok(wake) = Wake::new().map(Arc::new) else {
+            return;
+        };
         let (sender, receiver) = mpsc::channel();
-        tab.outgoing = Some(sender);
+        tab.outgoing = Some(Outgoing {
+            messages: Some(sender),
+            wake: wake.clone(),
+        });
         let state = tab.state.clone();
         let token = Zeroizing::new(token.to_owned());
         let ctx = ctx.clone();
-        std::thread::spawn(move || stream(url, token, state, receiver, ctx));
+        std::thread::spawn(move || stream(url, token, state, receiver, &wake, ctx));
     }
 
     fn send(&self, id: u64, message: Value) {
-        if let Some(sender) = self.tabs.get(&id).and_then(|t| t.outgoing.as_ref()) {
-            let _ = sender.send(message.to_string());
+        if let Some(outgoing) = self.tabs.get(&id).and_then(|t| t.outgoing.as_ref()) {
+            outgoing.send(message.to_string());
         }
     }
 
@@ -315,11 +344,12 @@ fn stream(
     token: Zeroizing<String>,
     state: Arc<Mutex<StreamState>>,
     outgoing: mpsc::Receiver<String>,
+    wake: &Wake,
     ctx: egui::Context,
 ) {
     let mut attempt = 0u32;
     loop {
-        let result = session(&url, &token, &state, &outgoing, &ctx);
+        let result = session(&url, &token, &state, &outgoing, wake, &ctx);
         if let Ok(mut state) = state.lock() {
             state.connected = false;
         }
@@ -353,6 +383,7 @@ fn session(
     token: &str,
     state: &Arc<Mutex<StreamState>>,
     outgoing: &mpsc::Receiver<String>,
+    wake: &Wake,
     ctx: &egui::Context,
 ) -> Result<(), Option<String>> {
     let host = url
@@ -391,7 +422,12 @@ fn session(
             }
             _ => None,
         })?;
-    set_timeout(&socket, Some(Duration::from_millis(30)));
+    let tcp = tcp_of(&socket).ok_or(None)?;
+    // A copy of the descriptor, to wait on while the socket is read.
+    let tcp = tcp.try_clone().map_err(|_| None)?;
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
+    let blocking = |blocking: bool| tcp.set_nonblocking(!blocking).map_err(|_| None);
+    blocking(false)?;
     if let Ok(mut state) = state.lock() {
         state.connected = true;
         state.failure = None;
@@ -400,9 +436,12 @@ fn session(
         // What the panel asked for.
         loop {
             match outgoing.try_recv() {
-                Ok(message) => socket
-                    .send(tungstenite::Message::text(message))
-                    .map_err(|_| None)?,
+                Ok(message) => {
+                    blocking(true)?;
+                    let sent = socket.send(tungstenite::Message::text(message));
+                    blocking(false)?;
+                    sent.map_err(|_| None)?;
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     let _ = socket.close(None);
@@ -412,9 +451,10 @@ fn session(
         }
         match socket.read() {
             Ok(tungstenite::Message::Binary(data)) => {
-                socket
-                    .send(tungstenite::Message::text(r#"{"type":"ack"}"#))
-                    .map_err(|_| None)?;
+                blocking(true)?;
+                let sent = socket.send(tungstenite::Message::text(r#"{"type":"ack"}"#));
+                blocking(false)?;
+                sent.map_err(|_| None)?;
                 if let Ok(image) =
                     image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg)
                 {
@@ -449,7 +489,11 @@ fn session(
             }
             Ok(_) => {}
             Err(tungstenite::Error::Io(error))
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                // All that came is read: until more does, or something is to be sent.
+                wake.sleep(&tcp, None);
+            }
             Err(_) => return Err(None),
         }
     }
@@ -470,13 +514,12 @@ fn host_setup(reason: &str) -> String {
     }
 }
 
-fn set_timeout(socket: &Socket, timeout: Option<Duration>) {
-    let stream = match socket.get_ref() {
-        tungstenite::stream::MaybeTlsStream::Plain(stream) => stream,
-        tungstenite::stream::MaybeTlsStream::Rustls(stream) => stream.get_ref(),
-        _ => return,
-    };
-    let _ = stream.set_read_timeout(timeout);
+fn tcp_of(socket: &Socket) -> Option<&TcpStream> {
+    match socket.get_ref() {
+        tungstenite::stream::MaybeTlsStream::Plain(stream) => Some(stream),
+        tungstenite::stream::MaybeTlsStream::Rustls(stream) => Some(stream.get_ref()),
+        _ => None,
+    }
 }
 
 /// A text message from the stream.
@@ -505,4 +548,93 @@ fn apply(state: &Arc<Mutex<StreamState>>, message: &Value, ctx: &egui::Context) 
         _ => {}
     }
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+impl ServerBrowser {
+    /// What is sent to the tab `id` from now on, without a server.
+    pub(crate) fn overhear(&mut self, id: u64) -> mpsc::Receiver<String> {
+        let (sender, receiver) = mpsc::channel();
+        self.tabs.get_mut(&id).expect("the tab").outgoing = Some(Outgoing {
+            messages: Some(sender),
+            wake: Arc::new(Wake::new().expect("an eventfd")),
+        });
+        receiver
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tab streamed by a server that this test plays.
+    fn streamed() -> (ServerBrowser, u64, tungstenite::WebSocket<TcpStream>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let mut browser = ServerBrowser {
+            epoch: Some("e1".into()),
+            ..Default::default()
+        };
+        let snapshot = json!({"threadId": "a", "tabId": "tab"});
+        let id = browser.upsert(&snapshot, &mut 0).unwrap();
+        browser.attach(id, &address, "", &egui::Context::default());
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let control = json!({"type": "control", "canOperate": true, "controller": "you"});
+        socket
+            .send(tungstenite::Message::text(control.to_string()))
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !browser.controlling(id) {
+            assert!(Instant::now() < end, "no control");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (browser, id, socket)
+    }
+
+    /// What the owner types goes out at once, not after a wait for the next frame: each key here
+    /// waits for the one before to arrive.
+    #[test]
+    fn a_key_goes_out_at_once() {
+        let (browser, id, mut socket) = streamed();
+        let start = Instant::now();
+        for _ in 0..40 {
+            browser.text(id, "a".into());
+            let heard = socket.read().unwrap();
+            let heard: Value = serde_json::from_str(heard.to_text().unwrap()).unwrap();
+            assert_eq!(heard, json!({"type": "text", "text": "a"}));
+        }
+        // 40 waits of 30 ms made 1.2 s.
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(600), "{took:?}");
+    }
+
+    #[test]
+    fn a_tab_that_is_closed_ends_its_stream() {
+        let (mut browser, id, mut socket) = streamed();
+        browser.remove(id);
+        loop {
+            match socket.read() {
+                Ok(message) if message.is_close() => break,
+                Ok(_) => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    /// The server times the link by an empty message, which is acknowledged as a frame is.
+    #[test]
+    fn a_probe_is_acknowledged() {
+        let (_browser, _, mut socket) = streamed();
+        socket
+            .send(tungstenite::Message::binary(Vec::new()))
+            .unwrap();
+        assert_eq!(
+            socket.read().unwrap().to_text().unwrap(),
+            r#"{"type":"ack"}"#
+        );
+    }
 }

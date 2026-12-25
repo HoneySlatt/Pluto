@@ -52,6 +52,7 @@ pub mod undrawn;
 pub mod usage_access;
 pub mod version;
 pub mod voice;
+pub mod wake;
 pub mod webhook_tasks;
 pub mod workflows;
 pub mod worktree_setup;

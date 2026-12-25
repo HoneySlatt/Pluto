@@ -272,6 +272,7 @@ The screens of `frozen/src/ui/`, by group:
 | Module | What it does |
 |---|---|
 | `protocol.rs` | The connection, its worker thread and the RPC envelopes (above) |
+| `wake.rs` | How a thread that sleeps on a socket is woken by another |
 | `http.rs` | A small blocking HTTP/1.1 client over rustls, for the calls outside the socket |
 | `model.rs` | `State`: the shell (projects, threads) and the open thread's detail, updated by events |
 | `timeline.rs` (and `timeline/visibility.rs`) | The rows of a conversation, built from its turns: folds, tool groups, the tool calls that a setting hides |
