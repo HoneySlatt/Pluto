@@ -163,7 +163,9 @@ impl App {
         };
         if let Entry::Vacant(asked) = self.preview.reopening.entry(id) {
             asked.insert(None);
-            let input = json!({"threadId": thread, "runtime": "server", "url": url});
+            // Asked again after an answer that never came, the server gives the same tab.
+            let input = json!({"threadId": lost.thread, "runtime": "server", "url": lost.url,
+                "reopens": lost.tab_id});
             self.send_request(format!("{REOPEN}{id}"), "preview.open", input);
         }
     }
@@ -549,7 +551,8 @@ mod tests {
         };
         assert_eq!(
             *input,
-            json!({"threadId": "a", "runtime": "server", "url": "http://localhost:5173/"})
+            json!({"threadId": "a", "runtime": "server", "url": "http://localhost:5173/",
+                "reopens": "site"})
         );
         // The event of the new tab comes before the answer: there is one tab all the same.
         let event = json!({"type": "opened", "threadId": "a", "tabId": "new", "serverEpoch": "e2",

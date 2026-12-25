@@ -85,6 +85,14 @@ impl ServerTab {
     }
 }
 
+/// A tab that the server no longer has.
+pub struct Lost {
+    pub thread: String,
+    /// Its id there, which tells the server that two asks are for the same tab.
+    pub tab_id: String,
+    pub url: String,
+}
+
 /// What is saved of the tabs that tells them apart: each one's id here, its id and its server's run,
 /// and its address.
 pub type Addresses = Vec<(u64, String, Option<String>, String)>;
@@ -205,13 +213,17 @@ impl ServerBrowser {
             .is_some_and(|tab| tab.epoch.is_some() && tab.epoch == self.epoch)
     }
 
-    /// The thread and the address to open a tab again by, when the server that runs now lacks it.
-    pub fn lost(&self, id: u64) -> Option<(String, String)> {
+    /// What opens a tab again, when the server that runs now lacks it.
+    pub fn lost(&self, id: u64) -> Option<Lost> {
         let tab = self.tabs.get(&id)?;
         let url = tab.snapshot["navStatus"]["url"].as_str()?;
         let lost = self.epoch.is_some() && tab.epoch != self.epoch;
         let site = url.starts_with("http://") || url.starts_with("https://");
-        (lost && site).then(|| (tab.thread.clone(), url.to_owned()))
+        (lost && site).then(|| Lost {
+            thread: tab.thread.clone(),
+            tab_id: tab.tab_id.clone(),
+            url: url.to_owned(),
+        })
     }
 
     /// Has a lost tab open at `url` when it comes back.
