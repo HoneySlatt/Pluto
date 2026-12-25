@@ -605,21 +605,25 @@ impl App {
             engine.resize(tab, width, height, ppp);
         }
         ui.painter().rect_filled(area, 0.0, Color32::WHITE);
-        self.page_view(ui, area, tab, state, true, true);
+        self.page_view(ui, area, tab, state, PageInput::default());
     }
 
     /// A page's latest frame in `area`, with the pointer and keys going to
     /// the page unless `pointer` is off (the Design surface's comment mode
     /// takes them), and the wheel too when `wheel` (else it scrolls what
-    /// holds the page). Returns whether the page has a frame to show.
+    /// holds the page). A CSS pixel takes `zoom` points. Returns whether the
+    /// page has a frame to show.
     pub(crate) fn page_view(
         &mut self,
         ui: &mut Ui,
         area: Rect,
         tab: u64,
         state: &crate::preview::TabState,
-        wheel: bool,
-        pointer: bool,
+        PageInput {
+            wheel,
+            pointer,
+            zoom,
+        }: PageInput,
     ) -> bool {
         let ppp = ui.ctx().pixels_per_point();
         let server = self.server_browser.owns(tab);
@@ -649,8 +653,9 @@ impl App {
                 }
             }
             if let Some((_, texture)) = self.preview.textures.get(&tab) {
-                let size = drawn_size(frame.size, state.display_size, ppp);
-                let min = area.min + Vec2::new(0.0, state.display_top);
+                let page = state.display_size.map(|(w, h)| (w * zoom, h * zoom));
+                let size = drawn_size(frame.size, page, ppp);
+                let min = area.min + Vec2::new(0.0, state.display_top * zoom);
                 let min = (min * ppp).round() / ppp;
                 ui.painter().image(
                     texture.id(),
@@ -665,7 +670,8 @@ impl App {
             // Only the wheel reaches the page.
             if wheel && ui.rect_contains_pointer(area) {
                 let events = ui.input(|i| i.events.clone());
-                let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(area.center()) - area.min;
+                let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(area.center());
+                let at = (at - area.min) / zoom;
                 if let Some(engine) = self.preview.engine.as_ref().filter(|_| !server) {
                     for event in &events {
                         if let egui::Event::MouseWheel {
@@ -685,8 +691,8 @@ impl App {
                                 Pointer::Wheel {
                                     x: at.x,
                                     y: at.y,
-                                    dx: -delta.x * scale,
-                                    dy: -delta.y * scale,
+                                    dx: -delta.x * scale / zoom,
+                                    dy: -delta.y * scale / zoom,
                                 },
                                 modifier_bits(*modifiers),
                             );
@@ -723,7 +729,7 @@ impl App {
         }
         let now = ui.input(|i| i.time);
         let events = ui.input(|i| i.events.clone());
-        let local = |pos: Pos2| (pos.x - area.left(), pos.y - area.top());
+        let local = |pos: Pos2| ((pos.x - area.left()) / zoom, (pos.y - area.top()) / zoom);
         let bar = self.preview.surface.bar;
         let over = std::mem::take(&mut self.preview.over);
         let on_page = |pos: Pos2| {
@@ -820,8 +826,8 @@ impl App {
                         Pointer::Wheel {
                             x,
                             y,
-                            dx: -delta.x * scale,
-                            dy: -delta.y * scale,
+                            dx: -delta.x * scale / zoom,
+                            dy: -delta.y * scale / zoom,
                         },
                         modifier_bits(*modifiers),
                     );
@@ -924,6 +930,25 @@ fn centered_note(ui: &Ui, area: Rect, text: &str) {
         font(14.0, Weight::Regular),
         theme::muted_foreground(),
     );
+}
+
+/// What of the owner's hands goes to a page, and how large it is drawn.
+#[derive(Clone, Copy)]
+pub(crate) struct PageInput {
+    pub(crate) wheel: bool,
+    pub(crate) pointer: bool,
+    /// Points for a CSS pixel.
+    pub(crate) zoom: f32,
+}
+
+impl Default for PageInput {
+    fn default() -> Self {
+        Self {
+            wheel: true,
+            pointer: true,
+            zoom: 1.0,
+        }
+    }
 }
 
 /// How large a frame of `pixels` is drawn, in points, for a page of `page` CSS pixels: over the

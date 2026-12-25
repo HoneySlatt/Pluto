@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::html_render::HtmlRender;
 use crate::theme;
+use crate::ui::preview::PageInput;
 use crate::ui::widgets;
 
 /// Seconds a page may stay out of view before its tab closes.
@@ -184,7 +185,11 @@ impl App {
             self.page_link_card(&mut page_ui, area, tab);
             // Shown once the page reported its height, like upstream's
             // `ready` on the frame's first size message.
-            shown = self.page_view(&mut page_ui, area, tab, state, scrolls, true)
+            let input = PageInput {
+                wheel: scrolls,
+                ..PageInput::default()
+            };
+            shown = self.page_view(&mut page_ui, area, tab, state, input)
                 && state.content_height.is_some();
         }
         if !shown {

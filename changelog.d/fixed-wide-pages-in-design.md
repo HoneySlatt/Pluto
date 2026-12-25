@@ -1,0 +1,1 @@
+- In Design, a page wider than its panel is shown whole and smaller, instead of cut.

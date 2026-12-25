@@ -37,6 +37,7 @@ use crate::theme::{self, Weight, font};
 use crate::timeline::McpAppEntry;
 use crate::ui::action_editor::{self, Kind};
 use crate::ui::composer::{TurnSend, message_dispatch};
+use crate::ui::preview::PageInput;
 use crate::ui::tool_images::ToolOutput;
 use crate::ui::widgets;
 
@@ -319,7 +320,7 @@ impl App {
             );
             page_ui.set_clip_rect(area.intersect(ui.clip_rect()));
             self.page_link_card(&mut page_ui, area, tab);
-            shown = self.page_view(&mut page_ui, area, tab, tab_state, true, true);
+            shown = self.page_view(&mut page_ui, area, tab, tab_state, PageInput::default());
         }
         if app.prefers_border {
             ui.painter().rect_stroke(

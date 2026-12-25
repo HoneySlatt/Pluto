@@ -7,7 +7,8 @@
 //! Pages with the same title are versions of one design. The surface
 //! follows the newest page until one is pinned (from a chat page's "Open in
 //! Design" button, the version arrows or the design menu). The page fills
-//! the surface at full width or at a tablet or phone width, scrolls inside
+//! the surface at full width or at a tablet or phone width, drawn smaller
+//! when it needs more room than the panel has (`fit`), scrolls inside
 //! itself and takes the pointer and keys, through one preview-browser tab
 //! that navigates as the shown page changes.
 //!
@@ -26,7 +27,10 @@ use serde_json::{Value, json};
 use crate::app::{App, PanelTab};
 use crate::html_render::HtmlRender;
 use crate::theme::{self, Weight, font};
+use crate::ui::preview::PageInput;
 use crate::ui::widgets::{self, MenuEntry, MenuItem};
+
+mod fit;
 
 /// `PreviewChromeRow`'s height and the gap below it, as in the Browser.
 const CHROME: f32 = 28.0;
@@ -72,6 +76,8 @@ pub(crate) struct DesignState {
     loaded: Option<String>,
     /// The URL the tab loaded, so a reloaded file navigates again.
     loaded_url: Option<String>,
+    /// The width its page takes.
+    fit: fit::Fit,
     /// Drawn this frame, and whether the tab is casting.
     drawn: bool,
     shown: bool,
@@ -709,14 +715,20 @@ impl App {
             Pos2::new(body.left(), chrome.bottom() + CHROME_GAP),
             body.max,
         );
-        let width = self
+        let asked = self.design.width.css().unwrap_or(area.width()).floor();
+        let measured = self.design.tab.and_then(|tab| {
+            let state = self.preview.engine.as_ref()?.tab(tab)?;
+            state.content_width
+        });
+        let held = ui.input(|i| i.pointer.any_down());
+        let (laid, zoom) = self
             .design
-            .width
-            .css()
-            .map_or(area.width(), |w| w.min(area.width()));
+            .fit
+            .layout(asked.max(1.0), area.width(), measured, held);
+        let width = (laid * zoom).round();
         let frame = Rect::from_min_size(
             Pos2::new((area.center().x - width / 2.0).round(), area.top()),
-            Vec2::new(width.round(), area.height()),
+            Vec2::new(width, area.height()),
         );
         if self.design.width != Width::Full {
             ui.painter().rect_filled(area, 0.0, theme::overlay(0.02));
@@ -791,9 +803,9 @@ impl App {
         }
         engine.resize(
             tab,
-            frame.width().floor().max(1.0) as u32,
-            frame.height().floor().max(1.0) as u32,
-            ui.ctx().pixels_per_point(),
+            laid.round().max(1.0) as u32,
+            (frame.height() / zoom).floor().max(1.0) as u32,
+            ui.ctx().pixels_per_point() * zoom,
         );
         let picked = engine.take_picked(tab);
         let state = engine.tab(tab).unwrap_or_default();
@@ -833,7 +845,12 @@ impl App {
         page_ui.set_clip_rect(frame.intersect(ui.clip_rect()));
         self.page_link_card(&mut page_ui, frame, tab);
         let commenting = self.design.commenting;
-        if !self.page_view(&mut page_ui, frame, tab, &state, true, !commenting) || state.loading {
+        let input = PageInput {
+            wheel: true,
+            pointer: !commenting,
+            zoom,
+        };
+        if !self.page_view(&mut page_ui, frame, tab, &state, input) || state.loading {
             if state.frame.is_none() {
                 note(ui, "Loading…");
             }
@@ -841,7 +858,7 @@ impl App {
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
         if commenting {
-            self.comment_overlay(ui, frame, tab, &state);
+            self.comment_overlay(ui, frame, tab, &state, zoom);
         }
     }
 
@@ -853,12 +870,14 @@ impl App {
         frame: Rect,
         tab: u64,
         state: &crate::preview::TabState,
+        zoom: f32,
     ) {
         let response = ui.interact(frame, ui.id().with("design-comment-layer"), Sense::click());
         let Some(engine) = &self.preview.engine else {
             return;
         };
-        let pointer = response.hover_pos().map(|pos| (pos - frame.min).to_pos2());
+        let pointer = response.hover_pos();
+        let pointer = pointer.map(|pos| ((pos - frame.min) / zoom).to_pos2());
         if let Some(at) = pointer {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             if self.design.inspected_at != Some(at) {
@@ -872,7 +891,7 @@ impl App {
         let Some(element) = state.inspected.as_ref().filter(|_| pointer.is_some()) else {
             return;
         };
-        let number = |key: &str| element[key].as_f64().unwrap_or(0.0) as f32;
+        let number = |key: &str| element[key].as_f64().unwrap_or(0.0) as f32 * zoom;
         let outline = Rect::from_min_size(
             frame.min + Vec2::new(number("x"), number("y")),
             Vec2::new(number("width"), number("height")),

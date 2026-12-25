@@ -103,6 +103,11 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - An MCP app that declares frames of its own (`frameDomains`) keeps the network without the closed
   proxy of [ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md): what those frames load is
   their site's affair, so only its requests and its policy hold it.
+- The browser: a title that a script changes after the page has loaded is not shown, since Chromium
+  does not tell of it; a PDF does not show; the search engine is T3's, DuckDuckGo, with no setting; a
+  window opened by a page of the client's own browser is not followed.
+- A tall page in the chat scrolled faster than the browser draws shows its background for a moment.
+  An earlier version of a file in the studio keeps the fit measured on the present one.
 - The desktop client's settings file carries no version.
 - The egui client misses every accessibility need of the bar: its text is painted, many
   controls outside the settings have no name, most draw no focus ring, a thread is renamed, archived or deleted only by
