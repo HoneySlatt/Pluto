@@ -1,0 +1,1 @@
+- In a confirmation and in the snooze dialog, Enter presses the button that holds the keyboard: on "Cancel" it cancels, where it used to confirm. That button is now outlined.

@@ -7,6 +7,7 @@
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
 use eframe::egui::{
     self, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo, WidgetType,
 };
 use serde_json::json;
 
@@ -136,6 +137,7 @@ impl SnoozeDialog {
 /// A `size="default"` button: 32px, 14px medium text, 11px padding.
 pub(crate) fn dialog_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, primary: bool) -> bool {
     let response = ui.interact(rect, ui.id().with(id), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let (fill, stroke, color) = if primary {
         let fill = if response.hovered() {
             theme::primary_hover()
@@ -169,6 +171,9 @@ pub(crate) fn dialog_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, prim
         font(14.0, Weight::Medium),
         color,
     );
+    if response.has_focus() {
+        crate::ui::settings_parts::ring(ui, rect, 8);
+    }
     response.clicked()
 }
 
@@ -206,6 +211,7 @@ impl App {
         };
         let mut close = false;
         let mut submit = false;
+        let mut enter = false;
         let error_height = if dialog.error.is_some() { 36.0 } else { 0.0 };
         let height = 279.0 + error_height;
         let d = Rect::from_min_size(
@@ -590,6 +596,7 @@ impl App {
                     submit = true;
                 }
 
+                enter = widgets::enter_answers(ui);
                 if let Some(month) = dialog.calendar {
                     let anchor = Rect::from_min_size(
                         Pos2::new(left, d.top() + 155.0),
@@ -599,12 +606,7 @@ impl App {
                 }
             });
 
-        let (escape, enter) = ui.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::NONE, Key::Escape),
-                i.key_pressed(Key::Enter),
-            )
-        });
+        let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if escape {
             if dialog.calendar.is_some() || dialog.unit_open {
                 dialog.calendar = None;

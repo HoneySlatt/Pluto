@@ -224,3 +224,67 @@ fn a_groups_actions_are_reached_by_keyboard() {
     client.press(Key::Escape);
     assert!(!client.shows("Pin group"));
 }
+
+/// Tab until `name` holds the keyboard.
+#[track_caller]
+fn tab_to(client: &mut Client, name: &str) {
+    for _ in 0..20 {
+        client.press(Key::Tab);
+        if client.harness.get_by_label(name).is_focused() {
+            return;
+        }
+    }
+    panic!("Tab never reaches {name}");
+}
+
+/// Enter presses the button that holds the keyboard: Cancel cancels, and nothing else answers.
+#[test]
+fn enter_on_cancel_cancels() {
+    let mut client = Client::new();
+    let ask = |client: &mut Client| {
+        client.app().confirm = Some(crate::ui::thread_menu::Confirm {
+            title: "Delete the thread?".into(),
+            message: "Its conversation goes.".into(),
+            confirm_label: "Delete",
+            command: crate::model::command("thread.delete", "fix the menu"),
+            more: Vec::new(),
+        });
+        client.harness.run_steps(3);
+        assert!(client.shows("Cancel"));
+    };
+    ask(&mut client);
+    tab_to(&mut client, "Cancel");
+    client.press(Key::Enter);
+    assert!(client.app().confirm.is_none());
+    assert!(client.commands().is_empty(), "the thread is kept");
+    ask(&mut client);
+    client.press(Key::Enter);
+    assert_eq!(client.commands()[0]["type"], "thread.delete");
+}
+
+/// In the snooze dialog, Enter sends what is chosen, but presses the button that holds the keyboard.
+#[test]
+fn enter_snoozes_from_a_field_and_not_from_a_button() {
+    let mut client = Client::new();
+    let ask = |client: &mut Client| {
+        client
+            .app()
+            .request_custom_snooze(vec!["fix the menu".to_owned()]);
+        client.harness.run_steps(3);
+    };
+    ask(&mut client);
+    tab_to(&mut client, "Cancel");
+    client.press(Key::Enter);
+    assert!(!client.shows("Custom snooze"));
+    assert!(client.commands().is_empty(), "nothing is snoozed");
+    ask(&mut client);
+    client.click("Duration");
+    let amount = client.find("2").center();
+    client.button_at(amount, PointerButton::Primary, Modifiers::NONE);
+    client.type_text("5");
+    client.press(Key::Enter);
+    assert_eq!(client.commands()[0]["type"], "thread.snooze");
+    ask(&mut client);
+    client.press(Key::Enter);
+    assert_eq!(client.commands()[0]["type"], "thread.snooze");
+}

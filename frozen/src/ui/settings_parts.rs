@@ -210,7 +210,7 @@ fn shift_into(rect: Rect, view: Rect) -> Vec2 {
     -before + (view.min - start).max(Vec2::ZERO)
 }
 
-fn ring(ui: &Ui, rect: Rect, radius: u8) {
+pub(super) fn ring(ui: &Ui, rect: Rect, radius: u8) {
     let stroke = Stroke::new(2.0, theme::primary());
     let radius = CornerRadius::same(radius);
     ui.painter()

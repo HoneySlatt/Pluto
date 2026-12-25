@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Color32, CornerRadius, Galley, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
+    Vec2, WidgetInfo, WidgetType,
 };
 use pluto_core::thread_groups::{self, ThreadGroup};
 use pluto_core::{snooze_presets, thread_tags};
@@ -699,7 +699,16 @@ impl App {
                     font(14.0, Weight::Medium),
                     theme::foreground(),
                 );
-                if confirm_response.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                for (button, rect, name) in [
+                    (&confirm_response, confirm_rect, confirm.confirm_label),
+                    (&cancel_response, cancel_rect, "Cancel"),
+                ] {
+                    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+                    if button.has_focus() {
+                        crate::ui::settings_parts::ring(ui, rect, 8);
+                    }
+                }
+                if confirm_response.clicked() || widgets::enter_answers(ui) {
                     decision = Some(true);
                 } else if cancel_response.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     decision = Some(false);

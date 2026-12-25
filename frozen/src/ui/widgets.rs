@@ -991,6 +991,17 @@ pub fn fresh_answers(ctx: &egui::Context, dialog: Id, step: impl egui::AsId) {
     ctx.data_mut(|data| data.insert_temp(id, known));
 }
 
+/// Whether Enter answers the dialog that `ui` draws: not when a button of it holds the keyboard,
+/// which Enter presses instead. Read inside the dialog, once its controls are drawn.
+pub fn enter_answers(ui: &Ui) -> bool {
+    if !ui.input(|input| input.key_pressed(Key::Enter)) {
+        return false;
+    }
+    let held = ui.memory(|memory| memory.focused());
+    let held = held.and_then(|id| ui.ctx().read_response(id));
+    ui.ctx().text_edit_focused() || held.is_none_or(|control| control.layer_id != ui.layer_id())
+}
+
 /// The backdrop of a dialog, `size` being the window's: until the dialog closes, neither the pointer
 /// nor the keyboard reaches what is behind it, and what opened it does not answer it. The caller
 /// paints it.
