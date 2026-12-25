@@ -912,7 +912,9 @@ impl<'a> Sheet<'a> {
         let connected = self.around.connected;
         let failed = changes.failure.as_ref().map(|failure| {
             let why = super::reason(failure);
-            format!("Could not refresh, so these may be old. {why}")
+            // The forge's own words may have no full stop.
+            let why = why.trim_end_matches('.');
+            format!("Could not refresh, so these may be old. {why}.")
         });
         if !self.is_behind(changes) {
             return failed;

@@ -58,7 +58,9 @@ pub(crate) fn choose_lines(
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if response.drag_started() || response.is_pointer_button_down_on() && drag.is_none() {
+    // A press and its release can come in one frame.
+    let pressed_here = response.is_pointer_button_down_on() || response.clicked();
+    if response.drag_started() || pressed_here && drag.is_none() {
         *drag = Some((file.to_owned(), index, index));
     }
     let pressed = ui.input(|i| i.pointer.primary_down());

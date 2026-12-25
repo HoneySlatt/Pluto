@@ -1,0 +1,1 @@
+- A very quick click on a line's number in a diff selects the line, even when the machine is busy.

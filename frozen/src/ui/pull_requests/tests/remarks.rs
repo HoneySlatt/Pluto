@@ -119,6 +119,26 @@ pub fn push(forge: &mut Forge) {
     forge.client.steps(2);
 }
 
+/// A frame that took long reads a press and its release at once: the line is chosen all the same.
+#[test]
+fn a_press_and_its_release_in_one_frame_choose_a_line() {
+    let mut forge = opened(Kind::GitHub, json!([]), small());
+    let pos = number(&forge, "turn(mill)");
+    forge.client.harness.event(Event::PointerMoved(pos));
+    forge.client.steps(1);
+    for pressed in [true, false] {
+        let press = Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        forge.client.harness.input_mut().events.push(press);
+    }
+    forge.client.steps(3);
+    assert!(forge.shows("Add to review"));
+}
+
 #[test]
 fn a_conversation_is_under_its_line_on_its_side() {
     let threads = json!([
