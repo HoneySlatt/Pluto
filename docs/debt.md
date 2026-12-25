@@ -187,6 +187,13 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - Long texts are heavy, with mathematics or without: some 400 bytes a character, 2.4 GB for an
   answer of 6.3 MB. Part of it is `center_rows` (`ui/widgets.rs`), which keeps up to 256 old layouts
   whatever they weigh.
+- A key pasted in the middle of a sentence is not recognised, as in T3: only one alone on its line,
+  or as `NAME=key`. Keys pasted in a message are kept out of it in the composer alone: not in the design brief, the
+  comments on a quote or a diff, a pull request's or an issue's fields, a commit message, the
+  settings or the Android app. A server that never answers "Secure key" leaves the chip waiting. The
+  copies that egui, the socket and the clipboard made of a key are freed, not wiped. A large paste
+  still being searched when Pluto quits is lost, and two found in one frame may bear the same name.
+  The search of 384 KiB takes 0.1 to 1.3 ms, taken on a busy machine: to measure at rest.
 - The client's settings file holds every key, the ones never touched included
   (`save_client_settings`). A default that changes later reaches new installs only: an install
   that saved its settings once keeps the old value, as if chosen. Seen with the follow-up

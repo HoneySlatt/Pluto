@@ -264,6 +264,8 @@ pub struct App {
     pub(crate) background_launches: std::collections::HashSet<String>,
     /// Secret request cards' fields (`ui/secret_request.rs`).
     pub(crate) secrets: crate::ui::secret_request::Secrets,
+    /// The API keys kept out of the composers' texts, each with its composer and server.
+    pub(crate) pasted_keys: crate::ui::composer::pasted_keys::PastedKeys,
     /// Link, move and report requests' cards (`ui/agent_requests.rs`).
     pub(crate) agent_requests: crate::ui::agent_requests::AgentRequests,
     /// The sign-in to an MCP server under way (`ui/chat/mcp_sign_in.rs`).
@@ -953,6 +955,7 @@ impl App {
             stash: crate::ui::stash::load(options.client_settings_path.as_deref()),
             send_intent: None,
             secrets: Default::default(),
+            pasted_keys: Default::default(),
             agent_requests: Default::default(),
             mcp_sign_ins: Default::default(),
             tools: Default::default(),
@@ -2815,6 +2818,7 @@ impl App {
             || self.file_upload_result(&key, &result)
             || self.notice_result(&key, &result)
             || self.secret_result(&key, &result)
+            || self.pasted_key_result(&key, &result)
             || self.agent_request_result(&key, &result)
             || self.mcp_sign_in_result(&key, &result)
             || self.tools_result(&key, &result)

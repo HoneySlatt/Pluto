@@ -35,7 +35,17 @@ fn types(event: &Event) -> bool {
 fn one_frame(events: &VecDeque<Event>) -> usize {
     let mut decided = None;
     let mut typed = false;
-    for (index, event) in events.iter().enumerate().filter(|(_, event)| types(event)) {
+    let mut pasted = false;
+    for (index, event) in events.iter().enumerate() {
+        // A paste does not say what was held with it: egui tells what is held by the end of the
+        // frame, and Shift pressed since would make another paste of it.
+        if pasted && matches!(event, Event::ModifiersChanged(_)) {
+            return index;
+        }
+        pasted |= matches!(event, Event::Paste(_));
+        if !types(event) {
+            continue;
+        }
         // The text that a press writes comes right after it.
         let own_text = matches!(event, Event::Text(_)) && decided == index.checked_sub(1);
         if (decided.is_some() && !own_text) || (typed && decides(event)) {
@@ -122,6 +132,31 @@ mod tests {
         ];
         let read = frames(typed.concat());
         assert_eq!(read, ["K", "A 'a' B 'b'", "Enter", "Enter", "C 'c'"]);
+    }
+
+    /// Whoever reads the paste asks egui what is held: it must not be what is held after it.
+    #[test]
+    fn a_paste_is_read_with_the_keys_it_was_pressed_with() {
+        let held = Event::ModifiersChanged;
+        let paste = || Event::Paste("words".into());
+        let events = [
+            held(Modifiers::COMMAND),
+            paste(),
+            held(Modifiers::SHIFT),
+            held(Modifiers::NONE),
+            paste(),
+            paste(),
+        ];
+        let mut waiting = VecDeque::from(events);
+        let mut read = Vec::new();
+        while !waiting.is_empty() {
+            read.push(one_frame(&waiting));
+            waiting.drain(..read[read.len() - 1]);
+        }
+        assert_eq!(read, [2, 4]);
+        // Alone, a change of what is held waits for nothing.
+        let alone = VecDeque::from([held(Modifiers::SHIFT), held(Modifiers::NONE)]);
+        assert_eq!(one_frame(&alone), 2);
     }
 
     #[test]

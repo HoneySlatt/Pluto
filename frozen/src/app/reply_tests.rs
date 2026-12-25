@@ -22,6 +22,7 @@ mod large_images;
 mod local_servers;
 mod opened_at_prompt;
 mod outside_the_draw;
+mod pasted_keys;
 mod recent_threads;
 mod refusals;
 mod remote_tasks;

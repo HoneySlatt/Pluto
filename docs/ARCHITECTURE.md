@@ -230,6 +230,15 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   neither on disk nor in a log, and forgets a typed secret when the connection drops. An older server
   does not tell the agent to distrust what a request says: the form says so. Pluto opens no way in
   from the Internet; a tunnel or a proxy is the owner's own.
+- **Keys pasted in a message.** `pluto-core`'s `pasted_secrets.rs` recognises a key as it is pasted, alone on
+  its line or as `NAME=key`;
+  the composer keeps it out of the draft, in a chip named after it, in memory only
+  (`ui/composer/pasted_keys.rs`). "Secure key" sends it to the server (`secrets.storePasted`), which
+  keeps it in a private file for 24 hours, and the message then names that file. Nothing is sent
+  while a key waits. A paste above 384 KiB is searched off the interface's thread
+  (`pasted_keys/large.rs`). `ui/key_order.rs` keeps the modifiers of a paste with it: egui's event
+  carries none, and Ctrl+Shift+V pastes as is. An older server keeps no pasted key: the paste is
+  then ordinary, except into the card of a secret that an agent asked for.
 - **Dictation.** The client records, the server turns the sound into text (`POST /api/voice/…`, on
   threads of its own), and the text goes into the draft it was spoken for, whichever thread is open
   by then. The recorder is a program: it dies with its recording, and with the client. Where the
@@ -241,7 +250,7 @@ The screens of `frozen/src/ui/`, by group:
 | Group | Files |
 |---|---|
 | Connection | `connect` (the connection screen), `requests_panel` (approvals and questions above the composer), `secret_request`, `agent_requests`, `thread_handoff` (a thread that goes to another machine), `prompt_links` (`pluto://` links), `quit_hold`, `mod` (the modules and shared helpers) |
-| The conversation | `chat`, `chat_export`, `composer*` (and `composer/`: its commands, the fresh session, the suggested prompt, the message that declines an approval), `composer_fold` (the composer folded to a line while the conversation is scrolled), `fallback_model`, `drafts`, `attachments` (and `attachments/`: `incoming` reads the files off the interface's thread, within bounds; `reduce` makes large images smaller), `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `math` (and `math/`: finds the formulas of a text, has RaTeX typeset them behind limits, draws them and keeps the last ones), `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind`, `question_answers` (with their files), `question_previews`, `inspector`, `command_output` (and `command_output/`: a running command's output, live), `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
+| The conversation | `chat`, `chat_export`, `composer*` (and `composer/`: its commands, the fresh session, the suggested prompt, the message that declines an approval, the keys pasted in it), `composer_fold` (the composer folded to a line while the conversation is scrolled), `fallback_model`, `drafts`, `attachments` (and `attachments/`: `incoming` reads the files off the interface's thread, within bounds; `reduce` makes large images smaller), `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `math` (and `math/`: finds the formulas of a text, has RaTeX typeset them behind limits, draws them and keeps the last ones), `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind`, `question_answers` (with their files), `question_previews`, `inspector`, `command_output` (and `command_output/`: a running command's output, live), `tool_images`, `tool_icons`, `proactive_panels`, `thread_*` |
 | Navigation | `sidebar*`, `palette`, `command_menu` (the composer's `/`, `@`, `$` and `:`; `command_menu/workspace_catalog` asks the server for a folder's skills and commands, which it looks for only when asked), `content_search`, `recent_threads` (the switcher of the threads used last), `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `session_restart` (an agent's session taken out, to start again with the next message), `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_requests`, `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
 | Code and Git | `diff_panel`, `diff_review`, `changed_files`, `files`, `file_*`, `branch_picker`, `git_actions`, `source_control`, `stash`, `pull_requests` (their page, and in `pull_requests/` one of them in the right panel), `linked_pull_requests`, `issues` (their page, and in `issues/` one of them in the right panel and those of a thread), `worktree_setup`, `publish` |
@@ -264,6 +273,7 @@ The screens of `frozen/src/ui/`, by group:
 | `tool_presentation.rs` | How a tool call is named and classed |
 | `diff.rs` | A unified diff parser, with word-level emphasis |
 | `context.rs`, `requests.rs`, `commands.rs`, `chat_requests.rs` | The composer's context records, pending approvals and questions, the commands sent |
+| `pasted_secrets.rs` | Finds the keys in a pasted text, and writes and reads the references to their files |
 | `spaces.rs` | The split between code projects and the chat space |
 | `workflows.rs` (and `workflows/`) | The workflow files, their runs, step by step, and the questions they ask |
 | `local_servers.rs` | Which of the machine's local servers belong to a thread |

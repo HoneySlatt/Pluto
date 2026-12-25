@@ -826,6 +826,7 @@ impl App {
             send_intent,
             background_launches: _,
             secrets: _,
+            pasted_keys: _,
             agent_requests,
             mcp_sign_ins: _,
             tools: _,

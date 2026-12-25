@@ -75,7 +75,8 @@ impl App {
 
     /// Why what is typed in the composer cannot leave.
     pub(crate) fn composer_block(&self, draft: bool) -> Option<&str> {
-        let place = self.move_send_block().or_else(|| self.folder_block());
+        let keys = self.keys_block();
+        let place = keys.or_else(|| self.move_send_block().or_else(|| self.folder_block()));
         place.or_else(|| self.composer_retired(draft))
     }
 

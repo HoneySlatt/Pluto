@@ -165,7 +165,7 @@ pub struct Question {
 
 impl Question {
     /// Text cannot stand in for a required minimum of checked options.
-    fn selections_required(&self) -> bool {
+    pub fn selections_required(&self) -> bool {
         self.multi_select && self.required == Some(true) && self.min_selections.is_some()
     }
 

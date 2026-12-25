@@ -1,0 +1,2 @@
+- Keep API keys pasted in a message out of the conversation: a key on a line of its own waits above the text by its name, and "Secure key" puts it in a private file that the agent's commands can read for 24 hours. Ctrl+Shift+V pastes as is.
+- Paste a key while an agent asks for a secret to fill its card; you still choose to save it.

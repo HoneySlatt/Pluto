@@ -288,10 +288,12 @@ impl App {
         requests::build_answers(questions, &drafts)
     }
 
-    /// Whether the active question may be left: answered, or optional.
+    /// Whether the active question may be left: answered, or optional, and no pasted key waits in
+    /// its answer.
     pub(crate) fn question_can_advance(&self, input: &PendingUserInput) -> bool {
         let question = input.questions.get(self.question_index);
         question.is_some_and(|question| self.answers_to(std::slice::from_ref(question)).is_some())
+            && self.answer_keys_block(input).is_none()
     }
 
     /// Picks or unpicks an option. Text typed for the question gives way with
@@ -447,6 +449,7 @@ impl App {
         for queue in self.drafts.questions.readings_ended(&thread, pending) {
             attachments::join(&self.incoming_images, queue);
         }
+        self.pasted_keys.answers_ended(&thread, pending);
         let Some(requests) = self.drafts.questions.answers.get_mut(&thread) else {
             return;
         };

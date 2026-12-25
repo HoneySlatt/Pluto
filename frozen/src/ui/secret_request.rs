@@ -25,6 +25,15 @@ use crate::ui::widgets;
 struct Typed {
     thread_id: String,
     values: Values,
+    /// The pass that last drew the card.
+    drawn: u64,
+}
+
+/// A field of a card on screen, still empty.
+pub(crate) struct EmptyField {
+    item: String,
+    key: String,
+    id: egui::Id,
 }
 
 /// The cards' values, failures and answers on their way, by item id.
@@ -171,10 +180,12 @@ impl App {
             let typed = typed.or_insert_with(|| Typed {
                 thread_id: item.thread_id.clone(),
                 values: Values::new(),
+                drawn: 0,
             });
+            typed.drawn = ui.ctx().cumulative_pass_nr();
             let values = &mut typed.values;
             for (index, (input, rect)) in inputs.iter().zip(&fields).enumerate() {
-                let id = egui::Id::new(("secret-field", &item.id, index));
+                let id = field_id(&item.id, index);
                 let value = values.entry(input.key.clone()).or_default();
                 submitted |= secret_field(ui, id, at(*rect), input, value, !busy);
             }
@@ -207,6 +218,51 @@ impl App {
             }
         }
         clicked
+    }
+
+    /// The first hidden field still empty in the newest card on screen of the thread being drawn,
+    /// for a key pasted in its composer.
+    pub(crate) fn empty_secret_field(&self, ctx: &egui::Context) -> Option<EmptyField> {
+        if !self.access.may("orchestration:operate") {
+            return None;
+        }
+        let detail = self.current_detail()?;
+        let pass = ctx.cumulative_pass_nr();
+        detail.turn_items.iter().rev().find_map(|item| {
+            // A card drawn a moment ago has them, and is of this thread.
+            let typed = self.secrets.values.get(&item.id)?;
+            let shown = typed.drawn + 1 >= pass && typed.thread_id == detail.id();
+            if !shown || !requests::is_pending(item) || self.secrets.busy.contains(&item.id) {
+                return None;
+            }
+            let mut inputs = requests::inputs(item)?.into_iter().enumerate();
+            let (index, input) = inputs.find(|(_, input)| {
+                let value = typed.values.get(&input.key);
+                input.masked && value.is_none_or(|value| value.trim().is_empty())
+            })?;
+            Some(EmptyField {
+                item: item.id.clone(),
+                id: field_id(&item.id, index),
+                key: input.key,
+            })
+        })
+    }
+
+    /// Puts a key pasted in the composer in the field of the agent's own request that waits for one
+    /// (`fillPendingSecretRequest`), and the keyboard there: the owner still chooses to save it.
+    /// Whether there was such a field.
+    pub(crate) fn fill_secret_request(&mut self, ctx: &egui::Context, value: &str) -> bool {
+        let Some(field) = self.empty_secret_field(ctx) else {
+            return false;
+        };
+        let Some(typed) = self.secrets.values.get_mut(&field.item) else {
+            return false;
+        };
+        let value = Zeroizing::new(value.to_owned());
+        typed.values.insert(field.key, value);
+        self.secrets.errors.remove(&field.item);
+        ctx.memory_mut(|memory| memory.request_focus(field.id));
+        true
     }
 
     fn answer_secret(&mut self, item: &TurnItem, answer: serde_json::Value) {
@@ -255,6 +311,10 @@ impl App {
         });
         self.secrets.values = values;
     }
+}
+
+fn field_id(item: &str, index: usize) -> egui::Id {
+    egui::Id::new(("secret-field", item, index))
 }
 
 /// The row of a request answered, ended, or asked in another thread.

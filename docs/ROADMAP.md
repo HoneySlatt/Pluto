@@ -134,7 +134,7 @@ out, and Pluto keeps what T3 lacks.
      (done);
   4. threads: groups and tags, snooze times (done);
   5. repositories: several in one project (3.3);
-  6. pasted keys kept out of the conversation (3.14);
+  6. pasted keys kept out of the conversation (done);
   7. workflows and webhook tasks (done), issues: reading them and linking them to a thread (done),
      writing to them (3.2);
   8. dictation (done), answers read aloud, mathematics

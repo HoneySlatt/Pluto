@@ -82,7 +82,7 @@ pub(crate) fn fuzz(prompt: &str, start: usize, end: usize, marker: usize) {
     }
 }
 
-fn caret(ctx: &egui::Context, id: egui::Id, prompt: &str, range: Range<usize>) {
+pub(crate) fn caret(ctx: &egui::Context, id: egui::Id, prompt: &str, range: Range<usize>) {
     let offset = |byte| cite::collapse(&prompt[..byte]).display.chars().count();
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     state

@@ -953,6 +953,7 @@ impl App {
     /// requests say so and can be answered again.
     pub(crate) fn answers_lost(&mut self) {
         self.secrets.answers_lost();
+        self.pasted_keys_lost();
         self.agent_requests.answers_lost();
         if self.replies_unconfirmed() > 0 {
             // Beside the notice of a message given back, not in its place.
@@ -965,6 +966,8 @@ impl App {
     /// the same id.
     pub(crate) fn forget_requests(&mut self) {
         self.secrets = Default::default();
+        // The keys themselves wait with that server's drafts.
+        self.pasted_keys.replies_lost();
         self.agent_requests = Default::default();
         self.replies_unconfirmed();
         self.responding.clear();

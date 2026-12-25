@@ -953,11 +953,20 @@ impl App {
         }
     }
 
+    /// The queued message is no longer open in the composer. The API keys pasted in it wait in the
+    /// thread's prompt from now on, where one on its way to the server puts its reference too.
+    fn take_queued_edit(&mut self) -> Option<QueuedEdit> {
+        let edit = self.queue.editing.take()?;
+        let scope = self.draft_scope(&edit.thread_id);
+        self.pasted_keys.edit_closed(&scope, &edit.run_id);
+        Some(edit)
+    }
+
     /// Ends the edit, if any, unsaved: the thread's draft takes the composer back. Whatever
     /// moves the composer's content elsewhere calls this first, or it would take the queued
     /// message's text for the draft. Whether an edit was open.
     pub(crate) fn close_queued_edit(&mut self) -> bool {
-        let Some(edit) = self.queue.editing.take() else {
+        let Some(edit) = self.take_queued_edit() else {
             return false;
         };
         // No queued message takes the files that are in its composer all the same.
@@ -1104,7 +1113,7 @@ impl App {
         let draft_empty = edit.saved.text.trim().is_empty();
         use crate::ui::toasts::{Kind, Toast};
         if dirty && draft_empty {
-            if let Some(edit) = self.queue.editing.take() {
+            if let Some(edit) = self.take_queued_edit() {
                 self.take_back(edit.saved);
             }
             self.toasts.add(

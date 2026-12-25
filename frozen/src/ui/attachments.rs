@@ -852,13 +852,18 @@ fn composer_file(name: &str, path: &std::path::Path) -> Result<ComposerFile, Str
     attachable_file(name, size, FileSource::Disk(path.to_owned()))
 }
 
+/// Why a file of `size` bytes is too large to attach.
+pub(crate) fn size_refusal(name: &str, size: u64) -> Option<String> {
+    (size > MAX_FILE_BYTES).then(|| format!("'{name}' is too large to attach (50 MB at most)."))
+}
+
 /// A file for the composer, if its size is within the cap and not zero.
 fn attachable_file(name: &str, size: u64, source: FileSource) -> Result<ComposerFile, String> {
     if size == 0 {
         return Err(format!("'{name}' is empty."));
     }
-    if size > MAX_FILE_BYTES {
-        return Err(format!("'{name}' is too large to attach (50 MB at most)."));
+    if let Some(refusal) = size_refusal(name, size) {
+        return Err(refusal);
     }
     Ok(ComposerFile {
         id: uuid::Uuid::new_v4().to_string(),
@@ -1186,25 +1191,29 @@ fn read_whole(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
 /// `insertComposerTextAtEnd` of `serializeComposerFileLink`: a link to the folder `path` after the
 /// words of a prompt.
 pub(crate) fn add_folder_link(prompt: &mut String, path: &str) {
-    if !prompt.is_empty() && !prompt.ends_with(char::is_whitespace) {
-        prompt.push(' ');
-    }
+    separate(prompt);
     prompt.push_str(&crate::ui::command_menu::file_link(path));
     prompt.push(' ');
 }
 
+/// Parts what `prompt` ends with from what is about to follow it (`ensureLeadingBoundary`).
+pub(crate) fn separate(prompt: &mut String) {
+    if !prompt.is_empty() && !prompt.ends_with(char::is_whitespace) {
+        prompt.push(' ');
+    }
+}
+
 /// `pastedTextDisposition`'s size: a paste this large goes as a file.
 pub(crate) const PASTED_TEXT_FILE_BYTES: usize = 32 * 1024;
+/// The first one's name.
+pub(crate) const PASTED_NAME: &str = "pasted-text.txt";
+pub(crate) const PASTE_TOO_LARGE: &str = "Pasted text is too large to attach";
 
 impl App {
     /// A large paste as a text file attachment (`pasted-text.txt`, then
     /// `-2`…) read `into` what is being written, kept in memory while it is
     /// attached.
-    pub(crate) fn attach_pasted_text(
-        &self,
-        text: String,
-        into: &Incoming,
-    ) -> Result<String, String> {
+    fn attach_pasted_text(&self, text: String, into: &Incoming) -> Result<String, String> {
         let taken = |name: &str| {
             self.composer_files
                 .iter()
@@ -1213,7 +1222,7 @@ impl App {
         let name = (1..)
             .map(|n| {
                 if n == 1 {
-                    "pasted-text.txt".to_owned()
+                    PASTED_NAME.to_owned()
                 } else {
                     format!("pasted-text-{n}.txt")
                 }
@@ -1227,6 +1236,19 @@ impl App {
             incoming.push(Ok(Attached::File(file)));
         }
         Ok(name)
+    }
+
+    /// `attach_pasted_text`, and says so.
+    pub(crate) fn attach_large_paste(&mut self, text: String, into: &Incoming) {
+        use crate::ui::toasts::{Kind, Toast};
+        let size = format_size(text.len() as u64);
+        self.toasts.add(match self.attach_pasted_text(text, into) {
+            Ok(name) => Toast::new(Kind::Info, format!("Large paste attached as {name}"))
+                .description(format!(
+                    "{size} · Use Ctrl+Shift+V to keep a large paste inline."
+                )),
+            Err(error) => Toast::new(Kind::Error, PASTE_TOO_LARGE).description(error),
+        });
     }
 }
 
@@ -1252,6 +1274,7 @@ impl App {
     /// Moves read attachments into the prompt, starting file uploads and
     /// reporting refusals.
     pub(crate) fn take_incoming_images(&mut self) {
+        self.take_searched_pastes();
         let mut joined = false;
         for attached in read_so_far(&self.incoming_images) {
             let held = match self.prompt_aside() {

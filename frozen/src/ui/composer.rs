@@ -18,6 +18,7 @@ use crate::ui::{cite, widgets};
 
 mod commands;
 pub(crate) mod fresh_session;
+pub(crate) mod pasted_keys;
 mod redirect;
 mod suggestion;
 
@@ -395,6 +396,7 @@ impl App {
             (Mode::Question(_), None) => 0.0,
             _ => self.image_strip_height(width, None),
         };
+        let strip = strip + self.keys_height(ui, width, mode);
         // The prompt-length alert takes a line under the editor.
         let alert = if self.prompt_length_error.is_some() {
             20.0
@@ -627,6 +629,11 @@ impl App {
                 self.composer_image_strip(ui, at, width - 34.0, question);
             }
         }
+        // Then the API keys kept out of its text.
+        let keys_height = self.keys_height(ui, width, mode);
+        let at = surface.min + Vec2::new(17.0, 17.0 + strip_height);
+        self.keys_strip(ui, at, width - 34.0, mode);
+        let strip_height = strip_height + keys_height;
         let text_top = folded_to(17.0 + strip_height, (LINE - TEXT_LINE) / 2.0);
         let buttons = folded_to(0.0, self.timeline_view.fold.buttons + 8.0);
         let text_rect = Rect::from_min_size(
@@ -739,7 +746,8 @@ impl App {
         // declines an approval that shows meanwhile. The keys are the active thread's: the other one
         // leaves them to it.
         if self.pane_has_keys() {
-            let dialog = ui.memory(|memory| memory.top_modal_layer().is_some());
+            let dialog =
+                ui.memory(|memory| memory.top_modal_layer().is_some()) || self.key_details_open();
             let opened = (self.composer_key(draft), dialog, approval);
             let keys = egui::Id::new(("composer-keys", self.in_panel()));
             widgets::fresh_answers(ui.ctx(), keys, opened);
@@ -772,6 +780,13 @@ impl App {
         if focused && normal && self.composer_images.is_empty() && self.composer_files.is_empty() {
             self.recall_prompt(ui, editor_id, text_rect.width());
         }
+        if !locked {
+            self.key_details(ui, mode);
+            self.write_stored_keys(ui, mode);
+            if focused {
+                self.take_pasted_keys(ui, mode);
+            }
+        }
         // Citation links are edited as chips, one character each.
         cite::pad_chips(&mut self.composer);
         let collapsed = cite::collapse(&self.composer);
@@ -785,7 +800,7 @@ impl App {
         let attaches = normal || asked.is_some();
         if focused && attaches && self.no_files_here(mode).is_none() {
             let pastes: Vec<String> = ui.input(|i| {
-                let plain = i.modifiers.shift;
+                let plain = pasted_keys::is_pasted_plain(i);
                 i.events
                     .iter()
                     .filter_map(|e| match e {
@@ -806,27 +821,8 @@ impl App {
                     i.events
                         .retain(|e| !matches!(e, egui::Event::Paste(t) if *t == text))
                 });
-                let bytes = text.len() as u64;
                 let into = self.attach_here(mode);
-                match self.attach_pasted_text(text, &into) {
-                    Ok(name) => self.toasts.add(
-                        crate::ui::toasts::Toast::new(
-                            crate::ui::toasts::Kind::Info,
-                            format!("Large paste attached as {name}"),
-                        )
-                        .description(format!(
-                            "{} · Use Ctrl+Shift+V to keep a large paste inline.",
-                            crate::ui::attachments::format_size(bytes)
-                        )),
-                    ),
-                    Err(error) => self.toasts.add(
-                        crate::ui::toasts::Toast::new(
-                            crate::ui::toasts::Kind::Error,
-                            "Pasted text is too large to attach",
-                        )
-                        .description(error),
-                    ),
-                };
+                self.attach_large_paste(text, &into);
             }
         }
         let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
@@ -1471,10 +1467,11 @@ impl App {
             return send.left();
         }
         let resume = !draft && !has_content && !editing && self.can_resume();
-        // A queued message can still be changed, unless its thread left.
+        // A queued message can still be changed, unless its thread left or keys wait in it.
+        let stopped = self.keys_block().is_some() || self.move_send_block().is_some();
         let blocked = self
             .composer_block(draft)
-            .filter(|_| !editing || self.move_send_block().is_some())
+            .filter(|_| !editing || stopped)
             .map(str::to_owned);
         // `submitStatus`: why the button is off, shown as its tooltip.
         let status = if !self.connected() {
@@ -1660,6 +1657,11 @@ impl App {
         );
         if (response.clicked() || submit) && enabled {
             self.advance_question(input, thread_id);
+        } else if let Some(reason) = self.answer_keys_block(input).filter(|_| !responding) {
+            if submit {
+                self.notify(crate::ui::toasts::Kind::Warning, reason);
+            }
+            response.on_hover_text(reason);
         }
         let mut left = pill.left();
         if self.question_index > 0 {
@@ -2411,6 +2413,10 @@ impl App {
     fn send_message(&mut self, draft: bool, mode: &str) {
         let text = self.composer.trim().to_owned();
         if text.is_empty() && self.nothing_attached(None) {
+            return;
+        }
+        if let Some(reason) = self.keys_block() {
+            self.notify(crate::ui::toasts::Kind::Warning, reason);
             return;
         }
         if self.composer_owner != self.composer_key(draft) {

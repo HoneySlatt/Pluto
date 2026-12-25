@@ -31,6 +31,7 @@ pub mod media;
 pub mod model;
 pub mod notifications;
 pub mod order_keys;
+pub mod pasted_secrets;
 pub mod peer_links;
 pub mod projects;
 pub mod protocol;

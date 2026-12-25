@@ -404,6 +404,9 @@ impl Drafts {
     }
 }
 
+/// What a draft that holds nothing but pasted keys is listed as.
+const KEYS_ALONE: &str = "API key";
+
 /// `draftPreviewText`: the prompt's first line, its references read as
 /// their labels; else how many attachments it holds.
 pub(crate) fn draft_preview(draft: &ComposerDraft) -> String {
@@ -479,6 +482,7 @@ impl App {
             && self.composer_images.is_empty()
             && self.composer_files.is_empty()
             && self.composer_contexts.is_empty()
+            && !self.keys_wait_in(&self.composer_key(false))
     }
 
     /// The open draft's session as the composer has it now.
@@ -526,6 +530,7 @@ impl App {
                 .stored
                 .get(&self.draft_scope(&self.draft_key))
                 .is_some_and(|d| !d.is_empty())
+                || self.keys_wait_in(&self.draft_key)
         };
         if !has_content {
             return;
@@ -586,6 +591,7 @@ impl App {
         self.drafts.stored.remove(&scope);
         self.drafts.sessions.remove(&scope);
         self.drafts.incoming.remove(&scope);
+        self.pasted_keys.forget(&scope);
         if self.selected.is_none() && self.draft_key == key {
             let _ = self.take_composer();
             self.draft_listed = false;
@@ -623,15 +629,36 @@ impl App {
             });
         }
         if let Some(key) = open_key.filter(|_| self.draft_listed && !self.composer_is_empty()) {
+            let attached = self.composer_images.len()
+                + self.composer_files.len()
+                + self.composer_contexts.len();
+            let keys_alone = self.composer.trim().is_empty() && attached == 0;
             rows.push(DraftRow {
                 key: key.to_owned(),
-                preview: preview_text(
-                    &self.composer,
-                    self.composer_images.len()
-                        + self.composer_files.len()
-                        + self.composer_contexts.len(),
-                ),
+                preview: if keys_alone {
+                    KEYS_ALONE.to_owned()
+                } else {
+                    preview_text(&self.composer, attached)
+                },
                 session: self.open_session(),
+            });
+        }
+        // Those that hold nothing but pasted keys, which are in no draft.
+        let server = self.draft_scope("");
+        for scoped in self.pasted_keys.scopes() {
+            let key = scoped.strip_prefix(&server);
+            let Some(key) = key.filter(|key| key.starts_with("draft") && Some(*key) != open_key)
+            else {
+                continue;
+            };
+            if rows.iter().any(|row| row.key == key) {
+                continue;
+            }
+            let session = self.drafts.sessions.get(scoped).cloned();
+            rows.push(DraftRow {
+                key: key.to_owned(),
+                preview: KEYS_ALONE.to_owned(),
+                session: session.unwrap_or_default(),
             });
         }
         rows.retain(|row| {
@@ -644,6 +671,9 @@ impl App {
     /// `useThreadHasUnsentDraft`: a thread that is not the main one keeps a draft, in the panel's
     /// composer while it is shown there.
     pub(crate) fn has_draft(&self, thread_id: &str) -> bool {
+        if self.keys_wait_in(thread_id) {
+            return true;
+        }
         let beside = self.composer_beside().filter(|(key, _)| *key == thread_id);
         if let Some((_, draft)) = beside {
             return !draft.is_empty();
@@ -743,6 +773,10 @@ impl App {
             let draft = format!("draft:{}", uuid::Uuid::new_v4());
             let home = (draft, project);
             self.drafts.rehoused.insert(thread.to_owned(), home);
+        }
+        // Nothing would show that Pluto still holds them.
+        if !self.is_listed(thread) {
+            self.pasted_keys.forget(&self.draft_scope(thread));
         }
     }
 
@@ -860,7 +894,9 @@ impl App {
             app.cite.comment.is_some() || attachments::expected(&app.incoming_images)
         });
         let scope = self.draft_scope(thread);
-        if unfinished.unwrap_or_else(|| self.drafts.incoming.contains_key(&scope)) {
+        if unfinished.unwrap_or_else(|| self.drafts.incoming.contains_key(&scope))
+            || self.pasted_keys.wait_in(&scope)
+        {
             return true;
         }
         let draft = self.draft_of(thread);
@@ -904,6 +940,7 @@ impl App {
         let scope = self.draft_scope(thread);
         self.drafts.stored.remove(&scope);
         self.drafts.incoming.remove(&scope);
+        self.pasted_keys.forget(&scope);
         self.drafts.revision += 1;
     }
 
@@ -958,7 +995,10 @@ impl App {
             return false;
         };
         self.give_back(send_key);
-        let written = self.drafts.stored.remove(&self.draft_scope(thread));
+        let scope = self.draft_scope(thread);
+        let home = self.draft_scope(&self.home_of(&composer).0);
+        self.pasted_keys.move_to(&scope, &home);
+        let written = self.drafts.stored.remove(&scope);
         if let Some(written) = written {
             self.return_to_composer(&composer, written);
         }

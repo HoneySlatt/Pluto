@@ -129,6 +129,11 @@ impl App {
             }
             return;
         }
+        if self.keys_block().is_some() {
+            let refusal = "Secure or remove pending keys before stashing.";
+            self.toasts.notice(Kind::Info, refusal.into());
+            return;
+        }
         if self
             .composer_files
             .iter()
