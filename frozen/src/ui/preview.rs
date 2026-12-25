@@ -181,15 +181,20 @@ impl App {
         }
         let drawn = self.preview.drawn.take();
         if drawn != self.preview.shown {
-            if let (Some(engine), Some(old)) = (&self.preview.engine, self.preview.shown) {
-                engine.set_visible(old, false);
-            }
-            if let (Some(engine), Some(new)) = (&self.preview.engine, drawn) {
-                engine.set_visible(new, true);
+            for (tab, visible) in [(self.preview.shown, false), (drawn, true)] {
+                let Some(tab) = tab else {
+                    continue;
+                };
+                if self.server_browser.owns(tab) {
+                    self.server_browser.set_visible(tab, visible);
+                } else if let Some(engine) = &self.preview.engine {
+                    engine.set_visible(tab, visible);
+                }
             }
             self.preview.shown = drawn;
             // The bar went with its page, and its marks: the next page starts without them.
-            if self.preview.find.is_some() && drawn.is_none() {
+            let page = drawn.filter(|tab| !self.server_browser.owns(*tab));
+            if self.preview.find.is_some() && page.is_none() {
                 self.close_page_find();
             }
         }
@@ -199,13 +204,13 @@ impl App {
     pub(crate) fn browser_surface(&mut self, ui: &mut Ui, body: Rect, tab: u64) {
         let ctx = ui.ctx().clone();
         let server = self.server_browser.owns(tab);
+        self.preview.drawn = Some(tab);
         let failure = if server {
             self.reopen_server_tab(tab);
             self.attach_server_tab(tab, &ctx);
             self.preview.reopening.get(&tab).cloned().flatten()
         } else {
             self.preview_engine(&ctx);
-            self.preview.drawn = Some(tab);
             self.preview
                 .engine
                 .as_ref()

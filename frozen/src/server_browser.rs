@@ -46,6 +46,8 @@ pub struct StreamState {
     /// Why the stream stopped for good (gone, host setup, unauthorized).
     pub failure: Option<String>,
     pub connected: bool,
+    /// Its page is out of sight: no picture of it is wanted.
+    paused: bool,
 }
 
 /// One server tab: its thread, server id, latest snapshot and stream.
@@ -313,6 +315,16 @@ impl ServerBrowser {
         }
     }
 
+    /// The page came into sight, or left it: a server from 0.1.17 on draws it only while it is seen.
+    pub fn set_visible(&self, id: u64, visible: bool) {
+        if let Some(mut state) = self.state(id) {
+            // A stream that connects later tells it then.
+            state.paused = !visible;
+        }
+        let kind = if visible { "resume" } else { "pause" };
+        self.send(id, json!({"type": kind}));
+    }
+
     /// Whether this client controls the tab (`controller === "you"`).
     pub fn controlling(&self, id: u64) -> bool {
         self.tabs.get(&id).is_some_and(|tab| {
@@ -560,31 +572,44 @@ fn stream(
     ctx: egui::Context,
 ) {
     let mut attempt = 0u32;
+    let mut shown = 0;
     loop {
         let result = session(&url, &token, &state, &outgoing, wake, &ctx);
         if let Ok(mut state) = state.lock() {
             state.connected = false;
+            // The server gives it anew with the connection, and nothing is for the page meanwhile.
+            state.control = None;
             state.menu = None;
             state.chooser = None;
+            // It worked for a while.
+            if state.frame_seq != shown {
+                shown = state.frame_seq;
+                attempt = 0;
+            }
         }
+        ctx.request_repaint();
         match result {
             Ok(()) => return,
             Err(Some(failure)) => {
                 if let Ok(mut state) = state.lock() {
                     state.failure = Some(failure);
                 }
-                ctx.request_repaint();
                 return;
             }
             Err(None) => {}
         }
-        // A dropped tab closes the channel: stop.
-        if matches!(outgoing.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
-            return;
-        }
         let delay = (500u64 << attempt.min(5)).min(10_000);
         attempt += 1;
         std::thread::sleep(Duration::from_millis(delay));
+        // What was asked during the cut was for the page as it was then. A dropped tab closes the
+        // channel: stop.
+        loop {
+            match outgoing.try_recv() {
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            }
+        }
     }
 }
 
@@ -611,6 +636,9 @@ fn session(
         .map_err(|_| None)?
         .find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(5)).ok())
         .ok_or(None)?;
+    // A server that says nothing does not hold the handshake for ever.
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
     let mut request = url.as_str().into_client_request().map_err(|_| None)?;
     if !token.trim().is_empty() {
         let mut value = format!("Bearer {}", token.trim())
@@ -639,13 +667,22 @@ fn session(
     let tcp = tcp_of(&socket).ok_or(None)?;
     // A copy of the descriptor, to wait on while the socket is read.
     let tcp = tcp.try_clone().map_err(|_| None)?;
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
     let blocking = |blocking: bool| tcp.set_nonblocking(!blocking).map_err(|_| None);
     blocking(false)?;
+    let mut paused = false;
     if let Ok(mut state) = state.lock() {
         state.connected = true;
         state.failure = None;
+        paused = state.paused;
     }
+    if paused {
+        blocking(true)?;
+        let sent = socket.send(tungstenite::Message::text(r#"{"type":"pause"}"#));
+        blocking(false)?;
+        sent.map_err(|_| None)?;
+    }
+    // Why the server is about to close, in full: a closing reason is short.
+    let mut said = None;
     loop {
         // What the panel asked for.
         loop {
@@ -686,7 +723,13 @@ fn session(
             }
             Ok(tungstenite::Message::Text(text)) => {
                 if let Ok(message) = serde_json::from_str::<Value>(text.as_str()) {
-                    apply(state, &message, ctx);
+                    match message["type"].as_str() {
+                        Some("hostSetup") => said = Some(host_setup(&message)),
+                        Some("unavailable") => {
+                            said = message["message"].as_str().map(str::to_owned);
+                        }
+                        _ => apply(state, &message, ctx),
+                    }
                 }
             }
             Ok(tungstenite::Message::Close(frame)) => {
@@ -694,7 +737,15 @@ fn session(
                 let reason = frame.map(|f| f.reason.to_string()).unwrap_or_default();
                 return Err(match code {
                     4404 => Some("The browser tab is gone.".to_owned()),
-                    4503 => Some(host_setup(&reason)),
+                    4500 => {
+                        let unknown = "The server's browser is not available.";
+                        let told = Some(reason).filter(|reason| !reason.is_empty());
+                        said.or(told).or_else(|| Some(unknown.to_owned()))
+                    }
+                    4503 => {
+                        let parsed = serde_json::from_str(&reason).unwrap_or_default();
+                        said.or_else(|| Some(host_setup(&parsed)))
+                    }
                     4401 | 1008 => {
                         Some("This connection cannot watch the server's browser.".to_owned())
                     }
@@ -714,8 +765,7 @@ fn session(
 }
 
 /// `previewStreamHostSetupMessage`: what the server's machine lacks.
-fn host_setup(reason: &str) -> String {
-    let parsed: Value = serde_json::from_str(reason).unwrap_or_default();
+fn host_setup(parsed: &Value) -> String {
     let command = parsed["command"].as_str().unwrap_or_default();
     let what = match parsed["need"].as_str() {
         Some("sandbox") => "The server's browser needs its sandbox set up.",
@@ -798,6 +848,14 @@ mod tests {
 
     /// A tab streamed by a server that this test plays.
     fn streamed() -> (ServerBrowser, u64, tungstenite::WebSocket<TcpStream>) {
+        let (browser, id, socket, _) = listening();
+        (browser, id, socket)
+    }
+
+    type Played = tungstenite::WebSocket<TcpStream>;
+
+    /// The same, and where the client connects again.
+    fn listening() -> (ServerBrowser, u64, Played, std::net::TcpListener) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let mut browser = ServerBrowser {
@@ -807,21 +865,108 @@ mod tests {
         let snapshot = json!({"threadId": "a", "tabId": "tab"});
         let id = browser.upsert(&snapshot, &mut 0).unwrap();
         browser.attach(id, &address, "", &egui::Context::default());
+        let mut socket = accepted(&listener);
+        give_control(&mut socket);
+        until(|| browser.controlling(id));
+        (browser, id, socket, listener)
+    }
+
+    fn accepted(listener: &std::net::TcpListener) -> Played {
         let (stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .unwrap();
-        let mut socket = tungstenite::accept(stream).unwrap();
+        let patience = Some(Duration::from_secs(20));
+        stream.set_read_timeout(patience).unwrap();
+        tungstenite::accept(stream).unwrap()
+    }
+
+    fn give_control(socket: &mut Played) {
         let control = json!({"type": "control", "canOperate": true, "controller": "you"});
-        socket
-            .send(tungstenite::Message::text(control.to_string()))
-            .unwrap();
+        let control = tungstenite::Message::text(control.to_string());
+        socket.send(control).unwrap();
+    }
+
+    fn until(done: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
-        while !browser.controlling(id) {
-            assert!(Instant::now() < end, "no control");
+        while !done() {
+            assert!(Instant::now() < end, "too long");
             std::thread::sleep(Duration::from_millis(1));
         }
-        (browser, id, socket)
+    }
+
+    fn heard(socket: &mut Played) -> Value {
+        serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap()
+    }
+
+    /// Keys typed while the link is cut are not for the page that comes back later.
+    #[test]
+    fn what_is_typed_during_a_cut_is_not_played_late() {
+        let (browser, id, socket, listener) = listening();
+        drop(socket);
+        until(|| !browser.controlling(id));
+        browser.text(id, "lost".into());
+        // This one is sent whoever has control.
+        browser.reload(id);
+        let mut socket = accepted(&listener);
+        give_control(&mut socket);
+        until(|| browser.controlling(id));
+        browser.text(id, "a".into());
+        assert_eq!(heard(&mut socket), json!({"type": "text", "text": "a"}));
+    }
+
+    /// The link may be dead without a word: another is made, and the former has no say any more.
+    #[test]
+    fn a_tab_starts_another_stream() {
+        let (mut browser, id, mut former, listener) = listening();
+        browser.detach(id);
+        assert!(!browser.controlling(id));
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        browser.attach(id, &address, "", &egui::Context::default());
+        let mut socket = accepted(&listener);
+        give_control(&mut socket);
+        until(|| browser.controlling(id));
+        while former.read().is_ok_and(|message| !message.is_close()) {}
+        browser.text(id, "a".into());
+        assert_eq!(heard(&mut socket), json!({"type": "text", "text": "a"}));
+    }
+
+    /// Out of sight when the link comes back, a page is not drawn.
+    #[test]
+    fn a_page_out_of_sight_stays_so_on_another_connection() {
+        let (browser, id, mut socket, listener) = listening();
+        browser.set_visible(id, false);
+        assert_eq!(heard(&mut socket), json!({"type": "pause"}));
+        drop(socket);
+        let mut socket = accepted(&listener);
+        assert_eq!(heard(&mut socket), json!({"type": "pause"}));
+        browser.set_visible(id, true);
+        assert_eq!(heard(&mut socket), json!({"type": "resume"}));
+    }
+
+    #[test]
+    fn a_server_without_a_browser_says_why() {
+        use tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+        for (code, message, told) in [
+            (
+                4500,
+                json!({"type": "unavailable", "message": "It is being installed."}),
+                "It is being installed.",
+            ),
+            (
+                4503,
+                json!({"type": "hostSetup", "need": "sandbox", "command": "a long command"}),
+                "The server's browser needs its sandbox set up. Run on the server: a long command",
+            ),
+        ] {
+            let (browser, id, mut socket) = streamed();
+            let message = tungstenite::Message::text(message.to_string());
+            socket.send(message).unwrap();
+            let end = CloseFrame {
+                code: CloseCode::from(code),
+                reason: "short".into(),
+            };
+            socket.close(Some(end)).unwrap();
+            until(|| browser.stopped(id));
+            assert_eq!(browser.tab(id).unwrap().error.as_deref(), Some(told));
+        }
     }
 
     /// What the owner types goes out at once, not after a wait for the next frame: each key here

@@ -712,6 +712,19 @@ mod tests {
         assert_eq!(client.app().toasts.titles(), [""; 0]);
     }
 
+    /// Behind another tab or another thread, a page is not drawn for nobody.
+    #[test]
+    fn a_page_out_of_sight_is_paused() {
+        let (mut client, id, sent) = on_a_page();
+        client.app().panel_mut().expect("the panel").open = false;
+        client.steps(3);
+        assert_eq!(told(&sent, "pause").len(), 1);
+        client.app().panel_mut().expect("the panel").open = true;
+        client.steps(3);
+        assert_eq!(told(&sent, "resume").len(), 1);
+        assert!(client.app().server_browser.owns(id));
+    }
+
     /// A page may download by itself, without end: what the server still holds is offered.
     #[test]
     fn a_page_offers_no_more_than_the_server_keeps() {
