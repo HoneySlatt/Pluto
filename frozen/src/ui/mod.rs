@@ -28,6 +28,7 @@ pub mod content_search;
 pub mod context_menu;
 pub mod context_meter;
 pub mod custom_model_editor;
+pub mod deleted_threads;
 pub mod design;
 pub mod design_home;
 pub mod diagnostics_settings;

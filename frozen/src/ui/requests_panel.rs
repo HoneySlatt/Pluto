@@ -264,9 +264,28 @@ fn approval_button_width(ui: &Ui, option: &ApprovalOption) -> f32 {
     (widgets::text_width(ui, &option.label, font(12.0, Weight::Medium)) + 16.0).ceil()
 }
 
-/// The room an approval's text has beside its icon and its buttons, in a
-/// banner `width` wide.
+/// The buttons of an approval go on a line of their own, under its text, in a banner narrower than
+/// this (`@max-[560px]`).
+const APPROVAL_WRAP: f32 = 560.0;
+
+/// The height of an approval's banner `width` wide, whose text shows `visible` of its own, and that
+/// of what it holds beside the buttons, or above them.
+fn approval_height(width: f32, visible: f32) -> (f32, f32) {
+    let content = 16.0 + 4.0 + visible;
+    let buttons = if width < APPROVAL_WRAP {
+        12.0 + 24.0
+    } else {
+        0.0
+    };
+    (12.0 + content + buttons + 12.0 + OVERLAP, content)
+}
+
+/// The room an approval's text has beside its icon, and beside its buttons where they are not under
+/// it, in a banner `width` wide.
 fn approval_text_width(ui: &Ui, approval: &PendingApproval, width: f32) -> f32 {
+    if width < APPROVAL_WRAP {
+        return (width - 44.0 - 12.0).max(80.0);
+    }
     let options = approval.options();
     let menu = if options.iter().all(is_primary) {
         0.0
@@ -365,8 +384,9 @@ impl App {
         approval: &PendingApproval,
         width: f32,
     ) -> f32 {
-        let (visible, _) = approval_body(ui, approval, width - 2.0 * INSET);
-        12.0 + 16.0 + 4.0 + visible + 12.0 + OVERLAP
+        let width = width - 2.0 * INSET;
+        let (visible, _) = approval_body(ui, approval, width);
+        approval_height(width, visible).0
     }
 
     pub(crate) fn question_banner_height(
@@ -393,8 +413,9 @@ impl App {
         count: usize,
         thread_id: &str,
     ) {
-        let (visible, text) = approval_body(ui, approval, surface.width() - 2.0 * INSET);
-        let height = 12.0 + 16.0 + 4.0 + visible + 12.0 + OVERLAP;
+        let width = surface.width() - 2.0 * INSET;
+        let (visible, text) = approval_body(ui, approval, width);
+        let (height, content_height) = approval_height(width, visible);
         let rect = Rect::from_min_max(
             Pos2::new(surface.left() + INSET, surface.top() + OVERLAP - height),
             Pos2::new(surface.right() - INSET, surface.top() + OVERLAP),
@@ -409,7 +430,6 @@ impl App {
             warning(),
         );
         let content_left = rect.left() + 12.0 + 24.0 + 8.0;
-        let content_height = 16.0 + 4.0 + visible;
 
         // Actions: primary decline/accept, the rest behind "…".
         let responding = self.responding.contains(&approval.request_id);
@@ -418,7 +438,12 @@ impl App {
         let can_respond = approval.resumable;
         let options = approval.options();
         let (primary, more): (Vec<_>, Vec<_>) = options.iter().partition(|o| is_primary(o));
-        let button_top = (top + (content_height - 24.0) / 2.0).round();
+        let wraps = width < APPROVAL_WRAP;
+        let button_top = if wraps {
+            top + content_height + 12.0
+        } else {
+            (top + (content_height - 24.0) / 2.0).round()
+        };
         let mut x = rect.right() - 12.0;
         let mut decision = None;
         if !more.is_empty() {
@@ -502,11 +527,27 @@ impl App {
             x = button.left() - 6.0;
         }
 
-        // Label row and detail.
+        // Label row and detail. Which of the approvals it is stays whole.
+        let mut room = if wraps { rect.right() - 12.0 } else { x - 8.0 };
+        if count > 1 {
+            let counter = format!("1/{count}");
+            let counter_width = widgets::text_width(ui, &counter, font(11.0, Weight::Regular));
+            widgets::text_in(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(room - counter_width, top),
+                    Pos2::new(room, top + 16.0),
+                ),
+                &counter,
+                font(11.0, Weight::Regular),
+                theme::muted_foreground(),
+            );
+            room -= counter_width + 8.0;
+        }
         let label = approval.label();
         let label_width = widgets::text_in(
             ui,
-            Rect::from_min_max(Pos2::new(content_left, top), Pos2::new(x - 8.0, top + 16.0)),
+            Rect::from_min_max(Pos2::new(content_left, top), Pos2::new(room, top + 16.0)),
             label,
             font(11.0, Weight::Medium),
             warning(),
@@ -516,23 +557,9 @@ impl App {
                 ui,
                 Rect::from_min_max(
                     Pos2::new(content_left + label_width + 8.0, top),
-                    Pos2::new(x - 40.0, top + 16.0),
+                    Pos2::new(room.max(content_left + label_width + 8.0), top + 16.0),
                 ),
                 app,
-                font(11.0, Weight::Regular),
-                theme::muted_foreground(),
-            );
-        }
-        if count > 1 {
-            let counter = format!("1/{count}");
-            let counter_width = widgets::text_width(ui, &counter, font(11.0, Weight::Regular));
-            widgets::text_in(
-                ui,
-                Rect::from_min_max(
-                    Pos2::new(x - 8.0 - counter_width, top),
-                    Pos2::new(x - 8.0, top + 16.0),
-                ),
-                &counter,
                 font(11.0, Weight::Regular),
                 theme::muted_foreground(),
             );

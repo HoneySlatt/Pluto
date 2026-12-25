@@ -556,22 +556,21 @@ impl App {
             0.0,
             theme::input(),
         );
-        if let Some((icon, brand)) = preferred.and_then(crate::ui::open_in::editor_icon) {
-            theme::paint_icon(
-                ui,
-                icon,
-                Rect::from_min_size(
-                    Pos2::new(split.left() + 6.0, split.center().y - 7.0),
-                    Vec2::splat(14.0),
-                ),
-                14.0,
-                if brand {
-                    theme::foreground()
-                } else {
-                    theme::muted_foreground()
-                },
-            );
-        }
+        let (icon, brand) = self.open_button_icon();
+        theme::paint_icon(
+            ui,
+            icon,
+            Rect::from_min_size(
+                Pos2::new(split.left() + 6.0, split.center().y - 7.0),
+                Vec2::splat(14.0),
+            ),
+            14.0,
+            if brand {
+                theme::foreground()
+            } else {
+                theme::muted_foreground()
+            },
+        );
         theme::paint_icon(
             ui,
             "chevron-down",

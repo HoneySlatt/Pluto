@@ -212,7 +212,8 @@ fn sort_groups(groups: &mut [ProjectGroup], threads: &[&Thread]) {
 }
 
 impl App {
-    fn environment_id(&self) -> String {
+    /// Empty until the server's config came.
+    pub(crate) fn environment_id(&self) -> String {
         self.state.config["environment"]["environmentId"]
             .as_str()
             .unwrap_or_default()

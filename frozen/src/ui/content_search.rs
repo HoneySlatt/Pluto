@@ -431,10 +431,16 @@ impl App {
         }
         let open = open.or(enter.then_some(selected));
         if !pending && let Some(m) = open.and_then(|index| matches.get(index)) {
-            self.open_file_at(m.path.clone(), m.line);
+            self.open_match(m.path.clone(), m.line);
             return true;
         }
         false
+    }
+
+    /// Opens a match beside its thread, which a page may hide.
+    pub(super) fn open_match(&mut self, path: String, line: usize) {
+        self.uncover_thread();
+        self.open_file_at(path, line);
     }
 
     /// One match row: the line number and the highlighted line.

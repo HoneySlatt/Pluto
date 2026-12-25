@@ -991,6 +991,27 @@ pub fn fresh_answers(ctx: &egui::Context, dialog: Id, step: impl egui::AsId) {
     ctx.data_mut(|data| data.insert_temp(id, known));
 }
 
+/// Drops what a key that answered a dialog still sends, held since: what has the keyboard back once
+/// the dialog closed is not pressed by it. Whether one is still down: the next frame has to ask
+/// again.
+pub fn ignore_held_answers(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            let Event::Key {
+                key,
+                pressed,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            !(*pressed && *repeat && ANSWERS.contains(key))
+        });
+        ANSWERS.iter().any(|key| input.key_down(*key))
+    })
+}
+
 /// Whether Enter answers the dialog that `ui` draws: not when a button of it holds the keyboard,
 /// which Enter presses instead. Read inside the dialog, once its controls are drawn.
 pub fn enter_answers(ui: &Ui) -> bool {

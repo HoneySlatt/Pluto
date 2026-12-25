@@ -73,7 +73,8 @@ impl ComposerDraft {
 
     /// Takes in a message that did not go: in place of an empty draft, else after its text, its
     /// images, files and contexts joining the others.
-    pub(crate) fn take_back(&mut self, message: ComposerDraft) {
+    pub(crate) fn take_back(&mut self, mut message: ComposerDraft) {
+        message.text = crate::ui::cite::confirm_last_chip(message.text);
         if self.is_empty() {
             *self = message;
             return;
@@ -434,7 +435,7 @@ fn preview_text(prompt: &str, attachments: usize) -> String {
         }) {
             Some((close, end)) => {
                 out.push_str(&rest[..open]);
-                out.push_str(&after[..close]);
+                out.push_str(&super::mentions::label_text(&after[..close]));
                 rest = &after[end..];
             }
             None => {
@@ -941,16 +942,56 @@ impl App {
 
     /// Empties `thread`'s composer: the thread goes, and its draft with it.
     pub(crate) fn forget_draft(&mut self, thread: &str) {
-        self.in_composer(thread, |app| {
+        self.take_draft(thread);
+    }
+
+    /// Empties `thread`'s composer, on screen or not, and gives what it held.
+    pub(crate) fn take_draft(&mut self, thread: &str) -> ComposerDraft {
+        let open = self.in_composer(thread, |app| {
+            app.keep_comment();
             app.close_queued_edit();
-            app.take_composer();
             app.incoming_images = Incoming::default();
+            app.take_composer()
         });
         let scope = self.draft_scope(thread);
-        self.drafts.stored.remove(&scope);
+        let stored = self.drafts.stored.remove(&scope);
         self.drafts.incoming.remove(&scope);
         self.pasted_keys.forget(&scope);
         self.drafts.revision += 1;
+        open.or(stored).unwrap_or_default()
+    }
+
+    /// The threads of this server that keep a draft.
+    pub(crate) fn threads_with_drafts(&self) -> impl Iterator<Item = &str> {
+        let server = self.draft_scope("");
+        let scopes = self.drafts.stored.keys();
+        let stored = scopes.filter_map(move |scope| scope.strip_prefix(&server));
+        let open = self.open_drafts().filter(|(_, draft)| !draft.is_empty());
+        let keys = stored.chain(open.map(|(key, _)| key));
+        keys.filter(|key| !key.starts_with("draft"))
+    }
+
+    /// What is being read for `thread`'s composer, on screen or not.
+    pub(crate) fn take_incoming(&mut self, thread: &str) -> Option<Incoming> {
+        let open = self.in_composer(thread, |app| std::mem::take(&mut app.incoming_images));
+        let scope = self.draft_scope(thread);
+        let incoming = open.or_else(|| self.drafts.incoming.remove(&scope));
+        incoming.filter(attachments::expected)
+    }
+
+    /// A new draft holds `draft`, in no project, and waits for what is being read for it: the
+    /// sidebar lists it.
+    pub(crate) fn keep_as_new_draft(&mut self, draft: ComposerDraft, incoming: Option<Incoming>) {
+        let session = DraftSession {
+            created_at: crate::model::now_iso(),
+            ..Default::default()
+        };
+        let home = format!("draft:{}", uuid::Uuid::new_v4());
+        if let Some(incoming) = incoming {
+            let scope = self.draft_scope(&home);
+            self.drafts.incoming.insert(scope, incoming);
+        }
+        self.store_back(&home, Some(session), draft);
     }
 
     /// Writes in the draft of a composer that is not open, whose text `change` is given. A new
@@ -1112,6 +1153,9 @@ impl App {
 
     /// Writes the drafts, off the UI thread ([`crate::persist`]).
     pub(crate) fn save_drafts(&mut self) {
+        if self.note_kept_threads(false) {
+            crate::app::save_ui_state(self);
+        }
         if let Some((path, text)) = self.drafts_text() {
             self.file_writer
                 .write(crate::persist::File::Drafts, path, text);
@@ -1366,6 +1410,17 @@ mod tests {
         assert_eq!(
             preview_text("\n  Look at [main.rs](file:///a/main.rs) now\nmore", 0),
             "Look at main.rs now"
+        );
+        // What the "@" menu escapes in a name.
+        let link = crate::ui::command_menu::file_link;
+        for name in ["my_file.rs", "[id].ts", "[id](a).md", "R&D*~`<.md"] {
+            let prompt = format!("Fix ({}), see [the docs](https://e.test/a)", link(name));
+            let read = format!("Fix ({name}), see the docs");
+            assert_eq!(preview_text(&prompt, 0), read);
+        }
+        assert_eq!(
+            preview_text(r"see [my\_page](https://e.test)", 0),
+            "see my_page"
         );
         assert_eq!(preview_text("  ", 1), "1 attachment");
         assert_eq!(preview_text("", 3), "3 attachments");

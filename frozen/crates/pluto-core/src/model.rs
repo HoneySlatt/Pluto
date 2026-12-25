@@ -1443,6 +1443,11 @@ impl State {
         self.shell_sequence.is_some()
     }
 
+    /// Where in the server's history its list stands, as it is here.
+    pub fn list_sequence(&self) -> Option<u64> {
+        self.shell_sequence
+    }
+
     /// Applies an `OrchestrationV2ShellStreamItem` (`shellReducer.ts`).
     pub fn shell(&mut self, item: &Value) -> Result<(), String> {
         match item["kind"].as_str() {

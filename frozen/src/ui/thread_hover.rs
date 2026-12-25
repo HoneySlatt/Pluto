@@ -22,7 +22,7 @@ enum Line {
 }
 
 impl App {
-    /// Shows `thread`'s card beside `row` while the pointer rests on it.
+    /// Shows `thread`'s card beside `row` while the pointer rests on it, up to a press.
     pub(crate) fn thread_hover_card(
         &mut self,
         ui: &mut Ui,
@@ -38,6 +38,15 @@ impl App {
             return;
         }
         let since = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+        // `dismiss`: a press closes it until the pointer comes back, not to cover the thread that
+        // the press opened.
+        if ui.input(|i| i.pointer.any_pressed()) {
+            ui.data_mut(|d| d.insert_temp(id, f64::INFINITY));
+            return;
+        }
+        if since.is_infinite() {
+            return;
+        }
         if now - since < DELAY {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(DELAY - (now - since)));
@@ -307,5 +316,56 @@ mod tests {
         client.harness.run_steps(30);
         assert!(client.shows("Rename thread"), "its menu is open");
         assert!(!beside(&client, "Review the notes"), "the card is gone");
+    }
+
+    #[test]
+    fn the_card_leaves_with_the_pointer_or_at_a_press() {
+        let codex = json!([{"instanceId": "codex", "driver": "codex", "displayName": "Codex",
+            "enabled": true, "status": "ready", "models": []}]);
+        let mut client = Client::new(json!({}), codex, "codex");
+        client.harness.run_steps(3);
+        let titles = |client: &Client| -> Vec<Rect> {
+            let texts = client.texts().into_iter();
+            let texts =
+                texts.filter(|(text, rect)| text == "Review the notes" && rect.top() > 100.0);
+            texts.map(|(_, rect)| rect).collect()
+        };
+        let before = titles(&client);
+        let row = before
+            .iter()
+            .find(|rect| rect.right() < theme::SIDEBAR_WIDTH);
+        let at = row.expect("the thread's row").center();
+        let aside = Event::PointerMoved(at + Vec2::new(500.0, 0.0));
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for leave in [
+            vec![aside.clone()],
+            vec![Event::PointerGone],
+            vec![press(true), press(false)],
+            vec![aside],
+        ] {
+            client.harness.event(Event::PointerMoved(at));
+            client.harness.run_steps(30);
+            assert_eq!(titles(&client).len(), before.len() + 1, "its card shows");
+            client.harness.input_mut().events.extend(leave.clone());
+            client.harness.run_steps(1);
+            // The window is drawn again only if it asks for it.
+            let root = eframe::egui::ViewportId::ROOT;
+            while client.harness.output().viewport_output[&root]
+                .repaint_delay
+                .is_zero()
+            {
+                client.harness.run_steps(1);
+            }
+            client.harness.run_steps(30);
+            assert_eq!(titles(&client), before, "{leave:?}");
+            // It comes back once the pointer has left the row, and not before.
+            client.harness.event(Event::PointerGone);
+            client.harness.run_steps(2);
+        }
     }
 }

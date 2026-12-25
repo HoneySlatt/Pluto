@@ -572,6 +572,55 @@ fn the_keyboard_stays_in_an_open_dialog() {
 }
 
 #[test]
+fn a_dialog_gives_the_keyboard_back_to_the_button_that_opened_it() {
+    let mut client = page(ALL);
+    let _server = Server::start(&mut client);
+    let button = egui_kittest::kittest::Queryable::get_by_label(&client.harness, "Revoke others");
+    button.focus();
+    client.steps(2);
+    client.press(Key::Enter);
+    assert_eq!(client.focused().as_deref(), Some("Cancel"));
+    client.press(Key::Escape);
+    assert!(!client.app().access.dialog_open());
+    assert_eq!(client.focused().as_deref(), Some("Revoke others"));
+
+    // Another page opens as the button would have it: a screen reader is told of no control that is
+    // not there.
+    client.press(Key::Enter);
+    client.harness.key_press(Key::Escape);
+    let on_top = |client: &Client| client.harness.ctx.memory(|m| m.top_modal_layer().is_some());
+    client.steps(1);
+    while on_top(&client) {
+        client.steps(1);
+    }
+    client.app().settings_page = Some(crate::ui::settings::ARCHIVE_PAGE);
+    client.steps(1);
+    assert_eq!(client.harness.ctx.memory(|m| m.focused()), None);
+}
+
+/// The Enter that answered goes on repeating until it is let go.
+#[test]
+fn the_enter_that_closed_a_dialog_does_not_open_it_again() {
+    let mut client = page(ALL);
+    let _server = Server::start(&mut client);
+    let button = egui_kittest::kittest::Queryable::get_by_label(&client.harness, "Revoke others");
+    button.focus();
+    client.steps(2);
+    client.press(Key::Enter);
+    assert_eq!(client.focused().as_deref(), Some("Cancel"));
+    for _ in 0..12 {
+        client.harness.key_down(Key::Enter);
+        client.steps(1);
+        assert!(!client.app().access.dialog_open());
+    }
+    assert_eq!(client.focused().as_deref(), Some("Revoke others"));
+    client.harness.key_up(Key::Enter);
+    client.steps(1);
+    client.press(Key::Enter);
+    assert!(client.app().access.dialog_open(), "pressed anew");
+}
+
+#[test]
 fn a_change_that_cannot_be_made_says_so() {
     let title = "Could not revoke other clients";
     let mut client = page(ALL);

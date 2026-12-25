@@ -274,6 +274,21 @@ pub fn effective_snoozed(thread: &Thread, now: DateTime<Utc>) -> bool {
     }
 }
 
+/// `isSnoozedForNotification`: whether the thread finishes in silence, asleep now or when its run
+/// ended.
+pub fn finishes_asleep(thread: &Thread, now: DateTime<Utc>) -> bool {
+    if effective_snoozed(thread, now) {
+        return true;
+    }
+    let run = thread.latest_run.as_ref();
+    let ended = run.and_then(|run| crate::timeline::parse_time(run.completed_at.as_deref()?));
+    ended.is_some_and(|ended| {
+        let before =
+            ms(thread.snoozed_at.as_deref()).is_some_and(|at| ended.timestamp_millis() < at);
+        !before && effective_snoozed(thread, ended)
+    })
+}
+
 /// `threadWokeAt`: when a snoozed thread woke (its wake time, or what
 /// raised its hand), or `None` while it still sleeps or never snoozed.
 pub fn woke_at(thread: &Thread, now: DateTime<Utc>) -> Option<String> {

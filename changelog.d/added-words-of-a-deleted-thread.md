@@ -1,0 +1,1 @@
+- Words left in a thread that is deleted elsewhere go to the stash, or to a draft, and a notice says so.

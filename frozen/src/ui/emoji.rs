@@ -10,6 +10,7 @@
 //! straight down to icon sizes aliases.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Ui, Vec2};
@@ -18,6 +19,43 @@ use skrifa::bitmap::{BitmapData, BitmapStrikes};
 use skrifa::instance::Size;
 use skrifa::{FontRef, MetadataProvider};
 use unicode_segmentation::UnicodeSegmentation;
+
+/// How many bitmaps, and textures, are kept; more only when more are in view.
+const KEPT: usize = 64;
+
+/// The bitmap of an emoji as the font has it, and its height in ems.
+type Decoded = Option<(Arc<image::RgbaImage>, f32)>;
+
+/// What was drawn lately in a context.
+#[derive(Default)]
+struct Drawn {
+    decoded: Kept<String, Decoded>,
+    /// By emoji, whether it is gray, and height.
+    textures: Kept<(String, bool, u32), TextureHandle>,
+}
+
+/// Values made once each, with the pass that last asked for them.
+struct Kept<K, V>(HashMap<K, (V, u64)>);
+
+impl<K, V> Default for Kept<K, V> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: Hash + Eq, V: Clone> Kept<K, V> {
+    /// The value of `key`, `make`d in this `pass` if it is not kept.
+    fn get(&mut self, key: K, pass: u64, make: impl FnOnce() -> V) -> V {
+        if let Some((value, used)) = self.0.get_mut(&key) {
+            *used = pass;
+            return value.clone();
+        }
+        if self.0.len() >= KEPT {
+            self.0.retain(|_, (_, used)| *used + 1 >= pass);
+        }
+        self.0.entry(key).or_insert((make(), pass)).0.clone()
+    }
+}
 
 /// The color emoji font, once read: `None` while it loads, then its bytes if the system has
 /// one. It is read off the interface's thread, which would otherwise wait on `fc-match` and
@@ -81,65 +119,60 @@ pub(crate) fn premultiply(image: &mut image::RgbaImage) {
     }
 }
 
-/// The decoded bitmap and em height, once per emoji.
-fn decoded(font: &[u8], emoji: &str) -> Option<(Arc<image::RgbaImage>, f32)> {
-    type Decoded = Option<(Arc<image::RgbaImage>, f32)>;
-    static DECODED: OnceLock<Mutex<HashMap<String, Decoded>>> = OnceLock::new();
-    let mut decoded = DECODED.get_or_init(Default::default).lock().ok()?;
-    decoded
-        .entry(emoji.to_owned())
-        .or_insert_with(|| decode(font, emoji).map(|(image, ems)| (Arc::new(image), ems)))
-        .clone()
+/// `emoji` in `font` at `size`, as a texture resized for the screen.
+fn drawn(
+    ctx: &egui::Context,
+    font: &[u8],
+    emoji: &str,
+    size: f32,
+    grayscale: bool,
+) -> Option<TextureHandle> {
+    let pass = ctx.cumulative_pass_nr();
+    let drawn = ctx.data_mut(|data| {
+        let drawn: &mut Arc<Mutex<Drawn>> = data.get_temp_mut_or_default(egui::Id::NULL);
+        drawn.clone()
+    });
+    let mut drawn = drawn.lock().ok()?;
+    let (source, ems) = drawn.decoded.get(emoji.to_owned(), pass, || {
+        decode(font, emoji).map(|(image, ems)| (Arc::new(image), ems))
+    })?;
+    let height = (size * ems * ctx.pixels_per_point()).round().max(1.0) as u32;
+    let key = (emoji.to_owned(), grayscale, height);
+    let texture = || texture(ctx, emoji, &source, grayscale, height);
+    Some(drawn.textures.get(key, pass, texture))
 }
 
-/// The emoji's texture at `height` physical pixels, from its decoded bitmap `source`, resized
-/// once per size.
+/// The emoji's texture at `height` physical pixels, from its decoded bitmap `source`.
 fn texture(
-    ui: &Ui,
+    ctx: &egui::Context,
     emoji: &str,
     source: &image::RgbaImage,
     grayscale: bool,
     height: u32,
-) -> Option<TextureHandle> {
-    type Textures = HashMap<(String, bool, u32), Option<TextureHandle>>;
-    static TEXTURES: OnceLock<Mutex<Textures>> = OnceLock::new();
-    let mut textures = TEXTURES.get_or_init(Default::default).lock().ok()?;
-    textures
-        .entry((emoji.to_owned(), grayscale, height))
-        .or_insert_with(|| {
-            let width = (source.width() as f32 * height as f32 / source.height().max(1) as f32)
-                .round()
-                .max(1.0) as u32;
-            let resized = if height < source.height() {
-                image::imageops::resize(
-                    source,
-                    width,
-                    height,
-                    image::imageops::FilterType::Triangle,
-                )
-            } else {
-                source.clone()
-            };
-            let mut image = egui::ColorImage::from_rgba_premultiplied(
-                [resized.width() as usize, resized.height() as usize],
-                resized.as_raw(),
-            );
-            if grayscale {
-                // CSS `grayscale`: Rec. 709 luma.
-                for pixel in &mut image.pixels {
-                    let [r, g, b, a] = pixel.to_array();
-                    let luma =
-                        (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32).round() as u8;
-                    *pixel = Color32::from_rgba_premultiplied(luma, luma, luma, a);
-                }
-            }
-            Some(ui.ctx().load_texture(
-                format!("emoji:{emoji}:{grayscale}:{height}"),
-                image,
-                egui::TextureOptions::LINEAR,
-            ))
-        })
-        .clone()
+) -> TextureHandle {
+    let width = (source.width() as f32 * height as f32 / source.height().max(1) as f32)
+        .round()
+        .max(1.0) as u32;
+    let resized = if height < source.height() {
+        let filter = image::imageops::FilterType::Triangle;
+        image::imageops::resize(source, width, height, filter)
+    } else {
+        source.clone()
+    };
+    let mut image = egui::ColorImage::from_rgba_premultiplied(
+        [resized.width() as usize, resized.height() as usize],
+        resized.as_raw(),
+    );
+    if grayscale {
+        // CSS `grayscale`: Rec. 709 luma.
+        for pixel in &mut image.pixels {
+            let [r, g, b, a] = pixel.to_array();
+            let luma = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32).round() as u8;
+            *pixel = Color32::from_rgba_premultiplied(luma, luma, luma, a);
+        }
+    }
+    let name = format!("emoji:{emoji}:{grayscale}:{height}");
+    ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
 }
 
 /// Paints `emoji` at the font size `size`, centered on `center`.
@@ -165,12 +198,7 @@ fn paint_with(ui: &Ui, center: Pos2, size: f32, emoji: &str, alpha: f32, graysca
     let Some(font) = font_bytes(ui.ctx()) else {
         return;
     };
-    let texture = font
-        .and_then(|font| decoded(font, emoji))
-        .and_then(|(source, ems)| {
-            let pixels = (size * ems * ppp).round().max(1.0) as u32;
-            texture(ui, emoji, &source, grayscale, pixels)
-        });
+    let texture = font.and_then(|font| drawn(ui.ctx(), font, emoji, size, grayscale));
     if let Some(texture) = texture {
         let [w, h] = texture.size();
         // One texel per physical pixel, on the pixel grid.
@@ -220,6 +248,41 @@ mod tests {
         assert_eq!(first_emoji("1️⃣").as_deref(), Some("1️⃣"));
         assert_eq!(first_emoji("abc"), None);
         assert_eq!(first_emoji("  "), None);
+    }
+
+    /// Emoji that are not in view any more leave; those in view are drawn once. Without a color font
+    /// there is nothing to keep.
+    #[test]
+    fn the_emoji_kept_are_bounded() {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while font_bytes(&ctx).is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // How many textures are made for a frame with these emoji.
+        let made = |emoji: std::ops::Range<u32>| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for emoji in emoji.clone() {
+                    let emoji = char::from_u32(emoji).expect("a character").to_string();
+                    paint(ui, Pos2::new(20.0, 20.0), 16.0, &emoji);
+                }
+            });
+            let made = output.textures_delta.set.len();
+            output.textures_delta.clear();
+            made
+        };
+        let page = KEPT as u32 / 2;
+        for first in (0x1F400..0x1F500).step_by(page as usize) {
+            made(first..first + page);
+            assert_eq!(made(first..first + page), 0, "{first:x}");
+        }
+        // One more is the letters'.
+        let kept = ctx.tex_manager().read().num_allocated();
+        assert!(kept <= KEPT + 1, "{kept}");
+        // More than are kept, all in view.
+        let many = 0x1F400..0x1F400 + KEPT as u32 + 8;
+        made(many.clone());
+        assert_eq!(made(many), 0);
     }
 
     /// The font is read off the calling thread, then kept: the calls answer "loading" until it

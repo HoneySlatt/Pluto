@@ -584,3 +584,54 @@ fn the_terminals_button_opens_and_closes_its_drawer() {
     desk.click_at(button);
     assert!(!desk.app().drawer_open());
 }
+
+/// A press that opens a dialog, itself or through a menu, takes the keyboard from the composer: it
+/// has it back once the dialog closes.
+#[test]
+fn the_composer_has_the_keyboard_back_after_a_dialog_opened_by_the_pointer() {
+    let mut desk = Desk::new();
+    desk.click_composer();
+    assert_eq!(keyboard(&mut desk), "");
+    let field = desk.harness.ctx.memory(|m| m.focused());
+    assert!(field.is_some());
+    let row = desk.texts();
+    let row = row
+        .iter()
+        .find(|(text, _)| text == "Thread b")
+        .expect("the row")
+        .1
+        .center();
+    desk.harness.event(egui::Event::PointerMoved(row));
+    desk.steps(1);
+    for pressed in [true, false] {
+        desk.harness.event(egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: NONE,
+        });
+    }
+    desk.steps(3);
+    desk.click("Delete");
+    assert!(desk.app().confirm.is_some());
+    desk.key(egui::Key::Escape, NONE);
+    desk.steps(3);
+    assert!(desk.app().confirm.is_none());
+    assert_eq!(desk.harness.ctx.memory(|m| m.focused()), field);
+
+    // Given up by a press beside it before the palette opened: it does not have it.
+    desk.click_at(egui::pos2(700.0, 300.0));
+    assert_eq!(desk.harness.ctx.memory(|m| m.focused()), None);
+    desk.app().state.config["keybindings"] = json!([
+        {"command": "commandPalette.toggle", "shortcut": {"key": "k", "modKey": true}}]);
+    desk.key(
+        egui::Key::K,
+        egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+    );
+    desk.steps(2);
+    assert!(desk.app().palette.open);
+    desk.key(egui::Key::Escape, NONE);
+    desk.steps(3);
+    assert!(!desk.app().palette.open);
+    assert_eq!(desk.harness.ctx.memory(|m| m.focused()), None);
+}

@@ -34,6 +34,8 @@ fn row_divider() -> Color32 {
 const SUCCESS: Color32 = Color32::from_rgb(0, 188, 125); // --success
 /// Where the text of the rows starts and ends in their card, and the read-only switch.
 const PAD: f32 = 16.0;
+/// What a search in the settings calls the seconds between two fetches, in the details of Git.
+pub(crate) const FETCH_TARGET: &str = "git-fetch-interval";
 const SWITCH: f32 = 30.0;
 /// The field of the fetch interval, without its unit.
 const INTERVAL: f32 = 128.0;
@@ -628,6 +630,7 @@ impl App {
         let top = rect.bottom() - details + 4.0;
         match kind.as_str() {
             "git" if expanded => {
+                self.settings_target_row(ui, FETCH_TARGET, rect.with_min_y(top - 4.0));
                 self.git_fetch_interval(ui, rect.left() + 16.0, rect.right() - 16.0, top);
             }
             _ => {}

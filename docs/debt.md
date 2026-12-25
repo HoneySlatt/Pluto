@@ -44,11 +44,15 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - `pluto_core::durable::write`, which the clients use today, flushes a folder's entry by opening
   the folder, which works on Linux and Android alone; M2.0's durable write is designed for
   Windows and macOS too.
-- The answers typed for a question of a deleted thread stay in `drafts.json`, like its draft.
+- The answers typed for a question of a deleted thread stay in `drafts.json`.
 - The JSON sent with a secret answer is not erased from memory after sending, where the typed value is.
 - An approval's command is drawn whole, however long: one of a megabyte slows its frames. T3 cuts the
   middle of a text past 100,000 characters.
-- When a thread is deleted elsewhere, the text typed but not sent in it stays in a hidden draft.
+- The words left in a thread deleted elsewhere are found by the lists this client has read
+  (`ui/deleted_threads.rs`): drafts and panels of threads that none has shown since stay where they
+  are, and the side chats of a thread deleted here still leave their words in the stash.
+- T3 waits five seconds, or for a monitor's end, before it notifies the end of a run that background
+  work woke; Pluto and its Android app notify at once.
 - An open terminal's Ctrl+V pastes on Linux, where T3's leaves it to the program.
 - The Android app still says that a thread could not start when only the receipt is late.
 - `checkpoint_rollback_row` in the desktop client's `ui/chat.rs` is dead: the timeline skips every
@@ -168,8 +172,6 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   less than a second before a crash is lost. Pending comments are kept for 256 pages and never
   pruned when a pull request is merged; past that the oldest go, with a notice. In a narrow panel
   the reason why a comment is held is cut before its commit.
-- The diff panel loses its reading place when its width changes (`ui/diff_panel.rs`); a pull
-  request's code keeps it.
 - Issues: seen on made-up answers only, never against a real tracker. The pickers of the issues
   (`ui/issues/choices.rs`) repeat about 56 lines of those of the pull requests
   (`ui/forge/picker.rs`), to be joined when the issues get their writes. A field that a later
@@ -183,7 +185,6 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - A task sent to a linked machine is a row that opens nothing, and does not say when work began again
   there: the client holds one connection (inventory, 3.17). The Agents panel shows its last task
   rather than the one at work (`ui/subagents/overview.rs`).
-- At 360 px, an approval's title and its count overlap (`ui/requests_panel.rs`).
 - Mathematics: a frame that brings 100 formulas never seen takes 5.1 ms, over the 4.2 ms of a
   240 Hz frame; of it the words take 2.2 ms ([figures](measurements.md#mathematics-in-an-answer)).
   Past 160 KB of LaTeX in one paragraph, or in all, the rest stays as it was written. One short

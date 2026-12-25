@@ -1,13 +1,15 @@
 //! Which terminal has the keyboard (`terminalFocus.ts`). egui's focus is its only owner: a terminal
 //! takes it as a field does, and loses it to whatever is clicked, opened or drawn in its place.
-//! Kept here: the wish to have it once drawn, and what had it last in each thread.
+//! Kept here: the wish to have it once drawn, what had it last in each thread, and what a dialog
+//! took it from.
 
 use std::collections::HashMap;
 
-use eframe::egui::{Context, EventFilter, Id, Response, Ui};
+use eframe::egui::{Context, Event, EventFilter, Id, Order, Response, Ui};
 
 use super::{Owner, Terminals};
 use crate::app::{App, PanelTab};
+use crate::ui::widgets;
 
 /// The frames a wish waits for its terminal to be drawn. Later it would take the keyboard from
 /// something else.
@@ -38,6 +40,60 @@ pub(super) struct Keyboard {
     covered: bool,
     /// The thread has it back once it is not.
     back: bool,
+    /// What a dialog that opens takes it from.
+    before: Before,
+    /// The palette or a dialog was drawn in the last frame.
+    dialog: bool,
+    /// The key that closed it may be down still.
+    answer_held: bool,
+    /// The control that was given it as this frame began.
+    given: Option<Id>,
+}
+
+/// What had the keyboard last while no dialog was open. A press on a button or in a menu takes it
+/// from there before the dialog that the press opens does.
+#[derive(Default)]
+struct Before {
+    /// Any control, one of a menu included, which goes with its menu.
+    last: Option<Id>,
+    /// A control of the page itself.
+    page: Option<Id>,
+}
+
+impl Before {
+    /// Called as a frame begins without a dialog. A press made while nothing has the keyboard shows
+    /// that the one that took it opened none: whoever had it let it go, unless a menu is still open.
+    fn note(&mut self, ctx: &Context, holder: Option<Id>) {
+        if holder.is_some() {
+            self.last = holder;
+            let control = holder.and_then(|id| ctx.read_response(id));
+            if control.is_some_and(|control| control.layer_id.order == Order::Background) {
+                self.page = holder;
+            }
+            return;
+        }
+        let pressed = ctx.input(|i| {
+            let press = |event: &Event| match event {
+                Event::Key { pressed, .. } => pressed.then_some(None),
+                Event::PointerButton { pos, pressed, .. } => pressed.then_some(Some(*pos)),
+                _ => None,
+            };
+            i.events.iter().find_map(press)
+        });
+        let on_menu = |pos| {
+            let layer = ctx.layer_id_at(pos);
+            layer.is_some_and(|layer| layer.order != Order::Background)
+        };
+        if pressed.is_some_and(|at| !at.is_some_and(on_menu)) {
+            *self = Self::default();
+        }
+    }
+
+    /// The latest of them that is still on screen.
+    fn control(&self, ctx: &Context) -> Option<Id> {
+        let drawn = |id: &Id| ctx.read_response(*id).is_some();
+        self.last.filter(drawn).or(self.page.filter(drawn))
+    }
 }
 
 /// The id a terminal takes the keyboard with, by its key in [`Terminals`].
@@ -183,12 +239,27 @@ impl App {
     }
 
     /// Called as each frame starts. A page took the thread's place, or the palette or a dialog was
-    /// drawn over it: the thread, the active one of two, has the keyboard back when it is gone.
+    /// drawn over it: the thread, the active one of two, has the keyboard back when it is gone. A
+    /// dialog gives it back to any other control that had it, on every page. The key that closed it
+    /// presses nothing more until it was let go.
     pub(crate) fn follow_keyboard(&mut self, ctx: &Context) {
         let away = self.settings_page.is_some() || self.page.is_some();
         // Until a dialog's layer is gone too, egui gives the keyboard to nothing under it.
-        let dialog = ctx.memory(|m| m.top_modal_layer().is_some());
-        let covered = away || self.palette.open || dialog;
+        let dialog = self.palette.open || ctx.memory(|m| m.top_modal_layer().is_some());
+        let was_dialog = std::mem::replace(&mut self.terminals.keyboard.dialog, dialog);
+        if dialog {
+            self.terminals.keyboard.answer_held = true;
+        } else {
+            if self.terminals.keyboard.answer_held {
+                self.terminals.keyboard.answer_held = widgets::ignore_held_answers(ctx);
+            }
+            if was_dialog {
+                self.leave_dialog(ctx, away);
+            }
+            let holder = self.focused_widget();
+            self.terminals.keyboard.before.note(ctx, holder);
+        }
+        let covered = away || dialog;
         let keyboard = &mut self.terminals.keyboard;
         let was_covered = std::mem::replace(&mut keyboard.covered, covered);
         keyboard.back |= away;
@@ -202,10 +273,47 @@ impl App {
                 self.return_keyboard();
             }
         }
-        let holder = self.focused_widget();
+        let holder = self.terminals.keyboard.before.control(ctx);
+        self.terminals.keyboard.back = holder.is_some_and(|holder| self.is_of_a_thread(holder));
+    }
+
+    /// Whether `control` is a composer or a terminal, which a thread gives the keyboard back to.
+    fn is_of_a_thread(&self, control: Id) -> bool {
         let fields = [self.cite.editor_id, self.field_beside()];
-        self.terminals.keyboard.back = holder
-            .is_some_and(|holder| fields.contains(&Some(holder)) || self.terminals.has(holder));
+        fields.contains(&Some(control)) || self.terminals.has(control)
+    }
+
+    /// The palette or a dialog closed: the control that had the keyboard before it has it again,
+    /// unless the answer led elsewhere.
+    fn leave_dialog(&mut self, ctx: &Context, away: bool) {
+        let control = self.terminals.keyboard.before.control(ctx);
+        let Some(control) = control.filter(|control| away || !self.is_of_a_thread(*control)) else {
+            return;
+        };
+        let wanted =
+            !away && (self.composer_focus.wants() || self.terminals.keyboard.wanted.is_some());
+        if !wanted && self.focused_widget().is_none() {
+            ctx.memory_mut(|memory| memory.request_focus(control));
+            self.terminals.keyboard.given = Some(control);
+        }
+    }
+
+    /// Called as each frame ends.
+    pub(crate) fn settle_keyboard(&mut self, ctx: &Context) {
+        // It left in this very frame, and a screen reader is told of what the frame holds.
+        if let Some(control) = self.terminals.keyboard.given.take()
+            && ctx.viewport(|viewport| viewport.this_pass.widgets.get(control).is_none())
+        {
+            ctx.memory_mut(|memory| memory.surrender_focus(control));
+        }
+        // A dialog that closed gives the keyboard back once a frame was drawn without it.
+        let layer = ctx.memory(|memory| memory.top_modal_layer());
+        let drawn = |layer| {
+            ctx.viewport(|viewport| viewport.this_pass.widgets.get_layer(layer).next().is_some())
+        };
+        if layer.is_some_and(|layer| !drawn(layer)) {
+            ctx.request_repaint();
+        }
     }
 
     /// Whether the terminal drawn as `response` has the keyboard in this frame: as a field, it

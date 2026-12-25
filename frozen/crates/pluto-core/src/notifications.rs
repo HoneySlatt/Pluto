@@ -156,6 +156,8 @@ impl Scanner {
                     _ => "Input needed",
                 }
             } else if completion.is_some_and(|at| prior.completion.is_none_or(|before| at > before))
+                && thread.latest_run_stop_requested != Some(true)
+                && thread.latest_run_quiet != Some(true)
             {
                 "Thread completed"
             } else {
@@ -244,6 +246,46 @@ mod tests {
         let events = notes.scan(&[failed, Arc::new(child)]);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].title, "Thread failed");
+    }
+
+    /// A run that was asked to stop, or a scheduled one without an answer; what it waits on is
+    /// heard all the same.
+    #[test]
+    fn a_stopped_or_a_quiet_run_does_not_say_that_it_finished() {
+        let row = |fields: serde_json::Value, completed_at: &str| {
+            let mut raw = serde_json::json!({"id": "a", "title": "A", "latestRunId": "r",
+                "status": "completed", "latestRunCompletedAt": completed_at});
+            raw.as_object_mut()
+                .expect("a row")
+                .extend(fields.as_object().expect("fields").clone());
+            Arc::new(Thread::from_shell(&raw).expect("a shell thread"))
+        };
+        let yes = serde_json::json!(true);
+        for (field, value, heard) in [
+            ("latestRunStopRequested", yes.clone(), 0),
+            ("latestRunQuiet", yes.clone(), 0),
+            ("latestRunQuiet", serde_json::json!(false), 1),
+            // What a later server may send.
+            ("latestRunQuiet", serde_json::json!("sometimes"), 1),
+            ("latestRunStopRequested", serde_json::Value::Null, 1),
+        ] {
+            let mut notes = Scanner::default();
+            let running = serde_json::json!({"status": "running"});
+            assert!(notes.scan(&[row(running, "")]).is_empty());
+            let first = "2026-10-28T10:05:00.000Z";
+            let fields = serde_json::json!({ field: value });
+            let events = notes.scan(&[row(fields.clone(), first)]);
+            assert_eq!(events.len(), heard, "{field}: {value}");
+            // Nor later, once it is not marked any more; the next run is heard.
+            let plain = serde_json::json!({});
+            assert!(notes.scan(&[row(plain.clone(), first)]).is_empty());
+            let next = row(plain, "2026-10-28T10:06:00.000Z");
+            assert_eq!(notes.scan(&[next]).len(), 1, "{field}: {value}");
+            let mut asks = fields;
+            asks["pendingRuntimeRequest"] =
+                serde_json::json!({"id": "q", "kind": "command", "createdAt": ""});
+            assert_eq!(notes.scan(&[row(asks, first)]).len(), 1, "{field}");
+        }
     }
 
     #[test]

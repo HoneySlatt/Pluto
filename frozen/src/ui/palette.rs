@@ -121,7 +121,10 @@ enum Action {
     /// Sets the project's favicon path: (project id, path).
     SetFavicon(String, String),
     OpenSetting(usize, String),
+    /// Something done or asked where the user is.
     Call(fn(&mut App)),
+    /// A page, a thread or a panel, which the settings would hide.
+    Open(fn(&mut App)),
     ProjectSettings(String),
 }
 
@@ -434,7 +437,7 @@ impl App {
                     let mut scratch = Item::new(
                         "message-square-dashed",
                         "New thread without a project",
-                        Action::Call(App::start_scratch_thread),
+                        Action::Open(App::start_scratch_thread),
                     );
                     scratch.shortcut = Some("Ctrl+Alt+N".into());
                     actions.push(scratch);
@@ -466,7 +469,10 @@ impl App {
                     let mut find = Item::new(
                         "text-search",
                         "Find on page in browser",
-                        Action::Call(App::find_on_page),
+                        Action::Open(|app| {
+                            app.uncover_thread();
+                            app.find_on_page();
+                        }),
                     );
                     find.terms.extend(
                         ["find", "search", "browser", "preview", "page"].map(str::to_owned),
@@ -510,7 +516,7 @@ impl App {
                         let mut show = Item::new(
                             "link-2",
                             "Show linked pull requests",
-                            Action::Call(App::go_to_linked_pull_requests),
+                            Action::Open(App::go_to_linked_pull_requests),
                         );
                         show.terms = ["pull requests", "linked", "stack", "prs"]
                             .iter()
@@ -535,22 +541,22 @@ impl App {
                 actions.push(Item::new(
                     "git-pull-request-arrow",
                     "Open pull requests",
-                    Action::Call(App::open_pull_requests),
+                    Action::Open(App::open_pull_requests),
                 ));
-                let open = Action::Call(App::open_issues);
+                let open = Action::Open(App::open_issues);
                 let mut issues = Item::new("circle-dot", "Open issues", open);
                 let terms = ["open issues", "bugs", "tracker", "github", "triage"];
                 issues.terms = terms.map(str::to_owned).to_vec();
                 actions.push(issues);
                 if self.linked_issue_count() > 0 {
-                    let show = Action::Call(App::go_to_linked_pull_requests);
+                    let show = Action::Open(App::go_to_linked_pull_requests);
                     let mut linked = Item::new("link-2", "Show linked issues", show);
                     let terms = ["show linked issues", "issues", "tracker"];
                     linked.terms = terms.map(str::to_owned).to_vec();
                     actions.push(linked);
                 }
                 if self.has_workflows() {
-                    let open = Action::Call(App::open_workflows);
+                    let open = Action::Open(App::open_workflows);
                     let mut workflows = Item::new("workflow", "Open workflows", open);
                     let terms = [
                         "open workflows",
@@ -566,12 +572,12 @@ impl App {
                 actions.push(Item::new(
                     "palette",
                     "New design",
-                    Action::Call(App::open_design_home),
+                    Action::Open(App::open_design_home),
                 ));
                 let mut usage = Item::new(
                     "chart-no-axes-column",
                     "Open usage",
-                    Action::Call(App::open_usage),
+                    Action::Open(App::open_usage),
                 );
                 usage.shortcut = Some("Ctrl+U".into());
                 actions.push(usage);
@@ -670,7 +676,7 @@ impl App {
                     let mut scratch = Item::new(
                         "message-square-dashed",
                         "No project",
-                        Action::Call(App::start_scratch_thread),
+                        Action::Open(App::start_scratch_thread),
                     );
                     scratch.shortcut = Some("Ctrl+Alt+N".into());
                     items.push(scratch);
@@ -1315,6 +1321,7 @@ impl App {
         match action {
             Action::NewThreadIn(project) => {
                 self.palette = PaletteState::default();
+                self.settings_page = None;
                 self.start_draft(Some(project));
             }
             Action::Push(view) => {
@@ -1326,6 +1333,7 @@ impl App {
             }
             Action::OpenThread(id) => {
                 self.palette = PaletteState::default();
+                self.settings_page = None;
                 self.select_thread(Some(id));
             }
             Action::ProjectSettings(project) => {
@@ -1336,6 +1344,7 @@ impl App {
             Action::Submit => self.submit_project_step(),
             Action::OpenFile(path) => {
                 self.palette = PaletteState::default();
+                self.uncover_thread();
                 self.open_file(path);
             }
             Action::SetFavicon(project_id, path) => {
@@ -1353,8 +1362,13 @@ impl App {
                 self.open_settings();
                 self.open_settings_result(page, target);
             }
-            Action::Call(open) => {
+            Action::Call(act) => {
                 self.palette = PaletteState::default();
+                act(self);
+            }
+            Action::Open(open) => {
+                self.palette = PaletteState::default();
+                self.settings_page = None;
                 open(self);
             }
         }
@@ -1798,6 +1812,8 @@ fn pick_favicon(ctx: &egui::Context, project_id: String, cwd: &str) -> Receiver<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{Page, PanelTab};
+    use crate::ui::settings_parts::testing::Client;
 
     #[test]
     fn file_queries_normalize_like_upstream() {
@@ -1876,6 +1892,138 @@ mod tests {
         let sent: Vec<&str> = app.pending_commands.values().map(|c| c.failure).collect();
         assert_eq!(sent, ["Failed to unarchive project"]);
         assert_eq!(app.draft_project_id.as_deref(), Some("archived"));
+    }
+
+    /// The client on a thread whose browser, links and draft give the palette all its entries, the
+    /// settings open over it.
+    fn in_the_settings() -> Client {
+        let mut client = Client::new("", Vec2::new(1440.0, 900.0), None);
+        let at = "2026-12-01T10:00:00Z";
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2, "projects": [
+            {"id": "p", "title": "App", "workspaceRoot": "/srv/app", "createdAt": at,
+                "updatedAt": at}],
+            "threads": [{"id": "a", "projectId": "p", "title": "Fix the build", "createdAt": at,
+                "updatedAt": at, "modelSelection": {"instanceId": "codex", "model": "gpt-6"}}]}});
+        let app = client.app();
+        app.state.shell(&shell).expect("the shell loads");
+        app.state.config["settings"]["workflowsEnabled"] = json!(true);
+        app.select_thread(Some("a".into()));
+        client.steps(3);
+        client.open(0);
+        client
+    }
+
+    /// Runs the entry of the palette that `words` find first.
+    #[track_caller]
+    fn run(client: &mut Client, words: &str) {
+        client.app().toggle_palette(View::Root);
+        client.steps(3);
+        client.type_text(words);
+        client.press(Key::Enter);
+        assert!(!client.app().palette.open, "{words}");
+    }
+
+    #[test]
+    fn what_the_palette_opens_leaves_the_settings() {
+        let pages = [
+            ("open pull requests", Page::PullRequests),
+            ("open issues", Page::Issues),
+            ("open workflows", Page::Workflows),
+            ("new design", Page::Design),
+            ("open usage", Page::Usage),
+        ];
+        for (words, page) in pages {
+            let mut client = in_the_settings();
+            run(&mut client, words);
+            assert_eq!(client.app().settings_page, None, "{words}");
+            assert_eq!(client.app().page, Some(page), "{words}");
+        }
+        for (words, selected) in [("fix the build", Some("a")), ("new thread in app", None)] {
+            let mut client = in_the_settings();
+            client.app().page = Some(Page::Usage);
+            run(&mut client, words);
+            assert_eq!(client.app().settings_page, None, "{words}");
+            assert_eq!(client.app().page, None, "{words}");
+            assert_eq!(client.app().selected.as_deref(), selected, "{words}");
+        }
+        // What opens nothing there leaves the user where they are.
+        let mut client = in_the_settings();
+        client.app().composer = "Fix it".into();
+        run(&mut client, "copy prompt link");
+        assert_eq!(client.app().settings_page, Some(0));
+    }
+
+    #[test]
+    fn the_palettes_keys_work_in_the_settings() {
+        let press = |client: &mut Client, key: Key| {
+            for pressed in [true, false] {
+                client.harness.event(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+                });
+            }
+            client.steps(3);
+        };
+        let mut client = in_the_settings();
+        let bind = |command: &str, key: &str| json!({"command": command, "shortcut": {"key": key, "modKey": true}});
+        client.app().state.config["keybindings"] = json!([
+            bind("commandPalette.toggle", "k"),
+            bind("filePicker.toggle", "p"),
+            bind("projectSearch.toggle", "f"),
+        ]);
+        for (key, view) in [
+            (Key::K, View::Root),
+            (Key::P, View::Files),
+            (Key::F, View::Content),
+        ] {
+            press(&mut client, key);
+            let app = client.app();
+            assert!(app.palette.open && app.palette.view() == view, "{key:?}");
+            press(&mut client, key);
+            assert!(!client.app().palette.open, "{key:?}");
+            assert_eq!(client.app().settings_page, Some(0), "{key:?}");
+        }
+        // Not over a question that waits for its answer.
+        client.app().confirm = Some(crate::ui::thread_menu::Confirm {
+            title: "Forget it?".into(),
+            message: "It does not come back.".into(),
+            confirm_label: "Forget",
+            command: Value::Null,
+            more: Vec::new(),
+        });
+        client.steps(2);
+        press(&mut client, Key::K);
+        assert!(!client.app().palette.open);
+    }
+
+    /// The file shows, and with it the thread whose file it is.
+    #[test]
+    fn a_file_picked_over_a_page_leaves_the_page() {
+        for content in [false, true] {
+            for settings in [false, true] {
+                let mut client = in_the_settings();
+                client.app().page = Some(Page::PullRequests);
+                client.app().settings_page = settings.then_some(0);
+                client.steps(2);
+                let app = client.app();
+                if content {
+                    app.toggle_palette(View::Content);
+                    app.open_match("src/main.rs".into(), 3);
+                } else {
+                    app.toggle_palette(View::Files);
+                    app.run_palette_action(Action::OpenFile("src/main.rs".into()));
+                }
+                client.steps(2);
+                let app = client.app();
+                assert_eq!((app.page, app.settings_page), (None, None));
+                let file = Some("src/main.rs".to_owned());
+                assert!(app.panel().open);
+                assert!(app.panel().active_tab() == Some(&PanelTab::Files { file }));
+            }
+        }
     }
 
     #[test]

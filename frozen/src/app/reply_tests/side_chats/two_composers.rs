@@ -233,6 +233,34 @@ pub(super) fn in_plan_mode() -> Desk {
     desk
 }
 
+/// A notice is tucked under the banner that it is attached to.
+#[test]
+fn a_notice_does_not_cover_the_plan_under_it() {
+    let mut desk = in_plan_mode();
+    desk.app().state.config["environment"] = json!({"serverVersion": "0.0.9"});
+    desk.steps(2);
+    assert!(desk.shows("Server update available"));
+    let shapes = &desk.harness.output().shapes;
+    let ready = shapes.iter().enumerate().filter_map(|(at, shape)| {
+        let egui::Shape::Text(text) = &shape.shape else {
+            return None;
+        };
+        let rect = text.galley.rect.translate(text.pos.to_vec2());
+        (text.galley.text() == "Plan ready").then_some((at, rect))
+    });
+    let ready: Vec<_> = ready.collect();
+    assert_eq!(ready.len(), 2);
+    for (at, words) in ready {
+        let over = shapes[at..].iter().any(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill.a() > 0 && rect.rect.intersects(words) && rect.rect.width() > 100.0
+            }
+            _ => false,
+        });
+        assert!(!over, "something is painted over {words:?}");
+    }
+}
+
 /// A plan that waits: Enter on nothing builds the active thread's, words change it.
 #[test]
 fn a_plan_is_followed_up_in_its_own_thread() {

@@ -3,8 +3,8 @@
 //! centers its row and pulses it (`settings-search-target-pulse`).
 //!
 //! The catalog drops results this client cannot reach: macOS, Windows, WSL,
-//! cloud-only rows and the project overview (no project scope here). Results
-//! whose row is not ported open their page only.
+//! cloud-only rows, the project overview (no project scope here) and the settings
+//! that no page of this client has.
 use eframe::egui::{
     self, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
@@ -18,7 +18,8 @@ use crate::ui::scheduled_tasks::SCHEDULED_TASKS_PAGE;
 use crate::ui::settings::{
     PAGES, PROVIDERS_PAGE, SOURCE_CONTROL_PAGE, STORAGE_PAGE, command_label,
 };
-use crate::ui::tools_settings::TOOLS_PAGE;
+use crate::ui::source_control::FETCH_TARGET;
+use crate::ui::tools_settings::{AGENTS_TARGET, TOOLS_PAGE};
 use crate::ui::widgets;
 
 const PULSE: f64 = 0.65;
@@ -45,6 +46,13 @@ pub(crate) struct Target {
 /// `STATIC_KEYBINDING_COMMANDS`.
 pub(crate) fn keybinding_commands() -> Vec<&'static str> {
     KEYBINDINGS.iter().map(|(command, _)| *command).collect()
+}
+
+/// The titles of the whole catalog.
+#[cfg(test)]
+pub(super) fn titles() -> std::collections::BTreeSet<String> {
+    let title = |(_, text): (Item, String)| text.split('\0').next().map(str::to_owned);
+    catalog().into_iter().filter_map(title).collect()
 }
 
 /// `normalizeSearchText`, without the diacritic folding (the catalog is ASCII).
@@ -172,7 +180,9 @@ impl App {
                 known.contains(&id.trim_start_matches("keybinding-"))
             }
             TEXT_GENERATORS => self.has_text_generators(),
-            crate::ui::fallback_model::ROW => self.has_fallback_model(),
+            // No project overrides it: its row is the environment's alone.
+            crate::ui::fallback_model::ROW => self.has_fallback_model() && !self.is_project_scope(),
+            AGENTS_TARGET => self.shows_agent_servers(),
             LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
             id if SERVER.iter().any(|item| item.id == id) => {
                 self.shows_server_row(id) || self.shows_workflow_row(id)
@@ -405,10 +415,18 @@ impl App {
         self.settings_search.clear();
         self.settings_search_active = 0;
         self.open_settings_page(page);
+        if target == FETCH_TARGET {
+            self.source_control_expanded.insert("git".into());
+        }
         self.settings_target = Some(Target {
             id: target,
             pulse_from: None,
         });
+    }
+
+    /// [`Self::settings_target_row`] of a whole section: its title, which starts at `at`.
+    pub(crate) fn settings_target_section(&mut self, ui: &Ui, id: &str, at: Pos2, width: f32) {
+        self.settings_target_row(ui, id, Rect::from_min_size(at, Vec2::new(width, 28.0)));
     }
 
     /// Centers the searched row once and pulses it twice.
@@ -661,24 +679,6 @@ const BEFORE: &[Item] = &[
         auto_settlement: false,
     },
     Item {
-        id: "setting-appearance-contrast",
-        title: "Contrast",
-        page: 1,
-        target: "setting-appearance-contrast",
-        terms: "colors borders interface",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "setting-glass-opacity",
-        title: "Glass opacity",
-        page: 1,
-        target: "setting-glass-opacity",
-        terms: "transparent transparency solid menus dialogs composer",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
         id: "diff-color-scheme",
         title: "Diff colors",
         page: 1,
@@ -720,24 +720,6 @@ const BEFORE: &[Item] = &[
         page: 1,
         target: "math-rendering",
         terms: "latex tex katex equations formulas markdown",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "panel-animations",
-        title: "Panel animations",
-        page: 1,
-        target: "panel-animations",
-        terms: "",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "environment-identification",
-        title: "Environment identification",
-        page: 1,
-        target: "appearance-interface",
-        terms: "dev nightly artwork pill label hide none",
         secondary: false,
         auto_settlement: false,
     },
@@ -1006,7 +988,7 @@ const BEFORE: &[Item] = &[
         id: "new-threads",
         title: "New threads",
         page: 0,
-        target: "new-threads",
+        target: "default-workspace",
         terms: "default workspace mode draft local worktree",
         secondary: false,
         auto_settlement: false,
@@ -1217,7 +1199,7 @@ const AFTER: &[Item] = &[
         id: "browser-profiles",
         title: "Browser profiles",
         page: 5,
-        target: "browser",
+        target: "browser-profiles",
         terms: "",
         secondary: false,
         auto_settlement: false,
@@ -1334,7 +1316,7 @@ const AFTER: &[Item] = &[
         id: "git-fetch-interval",
         title: "Git fetch interval",
         page: 6,
-        target: "git-fetch-interval",
+        target: FETCH_TARGET,
         terms: "automatic remote branch refresh background credentials security keys seconds off",
         secondary: false,
         auto_settlement: false,
@@ -1367,42 +1349,6 @@ const AFTER: &[Item] = &[
         auto_settlement: false,
     },
     Item {
-        id: "environment-icon",
-        title: "Environment icon",
-        page: 8,
-        target: "connections-environment",
-        terms: "machine glyph sidebar mac mini studio laptop desktop server cloud vm",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "local-environment",
-        title: "Local environment",
-        page: 8,
-        target: "connections-environment",
-        terms: "turn off on disable enable local server agents remote only restart",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "network-access",
-        title: "Network access",
-        page: 8,
-        target: "connections-environment",
-        terms: "expose backend remote pairing local machine interfaces host restart",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "tailscale-https",
-        title: "Tailscale HTTPS",
-        page: 8,
-        target: "connections-environment",
-        terms: "serve magicdns endpoint remote secure network",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
         id: "authorized-clients",
         title: "Authorized clients",
         page: 8,
@@ -1427,24 +1373,6 @@ const AFTER: &[Item] = &[
         page: 8,
         target: "remote-environments",
         terms: "add pair backend host code ssh config agent tunnel saved t3 connect",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "load-balancing",
-        title: "Load balancing",
-        page: 8,
-        target: "load-balancing",
-        terms: "automatic machine environment resources cpu memory capacity preference weight shared projects",
-        secondary: false,
-        auto_settlement: false,
-    },
-    Item {
-        id: "github-routing",
-        title: "GitHub sharing",
-        page: 8,
-        target: "github-routing",
-        terms: "pull request trusted environments shared credentials permissions read actions",
         secondary: false,
         auto_settlement: false,
     },

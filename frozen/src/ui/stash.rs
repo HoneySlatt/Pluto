@@ -66,7 +66,8 @@ pub(crate) fn load(settings: Option<&std::path::Path>) -> Stash {
 
 /// "Fix the build and…" (90 characters), or what it carries.
 fn snippet(draft: &ComposerDraft) -> String {
-    let text: String = draft.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = super::mentions::as_text(&draft.text);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if !text.is_empty() {
         return if text.chars().count() > 90 {
             format!("{}…", text.chars().take(90).collect::<String>())
@@ -145,16 +146,8 @@ impl App {
             ));
             return;
         }
-        let mut draft = self.take_composer();
-        draft.text = draft.text.trim().to_owned();
-        self.stash.entries.insert(
-            0,
-            StashEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                draft,
-            },
-        );
+        let draft = self.take_composer();
+        self.stash_first(draft);
         if self.stash.entries.len() > LIMIT {
             self.stash.entries.truncate(LIMIT);
             self.toasts.add(
@@ -165,6 +158,28 @@ impl App {
         }
         self.stash.pulsed = Some(std::time::Instant::now());
         self.save_stash();
+    }
+
+    /// Whether the oldest prompt would go for another one.
+    pub(crate) fn stash_is_full(&self) -> bool {
+        self.stash.entries.len() >= LIMIT
+    }
+
+    /// Adds what was written in a thread that is gone.
+    pub(crate) fn stash_aside(&mut self, draft: ComposerDraft) {
+        self.stash_first(draft);
+        self.stash.pulsed = Some(std::time::Instant::now());
+        self.save_stash();
+    }
+
+    fn stash_first(&mut self, mut draft: ComposerDraft) {
+        draft.text = super::cite::confirm_last_chip(draft.text.trim().to_owned());
+        let entry = StashEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            draft,
+        };
+        self.stash.entries.insert(0, entry);
     }
 
     /// The stash holds the thread's drafts, and a queued message open in the composer is not
@@ -548,6 +563,14 @@ mod tests {
         assert_eq!(snippet(&draft), "fix the build");
         draft.text = "x".repeat(95);
         assert_eq!(snippet(&draft).chars().count(), 91);
+        // The references and the files read as in the composer.
+        let link = crate::ui::command_menu::file_link("src/my_[id].rs");
+        let terminal = "[Terminal 1](t3-context://v1/terminal/t1)";
+        draft.text = format!("fix {link} as {terminal} says, not a[0](1)");
+        assert_eq!(
+            snippet(&draft),
+            "fix my_[id].rs as Terminal 1 says, not a[0](1)"
+        );
     }
 
     /// The stash holds the thread's drafts: while a queued message is open in the composer, a
@@ -577,5 +600,34 @@ mod tests {
         assert_eq!(app.stash.entries.len(), 1);
         assert_eq!(app.stash.entries[0].draft.text, "stashed idea");
         assert!(app.composer.is_empty(), "{}", app.composer);
+    }
+
+    /// Sending and stashing trim a prompt, and with it the space that makes a chip of the file it
+    /// ends with: brought back by any way, the composer shows the chip and not the link's text.
+    #[test]
+    fn a_prompt_that_comes_back_shows_the_chip_it_ends_with() {
+        use crate::ui::{cite, prompt_history};
+        let prompt = format!("Read {}", crate::ui::command_menu::file_link("a/[id].rs"));
+        let chip = |composer: &str| cite::collapse(composer).tokens.len() == 1;
+        let recalled = prompt_history::entries([("m", "user", prompt.as_str())]);
+        assert!(chip(&recalled[0].prompt), "{:?}", recalled[0].prompt);
+
+        let mut harness = crate::app::offline_harness();
+        let app = harness.state_mut();
+        let draft = |text: &str| ComposerDraft {
+            text: text.to_owned(),
+            ..Default::default()
+        };
+        // One that did not go, alone then after what was written since.
+        app.take_back(draft(&prompt));
+        assert!(chip(&app.composer), "{:?}", app.composer);
+        app.composer = "Since".into();
+        app.take_back(draft(&prompt));
+        assert!(chip(&app.composer), "{:?}", app.composer);
+
+        app.composer.clear();
+        app.stash_first(draft(&format!("{prompt} \n")));
+        app.restore_stash(0);
+        assert!(chip(&app.composer), "{:?}", app.composer);
     }
 }

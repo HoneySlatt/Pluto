@@ -509,3 +509,36 @@ fn an_open_threads_status_tells_what_is_left_of_its_snooze() {
     let ahead = chrono::Utc::now() + chrono::Duration::minutes(170);
     assert_eq!(told(ahead.to_rfc3339()), ["Snoozed, 3h left"]);
 }
+
+/// `isThreadWokeUnseen`: until the thread is read again, or its next run ends in front of its reader.
+#[test]
+fn an_open_thread_tells_that_it_woke_until_that_is_seen() {
+    let mut client = Client::with(
+        Vec2::new(1440.0, 1000.0),
+        settings(),
+        capabilities(),
+        vec![thread("fix the menu", 10, json!({}))],
+    );
+    open(&mut client, "fix the menu");
+    let at = |hour: u32| Some(format!("2026-12-01T{hour:02}:00:00.000Z"));
+    let mut told = |visited: Option<String>, completed: Option<String>, settled: bool| {
+        client.app().last_visited.clear();
+        client.thread_becomes("fix the menu", |thread| {
+            (thread.snoozed_at, thread.snoozed_until) = (at(10), at(12));
+            thread.last_visited_at = visited.clone().map(Some);
+            thread.settled_override = settled.then(|| "settled".to_owned());
+            thread.latest_run = Some(RunSummary {
+                run_id: "r".into(),
+                status: "completed".into(),
+                completed_at: completed.clone(),
+                ..Default::default()
+            });
+        });
+        client.shows("Woke from snooze")
+    };
+    assert!(told(at(9), at(9), false));
+    assert!(told(at(11), None, false));
+    assert!(!told(at(12), at(9), false), "read since");
+    assert!(!told(at(9), at(12), false), "its run ended since");
+    assert!(!told(at(9), at(9), true), "settled");
+}

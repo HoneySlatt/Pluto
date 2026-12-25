@@ -265,15 +265,8 @@ impl App {
             }
             // `OpenInPicker`: the workspace in the preferred editor, or another.
             let preferred = self.preferred_editor();
-            let icon = preferred.and_then(crate::ui::open_in::editor_icon);
-            let split = self.split_button(
-                ui,
-                right,
-                "Open",
-                icon.map(|(icon, _)| icon),
-                "open-in",
-                compact,
-            );
+            let (icon, _) = self.open_button_icon();
+            let split = self.split_button(ui, right, "Open", Some(icon), "open-in", compact);
             let cwd = self.workspace_cwd();
             if split.main
                 && let (Some(cwd), Some(editor)) = (&cwd, preferred)
@@ -367,15 +360,21 @@ impl App {
             ne: 8,
             se: 8,
         };
-        let clicked = widgets::outline_button(
+        let button = widgets::outline_button(
             ui,
             main,
             (id, "main"),
             icon.map(|icon| (icon, tint)),
             shown,
             left_corners,
-        )
-        .clicked();
+        );
+        widgets::name_button(&button, label);
+        // Its icon alone says little.
+        let clicked = if compact {
+            button.on_hover_text(label).clicked()
+        } else {
+            button.clicked()
+        };
         let menu = widgets::outline_button(ui, chevron, (id, "menu"), None, "", right_corners);
         widgets::name_button(&menu, "More options");
         theme::paint_icon(ui, "chevron-down", chevron, 16.0, theme::muted_foreground());

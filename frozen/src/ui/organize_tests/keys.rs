@@ -288,3 +288,137 @@ fn enter_snoozes_from_a_field_and_not_from_a_button() {
     client.press(Key::Enter);
     assert_eq!(client.commands()[0]["type"], "thread.snooze");
 }
+
+fn delete(thread: &str) -> crate::ui::thread_menu::Confirm {
+    crate::ui::thread_menu::Confirm {
+        title: "Delete?".into(),
+        message: String::new(),
+        confirm_label: "Delete",
+        command: crate::model::command("thread.delete", thread),
+        more: Vec::new(),
+    }
+}
+
+/// The key that answered a dialog, still held, presses neither the row nor the menu's button that
+/// has the keyboard back, whether the composer is there or a page in its place.
+#[test]
+fn a_key_held_since_a_dialog_presses_nothing() {
+    use crate::app::Page;
+    const LOGS: &str = "read the logs, Demo";
+    let pages = [None, Some(Page::Usage)];
+    let cases = pages.into_iter().flat_map(|page| {
+        let keys = [Key::Enter, Key::Space].into_iter();
+        keys.flat_map(move |key| [LOGS, "Snooze thread"].map(|control| (page, key, control)))
+    });
+    for (page, key, control) in cases {
+        let mut client = Client::new();
+        client.app().selected = None;
+        client.app().page = page;
+        client.harness.run_steps(2);
+        client.harness.get_by_label(LOGS).focus();
+        client.harness.run_steps(2);
+        if control != LOGS {
+            client.press(Key::Tab);
+            client.press(Key::Tab);
+        }
+        let acted =
+            |client: &mut Client| client.app().selected.is_some() || client.shows("Custom…");
+        assert!(!acted(&mut client));
+        client.app().confirm = Some(delete("fix the menu"));
+        client.harness.run_steps(3);
+        tab_to(&mut client, "Cancel");
+        let case = format!("{key:?}, {control}, {}", page.is_some());
+        for _ in 0..12 {
+            client.harness.key_down(key);
+            client.harness.run_steps(1);
+            assert!(!acted(&mut client), "{case}");
+        }
+        assert!(client.app().confirm.is_none());
+        assert!(client.harness.get_by_label(control).is_focused(), "{case}");
+        client.harness.key_up(key);
+        client.harness.run_steps(1);
+        client.press(key);
+        assert!(acted(&mut client), "{case}: pressed anew");
+    }
+}
+
+/// Once the key that answered a dialog was let go, one held again repeats.
+#[test]
+fn a_key_held_again_after_a_dialog_repeats() {
+    let mut client = Client::new();
+    client.app().confirm = Some(delete("fix the menu"));
+    client.harness.run_steps(3);
+    tab_to(&mut client, "Cancel");
+    client.press(Key::Enter);
+    assert!(client.app().confirm.is_none());
+    client.app().composer_focus.opened();
+    client.harness.run_steps(3);
+    for _ in 0..3 {
+        client
+            .harness
+            .key_down_modifiers(Modifiers::SHIFT, Key::Enter);
+        client.harness.run_steps(1);
+    }
+    assert_eq!(client.app().composer, "\n\n\n");
+}
+
+/// A dialog gives the keyboard back to the row, or to the button of a row, that had it, however it
+/// was opened and closed.
+#[test]
+fn a_dialog_gives_the_keyboard_back_to_the_list() {
+    const LOGS: &str = "read the logs, Demo";
+    let mut client = Client::new();
+    let holds = |client: &Client, name: &str| client.harness.get_by_label(name).is_focused();
+    client.harness.get_by_label(LOGS).focus();
+    client.harness.run_steps(2);
+    client.app().toggle_palette(crate::ui::palette::View::Root);
+    client.harness.run_steps(3);
+    assert!(!holds(&client, LOGS), "the palette has it");
+    client.press(Key::Escape);
+    assert!(!client.app().palette.open);
+    assert!(holds(&client, LOGS), "after the palette");
+
+    // A menu entry pressed with the pointer takes the keyboard from the button first.
+    client.press(Key::Tab);
+    client.press(Key::Tab);
+    assert!(holds(&client, "Snooze thread"));
+    client.press(Key::Enter);
+    client.click("Custom…");
+    assert!(client.shows("Custom snooze"));
+    client.press(Key::Escape);
+    assert!(!client.shows("Custom snooze"));
+    assert!(holds(&client, "Snooze thread"), "after a menu's dialog");
+
+    // The answer led to a thread, whose composer takes the keyboard.
+    client.harness.get_by_label(LOGS).focus();
+    client.harness.run_steps(2);
+    client.app().toggle_palette(crate::ui::palette::View::Root);
+    client.harness.run_steps(3);
+    client.type_text("fix the menu");
+    client.press(Key::Enter);
+    assert_eq!(client.app().selected.as_deref(), Some("fix the menu"));
+    client.harness.run_steps(3);
+    let editor = client.app().cite.editor_id;
+    assert!(editor.is_some() && client.harness.ctx.memory(|m| m.focused()) == editor);
+
+    // The row leaves as the keyboard comes back to it: what has it then is drawn in that very
+    // frame, whose widgets a screen reader is told of.
+    client.harness.get_by_label(LOGS).focus();
+    client.harness.run_steps(2);
+    client.app().toggle_palette(crate::ui::palette::View::Root);
+    client.harness.run_steps(3);
+    client.app().toggle_palette(crate::ui::palette::View::Root);
+    let mut closed = 0;
+    while client.harness.ctx.memory(|m| m.top_modal_layer().is_some()) {
+        client.harness.run_steps(1);
+        closed += 1;
+        assert!(closed < 5, "the palette closes");
+    }
+    let threads = &mut client.app().state.threads;
+    threads.retain(|thread| thread.id != "read the logs");
+    client.harness.run_steps(1);
+    let ctx = &client.harness.ctx;
+    let focused = ctx.memory(|m| m.focused());
+    let drawn = |id| ctx.viewport(|viewport| viewport.this_pass.widgets.get(id).is_some());
+    assert!(focused.is_none_or(drawn), "{focused:?}");
+}

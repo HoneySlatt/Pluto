@@ -244,6 +244,25 @@ fn presets(driver: &str) -> &'static [Preset] {
         toggle("fastMode", "Fast Mode"),
         toggle("thinking", "Thinking"),
     ];
+    const CURSOR: &[Preset] = &[
+        select("reasoning", "Reasoning", EFFORT),
+        toggle("fastMode", "Fast Mode"),
+        toggle("thinking", "Thinking"),
+    ];
+    const PI: &[Preset] = &[select(
+        "thinking",
+        "Thinking",
+        &[
+            ("off", "Off", false),
+            ("minimal", "Minimal", false),
+            ("low", "Low", false),
+            ("medium", "Medium", true),
+            ("high", "High", false),
+            ("xhigh", "Extra High", false),
+            ("max", "Max", false),
+        ],
+    )];
+    // The older server's, which T3 replaced by `cursor`.
     const GROK: &[Preset] = &[select("reasoningEffort", "Reasoning", EFFORT)];
     const OPENCODE: &[Preset] = &[
         select("variant", "Reasoning", EFFORT),
@@ -256,6 +275,8 @@ fn presets(driver: &str) -> &'static [Preset] {
     match driver {
         "codex" => CODEX,
         "claudeAgent" => CLAUDE,
+        "cursor" => CURSOR,
+        "pi" => PI,
         "grok" => GROK,
         "opencode" => OPENCODE,
         _ => &[],
@@ -1322,6 +1343,23 @@ fn small_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_driver_has_the_options_it_reads() {
+        let ids = |driver: &str| {
+            presets(driver)
+                .iter()
+                .map(|preset| preset.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("codex"), ["reasoningEffort", "serviceTier"]);
+        assert_eq!(ids("claudeAgent"), ["effort", "fastMode", "thinking"]);
+        assert_eq!(ids("cursor"), ["reasoning", "fastMode", "thinking"]);
+        assert_eq!(ids("grok"), ["reasoningEffort"]);
+        assert_eq!(ids("pi"), ["thinking"]);
+        assert_eq!(ids("opencode"), ["variant", "agent"]);
+        assert_eq!(ids("unknown"), [""; 0]);
+    }
 
     #[test]
     fn drafts_validate_and_store_like_upstream() {

@@ -1645,6 +1645,12 @@ impl App {
         }
     }
 
+    /// Whether the snooze menu of any row is open.
+    pub(crate) fn any_card_snooze_open(&self) -> bool {
+        let open = self.open_menu.as_deref();
+        open.is_some_and(|menu| menu.starts_with(CARD_SNOOZE))
+    }
+
     pub(crate) fn card_snooze_open(&self, thread: &Thread) -> bool {
         let open = self.open_menu.as_deref();
         open.and_then(|menu| menu.strip_prefix(CARD_SNOOZE)) == Some(thread.id.as_str())

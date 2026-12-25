@@ -58,6 +58,10 @@ fn preview_text(text: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn prompt_preview(prompt: &str) -> Option<String> {
+    preview_text(&super::mentions::as_text(prompt))
+}
+
 /// The marker's width scale by its distance to the hovered one.
 fn scale(distance: Option<usize>) -> f32 {
     match distance {
@@ -155,7 +159,7 @@ pub(crate) fn show(
     // The active turn's preview, beside its marker.
     if let Some(index) = active {
         let item = &items[index];
-        let user = preview_text(item.user).unwrap_or_else(|| "User message".into());
+        let user = prompt_preview(item.user).unwrap_or_else(|| "User message".into());
         let inner = 320.0 - 24.0;
         let user_galley = widgets::galley_truncated(
             ui,
@@ -237,6 +241,11 @@ mod tests {
             Some("Fix the build".into())
         );
         assert_eq!(preview_text(" \n "), None);
+        let link = crate::ui::command_menu::file_link("a/my_file.rs");
+        assert_eq!(
+            prompt_preview(&format!("fix {link}\nnow")).as_deref(),
+            Some("fix my_file.rs now")
+        );
         assert_eq!(scale(Some(0)), 1.0);
         assert_eq!(scale(Some(3)), 0.333);
         assert_eq!(scale(None), 0.333);

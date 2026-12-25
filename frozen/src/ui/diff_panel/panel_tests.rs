@@ -1078,6 +1078,63 @@ fn a_wrapped_line_stays_in_its_column() {
     }
 }
 
+// The reading place.
+
+/// The first line of the diff in view, and how much of it the top of the view cuts.
+fn read(client: &Client) -> (String, f32) {
+    let shapes = client.harness.output().shapes.iter();
+    let mut lines = shapes.filter_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) if text.galley.text().starts_with("line ") => {
+            let rect = text.galley.rect.translate(text.pos.to_vec2());
+            let cut = (clipped.clip_rect.top() - rect.top()) / rect.height();
+            (cut < 1.0).then(|| (text.galley.text().to_owned(), cut))
+        }
+        _ => None,
+    });
+    lines.next().expect("a line in view")
+}
+
+/// Lines that wrap otherwise at another width leave the one that is read where it is.
+#[test]
+fn a_diff_keeps_its_reading_place_when_its_width_changes() {
+    let mut client = Client::new();
+    let lines = |file: &str| -> Vec<String> {
+        let words = |n: usize| format!("line {n} of {file} {}", "word ".repeat(10 + n % 30));
+        (0..150).map(words).collect()
+    };
+    let patch = |file: &str| {
+        let lines = lines(file);
+        added(file, &lines.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    client.branch(&(patch("a.rs") + &patch("b.rs")));
+    client.fold("b.rs");
+    client.fold("a.rs");
+    for split in [false, true] {
+        client.app().set_diff_layout(split);
+        client.steps(3);
+        for scrolled in [900.0, 5000.0] {
+            let list = client.harness.ctx.content_rect().right_bottom() - Vec2::new(200.0, 200.0);
+            client.harness.event(egui::Event::PointerMoved(list));
+            client.harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -scrolled),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+            client.steps(30);
+            let before = read(&client);
+            for width in [760.0, 420.0, 540.0] {
+                client.app().panel_width = width;
+                client.steps(3);
+                let after = read(&client);
+                assert_eq!(after.0, before.0, "{split} {scrolled} {width}");
+                let away = after.1 - before.1;
+                assert!(away.abs() < 0.1, "{split} {scrolled} {width}: {away}");
+            }
+        }
+    }
+}
+
 // The filter by repository.
 
 /// A thread whose first run changed its own folder and the repositories `/work/lib`, then

@@ -123,8 +123,7 @@ impl App {
     /// Brings the owner to the Linked pull requests surface from wherever they are, off the page
     /// that is open.
     pub(crate) fn go_to_linked_pull_requests(&mut self) {
-        self.settings_page = None;
-        self.page = None;
+        self.uncover_thread();
         self.show_linked_pull_requests();
     }
 

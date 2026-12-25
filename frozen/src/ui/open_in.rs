@@ -4,7 +4,8 @@
 //! last used (else the first installed one in `EDITORS` order); the chevron
 //! lists the editors the server found on its PATH (`availableEditors`).
 //! Upstream's remote-over-SSH links are not ported: this client opens on
-//! the server's machine. Editors without a bundled mark show none.
+//! the server's machine. An editor without a bundled mark shows none in the list, an arrow on the
+//! button.
 use eframe::egui::{Pos2, Ui};
 use serde_json::json;
 
@@ -49,7 +50,7 @@ pub(crate) fn editor_label(id: &str) -> &str {
 
 /// The editor's mark, and whether it is a brand (drawn in the text color)
 /// rather than the generic folder (muted).
-pub(crate) fn editor_icon(id: &str) -> Option<(&'static str, bool)> {
+fn editor_icon(id: &str) -> Option<(&'static str, bool)> {
     EDITORS
         .iter()
         .find(|(editor, ..)| *editor == id)
@@ -80,6 +81,13 @@ impl App {
             .as_deref()
             .and_then(|last| available.iter().copied().find(|id| *id == last))
             .or_else(|| available.first().copied())
+    }
+
+    /// The mark of the button that opens the preferred editor, and whether it is a brand: an
+    /// arrow where no mark comes with the editor, or where there is none.
+    pub(crate) fn open_button_icon(&self) -> (&'static str, bool) {
+        let icon = self.preferred_editor().and_then(editor_icon);
+        icon.unwrap_or(("square-arrow-out-up-right", false))
     }
 
     /// Opens `path` (a folder or file on the server's machine) in `editor`,
@@ -177,6 +185,39 @@ impl App {
                 true
             }
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Event, Rect, Shape, Vec2};
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    use crate::ui::providers::testing::Client;
+
+    /// The header's button says what it opens with, or that it opens, at every width.
+    #[test]
+    fn the_open_button_is_never_empty() {
+        let mut client = Client::new(json!({}), json!([]), "codex");
+        client.harness.state_mut().selected = Some("t".into());
+        for editors in [json!([]), json!(["vscode"]), json!(["zed", "vscode"])] {
+            client.harness.state_mut().state.config["availableEditors"] = editors.clone();
+            for width in [360.0, 720.0, 1440.0] {
+                client.harness.set_size(Vec2::new(width, 800.0));
+                client.harness.event(Event::PointerGone);
+                client.harness.run_steps(4);
+                let button = client.harness.get_by_label("Open").rect();
+                let shapes = client.harness.output().shapes.iter();
+                let icons = shapes.filter_map(|shape| match &shape.shape {
+                    Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+                    Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                });
+                let icons: Vec<Rect> = icons.filter(|icon| button.contains_rect(*icon)).collect();
+                assert_eq!(icons.len(), 1, "{editors} at {width}: {button:?}");
+            }
         }
     }
 }

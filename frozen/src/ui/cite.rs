@@ -22,6 +22,7 @@ use eframe::egui::{
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::citations::{self, Citation};
+use crate::ui::composer::takes_enter;
 use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets::{self, CopyCleanup};
 
@@ -186,6 +187,11 @@ pub(crate) struct CommentEditor {
 }
 
 impl CommentEditor {
+    #[cfg(test)]
+    pub(crate) fn draft(&self) -> &str {
+        &self.draft
+    }
+
     fn too_long(&self) -> bool {
         citations::utf16_len(&self.draft) > citations::MAX_COMMENT_LENGTH
     }
@@ -398,6 +404,20 @@ pub(crate) fn pad_chips(prompt: &mut String) {
     for end in ends.into_iter().rev() {
         prompt.insert(end, ' ');
     }
+}
+
+/// `restoreTrailingTokenSpace`: a prompt that was trimmed, back in the composer. What it ends with
+/// is a chip there only before a space, which sending takes away.
+pub(crate) fn confirm_last_chip(mut prompt: String) -> String {
+    let end = prompt.len();
+    prompt.push(' ');
+    if chips(&prompt)
+        .last()
+        .is_none_or(|(_, chip)| chip.end != end)
+    {
+        prompt.truncate(end);
+    }
+    prompt
 }
 
 /// The prompt byte offset of a display character index.
@@ -1630,16 +1650,13 @@ impl App {
         let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(size.x, height));
 
         // Keys go to the editor first: Enter saves, Ctrl+Enter saves and
-        // sends, Shift+Enter breaks the line, Escape cancels.
+        // sends, Shift+Enter and Alt+Enter break the line, Escape cancels.
         // Escape is the active thread's alone: the other one can have its own open.
         let focused = ui.memory(|m| m.has_focus(input_id));
         let active = self.pane_has_keys();
-        let (save, send, cancel) = ui.input_mut(|i| {
-            let send = focused && i.consume_key(Modifiers::COMMAND, Key::Enter);
-            let save = focused && !send && i.consume_key(Modifiers::NONE, Key::Enter);
-            let cancel = active && i.consume_key(Modifiers::NONE, Key::Escape);
-            (save, send, cancel)
-        });
+        let send = focused && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let save = focused && !send && takes_enter(ui);
+        let cancel = active && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let mut clicked_save = false;
         let mut clicked_cancel = false;
         let outside_press = ui.input(|i| i.pointer.primary_pressed())

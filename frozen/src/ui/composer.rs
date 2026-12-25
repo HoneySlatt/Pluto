@@ -78,13 +78,15 @@ pub(crate) enum Mode {
     Question(PendingUserInput),
 }
 
-/// The title of a message's thread: its text, or its first image's name
+/// The title of a message's thread: what its text reads, or its first image's name
 /// (`truncate(titleSeed)`, 50 characters).
 pub(crate) fn title_seed(
-    text: &str,
+    prompt: &str,
     images: &[crate::ui::attachments::ComposerImage],
     files: &[crate::ui::attachments::ComposerFile],
 ) -> String {
+    let text = crate::ui::mentions::as_text(prompt);
+    let text = text.trim();
     let seed = match (images.first(), files.first()) {
         (Some(image), _) if text.is_empty() => format!("Image: {}", image.name),
         // Pluto: a message of files alone.
@@ -109,12 +111,21 @@ pub(crate) fn placeholder_galley(ui: &Ui, text: &str, wrap: f32) -> std::sync::A
 /// Takes the presses of `key` in this frame, unless Shift was held: `consume_key` alone takes both,
 /// and Shift+Enter is a new line, whatever Enter does.
 pub(crate) fn takes_unshifted(ui: &Ui, key: Key) -> bool {
+    takes_unless(ui, key, |held| held.shift)
+}
+
+/// Takes the Enter that sends or saves what is written: with Shift or Alt it is a new line.
+pub(crate) fn takes_enter(ui: &Ui) -> bool {
+    takes_unless(ui, Key::Enter, |held| held.shift || held.alt)
+}
+
+fn takes_unless(ui: &Ui, key: Key, left: impl Fn(&Modifiers) -> bool) -> bool {
     ui.input_mut(|input| {
-        let shifted = input.events.iter().any(|event| {
+        let left = input.events.iter().any(|event| {
             matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. }
-                if *pressed == key && modifiers.shift)
+                if *pressed == key && left(modifiers))
         });
-        !shifted && input.consume_key(Modifiers::NONE, key)
+        !left && input.consume_key(Modifiers::NONE, key)
     })
 }
 
@@ -497,9 +508,29 @@ impl App {
             self.settle_fresh_session();
             self.wants_suggestion();
         }
-        // Attached banners sit behind the surface's top edge, the queue's
-        // behind the mode's banner.
+        // Attached banners sit behind the surface's top edge, the queue's behind the mode's banner,
+        // and the notices, over them all, behind either: they are drawn first.
         self.check_queued_edit(ui.ctx());
+        let notices = self.composer_notices(draft);
+        if !notices.is_empty() {
+            let below = if draft {
+                0.0
+            } else {
+                let lower = self.mode_banner_height(ui, width, mode);
+                let queue = self.queue_banner_height(self.queue_workflow().as_ref());
+                if queue > 0.0 && lower > 0.0 {
+                    lower + queue - OVERLAP
+                } else {
+                    lower + queue
+                }
+            };
+            let bottom = if below > 0.0 {
+                surface.top() + OVERLAP - below
+            } else {
+                surface.top()
+            };
+            self.paint_notices(ui, surface, bottom, &notices);
+        }
         if !draft {
             let lower = self.mode_banner_height(ui, width, mode);
             let bottom = if lower > 0.0 {
@@ -523,27 +554,6 @@ impl App {
             },
         }
         crate::ui::requests_panel::join_banners(false);
-        // The notices over everything attached below them.
-        let notices = self.composer_notices(draft);
-        if !notices.is_empty() {
-            let below = if draft {
-                0.0
-            } else {
-                let lower = self.mode_banner_height(ui, width, mode);
-                let queue = self.queue_banner_height(self.queue_workflow().as_ref());
-                if queue > 0.0 && lower > 0.0 {
-                    lower + queue - OVERLAP
-                } else {
-                    lower + queue
-                }
-            };
-            let bottom = if below > 0.0 {
-                surface.top() + OVERLAP - below
-            } else {
-                surface.top()
-            };
-            self.paint_notices(ui, surface, bottom, &notices);
-        }
 
         // The stash's tab rides on top of everything attached above.
         let attached = (self.banner_height(ui, width, mode) - OVERLAP).max(0.0);
@@ -772,7 +782,7 @@ impl App {
             (false, true, _) => Some(SendIntent::AndNewThread),
             _ => next.then_some(SendIntent::AndNextThread),
         };
-        let submit = (focused && !modifier && takes_unshifted(ui, Key::Enter))
+        let submit = (focused && !modifier && takes_enter(ui))
             || alt_enter
             || mod_enter
             || next
@@ -2466,12 +2476,7 @@ impl App {
             }
         };
         let runtime = self.composer_runtime_mode(draft);
-        // `assistantCitationsToPlainText`: titles read quotes, not links.
-        let title = title_seed(
-            crate::ui::citations::to_plain_text(&text).trim(),
-            &self.composer_images,
-            &self.composer_files,
-        );
+        let title = title_seed(&text, &self.composer_images, &self.composer_files);
         // Pluto: after an image, a chat comes back to its own model.
         let mut chosen = self.composer_model_json(draft);
         if !draft
@@ -2998,6 +3003,17 @@ pub(crate) fn prompt_length_message(prompt: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread is named by what its first message reads, not by how a link is written.
+    #[test]
+    fn a_title_reads_the_names_of_the_files() {
+        let link = crate::ui::command_menu::file_link("src/my_[id].rs");
+        let prompt = format!("  fix {link} as [Terminal 1](t3-context://v1/terminal/t1) says ");
+        assert_eq!(
+            title_seed(&prompt, &[], &[]),
+            "fix my_[id].rs as Terminal 1 says"
+        );
+    }
 
     #[test]
     fn footer_controls_drop_labels_then_overflow_then_truncate() {

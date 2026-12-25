@@ -735,7 +735,7 @@ impl App {
                         return;
                     }
                     if confirm.command["type"] == crate::ui::side_chat::DELETE_COMMAND {
-                        self.delete_side_chat(&confirm.command);
+                        self.delete_side_chat(&confirm.command, true);
                         return;
                     }
                     if confirm.command["type"] == crate::ui::session_restart::COMMAND {
@@ -750,6 +750,9 @@ impl App {
                         let project = confirm.command["projectId"].as_str().unwrap_or_default();
                         self.clear_project_memory(project);
                         return;
+                    }
+                    for command in std::iter::once(&confirm.command).chain(&confirm.more) {
+                        self.deletion_confirmed(command);
                     }
                     // Pluto: deleting the open chat project leaves for a new chat.
                     if confirm.command["type"] == "project.delete"

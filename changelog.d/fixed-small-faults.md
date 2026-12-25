@@ -1,0 +1,10 @@
+- A dialog gives the keyboard back to what had it, and a key still held from it presses nothing.
+- What the palette opens is no longer hidden by the settings or a page.
+- Every result of the settings' search leads to its row.
+- A notice no longer covers "Plan ready", nor an approval's title its count.
+- "Open in" always shows an icon.
+- The diff keeps its reading place when its width changes.
+- Alt+Enter starts a new line, as Shift+Enter now does in a quote's comment.
+- Files with `_`, `&` or brackets in their name are linked correctly, and a prompt brought back shows its last file as a chip.
+- Snoozed, stopped and quiet threads, and those outside the project listed, no longer notify that they finished, on the phone either.
+- Ctrl+K, and the keys of the file picker and the search, open the palette in the settings too.

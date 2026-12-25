@@ -274,6 +274,7 @@ pub struct App {
     pub(crate) tools: crate::ui::tools_settings::ToolsSettings,
     /// Groups, tags and snooze options, and the sidebar's rows (`ui/organize.rs`).
     pub(crate) organize: crate::ui::organize::Organize,
+    pub(crate) deleted_threads: crate::ui::deleted_threads::DeletedThreads,
     /// Adding projects and moving threads between them (`ui/project_requests.rs`).
     pub(crate) projects: crate::ui::project_requests::ProjectRequests,
     /// Settings → Connections: who may use the server (`ui/access_settings.rs`).
@@ -439,6 +440,7 @@ pub struct App {
     /// The repositories the diff can show, and the ones chosen.
     pub(crate) diff_repositories: crate::ui::diff_panel::Repositories,
     pub(crate) diff_find: crate::ui::diff_panel::DiffFind,
+    pub(crate) diff_reading: crate::ui::diff_panel::Reading,
     /// The diff file header whose file menu is open.
     pub(crate) diff_file_menu: Option<(String, crate::ui::context_menu::State)>,
     /// Git previews whose patch was cut: their files load one by one.
@@ -962,6 +964,9 @@ impl App {
             mcp_sign_ins: Default::default(),
             tools: Default::default(),
             organize: Default::default(),
+            deleted_threads: crate::ui::deleted_threads::DeletedThreads::read(
+                &read_ui_state(options.client_settings_path.as_deref())["seenThreads"],
+            ),
             projects: Default::default(),
             access: Default::default(),
             links: Default::default(),
@@ -1062,6 +1067,7 @@ impl App {
             diff_commits: Default::default(),
             diff_repositories: Default::default(),
             diff_find: Default::default(),
+            diff_reading: Default::default(),
             diff_file_menu: None,
             diff_lazy: Default::default(),
             diff_file_patches: Default::default(),
@@ -1240,11 +1246,18 @@ impl App {
                             let listed = threads.find(|thread| thread.id == id)?;
                             Some((id, listed.project_id.clone()))
                         });
-                        if let Err(error) = self.state.shell(&value) {
+                        let whole = value["kind"] == "snapshot";
+                        if whole {
+                            // By the list that this one replaces.
+                            self.note_kept_threads(false);
+                        }
+                        let read = self.state.shell(&value);
+                        let is_read = read.is_ok();
+                        if let Err(error) = read {
                             self.notify(crate::ui::toasts::Kind::Error, error);
                         }
-                        if let Some((thread, project)) = about {
-                            self.rehouse_messages_of(thread, project);
+                        if let Some((thread, project)) = &about {
+                            self.rehouse_messages_of(thread, project.clone());
                         }
                         if removed {
                             self.start_draft(project);
@@ -1253,6 +1266,15 @@ impl App {
                                 "This thread was deleted elsewhere.",
                             );
                         }
+                        // The open thread has left the composer to the draft.
+                        if whole && is_read {
+                            self.find_deleted_threads(&value);
+                        } else if let Some((thread, project)) =
+                            about.filter(|(thread, _)| self.listed_thread(thread).is_none())
+                        {
+                            self.thread_left(thread, &project);
+                        }
+                        self.clean_after_the_gone();
                         self.forget_ended_secrets();
                     }
                     Route::Thread(id) => {
@@ -1357,6 +1379,7 @@ impl App {
             self.local_servers_lost();
             self.work_locally_lost();
             self.session_restarts_lost();
+            self.deleted_threads.connection_lost();
             self.commands_lost();
             self.connection = None;
             self.synced = false;
@@ -1778,6 +1801,12 @@ impl App {
         self.send(selected);
     }
 
+    /// Leaves the settings and the page that stand in place of the open thread.
+    pub(crate) fn uncover_thread(&mut self) {
+        self.settings_page = None;
+        self.page = None;
+    }
+
     /// The threads on screen are read, the panel's like the main one
     /// (`SideThreadPane.tsx` shows a whole `ChatView`).
     fn mark_threads_visited(&mut self) {
@@ -2121,6 +2150,7 @@ impl App {
         if self.saved_panels.as_ref().is_some_and(same) {
             return;
         }
+        self.note_kept_threads(false);
         if self.saved_panels.is_some() {
             save_ui_state(self);
         }
@@ -2281,6 +2311,7 @@ impl App {
         self.command_outputs.forget_server();
         self.tools.forget_server();
         self.organize = Default::default();
+        self.deleted_threads.forget_server();
         self.forget_projects();
         self.add_instance = None;
         // Its question was about that server.
@@ -2617,6 +2648,7 @@ impl eframe::App for App {
         self.command_outputs_end_frame();
         self.discovered_servers_end_frame();
         crate::ui::question_previews::end_frame(ui.ctx());
+        self.settle_keyboard(ui.ctx());
         self.settle_provider_page(ui.ctx());
         self.settle_server_settings();
         // Relative times tick; repaint at least once a minute.
@@ -2831,6 +2863,7 @@ impl App {
             || self.turn_send_result(&key, &result)
             || self.scratch_result(&key, &result)
             || self.open_in_result(&key, &result)
+            || self.deleted_threads_result(&key, &result)
             || self.file_menu_result(&key, &result)
             || self.file_save_result(&key, &result)
             || self.server_preview_result(&key, &result)
@@ -3148,6 +3181,7 @@ pub(crate) fn save_ui_state(app: &App) {
         "renderTable": app.files.render_table,
         "terminalDrawers": crate::ui::terminal_drawer::drawers_to_json(&app.drawers),
         "panels": panels_to_json(&app.panels, &app.server_browser),
+        "seenThreads": app.deleted_threads.saved(),
         "stickyModels": app.sticky_models,
         "pullRequestWords": app.prs.unsent(),
         "pullRequestMergeMethod": app.prs.merge_method(),

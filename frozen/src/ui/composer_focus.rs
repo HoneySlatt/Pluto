@@ -39,6 +39,11 @@ impl ComposerFocus {
         self.waits = WAIT;
     }
 
+    /// Whether the field is about to take the keyboard.
+    pub(crate) fn wants(&self) -> bool {
+        self.waits > 0
+    }
+
     /// Called on every frame, before `follow` or `pass`, with the approval that shows over `field`.
     /// As it comes, a field that `holds_nothing` gives the keyboard up: it had most likely taken it
     /// by itself. One that holds a text is being written in, and keeps it.

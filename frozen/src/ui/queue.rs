@@ -127,8 +127,8 @@ pub(crate) fn provider_session(detail: &Detail) -> Option<&Value> {
 }
 
 /// `threadSupportsProviderHandoff`: the thread can move to another
-/// provider (its session says so, or nothing ran it yet, or its native
-/// thread survives a detached session).
+/// provider (its session says so, or nothing ran it yet, or the server has
+/// its history left by a session that is gone).
 pub(crate) fn supports_handoff(detail: &Detail) -> bool {
     if let Some(session) = provider_session(detail) {
         return session["capabilities"]["sessions"]["supportsProviderSwitchingViaHandoff"] == true;
@@ -144,7 +144,6 @@ pub(crate) fn supports_handoff(detail: &Detail) -> bool {
         t["id"] == thread["activeProviderThreadId"]
             && t["appThreadId"] == thread["id"]
             && t["providerInstanceId"] == thread["modelSelection"]["instanceId"]
-            && !t["nativeThreadRef"].is_null()
     })
 }
 
@@ -275,15 +274,15 @@ pub(crate) fn resumable_run(detail: &Detail, last_error_class: Option<&str>) -> 
 /// The row's text: context references read as their labels, images as
 /// their thumbnails.
 fn preview_text(run: &QueuedRun, thumbnails: bool) -> String {
-    crate::ui::prompt_history::replace_context_references(&run.text, |kind, label| {
+    let text = crate::ui::prompt_history::replace_context_references(&run.text, |kind, label| {
         if kind == "image" && thumbnails {
             String::new()
         } else {
             label.to_owned()
         }
-    })
-    .trim()
-    .to_owned()
+    });
+    let text = crate::ui::mentions::file_links_as_names(&text);
+    text.trim().to_owned()
 }
 
 /// The queued list's height, scrolled past `max-h-32`.
@@ -937,11 +936,11 @@ impl App {
     ) {
         self.close_queued_edit();
         let saved = self.take_composer();
-        self.composer = run.text.clone();
+        self.composer = crate::ui::cite::confirm_last_chip(run.text.clone());
         self.queue.editing = Some(QueuedEdit {
             thread_id: thread_id.to_owned(),
             run_id: run.run_id.clone(),
-            original: run.text.clone(),
+            original: self.composer.clone(),
             attachments: run.attachments.len(),
             saved,
         });
@@ -1197,6 +1196,14 @@ mod tests {
                 "providerSessions": [{"id": "s", "status": "ready",
                     "capabilities": {"sessions": {"supportsProviderSwitchingViaHandoff": can}}}]})
         };
+        // Its session is gone: the server hands it over from the history it saved.
+        let left = |instance: &str| {
+            json!({"runs": run,
+                "providerThreads": [{"id": "pt", "appThreadId": "t", "providerSessionId": null,
+                    "providerInstanceId": instance, "nativeThreadRef": null}]})
+        };
+        assert!(supports_handoff(&detail(left("codex"))));
+        assert!(!supports_handoff(&detail(left("other"))));
         assert!(supports_handoff(&detail(session(true))));
         assert!(!supports_handoff(&detail(session(false))));
     }
@@ -1210,5 +1217,27 @@ mod tests {
         };
         assert_eq!(preview_text(&run, true), "see  and Terminal 1");
         assert_eq!(preview_text(&run, false), "see shot.png and Terminal 1");
+        let run = QueuedRun {
+            text: format!("fix {}", crate::ui::command_menu::file_link("a/my_file.rs")),
+            ..run
+        };
+        assert_eq!(preview_text(&run, true), "fix my_file.rs");
+    }
+
+    /// Sending trimmed the space that makes a chip of the file the message ends with.
+    #[test]
+    fn an_edit_shows_the_chip_its_message_ends_with() {
+        let mut harness = crate::app::offline_harness();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let run = QueuedRun {
+            run_id: "r".into(),
+            text: format!("Read {}", crate::ui::command_menu::file_link("a/[id].rs")),
+            attachments: Vec::new(),
+        };
+        app.begin_queued_edit(&ctx, "a", &run);
+        assert_eq!(crate::ui::cite::collapse(&app.composer).tokens.len(), 1);
+        let edit = app.queue.editing.as_ref().expect("it is open");
+        assert_eq!(edit.original, app.composer, "nothing was edited");
     }
 }

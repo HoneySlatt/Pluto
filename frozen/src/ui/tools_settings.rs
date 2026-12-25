@@ -25,6 +25,7 @@ use crate::app::App;
 use crate::ui::chat::mcp_sign_in::LOST;
 use crate::ui::toasts::{Kind, Toast};
 use dialogs::{Dialog, Owner};
+pub(crate) use page::AGENTS_TARGET;
 
 /// Index of the Tools page in `PAGES`.
 pub const TOOLS_PAGE: usize = 13;
@@ -250,6 +251,11 @@ impl App {
     /// Whether the server has the setting; one that has not is older than this page.
     pub(crate) fn tools_available(&self) -> bool {
         mcp::environment_servers(&self.state.config["settings"]).is_some()
+    }
+
+    /// Whether the page has the servers found in the agents' own configs.
+    pub(crate) fn shows_agent_servers(&self) -> bool {
+        self.tools_available() && self.tools.may(MANAGE)
     }
 
     /// Asks the gateway of the servers' state, once for what the settings now hold.

@@ -323,11 +323,12 @@ fn an_event_shown_in_a_toast_alone_is_heard_there() {
         desk
     };
     let toast = "Thread completed. Thread b";
-    // It ends without a word: it was asked to stop, or to say nothing.
+    // It ends without a word, nor a toast: it was asked to stop, or to say nothing.
     for quiet in ["latestRunStopRequested", "latestRunQuiet"] {
         let mut desk = with_toasts();
         list(&mut desk, ends(json!({quiet: true})));
-        assert_eq!(spoken(&desk), [toast], "{quiet}");
+        assert!(!desk.shows("Thread completed"), "{quiet}");
+        assert_eq!(spoken(&desk), [""; 0], "{quiet}");
     }
     // It ended while the server was away.
     let mut desk = with_toasts();

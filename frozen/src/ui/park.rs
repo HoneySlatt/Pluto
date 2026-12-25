@@ -260,6 +260,7 @@ impl App {
     /// A command's receipt (`ok`) or refusal (`message`): true when it was
     /// one of the commands followed here.
     pub(crate) fn command_settled(&mut self, id: &str, refusal: Option<&str>) -> bool {
+        self.deletion_settled(id, refusal);
         let Some(continuation) = self.pending_commands.remove(id) else {
             return false;
         };

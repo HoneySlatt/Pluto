@@ -47,30 +47,47 @@ fn is_scoped_package(path: &str) -> bool {
         && parts[2..].iter().all(|p| !p.is_empty())
 }
 
+/// The first character that `label`, a link's, reads as, and its length there: a bracket is an
+/// entity, as the "@" menu writes it.
+fn label_char(label: &str) -> Option<(char, usize)> {
+    if label.starts_with("&#91;") {
+        return Some(('[', 5));
+    }
+    if label.starts_with("&#93;") {
+        return Some((']', 5));
+    }
+    let escaped = label.strip_prefix('\\');
+    let c = escaped.unwrap_or(label).chars().next()?;
+    Some((c, c.len_utf8() + usize::from(escaped.is_some())))
+}
+
+/// What the label of a link reads as.
+pub(crate) fn label_text(label: &str) -> String {
+    let mut rest = label;
+    let read = std::iter::from_fn(|| {
+        let (c, length) = label_char(rest)?;
+        rest = &rest[length..];
+        Some(c)
+    });
+    read.collect()
+}
+
 /// A file link at `start` (its `[`): the path and the link's end.
 fn file_link(text: &str, start: usize) -> Option<(String, usize)> {
     let mut label = String::new();
-    let mut chars = text[start + 1..].char_indices();
-    let mut close = None;
-    let mut count = 0;
-    while let Some((i, c)) = chars.next() {
-        match c {
-            ']' => {
-                close = Some(start + 1 + i);
-                break;
-            }
-            '\\' => {
-                let (_, next) = chars.next()?;
-                label.push(next);
-            }
-            c => label.push(c),
+    let mut close = start + 1;
+    for count in 0.. {
+        if text[close..].starts_with(']') {
+            break;
         }
-        count += 1;
-        if count > MAX_LABEL {
+        let (c, length) = label_char(&text[close..])?;
+        label.push(c);
+        close += length;
+        if count == MAX_LABEL {
             return None;
         }
     }
-    let after = close? + 1;
+    let after = close + 1;
     let rest = text[after..].strip_prefix('(')?;
     let length = rest.find(|c: char| c == ')' || c.is_whitespace())?;
     if length == 0 || !rest[length..].starts_with(')') {
@@ -79,11 +96,36 @@ fn file_link(text: &str, start: usize) -> Option<(String, usize)> {
     let end = after + 1 + length + 1;
     let path = pluto_core::media::percent_decode(&rest[..length]);
     let basename = path.rsplit(['/', '\\']).next().unwrap_or(&path);
-    (!path.is_empty()
-        && !has_external_scheme(&path)
-        && label == basename
-        && followed_by_space(text, end))
-    .then_some((path, end))
+    (!path.is_empty() && !has_external_scheme(&path) && label == basename).then_some((path, end))
+}
+
+/// `composerFileLinksToPlainText`: `text` with each file link as the file's name. Unlike a chip of
+/// the composer, one may stand against the punctuation around it.
+pub(crate) fn file_links_as_names(text: &str) -> String {
+    let mut out = String::new();
+    let mut cursor = 0;
+    for (start, _) in text.match_indices('[') {
+        let before = text[..start].chars().next_back();
+        let starts = before.is_none_or(|c| c.is_whitespace() || "([{\"'“‘«‹„".contains(c));
+        if !starts || start < cursor {
+            continue;
+        }
+        if let Some((path, end)) = file_link(text, start) {
+            out.push_str(&text[cursor..start]);
+            out.push_str(path.rsplit(['/', '\\']).next().unwrap_or(&path));
+            cursor = end;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// `prompt` where it is drawn as plain text: its references as their labels, its files as their
+/// names, and its quotes as their words.
+pub(crate) fn as_text(prompt: &str) -> String {
+    let label = |_: &str, label: &str| label.to_owned();
+    let labels = super::prompt_history::replace_context_references(prompt, label);
+    super::citations::to_plain_text(&file_links_as_names(&labels))
 }
 
 /// A bare mention at `start` (its `@`): the path and the token's end.
@@ -122,7 +164,7 @@ pub(crate) fn collect(text: &str) -> Vec<(String, Range<usize>)> {
             continue;
         }
         let found = match c {
-            '[' => file_link(text, start),
+            '[' => file_link(text, start).filter(|(_, end)| followed_by_space(text, *end)),
             '@' => bare_mention(text, start),
             _ => None,
         };
@@ -195,6 +237,17 @@ mod tests {
             |text: &str| -> Vec<String> { collect(text).into_iter().map(|(p, _)| p).collect() };
         assert_eq!(paths("voir [app.rs](src/app.rs) et"), ["src/app.rs"]);
         assert_eq!(paths("[a b.md](docs/a%20b.md) "), ["docs/a b.md"]);
+        // What the "@" menu inserts, now and before it wrote brackets as entities.
+        for path in [
+            "pkg/__init__.py",
+            "R&D/a&#91;b.md",
+            "app/[id]",
+            "x/a*~`<\\.md",
+        ] {
+            let link = crate::ui::command_menu::file_link(path);
+            assert_eq!(paths(&format!("{link} ")), [path], "{link}");
+        }
+        assert_eq!(paths("[\\[id\\]](app/%5Bid%5D) "), ["app/[id]"]);
         // The label must be the basename, and a space must follow.
         assert!(paths("[lien](src/app.rs) ").is_empty());
         assert!(paths("[app.rs](src/app.rs)").is_empty());

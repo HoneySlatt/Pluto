@@ -21,11 +21,13 @@ mod commits;
 mod find;
 #[cfg(test)]
 mod panel_tests;
+mod reading;
 mod repositories;
 mod toolbar;
 
 pub(crate) use commits::Commits;
 pub(crate) use find::DiffFind;
+pub(crate) use reading::Reading;
 pub(crate) use repositories::Repositories;
 
 use find::{Mark, Spot};
@@ -914,11 +916,16 @@ impl App {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.set_width(list.width());
+                let shown = format!("{key}\n{} {}", self.diff_split, self.diff_wrap);
+                let width = self.diff_content(list.width());
+                self.diff_reading.start(shown, width, ui.clip_rect().top());
                 for (index, file) in files.iter().enumerate() {
                     let open_key = file_key(&key, &file.diff.path);
                     let open = self.diff_open_files.contains(&open_key);
                     let header = Vec2::new(list.width(), FILE_HEADER);
-                    if ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, header)) {
+                    let header = Rect::from_min_size(ui.cursor().min, header);
+                    self.diff_reading.row(Spot::header(index), header);
+                    if ui.is_rect_visible(header) {
                         self.diff_find.in_view(Spot::header(index));
                     }
                     if self.diff_file_header(ui, &file.diff, open, list.width()) {
@@ -943,6 +950,7 @@ impl App {
                 }
                 ui.add_space(12.0);
             });
+        self.diff_reading.end(ui.ctx(), output.id);
         self.review.section = None;
         self.diff_repositories.files_in = FilesIn::Thread;
         self.leave_escape_to_comment(ui.ctx());
@@ -1397,7 +1405,7 @@ impl App {
     fn lazy_file_body(&mut self, ui: &mut Ui, key: &str, width: f32, listed: Listed) {
         let file = &listed.file.diff;
         let request = find::patch_key(key, listed.file);
-        let content = width - if self.diff_list_overflows { 6.0 } else { 0.0 };
+        let content = self.diff_content(width);
         let loaded = match self.diff_file_patches.get(&request) {
             None => {
                 if let Some(source) = listed.source {
@@ -1637,6 +1645,12 @@ impl App {
         clicked
     }
 
+    /// What the rows use of a list `width` wide: one that scrolls keeps the 6px strip of its
+    /// scrollbar clear on the right.
+    fn diff_content(&self, width: f32) -> f32 {
+        width - if self.diff_list_overflows { 6.0 } else { 0.0 }
+    }
+
     /// Where the rows of `file` have their numbers and their code.
     fn diff_columns<'a>(
         &self,
@@ -1645,8 +1659,7 @@ impl App {
         width: f32,
         split: bool,
     ) -> Columns<'a> {
-        // A scrolling list keeps the 6px scrollbar strip clear on the right.
-        let content = width - if self.diff_list_overflows { 6.0 } else { 0.0 };
+        let content = self.diff_content(width);
         let widest = file
             .hunks
             .iter()
@@ -1686,6 +1699,9 @@ impl App {
     ) -> Option<Rect> {
         let height = self.diff_pen().height(ui, &cells, columns);
         let place = Rect::from_min_size(ui.cursor().min, Vec2::new(columns.width, height));
+        if let Some(spot) = spot {
+            self.diff_reading.row(spot, place);
+        }
         if !ui.is_rect_visible(place) {
             if let Some(spot) = spot {
                 self.diff_find.out_of_view(ui, spot, place);

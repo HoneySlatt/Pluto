@@ -405,12 +405,20 @@ impl App {
             let bindings = &self.state.config["keybindings"];
             let typed = !modifiers.ctrl && !modifiers.alt && !is_function_key(key);
             let command = resolve(bindings, &keys, modifiers, &context).filter(|_| !typed);
-            let forward = match command.as_deref() {
-                Some("workspace.focusNext") => true,
-                Some("workspace.focusPrevious") => false,
+            let palette = match command.as_deref() {
+                Some("workspace.focusNext") => None,
+                Some("workspace.focusPrevious") => None,
+                Some("commandPalette.toggle") => Some(View::Root),
+                Some("filePicker.toggle") => Some(View::Files),
+                Some("projectSearch.toggle") => Some(View::Content),
                 _ => continue,
             };
-            self.go_round(ui, forward);
+            match palette {
+                None => self.go_round(ui, command.as_deref() == Some("workspace.focusNext")),
+                // A dialog waits for its answer.
+                Some(_) if !self.palette.open && self.floats_over(ui) => continue,
+                Some(view) => self.toggle_palette(view),
+            }
             ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
         }
     }

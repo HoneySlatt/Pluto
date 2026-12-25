@@ -192,7 +192,18 @@ impl App {
             return alerts;
         }
         let hidden = self.tag_hidden_threads();
-        events.retain(|event| !hidden.contains(event.thread_id.as_str()));
+        let listed = self.scoped_project().map(|project| project.id.as_str());
+        let threads = &self.state.threads;
+        events.retain(|event| {
+            let thread = threads.iter().find(|thread| thread.id == event.thread_id);
+            let silent = thread.is_some_and(|thread| {
+                // The chats have a list of their own, which the filter does not change.
+                let left_out = listed.is_some_and(|project| thread.project_id != project)
+                    && !self.is_chat_thread(thread);
+                left_out || event.completion && crate::snooze::finishes_asleep(thread, self.now)
+            });
+            !silent && !hidden.contains(event.thread_id.as_str())
+        });
         let mode = self.client_setting("notificationMode");
         let in_app = self.client_setting("inAppNotificationsEnabled") == true;
         let (focused, now) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.time));
@@ -284,9 +295,12 @@ mod tests {
         fn told(&mut self, focused: bool, time: f64) -> Vec<(String, Alert)> {
             self.sequence += 1;
             let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": self.sequence,
-                "projects": [{"id": "p", "title": "App", "workspaceRoot": "/srv/app"}],
+                "projects": [{"id": "p", "title": "App", "workspaceRoot": "/srv/app"},
+                    {"id": "chats", "title": "Chats", "workspaceRoot": "/x/chats"},
+                    {"id": "open", "title": "Trip", "workspaceRoot": "/x/chat-projects/trip"}],
                 "threads": self.rows}});
-            let config = json!({"type": "snapshot", "config": {"settings": {}, "providers": []}});
+            let config = json!({"type": "snapshot", "config": {"settings": {}, "providers": [],
+                "scratchWorkspaceRoot": "/x/scratch"}});
             let app = self.harness.state_mut();
             app.load_offline(&config, &shell).expect("the shell loads");
             let ctx = egui::Context::default();
@@ -422,6 +436,99 @@ mod tests {
         client.finishes("a", 6);
         let told = client.told(false, 20.0);
         assert_eq!(told, [("a".to_owned(), heard(true, "complete"))]);
+    }
+
+    /// A snoozed thread does not say that it finished, nor once it wakes; what it asks is heard.
+    #[test]
+    fn a_snoozed_thread_finishes_in_silence() {
+        let minute = |minute: u32| format!("2026-12-01T10:{minute:02}:00Z");
+        let now = |client: &mut Client, at: u32| {
+            client.harness.state_mut().now = minute(at).parse().expect("a time");
+        };
+        let snoozed = || {
+            let mut client = Client::new(json!("notifications"), false, &["a", "b"]);
+            client.becomes(
+                "a",
+                &json!({"snoozedAt": minute(2), "snoozedUntil": minute(30)}),
+            );
+            client
+        };
+        let heard = |id: &str| [(id.to_owned(), READ)];
+        let mut client = snoozed();
+        now(&mut client, 5);
+        client.finishes("a", 5);
+        client.finishes("b", 5);
+        assert_eq!(client.told(false, 10.0), heard("b"));
+        now(&mut client, 31);
+        client.becomes("a", &json!({"title": "Renamed"}));
+        assert_eq!(client.told(false, 20.0), []);
+        client.finishes("a", 32);
+        assert_eq!(client.told(false, 30.0), heard("a"));
+
+        // It finished while it slept, and the news comes after it woke; or before it slept.
+        for (finished, told) in [(29, false), (31, true), (1, true)] {
+            let mut client = snoozed();
+            now(&mut client, 31);
+            client.finishes("a", finished);
+            assert_eq!(
+                client.told(false, 10.0).len(),
+                usize::from(told),
+                "{finished}"
+            );
+        }
+
+        // The question of before the snooze does not wake it.
+        for (kind, asked) in [("command", 5), ("user_input", 1)] {
+            let mut client = snoozed();
+            now(&mut client, 5);
+            let asks = json!({"id": "q", "kind": kind, "createdAt": minute(asked)});
+            client.becomes("a", &json!({"pendingRuntimeRequest": asks}));
+            assert_eq!(client.told(false, 10.0), heard("a"), "{kind}");
+        }
+    }
+
+    /// The list shows one project: the others are quiet (`sidebarProjectScopeKeys`).
+    #[test]
+    fn a_thread_outside_the_project_listed_says_nothing() {
+        let mut client = Client::new(json!("notifications"), true, &["a"]);
+        client.harness.state_mut().project_scope = Some("q".into());
+        client.finishes("a", 5);
+        // The project is not there: every thread is listed.
+        assert_eq!(client.told(false, 10.0), [("a".to_owned(), READ)]);
+        let mut client = Client::new(json!("notifications"), true, &["a", "b"]);
+        client.becomes("b", &json!({"projectId": "q"}));
+        assert_eq!(client.told(false, 5.0), []);
+        client.harness.state_mut().project_scope = Some("p".into());
+        client.finishes("a", 5);
+        client.finishes("b", 5);
+        assert_eq!(client.told(false, 10.0), [("a".to_owned(), READ)]);
+        client.becomes("b", &json!({"status": "failed"}));
+        assert_eq!(client.told(true, 20.0), []);
+        assert_eq!(client.harness.state().toasts.titles(), [""; 0]);
+    }
+
+    /// The filter is that of the code's list: the chats have their own.
+    #[test]
+    fn a_chat_tells_what_it_does_whichever_project_is_listed() {
+        let ask = json!({"pendingRuntimeRequest": {"id": "q", "kind": "command",
+            "createdAt": "2026-12-01T10:05:00Z"}});
+        for mode in ["code", "chat"] {
+            let mut client = Client::new(json!("notifications"), true, &["a", "b", "c"]);
+            client.becomes("b", &json!({"projectId": "chats"}));
+            client.becomes("c", &json!({"projectId": "open"}));
+            // Which projects hold chats is known of a server that is there.
+            let repaint = crate::repaint(&client.harness.ctx);
+            let (connection, _actions, _events) = crate::protocol::Connection::fake(repaint);
+            let app = client.harness.state_mut();
+            app.use_connection_for_tests(connection);
+            app.client_settings["plutoMode"] = json!(mode);
+            app.project_scope = Some("p".into());
+            assert_eq!(client.told(false, 5.0), []);
+            client.finishes("b", 5);
+            client.becomes("c", &ask);
+            let told = [("b".to_owned(), READ), ("c".to_owned(), READ)];
+            assert_eq!(client.told(false, 10.0), told, "{mode}");
+        }
     }
 
     /// Nothing here plays: the desktop's server does, if it is not in "do not disturb".

@@ -116,6 +116,8 @@ pub(crate) struct Hand {
     awaited: bool,
     /// Its thread's title is being typed: the keyboard comes back once it is.
     naming: bool,
+    /// A menu or a dialog was open over the list as this frame began: it may have taken the keyboard.
+    covered: bool,
     /// The pass that last met it.
     pass: u64,
 }
@@ -204,6 +206,7 @@ impl App {
                     in_sight: false,
                     awaited: false,
                     naming: false,
+                    covered: false,
                     pass,
                 });
             }
@@ -297,6 +300,7 @@ impl App {
             in_sight: known.is_some_and(|hand| hand.in_sight),
             awaited: true,
             naming: false,
+            covered: false,
             pass: ui.ctx().cumulative_pass_nr(),
         });
         ui.ctx().request_repaint();
@@ -321,6 +325,7 @@ impl App {
             top: None,
             in_sight: false,
             awaited: true,
+            covered: false,
             naming: false,
             pass,
         });
@@ -331,9 +336,11 @@ impl App {
     /// Before the list is drawn: finds the line in hand again.
     pub(crate) fn find_hand(&mut self, ui: &Ui, lines: &Lines) {
         self.organize.lines_at = Some(ui.ctx().cumulative_pass_nr());
-        let Some(hand) = &self.organize.hand else {
+        let covered = self.list_is_covered(ui) || self.any_card_snooze_open();
+        let Some(hand) = &mut self.organize.hand else {
             return;
         };
+        hand.covered = covered;
         // The list was not on screen meanwhile.
         if hand.pass + 1 < ui.ctx().cumulative_pass_nr() {
             self.organize.hand = None;
@@ -395,6 +402,9 @@ impl App {
                 // The button is gone, the row changed its look with its section, or the title is
                 // typed.
                 self.take_line(ui, lines, index);
+            } else if hand.covered {
+                // The line and its buttons stay for when the menu or the dialog closes.
+                hand.pass = ui.ctx().cumulative_pass_nr();
             } else {
                 self.organize.hand = None;
             }

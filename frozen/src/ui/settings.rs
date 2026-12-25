@@ -2683,6 +2683,7 @@ impl App {
         let mut bottom = y;
         if page == PROVIDERS_PAGE {
             // The page draws its own scope sentence ("on <machine>").
+            self.settings_target_section(ui, "providers", Pos2::new(left, top), width);
             let bottom = self.providers_page(ui, left, top, width);
             return self.provider_page_sections(ui, left, bottom, width);
         }
@@ -2691,6 +2692,7 @@ impl App {
             return self.projects_page(ui, left, y - 8.0, width);
         }
         if page == KEYBINDINGS_PAGE {
+            self.settings_target_section(ui, "keybindings", Pos2::new(left, y), width);
             return self.keybindings_list(ui, left, y, width);
         }
         if page == TOOLS_PAGE {
@@ -2706,10 +2708,14 @@ impl App {
         if page == MEMORY_PAGE {
             y = self.instructions_card(ui, left, y, width);
         }
-        for section in sections {
+        for (index, section) in sections.iter().enumerate() {
             // Discovery sits between Repositories and Text generation.
             if page == SOURCE_CONTROL_PAGE && section.title == "Text generation" {
+                self.settings_target_section(ui, "source-control", Pos2::new(left, y), width);
                 y = self.discovery_sections(ui, left, y, width);
+            }
+            if let Some(target) = section_target(page, index, &section.title) {
+                self.settings_target_section(ui, target, Pos2::new(left, y), width);
             }
             // Archive groups lead with the project icon (`gap-2`).
             let mut title_left = left + ROW_PAD_X;
@@ -3844,6 +3850,20 @@ fn control_width(ui: &Ui, control: &Control) -> f32 {
             widgets::text_width(ui, label, font(14.0, Weight::Medium)) + 38.0
         }
         Control::None => 0.0,
+    }
+}
+
+/// What a result of the search calls a whole section of a page, the `index`th, where the other
+/// results lead to a row.
+fn section_target(page: usize, index: usize, title: &str) -> Option<&'static str> {
+    match (page, title) {
+        (0, "New threads") => Some("project-defaults"),
+        (STORAGE_PAGE, "Worktrees") => Some("storage-worktrees"),
+        (STORAGE_PAGE, "Artifacts and logs") => Some("storage-artifacts"),
+        // The archive has a section for each project.
+        (ARCHIVE_PAGE, _) if index == 0 => Some("archive"),
+        (SCHEDULED_TASKS_PAGE, _) if index == 0 => Some("scheduled-tasks"),
+        _ => None,
     }
 }
 

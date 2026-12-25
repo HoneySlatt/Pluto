@@ -430,20 +430,27 @@ fn search_key(trigger: &Trigger) -> String {
 /// `composerFileLinkBasename`, `serializeComposerFileLink`.
 pub(crate) fn file_link(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let label = name
-        .replace('\\', "\\\\")
-        .replace('[', "\\[")
-        .replace(']', "\\]");
+    let mut label = String::new();
+    for c in name.chars() {
+        match c {
+            // An escaped bracket could open a formula.
+            '[' => label.push_str("&#91;"),
+            ']' => label.push_str("&#93;"),
+            '\\' | '*' | '_' | '~' | '&' | '`' | '<' => label.extend(['\\', c]),
+            c => label.push(c),
+        }
+    }
     let mut destination = String::new();
     for c in path.chars() {
         match c {
             '(' => destination.push_str("%28"),
             ')' => destination.push_str("%29"),
+            '&' => destination.push_str("%26"),
             '#' => destination.push_str("%23"),
             '?' => destination.push_str("%3F"),
             '\\' => destination.push_str("%5C"),
             // `encodeURI` keeps these as they are.
-            c if c.is_ascii_alphanumeric() || ";,/:@&=+$-_.!~*'".contains(c) => destination.push(c),
+            c if c.is_ascii_alphanumeric() || ";,/:@=+$-_.!~*'".contains(c) => destination.push(c),
             c => {
                 let mut buffer = [0; 4];
                 for byte in c.encode_utf8(&mut buffer).bytes() {
@@ -1681,7 +1688,15 @@ mod tests {
         );
         assert_eq!(
             file_link("x/[tag]#1.md"),
-            "[\\[tag\\]#1.md](x/%5Btag%5D%231.md)"
+            "[&#91;tag&#93;#1.md](x/%5Btag%5D%231.md)"
+        );
+        assert_eq!(
+            file_link("pkg/R&D/__init__.py"),
+            "[\\_\\_init\\_\\_.py](pkg/R%26D/__init__.py)"
+        );
+        assert_eq!(
+            file_link("a*~&`<.md"),
+            "[a\\*\\~\\&\\`\\<.md](a*~%26%60%3C.md)"
         );
     }
 }

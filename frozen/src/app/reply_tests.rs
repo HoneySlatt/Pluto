@@ -15,6 +15,7 @@ mod activity_widths;
 mod agents_pages;
 mod announcements;
 mod command_outputs;
+mod deleted_threads;
 mod fallback_model;
 mod files_and_connections;
 mod files_being_read;
@@ -1210,6 +1211,31 @@ fn a_comment_being_written_stays_with_its_thread() {
     desk.select("a");
     assert_ne!(desk.app().composer, citation);
     assert!(desk.shows("half a comment"), "{:?}", desk.texts());
+}
+
+/// Neither sends the message, nor closes a citation's comment.
+#[test]
+fn enter_with_shift_or_alt_is_a_new_line() {
+    for held in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        let mut desk = Desk::new();
+        desk.app().composer = "one".into();
+        desk.steps(2);
+        desk.click_composer();
+        desk.key(egui::Key::Enter, held);
+        assert_eq!(desk.commands(), [] as [Value; 0], "{held:?}");
+        assert_eq!(desk.app().composer.matches('\n').count(), 1, "{held:?}");
+
+        commenting(&mut desk, "half");
+        desk.key(egui::Key::Enter, held);
+        let editor = desk.app().cite.comment.as_ref();
+        assert!(
+            editor.is_some_and(|editor| editor.draft() == "half\n"),
+            "{held:?}"
+        );
+        desk.key(egui::Key::Enter, NONE);
+        assert!(desk.app().cite.comment.is_none(), "{held:?}");
+        assert_eq!(desk.commands(), [] as [Value; 0], "{held:?}");
+    }
 }
 
 /// Ctrl+Enter in a citation's comment sends the prompt it is in, not an answer; and nothing goes

@@ -342,7 +342,7 @@ pub fn entries<'a>(messages: impl IntoIterator<Item = (&'a str, &'a str, &'a str
         }
         let entry = Entry {
             id: id.to_owned(),
-            prompt,
+            prompt: crate::ui::cite::confirm_last_chip(prompt),
         };
         match entries.last_mut() {
             Some(previous) if previous.prompt == entry.prompt => *previous = entry,

@@ -417,8 +417,7 @@ impl App {
                 &self.composer_contexts,
             )
         };
-        let words = crate::ui::citations::to_plain_text(prompt);
-        let title = title_seed(words.trim(), images, attached);
+        let title = title_seed(prompt, images, attached);
         let model = self.composer_model_json(false);
         let mut message = message_dispatch("", prompt, &model, "auto");
         message["titleSeed"] = json!(title);
@@ -441,6 +440,7 @@ impl App {
     pub(crate) fn side_chat_settled(&mut self, id: &str, refusal: Option<&str>) -> bool {
         if let Some(deletion) = self.side_chats.deleting.remove(id) {
             if let Deletion::Asked(chat) = deletion {
+                self.deletion_settled(id, refusal);
                 self.side_chat_deleted(&chat, refusal);
             }
             return true;
@@ -810,7 +810,7 @@ impl App {
     pub(crate) fn ask_delete_side_chat(&mut self, chat: &Thread) {
         let ask = json!({"type": DELETE_COMMAND, "threadId": chat.id});
         if self.client_settings["confirmThreadDelete"] == false {
-            self.delete_side_chat(&ask);
+            self.delete_side_chat(&ask, false);
             return;
         }
         self.confirm = Some(Confirm {
@@ -822,10 +822,15 @@ impl App {
         });
     }
 
-    /// Does what `ask_delete_side_chat` asked.
-    pub(crate) fn delete_side_chat(&mut self, asked: &Value) {
+    /// Does what `ask_delete_side_chat` asked, which the user `confirmed` or wants done without a
+    /// question.
+    pub(crate) fn delete_side_chat(&mut self, asked: &Value, confirmed: bool) {
         let chat = asked["threadId"].as_str().unwrap_or_default().to_owned();
-        self.dispatch_deletion(command("thread.delete", &chat), Deletion::Asked(chat));
+        let delete = command("thread.delete", &chat);
+        if confirmed {
+            self.deletion_confirmed(&delete);
+        }
+        self.dispatch_deletion(delete, Deletion::Asked(chat));
     }
 
     fn side_chat_deleted(&mut self, chat: &str, refusal: Option<&str>) {
@@ -834,7 +839,6 @@ impl App {
             self.toasts.add(toast.description(error));
             return;
         }
-        self.forget_draft(chat);
         let of_it = |tab: &PanelTab| matches!(tab, PanelTab::Thread { id } if id == chat);
         for panel in self.panels.values_mut() {
             if let Some(index) = panel.tabs.iter().position(of_it) {

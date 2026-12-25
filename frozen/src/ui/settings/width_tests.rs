@@ -1154,6 +1154,36 @@ fn a_page_opens_at_its_top_whatever_the_last_one_showed() {
     assert_eq!(controls(&client), first);
 }
 
+/// The page of a search's result has the row that it names, which it brings into view.
+#[test]
+fn every_result_of_the_search_leads_to_its_row() {
+    let mut client = client();
+    // The servers of the agents' own configs show to who may manage them.
+    let app = client.harness.state_mut();
+    app.tools.set_permissions(&["providers:manage"]);
+    let mut nowhere = Vec::new();
+    for project in [false, true] {
+        for title in crate::ui::settings_search::titles() {
+            open(&mut client, GENERAL_PAGE, project);
+            let mut found = client.harness.state().search_settings(&title);
+            found.retain(|found| found.title == title);
+            for found in found {
+                let app = client.harness.state_mut();
+                app.open_settings_result(found.page, found.target.clone());
+                client.harness.run_steps(2);
+                answer(&mut client);
+                client.harness.run_steps(2);
+                let target = client.harness.state().settings_target.as_ref();
+                if target.is_some_and(|target| target.pulse_from.is_none()) {
+                    let (page, _) = PAGES[found.page];
+                    nowhere.push(format!("{title} ({}) in {page}, {project}", found.target));
+                }
+            }
+        }
+    }
+    assert_none(&nowhere);
+}
+
 /// A page whose height is known only once it is drawn asks for the frame that gives it.
 #[test]
 fn a_page_that_moves_after_a_frame_asks_for_the_next() {

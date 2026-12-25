@@ -112,3 +112,24 @@ fn each_state_fits_every_width() {
         }
     }
 }
+
+/// Which of the approvals it is stays whole beside a title that has no room for its words.
+#[test]
+fn an_approvals_title_leaves_its_count_apart() {
+    for width in [360.0, 420.0, 720.0] {
+        let mut scene = approvals();
+        scene.harness.set_size(egui::vec2(width, 800.0));
+        scene.harness.run_steps(4);
+        let texts = scene.texts();
+        let place = |wanted: &dyn Fn(&str) -> bool| {
+            let found = texts.iter().rev().find(|(text, _)| wanted(text));
+            found.unwrap_or_else(|| panic!("{width}: {texts:?}")).1
+        };
+        let count = place(&|text| text == "1/2");
+        let title = place(&|text| text.starts_with("Command") || text == "\u{2026}");
+        assert!(
+            title.right() <= count.left(),
+            "{width}: {title:?} {count:?}"
+        );
+    }
+}
