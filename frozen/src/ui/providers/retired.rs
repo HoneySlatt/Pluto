@@ -41,9 +41,14 @@ impl App {
         }
     }
 
-    /// Whether a turn may start on the agent `instance_id`, and says why when it may not. Whatever
-    /// starts a turn asks this: `start_turn` for every message, and the few that send none, or
-    /// that change something first, for themselves.
+    /// Whether a turn may start in `thread` on the agent `instance_id`, and says why when it may
+    /// not. Whatever starts a turn in a thread asks this: `start_turn` for every message, and the
+    /// few that send none for themselves.
+    pub(crate) fn may_start_turn_in(&mut self, thread: &str, instance_id: &str) -> bool {
+        self.may_write_to(thread) && self.may_start_turn(instance_id)
+    }
+
+    /// The agent's part of `may_start_turn_in`, for what makes its thread first.
     pub(crate) fn may_start_turn(&mut self, instance_id: &str) -> bool {
         let Some(reason) = self.retired_agent(instance_id).map(str::to_owned) else {
             return true;

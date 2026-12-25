@@ -67,8 +67,8 @@ fn alert(mode: Option<&str>, toast: bool, sound: Option<&'static str>) -> Option
 
 pub(crate) struct ThreadNotifications {
     scanner: Scanner,
-    /// The thread list's revision last scanned; `None` before the first scan.
-    revision: Option<u64>,
+    /// The stamp of the thread list last scanned; `None` before the first scan.
+    scanned: Option<u64>,
     /// When each sound was last asked, on egui's clock.
     played: HashMap<&'static str, f64>,
     /// Threads whose notification was clicked.
@@ -79,7 +79,7 @@ impl Default for ThreadNotifications {
     fn default() -> Self {
         Self {
             scanner: Scanner::default(),
-            revision: None,
+            scanned: None,
             played: HashMap::new(),
             opened: mpsc::channel(),
         }
@@ -180,11 +180,11 @@ impl App {
     /// the desktop is to tell.
     fn thread_alerts(&mut self, ctx: &egui::Context) -> Vec<(Event, Alert)> {
         let mut alerts = Vec::new();
-        let revision = self.state.revision;
-        if self.thread_notifications.revision == Some(revision) {
+        let list = self.state.threads.stamp();
+        if self.thread_notifications.scanned == Some(list) {
             return alerts;
         }
-        self.thread_notifications.revision = Some(revision);
+        self.thread_notifications.scanned = Some(list);
         // The scan sees every thread: one whose tag is shown again tells what it does from then on,
         // not what it did meanwhile.
         let mut events = self.thread_notifications.scanner.scan(&self.state.threads);
@@ -372,6 +372,18 @@ mod tests {
             let asked = [("a".to_owned(), heard(true, "window-attention"))];
             assert_eq!(client.told(false, 10.0), asked, "{change}");
         }
+    }
+
+    /// Inventory 1.7: only the phone, which lists it among the others, tells of a side chat.
+    #[test]
+    fn a_side_chat_that_finishes_says_nothing_here() {
+        let mut client = Client::new(json!("notifications-and-sound"), false, &["a", "side"]);
+        let aside = json!({"lineage": {"parentThreadId": "a", "rootThreadId": "a",
+            "relationshipToParent": "fork", "sideChat": true}});
+        client.becomes("side", &aside);
+        assert_eq!(client.told(false, 5.0), []);
+        client.finishes("side", 5);
+        assert_eq!(client.told(false, 10.0), []);
     }
 
     /// Threads that finish together are all shown, and heard once; a thread that asks meanwhile is

@@ -50,6 +50,19 @@ fn a_task_goes_where_the_form_says() {
     assert_eq!(try_save(&mut client)["workspaceStrategy"], place);
 }
 
+/// Another project picked by mistake is given up for the task's own, archived since.
+#[test]
+fn a_task_can_go_back_to_its_archived_project() {
+    let mut client = page();
+    let own = &mut client.app().state.projects[0];
+    own.archived_at = Some("2026-12-01T10:00:00.000Z".into());
+    edit(&mut client, "daily");
+    choose(&mut client, "Project", "Yuna");
+    assert_eq!(try_save(&mut client)["projectId"], "q");
+    choose(&mut client, "Project", "Pluto");
+    assert_eq!(try_save(&mut client)["projectId"], "p");
+}
+
 #[test]
 fn a_task_runs_on_the_model_chosen() {
     let mut client = page();

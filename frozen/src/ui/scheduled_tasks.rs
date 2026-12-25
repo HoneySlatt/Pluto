@@ -212,7 +212,10 @@ impl App {
             let task = self.scheduled.task(task);
             let agent = task.and_then(|task| task["modelSelection"]["instanceId"].as_str());
             let agent = agent.unwrap_or_default().to_owned();
-            if !self.may_start_turn(&agent) {
+            // The thread that its runs go on in, if it has one.
+            let thread = task.and_then(|task| task["threadId"].as_str());
+            let thread = thread.unwrap_or_default().to_owned();
+            if !self.may_start_turn_in(&thread, &agent) {
                 return;
             }
         }

@@ -34,7 +34,7 @@ const MESSAGE_LINE: f32 = 20.0;
 
 /// The `message` of a confirmation in `place`, where it scrolls when it is longer, the keys that do
 /// nothing else in the dialog included. It starts from its first line each time the dialog opens.
-fn confirm_message(ui: &mut Ui, place: Rect, message: Arc<Galley>) {
+pub(super) fn confirm_message(ui: &mut Ui, place: Rect, message: Arc<Galley>) {
     let (page, whole) = (place.height() - MESSAGE_LINE, message.size().y);
     let moves = [
         (Key::ArrowUp, 2.0 * MESSAGE_LINE),
@@ -57,7 +57,10 @@ fn confirm_message(ui: &mut Ui, place: Rect, message: Arc<Galley>) {
                 ui.scroll_with_delta_animation(Vec2::new(0.0, by), at_once);
             }
         }
-        let (text, _) = ui.allocate_exact_size(message.size(), Sense::hover());
+        let (text, response) = ui.allocate_exact_size(message.size(), Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, message.text())
+        });
         ui.painter()
             .galley(text.min, message, theme::muted_foreground());
     });

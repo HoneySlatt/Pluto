@@ -204,7 +204,7 @@ impl App {
         }
         let corners = CornerRadius::same(6);
         let pressed = widgets::outline_button(&mut ui, button, id, icon, label, corners).clicked();
-        if pressed && self.may_start_turn(&run.model_selection.instance_id) {
+        if pressed && self.may_start_turn_in(&item.thread_id, &run.model_selection.instance_id) {
             let mut command = crate::model::command("prepared-run.retry", &item.thread_id);
             command["runId"] = json!(run.id);
             let id = command["commandId"].as_str().unwrap_or_default().to_owned();

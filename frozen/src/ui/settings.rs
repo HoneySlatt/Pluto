@@ -3580,7 +3580,9 @@ fn settings_nav_item(
 ) -> bool {
     let response = ui.interact(item, ui.id().with(("settings-nav", index)), Sense::click());
     widgets::name_button(&response, label);
+    crate::ui::settings_parts::show_focus(ui, &response, item, 8);
     if active {
+        crate::app::panes::mark_current(&response);
         ui.painter().rect_filled(
             item,
             CornerRadius::same(8),
@@ -4099,6 +4101,8 @@ pub(crate) fn command_label(command: &str) -> String {
         _ => {}
     }
     let named = [
+        ("workspace.focusNext", "Focus Next Workspace Area"),
+        ("workspace.focusPrevious", "Focus Previous Workspace Area"),
         (
             "composer.sendAndNextThread",
             "Composer: Send and Go to Next Thread",

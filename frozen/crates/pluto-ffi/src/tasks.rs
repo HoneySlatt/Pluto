@@ -11,12 +11,13 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use pluto_core::model::ModelSelection;
+use pluto_core::model::{ModelSelection, Project};
 use serde_json::{Value, json};
 
 use crate::badge::{Badge, badge};
 use crate::catalog::ModelGroup;
 use crate::projects::model_groups;
+use crate::session::Session;
 use crate::{App, Core, catalog};
 
 /// `WEEKDAY_LABELS`: 0 is Sunday.
@@ -125,6 +126,8 @@ struct TaskDraft {
     runtime: String,
     interaction: String,
     max_age: String,
+    /// The project the server has it in; none for a new task.
+    saved_project: Option<String>,
     /// The schedule as the server stored it; null for a new task.
     stored: Value,
     error: Option<String>,
@@ -149,6 +152,7 @@ impl TaskDraft {
             runtime: "full-access".into(),
             interaction: "default".into(),
             max_age: String::new(),
+            saved_project: None,
             stored: Value::Null,
             error: None,
         }
@@ -203,6 +207,7 @@ impl TaskDraft {
                 .as_u64()
                 .map(|m| m.to_string())
                 .unwrap_or_default(),
+            saved_project: task["projectId"].as_str().map(str::to_owned),
             stored: schedule.clone(),
             error: None,
         }
@@ -481,6 +486,21 @@ fn draft_view(app: &App, draft: &TaskDraft) -> TaskDraftView {
     }
 }
 
+/// The projects offered to the task of `draft`, by title. The one picked and the one it is saved
+/// with stay among them once archived: the task still works there.
+fn projects_for<'a>(session: &'a Session, draft: Option<&TaskDraft>) -> Vec<&'a Project> {
+    let mut projects = session.code_projects();
+    if let Some(draft) = draft {
+        let archived = session.state.projects.iter().filter(|project| {
+            let own =
+                project.id == draft.project || draft.saved_project.as_ref() == Some(&project.id);
+            own && project.archived_at.is_some()
+        });
+        projects.extend(archived);
+    }
+    projects
+}
+
 impl Core {
     /// Changes the draft, then tells the interface.
     fn edit_draft(&self, change: impl FnOnce(&mut TaskDraft)) {
@@ -620,6 +640,14 @@ impl Core {
         self.edit_draft(|d| d.enabled = enabled);
     }
 
+    /// The projects the draft's task can work in.
+    pub fn task_projects(&self) -> Vec<Badge> {
+        self.read(|app| {
+            let projects = with_draft(|d| projects_for(&app.session, d.as_ref()));
+            projects.into_iter().map(badge).collect()
+        })
+    }
+
     pub fn task_set_project(&self, project: String) {
         self.edit_draft(|d| d.project = project);
     }
@@ -725,6 +753,31 @@ mod tests {
             draft.schedule().unwrap_err(),
             "Enter an interval of at least one minute."
         );
+    }
+
+    #[test]
+    fn an_archived_project_is_offered_to_its_own_task_alone() {
+        let session = crate::compose::tests::session_with_an_archived_project();
+        let offered = |draft: Option<&TaskDraft>| -> Vec<&str> {
+            let projects = projects_for(&session, draft).into_iter();
+            projects.map(|project| project.id.as_str()).collect()
+        };
+        let edited =
+            |project: &str| TaskDraft::from_task(&json!({"id": "t", "projectId": project}));
+        assert_eq!(offered(None), ["q", "s"]);
+        assert_eq!(offered(Some(&edited("q"))), ["q", "s"]);
+        assert_eq!(offered(Some(&edited("gone"))), ["q", "s"]);
+        // Another project picked by mistake is given up for it.
+        let mut draft = edited("old");
+        for picked in ["old", "q", "old"] {
+            draft.project = picked.into();
+            assert_eq!(offered(Some(&draft)), ["q", "s", "old"], "{picked}");
+        }
+        // A new task was started before the project was archived: it only has what it chose.
+        let mut draft = TaskDraft::new("old".into(), None);
+        assert_eq!(offered(Some(&draft)), ["q", "s", "old"]);
+        draft.project = "q".into();
+        assert_eq!(offered(Some(&draft)), ["q", "s"]);
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub(crate) struct Organize {
     pub tops: [f32; 4],
     /// The line of the list that has the keyboard.
     pub hand: Option<Hand>,
+    /// The last pass that drew lines.
+    pub lines_at: Option<u64>,
     pub heading_menu: Option<HeadingMenu>,
     /// The options of the open snooze menu, or of the last one.
     pub snooze_menu: Vec<Preset>,

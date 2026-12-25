@@ -133,7 +133,7 @@ fn write_override(session: &mut Session, project: &str, key: &str, value: Option
 
 fn project_view(app: &App, id: &str) -> Option<ProjectView> {
     let s = &app.session;
-    let project = s.state.project(id)?;
+    let project = s.state.project(id).filter(|p| p.archived_at.is_none())?;
     let now = chrono::Utc::now();
     let threads = s
         .listed(false)
@@ -248,7 +248,7 @@ impl Core {
         })
     }
 
-    /// A project's page; `None` once it was removed.
+    /// A project's page; `None` once it was removed or archived.
     pub fn project(&self, id: String) -> Option<ProjectView> {
         self.read(|app| project_view(app, &id))
     }
@@ -380,6 +380,26 @@ mod tests {
         assert!(session.settings()["projectSettingsOverrides"]["p"].is_null());
         assert_eq!(label_of("worktree"), "New worktree");
         assert_eq!(label_of("nope"), "Local checkout");
+    }
+
+    /// Its page closes as that of a removed one: it offers a new thread there.
+    #[test]
+    fn an_archived_project_has_no_page() {
+        struct Silent;
+        impl crate::Listener for Silent {
+            fn changed(&self) {}
+        }
+        let core = Core::new(String::new(), true, std::sync::Arc::new(Silent));
+        core.update(|app, _| {
+            app.session = crate::compose::tests::session_with_an_archived_project();
+        });
+        let listed = core.projects().into_iter().map(|row| row.badge.project_id);
+        assert_eq!(listed.collect::<Vec<_>>(), ["q", "s"]);
+        assert!(core.project("q".into()).is_some());
+        assert!(core.project("old".into()).is_none());
+        let choices = core.project_choices().into_iter();
+        let choices: Vec<_> = choices.map(|c| (c.badge.project_id, c.checked)).collect();
+        assert_eq!(choices, [("q".into(), false), ("s".into(), true)]);
     }
 
     #[test]

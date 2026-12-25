@@ -480,6 +480,7 @@ impl App {
             "Environment"
         };
         widgets::name_select(&response, axis, label);
+        crate::ui::settings_parts::show_focus(ui, &response, rect, 4);
         // `tone="picker"`: a dotted `foreground/30` underline, solid while
         // hovered or open.
         let line = rect.top() + 22.0;

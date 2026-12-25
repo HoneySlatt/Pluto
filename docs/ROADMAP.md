@@ -138,17 +138,17 @@ out, and Pluto keeps what T3 lacks.
   7. workflows and webhook tasks (done), issues: reading them and linking them to a thread (done),
      writing to them (3.2);
   8. dictation (done), answers read aloud, mathematics
-     ([ADR-0104](adr/0104-mathematics-are-drawn-through-ratex.md)) (done), several environments with
-     their keys in the keyring ([ADR-0099](adr/0099-the-servers-keys-live-in-the-keyring.md)), a
-     QR code to pair a phone
+     ([ADR-0104](adr/0104-mathematics-are-drawn-through-ratex.md)) (done), what the core
+     needs for several servers, whose screen waits for uwui
+     ([ADR-0110](adr/0110-several-servers-wait-for-uwui.md)), a QR code to pair a phone
      ([ADR-0105](adr/0105-the-phone-scans-the-pairing-code-itself.md)) (done), and the minor rows
-     (the rest);
+     (done);
   9. the essentials of Design and Web
      ([ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)): the browser and the
      safety of pages, then versions, comments, export and the list of designs, then three directions
      ([milestones](design-and-web.md)).
 - The rows the owner cut since are in the inventory's group 5 with their ADRs: 1Password, guest
-  links, the interface's language, the issues of Linear and Jira. None of the others waits for uwui
+  links, the interface's language, the issues of Linear and Jira. No other waits for uwui, but several servers on screen
   ([ADR-0092](adr/0092-workflows-issues-and-webhooks-before-uwui.md)).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 

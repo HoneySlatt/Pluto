@@ -248,6 +248,14 @@ pub struct Thread {
     /// The latest run has nothing to tell the user; `None` when the server predates it.
     #[serde(deserialize_with = "readable")]
     pub latest_run_quiet: Option<bool>,
+    /// The latest run was asked to stop, and may have completed all the same; `None` when the
+    /// server predates it.
+    #[serde(deserialize_with = "readable")]
+    pub latest_run_stop_requested: Option<bool>,
+    /// The latest run answers what background work told on its way, as a monitor's line; `None`
+    /// when the server predates it.
+    #[serde(deserialize_with = "readable")]
+    pub latest_run_background_wake: Option<bool>,
     /// The thread's move to another machine, kept as sent (`thread_handoff`).
     pub handoff: Option<Value>,
     /// The linked machine whose agent started this thread, or that it was moved from.

@@ -12,10 +12,14 @@
 //!
 //! Not ported: the ChatGPT usage-limit variant with its usage button.
 
-use eframe::egui::{CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::accesskit::Live;
+use eframe::egui::{
+    CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+};
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
+use crate::ui::announcer::in_sentences;
 use crate::ui::widgets;
 
 /// `max-w-[min(48rem,calc(100%-2rem))]`.
@@ -223,6 +227,13 @@ fn alert(ui: &mut Ui, body: Rect, top: f32, banner: &Banner, id: &str) -> (f32, 
     };
     let text_rect = Rect::from_min_size(Pos2::new(text_left, y), galley.size());
     let hover = ui.interact(text_rect, ui.id().with((id, "text")), Sense::hover());
+    // An alert: a screen reader reads it as it comes, before anything else, and finds it later.
+    hover.widget_info(|| {
+        let said: Vec<_> = banner.title.iter().chain([&banner.message]).collect();
+        WidgetInfo::labeled(WidgetType::Label, true, in_sentences(&said))
+    });
+    ui.ctx()
+        .accesskit_node_builder(hover.id, |node| node.set_live(Live::Assertive));
     ui.painter().galley(text_rect.min, galley, color);
     if clamped {
         hover.on_hover_text(&banner.message);

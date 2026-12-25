@@ -49,17 +49,17 @@ pub struct Drafts {
     pub plan: std::collections::HashMap<String, bool>,
 }
 
-/// The draft's project: the picked one, else the latest used code project.
+/// The draft's project: the picked one, else the latest used code project. One that was archived
+/// since is neither.
 pub fn code_project<'a>(session: &'a Session, picked: Option<&str>) -> Option<&'a Project> {
     let projects = session.code_projects();
-    if let Some(project) = picked.and_then(|id| projects.iter().find(|p| p.id == id)) {
-        return Some(project);
-    }
-    session
-        .listed(false)
-        .first()
-        .and_then(|t| session.state.project(&t.project_id))
-        .filter(|p| session.project_space(p) == Space::Code)
+    let open = |id: &str| projects.iter().copied().find(|p| p.id == id);
+    picked
+        .and_then(open)
+        .or_else(|| {
+            let threads = session.listed(false);
+            threads.iter().find_map(|t| open(&t.project_id))
+        })
         .or_else(|| projects.first().copied())
 }
 
@@ -330,8 +330,68 @@ pub fn default_worktree(session: &Session, project: &Project) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The projects `q` and `s`, and the archived `old`, whose thread is the last one used; `s`
+    /// has the one before.
+    pub(crate) fn session_with_an_archived_project() -> Session {
+        let mut session = Session::new(crate::prefs::Prefs::load(None));
+        let project = |id: &str, title: &str, archived: Value| {
+            json!({"id": id, "title": title, "workspaceRoot": format!("/work/{id}"),
+                "archivedAt": archived})
+        };
+        let thread = |id: &str, project: &str, at: &str| {
+            json!({"id": id, "projectId": project, "title": id, "createdAt": at,
+                "updatedAt": at, "status": "idle", "lineage": {}})
+        };
+        let (before, last) = ("2026-12-01T10:00:00.000Z", "2026-12-02T10:00:00.000Z");
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [project("old", "Archive", json!(last)),
+                project("s", "Shop", Value::Null), project("q", "Quay", Value::Null)],
+            "threads": [thread("t-old", "old", last), thread("t-s", "s", before)]}});
+        session.state.shell(&shell).expect("the shell loads");
+        session
+    }
+
+    /// Inventory 1.15: an archived project is not offered, even picked before it was archived or
+    /// used last; its threads stay in the lists.
+    #[test]
+    fn a_draft_starts_in_no_archived_project() {
+        let mut session = session_with_an_archived_project();
+        let ids = |projects: Vec<&Project>| -> Vec<String> {
+            projects.into_iter().map(|p| p.id.clone()).collect()
+        };
+        assert_eq!(ids(session.code_projects()), ["q", "s"]);
+        let project = |picked| code_project(&session, picked).map(|p| p.id.as_str());
+        assert_eq!(project(Some("q")), Some("q"));
+        assert_eq!(
+            project(Some("old")),
+            Some("s"),
+            "the last one used of the others"
+        );
+        assert_eq!(project(None), Some("s"));
+        assert_eq!(session.listed(false).len(), 2);
+        // Brought back, it is offered again.
+        let back = json!({"kind": "project.updated", "sequence": 2, "project": {"id": "old",
+            "title": "Archive", "workspaceRoot": "/work/old", "archivedAt": null}});
+        session.state.shell(&back).expect("the change applies");
+        assert_eq!(ids(session.code_projects()), ["old", "q", "s"]);
+        let project = |picked| code_project(&session, picked).map(|p| p.id.as_str());
+        assert_eq!(project(None), Some("old"));
+    }
+
+    #[test]
+    fn nothing_is_offered_when_every_project_is_archived() {
+        let mut session = session_with_an_archived_project();
+        for (sequence, id) in [(2, "s"), (3, "q")] {
+            let gone = json!({"kind": "project.updated", "sequence": sequence, "project":
+                {"id": id, "title": id, "workspaceRoot": format!("/work/{id}"),
+                "archivedAt": "2026-12-03T10:00:00.000Z"}});
+            session.state.shell(&gone).expect("the change applies");
+        }
+        assert!(code_project(&session, Some("s")).is_none());
+    }
 
     #[test]
     fn titles_stop_at_fifty_characters() {

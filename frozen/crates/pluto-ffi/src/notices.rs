@@ -42,7 +42,7 @@ pub struct Notices {
 impl Default for Notices {
     fn default() -> Self {
         Self {
-            scanner: Scanner::default(),
+            scanner: Scanner::with_asides(),
             waiting: Vec::new(),
             foreground: true,
             newest: String::new(),
@@ -98,7 +98,7 @@ impl Notices {
                 })
             })
             .collect();
-        let mut scanner = Scanner::default();
+        let mut scanner = Scanner::with_asides();
         scanner.scan(&blank);
         scanner.scan(&born)
     }
@@ -163,6 +163,42 @@ mod tests {
             }),
             ..Default::default()
         })
+    }
+
+    /// Inventory 1.7: listed among the others, a side chat and a workflow's step are heard as they
+    /// are, those that began and ended while the phone was offline included.
+    #[test]
+    fn a_side_chat_and_a_workflows_step_say_when_they_finish() {
+        let aside = |id: &str, field: &str, status: &str| {
+            let raw = serde_json::json!({"id": id, "title": id, "status": status,
+                "createdAt": "2026-10-29T10:00:00.000Z", "latestRunId": "r",
+                "latestRunCompletedAt": "2026-10-29T10:05:00.000Z",
+                "lineage": {"parentThreadId": "a", "rootThreadId": "a",
+                    "relationshipToParent": "fork", field: true}});
+            Arc::new(Thread::from_shell(&raw).expect("a shell thread"))
+        };
+        let asides = |status: &str| {
+            [("side", "sideChat"), ("step", "workflowStep")]
+                .map(|(id, field)| aside(id, field, status))
+        };
+        for offline in [false, true] {
+            let mut notices = Notices {
+                foreground: false,
+                ..Default::default()
+            };
+            if offline {
+                let mut before = (*thread("completed", None)).clone();
+                before.created_at = "2026-10-28T10:00:00.000Z".into();
+                notices.scan(&[Arc::new(before)], true, true);
+                notices.lost();
+            } else {
+                notices.scan(&asides("running"), true, true);
+            }
+            notices.scan(&asides("completed"), true, true);
+            let said: Vec<_> = notices.waiting.iter().map(|n| n.body.as_str()).collect();
+            assert_eq!(said, ["side", "step"], "offline: {offline}");
+            assert!(notices.waiting.iter().all(|n| !n.attention));
+        }
     }
 
     #[test]

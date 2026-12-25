@@ -99,7 +99,7 @@ fun ProjectPage(id: String) {
     val view = remember(model.revision, id) { core.project(id) }
     if (view == null) {
         PageFrame("Project") {
-            T("This project was removed.", 15f, P.muted, align = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 64.dp))
+            T("This project was removed or archived.", 15f, P.muted, align = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 64.dp))
         }
         return
     }

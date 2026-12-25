@@ -130,6 +130,18 @@ impl App {
         toast
     }
 
+    /// `toast` about `composer`, which says something of its own: it names its thread too, and opens
+    /// it, unless that is the main view's.
+    pub(crate) fn placed(&self, toast: Toast, composer: &str) -> Toast {
+        if self.in_sight(composer) {
+            return toast;
+        }
+        let said = toast.description.clone().unwrap_or_default();
+        let toast = self.elsewhere(toast, composer, false);
+        let place = toast.description.clone().unwrap_or_default();
+        toast.description(format!("{said} {place}"))
+    }
+
     /// The connection dropped, and the replies to come with it: what may not have arrived goes
     /// back where it was written, and says so.
     pub(super) fn replies_lost(&mut self) {
@@ -145,8 +157,8 @@ impl App {
         for thread in self.rewinds_lost() {
             self.dropped(
                 &thread,
-                "The connection dropped while rewinding: your prompt is back in the composer. Check the thread before rewinding it again.",
-                "The connection dropped while rewinding: check the thread before trying again.",
+                "The connection dropped while rewinding: your prompt is back in the composer. The thread may still be rewinding: check it before sending anything.",
+                "The connection dropped. The thread may still be rewinding: check it before sending anything.",
             );
         }
         for composer in self.give_back_all() {

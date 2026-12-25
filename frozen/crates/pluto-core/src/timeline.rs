@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::model::{CheckpointFile, Detail, RunAttempt, RunSummary, Thread, TurnItem};
+use crate::model::{Detail, RunAttempt, RunSummary, Thread, TurnItem};
 
 pub mod notices;
 mod run_changes;
@@ -28,7 +28,7 @@ mod visibility;
 use visibility::{Answering, turn_ended};
 
 pub use run_changes::{
-    FolderChanges, Repository, RunChanges, repository_file_path, repository_scope,
+    FolderChanges, Repository, RunChanges, changes_of_run, repository_file_path, repository_scope,
 };
 pub use visibility::{Showing, ToolCalls, live_answer};
 
@@ -265,9 +265,6 @@ pub enum Row {
     Assistant {
         message: Message,
         show_meta: bool,
-        /// The files the run changed in the thread's own folder, with the run
-        /// id: what the Android app lists.
-        changes: Option<(String, Vec<CheckpointFile>)>,
         /// What the run changed in every folder
         /// (`turnDiffSummaryByAssistantMessageId`).
         run_changes: Option<RunChanges>,
@@ -2988,12 +2985,10 @@ pub fn rows_showing(
                     .run_id
                     .as_ref()
                     .is_some_and(|r| active_runs.contains(r));
-                let run_changes = changes.get(&message.id);
                 out.push(Row::Assistant {
                     message: message.clone(),
                     show_meta: terminal.contains(&message.id) && !in_progress,
-                    changes: run_changes.and_then(RunChanges::own_files),
-                    run_changes: run_changes.cloned(),
+                    run_changes: changes.get(&message.id).cloned(),
                 });
             }
             Entry::Plan(plan) => out.push(Row::Plan(Box::new(plan.clone()))),

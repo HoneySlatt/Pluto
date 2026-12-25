@@ -9,7 +9,6 @@ use crate::app::App;
 use crate::model::CheckpointFile;
 use crate::theme::{self, Weight, font};
 use crate::timeline::{FolderChanges, RunChanges};
-use crate::ui::diff_panel::DiffScope;
 use crate::ui::widgets;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -438,7 +437,8 @@ impl App {
             }
             if response.clicked() {
                 if row.kind == RowKind::File && offers_diff {
-                    self.open_run_diff(changes, row.diff_path);
+                    // `onOpenTurnDiff`.
+                    self.open_diff(&changes.run_id, row.diff_path);
                 } else if row.kind == RowKind::File {
                     self.open_markdown_file(row.diff_path.as_deref().unwrap_or(&row.name));
                 } else {
@@ -474,19 +474,9 @@ impl App {
         }
     }
 
-    /// `onOpenTurnDiff`: the run's diff, at one of its files.
-    fn open_run_diff(&mut self, changes: &RunChanges, file: Option<String>) {
-        self.open_diff(&changes.run_id, file);
-        // `open_diff` takes the turn from the run's first checkpoint; a repository's has none.
-        if let Some(thread) = self.selected.clone() {
-            self.diff_scopes
-                .insert(thread, DiffScope::Turn(changes.turn));
-        }
-    }
-
     /// The run's diff from its top, its first file selected in the tree.
     fn open_whole_diff(&mut self, changes: &RunChanges) {
-        self.open_run_diff(changes, None);
+        self.open_diff(&changes.run_id, None);
         self.diff_tree_selected = changes
             .folders
             .iter()
@@ -661,6 +651,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::timeline::Repository;
+    use crate::ui::diff_panel::DiffScope;
 
     const AT: &str = "2026-10-01T00:00:00.000Z";
 

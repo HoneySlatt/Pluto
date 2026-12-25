@@ -1,0 +1,5 @@
+- A file named in an answer opens from the repository that holds it, in a project of several.
+- Before a rewind, see which repositories go back and what is lost. Your prompt returns with its attachments once it is done, and nothing is sent to the thread before.
+- Go round the parts of the window with F6, and to the previous or next turn, or cite the selection, with a key of your choice or from the palette.
+- Screen readers hear when an answer ends, when a request waits and when something fails, and, after a lost connection, what an agent asked meanwhile.
+- Android: archived projects are no longer offered, and side chats and workflow steps notify when they finish.

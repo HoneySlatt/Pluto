@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use pluto_core::diff::{FileDiff, LineKind};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{App, Core};
 
@@ -142,7 +142,7 @@ fn file(diff: FileDiff) -> DiffFile {
 
 /// The turn range of `run`'s checkpoint, else every turn of the thread,
 /// as the request's key and payload.
-fn request(app: &App, thread: &str, run: Option<&str>) -> Option<(String, serde_json::Value)> {
+fn request(app: &App, thread: &str, run: Option<&str>) -> Option<(String, Value)> {
     let s = &app.session;
     let ignore_ws = s.prefs.flag("diffIgnoreWhitespace");
     let detail = s.state.detail.as_ref().filter(|d| d.id() == thread)?;
@@ -165,7 +165,8 @@ fn request(app: &App, thread: &str, run: Option<&str>) -> Option<(String, serde_
     Some((format!("diff:{thread}:{from}:{to}:{ignore_ws}"), payload))
 }
 
-fn parsed(key: &str, patch: &str) -> Arc<Vec<DiffFile>> {
+/// The files of `answer`, those of the repositories the turn changed included.
+fn parsed(key: &str, answer: &Value) -> Arc<Vec<DiffFile>> {
     let mut cache = PARSED.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((cached, files)) = cache.as_ref()
         && cached == key
@@ -173,7 +174,8 @@ fn parsed(key: &str, patch: &str) -> Arc<Vec<DiffFile>> {
         return files.clone();
     }
     let files = Arc::new(
-        pluto_core::diff::parse(patch)
+        pluto_core::diff::parse_turn(answer)
+            .0
             .into_iter()
             .map(file)
             .collect::<Vec<_>>(),
@@ -200,7 +202,7 @@ impl Core {
                     error: error.clone(),
                 },
                 Some((key, Ok(value))) => {
-                    let files = parsed(key, value["diff"].as_str().unwrap_or_default());
+                    let files = parsed(key, value);
                     if files.is_empty() {
                         DiffState::Empty
                     } else {
@@ -282,9 +284,7 @@ impl Core {
     /// than with every change of the thread.
     pub fn diff_files(&self, key: String) -> Vec<DiffFile> {
         self.read(|app| match app.session.replies.get(&key) {
-            Some(Ok(value)) => parsed(&key, value["diff"].as_str().unwrap_or_default())
-                .as_ref()
-                .clone(),
+            Some(Ok(value)) => parsed(&key, value).as_ref().clone(),
             _ => Vec::new(),
         })
     }

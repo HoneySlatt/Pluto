@@ -24,7 +24,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Design and Web are planned**, by a design session of 2026-12-25: their essentials are built in
   this client before uwui, beside Stage B's lots
   ([ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)). The milestones DW1 to DW4
-  are described in [Design and Web](design-and-web.md). DW1 runs in a session of its own.
+  are described in [Design and Web](design-and-web.md). DW1 is done.
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and moves to uwui after the desktop client
   ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the
@@ -42,8 +42,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: left are the Android app on a phone, the measurements and the closing review |
 | [A3](#a3--the-switch) | The owner's daily server is the new one | Planned |
 | [A4](#a4--the-next-update) | An update is a written procedure, used once more | Planned |
-| [DW1](design-and-web.md#dw1--the-browser-and-the-pages-in-the-client-2-sessions) | The browser and agents' pages, repaired and safe, in the client | In progress, in its own session, branch `dw1-browser-and-pages` |
-| [DW2](design-and-web.md#dw2--the-browser-and-the-pages-on-the-server-1-to-2-sessions) | The same on the server's next version: speed, definition, checks for agents | Planned: after A3, so that the switch does not wait for it |
+| [DW1](design-and-web.md#dw1--the-browser-and-the-pages-in-the-client-2-sessions) | The browser and agents' pages, repaired and safe, in the client | Done. Agents' pages and MCP apps are held to their hosts ([ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)), and open no tab, window or mail program; the browser's keys, shortcuts, dialogs, lists, files, downloads, search and tabs after a restart are repaired; pages show at full height, wide ones fitted in the studio. Lists, file choosers and downloads show once A3 has switched the server |
+| [DW2](design-and-web.md#dw2--the-browser-and-the-pages-on-the-server-1-to-2-sessions) | The same on the server's next version: speed, definition, checks for agents | Planned: after A3, so that the switch does not wait for it. It starts with the two faults of `ServerBrowser.ts` in [debt](debt.md), the speed of an animated tab (7.6 frames a second, seen on a loaded machine), and a tab that opened another, seen once at a wrong size |
 | [DW3](design-and-web.md#dw3--versions-comments-export-the-list-of-designs-2-sessions) | Versions, comments, export, the list of designs | Planned |
 | [DW4](design-and-web.md#dw4--three-directions-1-session) | Three directions proposed, one kept | Planned |
 

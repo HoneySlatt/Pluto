@@ -877,7 +877,9 @@ impl App {
                         Pos2::new(row.right() - 8.0, row.bottom() - 1.0),
                     );
                     let selected = self.selected.as_deref() == Some(thread.id.as_str());
+                    crate::ui::settings_parts::show_focus(ui, &response, item, 8);
                     if selected {
+                        crate::app::panes::mark_current(&response);
                         ui.painter()
                             .rect_filled(item, CornerRadius::same(8), theme::row_active());
                     } else if response.hovered() {

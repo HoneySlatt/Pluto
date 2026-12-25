@@ -48,6 +48,8 @@ pub struct FilesState {
     /// File reads by `cwd\0path`.
     pub(crate) reads: HashMap<String, Result<Value, String>>,
     requested: HashSet<String>,
+    /// Those of `requested` whose answer has not come.
+    awaited: HashSet<String>,
     /// Expanded folders by `cwd\0path`.
     expanded: HashSet<String>,
     pub query: String,
@@ -86,6 +88,7 @@ impl Default for FilesState {
             searches: HashMap::new(),
             reads: HashMap::new(),
             requested: HashSet::new(),
+            awaited: HashSet::new(),
             expanded: HashSet::new(),
             query: String::new(),
             wrap: true,
@@ -145,6 +148,7 @@ struct TreeRow {
 impl FilesState {
     /// Stores an answer; returns whether the key was one of ours.
     pub(crate) fn receive(&mut self, key: &str, result: Result<Value, String>) -> bool {
+        self.awaited.remove(key);
         if let Some(rest) = key.strip_prefix("files-list:") {
             let listing = result.map(|v| {
                 let mut list = entries(&v);
@@ -168,6 +172,24 @@ impl FilesState {
         self.requested.remove(&format!("files-read:{key}"));
     }
 
+    /// The answers to come were lost with the connection: what they were for is asked again.
+    pub(crate) fn connection_lost(&mut self) {
+        for key in self.awaited.drain() {
+            self.requested.remove(&key);
+        }
+    }
+
+    /// Another server, whose folders may have the same names: only how files are shown stays.
+    pub(crate) fn forget_server(&mut self) {
+        *self = Self {
+            wrap: self.wrap,
+            tree: self.tree,
+            render_markdown: self.render_markdown,
+            render_table: self.render_table,
+            ..Self::default()
+        };
+    }
+
     /// The tree rows under `directory`, recursing into expanded folders.
     fn rows(&self, cwd: &str, directory: &str, depth: usize, out: &mut Vec<TreeRow>) {
         let Some(Ok(list)) = self.listings.get(&format!("{cwd}\0{directory}")) else {
@@ -189,7 +211,9 @@ impl FilesState {
 
 impl App {
     fn files_request(&mut self, key: String, method: &'static str, payload: Value) {
-        if self.files.requested.insert(key.clone()) {
+        // Asked without a connection, it would fail for good: it waits for the next one.
+        if self.connected() && self.files.requested.insert(key.clone()) {
+            self.files.awaited.insert(key.clone());
             self.send_request(key, method, payload);
         }
     }

@@ -13,8 +13,10 @@ use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 
 mod activity_widths;
 mod agents_pages;
+mod announcements;
 mod command_outputs;
 mod fallback_model;
+mod files_and_connections;
 mod files_being_read;
 mod folded_composer;
 mod frame_rate;
@@ -27,6 +29,7 @@ mod pasted_keys;
 mod recent_threads;
 mod refusals;
 mod remote_tasks;
+mod rewinds;
 mod rewound_files;
 mod sent_and_next;
 mod side_by_side;
@@ -36,6 +39,7 @@ mod subagents_page;
 mod terminal_keys;
 mod tool_calls;
 mod typeset_answers;
+mod window_parts;
 mod work_locally;
 mod work_locally_files;
 mod workflow_opening;
@@ -215,6 +219,21 @@ impl Desk {
         self.texts().iter().any(|(text, _)| text.contains(wanted))
     }
 
+    /// Saves a picture of the window in the folder that `PLUTO_SETTINGS_SNAPSHOT_DIR` names, for
+    /// whoever wants to look at it.
+    fn picture(&mut self, name: &str) {
+        self.harness.event(egui::Event::PointerGone);
+        self.steps(2);
+        assert!(!self.shows("widget ID"), "{name}: {:?}", self.texts());
+        let Ok(folder) = std::env::var("PLUTO_SETTINGS_SNAPSHOT_DIR") else {
+            return;
+        };
+        let width = self.harness.ctx.content_rect().width();
+        let file = std::path::Path::new(&folder).join(format!("{name}-{width}.png"));
+        let picture = self.harness.render().expect("the picture");
+        picture.save(file).expect("the file");
+    }
+
     fn click(&mut self, label: &str) {
         let texts = self.texts();
         let Some((_, rect)) = texts.iter().rev().find(|(text, _)| text == label) else {
@@ -319,6 +338,19 @@ impl Desk {
         self.open(thread, two_turns(thread));
         self.app().request_rewind(&second_message(thread));
         self.steps(2);
+    }
+
+    /// The server takes the rewind that `command` asks for, then does it.
+    fn rewound(&mut self, command: &Value) {
+        self.answer(command, None);
+        self.roll_back_last_turn(command["threadId"].as_str().expect("a thread"));
+    }
+
+    /// The rewind of `thread` to between its `two_turns` is over.
+    fn roll_back_last_turn(&mut self, thread: &str) {
+        let mut run = two_turns(thread)["runs"][1].take();
+        run["status"] = json!("rolled_back");
+        self.update_of(thread, "run.updated", run);
     }
 
     /// Answers the question "Which name?" with `text`; the command that left.
@@ -487,6 +519,7 @@ fn a_digit_typed_anywhere_else_answers_nobody() {
                     thread: "a".into(),
                     checkpoint: "c".into(),
                     scope: "s".into(),
+                    folder: crate::ui::rewind::TaskFolder::Known(Ok(Value::Null)),
                     prompt: "".into(),
                 });
             }
@@ -877,7 +910,7 @@ fn each_rewound_thread_has_its_prompt_back() {
     }
     assert_eq!(sent.len(), 2);
     for command in &sent {
-        desk.answer(command, None);
+        desk.rewound(command);
     }
     assert!(!desk.app().rewinding());
     assert_eq!(desk.app().composer, "prompt of b");

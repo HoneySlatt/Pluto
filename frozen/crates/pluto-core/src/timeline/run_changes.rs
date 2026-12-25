@@ -37,12 +37,6 @@ impl RunChanges {
         let listed: usize = self.folders.iter().map(|folder| folder.files.len()).sum();
         self.totals().count.saturating_sub(listed as u64)
     }
-
-    /// The run's id and the files listed for the thread's own folder, when it changed.
-    pub(super) fn own_files(&self) -> Option<(String, Vec<CheckpointFile>)> {
-        let own = self.folders.iter().find(|f| f.repository.is_none())?;
-        Some((self.run_id.clone(), own.files.clone()))
-    }
 }
 
 /// What a run changed in one folder.
@@ -108,14 +102,23 @@ pub fn repository_scope<'a>(detail: &'a Detail, scope_id: &str) -> Option<&'a Va
 /// `deriveThreadCheckpointSummaries`: the runs that changed something, in the order of their
 /// checkpoints.
 pub(super) fn changes_by_run(detail: &Detail) -> Vec<RunChanges> {
-    let repositories = repositories_by_run(detail);
+    changes_of_runs(detail, |_| true)
+}
+
+/// What one run changed: `None` while nothing says so, and when it changed nothing.
+pub fn changes_of_run(detail: &Detail, run_id: &str) -> Option<RunChanges> {
+    changes_of_runs(detail, |id| id == run_id).pop()
+}
+
+fn changes_of_runs(detail: &Detail, wanted: impl Fn(&str) -> bool) -> Vec<RunChanges> {
+    let repositories = repositories_by_run(detail, &wanted);
     detail
         .checkpoints
         .iter()
         // A rewind keeps the checkpoints of the turns it discarded, marked stale.
         .filter(|checkpoint| checkpoint.status != "stale")
         .filter_map(|checkpoint| {
-            let run_id = checkpoint.run_id.as_ref()?;
+            let run_id = checkpoint.run_id.as_ref().filter(|id| wanted(id))?;
             let turn = checkpoint.app_run_ordinal?;
             if repository_scope(detail, &checkpoint.scope_id).is_some() {
                 return None;
@@ -139,8 +142,11 @@ pub(super) fn changes_by_run(detail: &Detail) -> Vec<RunChanges> {
         .collect()
 }
 
-/// `deriveTurnRepositoryChanges`: the repositories each run changed, by name then path.
-fn repositories_by_run(detail: &Detail) -> HashMap<&str, Vec<FolderChanges>> {
+/// `deriveTurnRepositoryChanges`: the repositories each wanted run changed, by name then path.
+fn repositories_by_run(
+    detail: &Detail,
+    wanted: impl Fn(&str) -> bool,
+) -> HashMap<&str, Vec<FolderChanges>> {
     let mut by_run: HashMap<&str, Vec<FolderChanges>> = HashMap::new();
     let tracked = |scope: &Value| scope["repositoryPath"].is_string();
     if !detail.checkpoint_scopes.iter().any(tracked) {
@@ -159,7 +165,7 @@ fn repositories_by_run(detail: &Detail) -> HashMap<&str, Vec<FolderChanges>> {
         })
         .collect();
     for checkpoint in &detail.checkpoints {
-        let Some(run_id) = checkpoint.run_id.as_deref() else {
+        let Some(run_id) = checkpoint.run_id.as_deref().filter(|id| wanted(id)) else {
             continue;
         };
         let Some(scope) = repository_scope(detail, &checkpoint.scope_id) else {
@@ -345,6 +351,9 @@ mod tests {
         assert_eq!(changes.len(), 1, "the second run changed nothing recorded");
         let run = &changes[0];
         assert_eq!((run.run_id.as_str(), run.turn), ("run-1", 1));
+        assert_eq!(changes_of_run(&detail, "run-1").as_ref(), Some(run));
+        assert_eq!(changes_of_run(&detail, "run-2"), None);
+        assert_eq!(changes_of_run(&detail, "gone"), None);
         assert_eq!(
             names(run),
             [

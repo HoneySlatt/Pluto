@@ -132,3 +132,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0107](0107-the-essentials-of-design-and-web-before-uwui.md) | The essentials of Design and Web are built before uwui | Accepted; supersedes in part 0102 |
 | [0108](0108-one-browser-profile-for-the-owner.md) | One browser profile for the owner | Accepted; supersedes in part 0022 |
 | [0109](0109-one-chromium-a-closed-proxy-for-pages.md) | One Chromium for pages and tabs, a closed proxy for the pages | Accepted |
+| [0110](0110-several-servers-wait-for-uwui.md) | Several servers on screen wait for uwui; the core is ready for them | Accepted |

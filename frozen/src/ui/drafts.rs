@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::ui::attachments::{self, Attached, ComposerFile, ComposerImage, FileSource, Incoming};
 use crate::ui::cite::{self, Chip, CommentEditor};
+use crate::ui::composer::caret_at_end;
 use crate::ui::side_chat::Interrupted;
 use crate::ui::worktree_setup::Resent;
 
@@ -814,7 +815,15 @@ impl App {
     pub(crate) fn return_to_composer(&mut self, composer: &str, draft: ComposerDraft) {
         let (home, session) = self.home_of(composer);
         if self.composer_on_screen(&home) {
-            self.in_composer(&home, |app| app.take_back(draft));
+            self.in_composer(&home, |app| {
+                let empty = app.composer.is_empty();
+                app.take_back(draft);
+                // What is typed next goes on from there. After words, the caret stays among them.
+                if empty && let (Some(ctx), Some(field)) = (&app.egui_ctx, app.cite.prompt_field())
+                {
+                    caret_at_end(ctx, field, &app.composer);
+                }
+            });
             self.drafts.revision += 1;
         } else {
             self.store_back(&home, session, draft);
@@ -1303,10 +1312,16 @@ mod tests {
         app.rewind = Some(crate::ui::rewind::Rewind::Pending {
             command: "c".into(),
             thread: "a".into(),
+            witness: "r".into(),
             prompt: "Fix the bug".into(),
         });
         app.begin_queued_edit(&ctx, "a", &queued("queued text"));
         app.rewind_done("c", None);
+        // The thread's content, without the run that followed: it is over.
+        let projection = json!({"thread": {"id": "a"}});
+        let content = json!({"kind": "snapshot", "snapshotSequence": 3, "projection": projection});
+        app.load_offline_thread(&content).unwrap();
+        app.follow_rewinds(&ctx);
         assert_eq!(app.composer, "queued text", "the edit keeps the composer");
         app.end_queued_edit(&ctx);
         assert_eq!(app.composer, "a's draft\n\nFix the bug");

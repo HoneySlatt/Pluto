@@ -131,6 +131,9 @@ fn a_rewound_message_has_its_files_back() {
             "before the server took it"
         );
         desk.answer(&rollback, None);
+        assert!(serve(&files, &mut desk).is_empty(), "before it is over");
+        assert_eq!(text_of(&mut desk, thread), "");
+        desk.roll_back_last_turn(thread);
         assert_eq!(text_of(&mut desk, thread), words);
         settle(&files, &mut desk, thread);
         let came = [("shot.png", Some(true)), ("notes.txt", Some(true))];
@@ -179,7 +182,7 @@ fn a_file_that_is_gone_is_said() {
     store(&files, &sent);
     files.shelf().stored.remove("t-2");
     let rollback = rewind(&mut desk, "a", with("a", &sent));
-    desk.answer(&rollback, None);
+    desk.rewound(&rollback);
     settle(&files, &mut desk, "a");
     assert_eq!(text_of(&mut desk, "a"), "prompt of a");
     let came = [("kept.txt", Some(true)), ("gone.txt", Some(false))];
@@ -211,7 +214,7 @@ fn a_file_lost_elsewhere_names_its_thread() {
     files.open(&mut desk);
     let rollback = rewind(&mut desk, "a", with("a", &[text("t-1", "gone.txt", 5)]));
     desk.select("b");
-    desk.answer(&rollback, None);
+    desk.rewound(&rollback);
     serve(&files, &mut desk);
     assert_eq!(desk.app().composer, "");
     assert!(desk.shows("'gone.txt' could not be copied"));
@@ -238,7 +241,7 @@ fn what_cannot_be_attached_again_is_said() {
         ..with("a", &[unknown, empty])
     };
     let rollback = rewind(&mut desk, "a", message);
-    desk.answer(&rollback, None);
+    desk.rewound(&rollback);
     assert_eq!(text_of(&mut desk, "a"), "Print now");
     assert_eq!(copies(&mut desk, "a"), []);
     assert!(desk.app().composer_contexts.is_empty());
@@ -260,7 +263,7 @@ fn files_alone_come_back_alone() {
         ..with("a", &[text("t-1", "notes.txt", 5)])
     };
     let rollback = rewind(&mut desk, "a", message);
-    desk.answer(&rollback, None);
+    desk.rewound(&rollback);
     assert_eq!(text_of(&mut desk, "a"), "");
     assert_eq!(copies(&mut desk, "a"), [("notes.txt".to_owned(), None)]);
 }
@@ -277,7 +280,7 @@ fn a_dropped_connection_leaves_files_to_ask_for_again() {
         store(&files, &sent);
         let rollback = rewind(&mut desk, "a", with("a", &sent));
         if during_the_copies {
-            desk.answer(&rollback, None);
+            desk.rewound(&rollback);
         }
         desk.drop_connection();
         assert_eq!(text_of(&mut desk, "a"), "prompt of a");
@@ -304,7 +307,7 @@ fn a_file_asked_for_again_has_a_new_address() {
     let sent = [text("t-1", "notes.txt", 5)];
     store(&files, &sent);
     let rollback = rewind(&mut desk, "a", with("a", &sent));
-    desk.answer(&rollback, None);
+    desk.rewound(&rollback);
     // Where to read it is known; the connection drops before it is known where to send it.
     let asked = serve(&files, &mut desk);
     assert_eq!(asked[0].0, "assets.createUrl");
@@ -335,7 +338,7 @@ fn a_file_taken_out_leaves_nothing() {
             ..with("a", &sent)
         };
         let rollback = rewind(&mut desk, "a", message);
-        desk.answer(&rollback, None);
+        desk.rewound(&rollback);
         let gate = files.gate.clone();
         let held = (!done).then(|| gate.lock().expect("the gate"));
         if done {
@@ -380,7 +383,7 @@ fn copies_are_there_at_the_next_run() {
     let sent = [image("t-1", "shot.png"), text("t-2", "late.txt", 5)];
     store(&files, &sent);
     let rollback = rewind(&mut desk, "a", with("a", &sent));
-    desk.answer(&rollback, None);
+    desk.rewound(&rollback);
     let shot = desk.app().composer_files[0].id.clone();
     let done = (shot, "pending-shot".to_owned(), Ok(()));
     desk.app()

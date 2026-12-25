@@ -7,7 +7,7 @@
 //! and the next key must not fall on another thread.
 
 use eframe::egui::{
-    Event, FocusDirection, Id, Key, Modifiers, PointerButton, Rect, Response, Sense, Ui,
+    Context, Event, FocusDirection, Id, Key, Modifiers, PointerButton, Rect, Response, Sense, Ui,
 };
 use pluto_core::thread_groups::Section;
 
@@ -302,8 +302,35 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// Has the keyboard go to the line of the open thread, or of the open draft, else to the first
+    /// one. Whether the list, drawn in this pass, has lines.
+    pub(crate) fn hold_open_line(&mut self, ctx: &Context) -> bool {
+        let pass = ctx.cumulative_pass_nr();
+        if self.organize.lines_at != Some(pass) {
+            return false;
+        }
+        let (kind, id) = match &self.selected {
+            Some(thread) => (Kind::Thread, thread.clone()),
+            None => (Kind::Draft, self.draft_key.clone()),
+        };
+        self.organize.hand = Some(Hand {
+            kind,
+            id,
+            widget: Id::NULL,
+            index: 0,
+            top: None,
+            in_sight: false,
+            awaited: true,
+            naming: false,
+            pass,
+        });
+        ctx.request_repaint();
+        true
+    }
+
     /// Before the list is drawn: finds the line in hand again.
     pub(crate) fn find_hand(&mut self, ui: &Ui, lines: &Lines) {
+        self.organize.lines_at = Some(ui.ctx().cumulative_pass_nr());
         let Some(hand) = &self.organize.hand else {
             return;
         };

@@ -316,7 +316,7 @@ impl App {
         }
         self.markdown_media(asset_requests, opened_media, media_menu);
         if let Some(file) = opened_file {
-            self.open_markdown_file(&file.path);
+            self.open_answer_file(&file.path);
         }
         let shown_height = text_height.min(visible_height);
         let mut bottom = text_top + shown_height;

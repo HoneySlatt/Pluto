@@ -56,6 +56,7 @@ struct Note {
 #[derive(Default)]
 pub struct Scanner {
     previous: HashMap<String, Note>,
+    lists_asides: bool,
 }
 
 /// Something a thread did that the user should hear about.
@@ -68,6 +69,19 @@ pub struct Event {
 }
 
 impl Scanner {
+    /// For a client whose lists hold side chats and workflows' steps among the other threads.
+    pub fn with_asides() -> Self {
+        Self {
+            lists_asides: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the client lists `thread`.
+    fn lists(&self, thread: &Thread) -> bool {
+        thread.is_listed() || (self.lists_asides && !thread.is_subagent())
+    }
+
     /// The events in `threads` since the last scan. A thread seen for the
     /// first time only sets its baseline.
     pub fn scan(&mut self, threads: &[Arc<Thread>]) -> Vec<Event> {
@@ -120,7 +134,18 @@ impl Scanner {
             // subagent or a side chat asks shows on the thread above it. It
             // has a baseline all the same, for a workflow's step, which is
             // listed as soon as it asks.
-            if thread.archived_at.is_some() || !thread.is_listed() {
+            if thread.archived_at.is_some() || !self.lists(thread) {
+                continue;
+            }
+            // Where a side chat is listed too, its thread still says what it asks, once for both.
+            let above = |other: &Arc<Thread>| {
+                other.archived_at.is_none()
+                    && thread.lineage.parent_thread_id.as_ref() == Some(&other.id)
+            };
+            if matches!(state, Status::Approval | Status::Input)
+                && thread.is_side_chat()
+                && threads.iter().any(above)
+            {
                 continue;
             }
             let title = if attention.is_some() && attention != prior.attention {
@@ -244,6 +269,75 @@ mod tests {
             assert!(notes.scan(&[child(lineage, "running")]).is_empty());
             let events = notes.scan(&[child(lineage, "completed")]);
             assert_eq!(events.len(), heard, "{lineage}");
+        }
+    }
+
+    /// The phone lists them among the others: their end is heard there, and what a side chat asks
+    /// is heard once, on its thread as long as that is listed.
+    #[test]
+    fn side_chats_and_workflow_steps_are_heard_where_they_are_listed() {
+        let child = |lineage: &str, status: &str, asks: bool| {
+            let mut raw = serde_json::json!({"id": "c", "title": "Aside", "latestRunId": "r",
+                "status": status, "latestRunCompletedAt": "2026-10-28T10:07:00.000Z",
+                "lineage": {"parentThreadId": "a", "rootThreadId": "a",
+                    "relationshipToParent": "fork"}});
+            if asks {
+                raw["pendingRuntimeRequest"] =
+                    serde_json::json!({"id": "q", "kind": "command", "createdAt": ""});
+            }
+            match lineage {
+                "subagent" => raw["lineage"]["relationshipToParent"] = "subagent".into(),
+                _ => raw["lineage"][lineage] = true.into(),
+            }
+            Arc::new(Thread::from_shell(&raw).expect("a shell thread"))
+        };
+        let parent = |asks: bool| {
+            let mut parent = (*thread("a", None)).clone();
+            parent.pending_subagent_request = asks.then(|| "approval".into());
+            Arc::new(parent)
+        };
+        for (lineage, end, ask, alone) in [
+            ("sideChat", true, vec!["a"], vec!["c"]),
+            // Its thread says nothing of a step.
+            ("workflowStep", true, vec!["c"], vec!["c"]),
+            ("subagent", false, vec!["a"], vec![]),
+        ] {
+            for (status, title) in [
+                ("completed", "Thread completed"),
+                ("failed", "Thread failed"),
+            ] {
+                let mut notes = Scanner::with_asides();
+                assert!(notes.scan(&[child(lineage, "running", false)]).is_empty());
+                let events = notes.scan(&[child(lineage, status, false)]);
+                let titles: Vec<_> = events.iter().map(|event| event.title).collect();
+                let wanted: &[&str] = if end { &[title] } else { &[] };
+                assert_eq!(titles, wanted, "{lineage}");
+                assert!(notes.scan(&[child(lineage, status, false)]).is_empty());
+            }
+            let heard = |before: &[Arc<Thread>], after: &[Arc<Thread>]| {
+                let mut notes = Scanner::with_asides();
+                assert!(notes.scan(before).is_empty());
+                let events = notes.scan(after).into_iter();
+                events.map(|event| event.thread_id).collect::<Vec<_>>()
+            };
+            let running = child(lineage, "running", false);
+            let asks = child(lineage, "waiting", true);
+            let before = [parent(false), running.clone()];
+            let after = [parent(lineage != "workflowStep"), asks.clone()];
+            assert_eq!(heard(&before, &after), ask, "{lineage}");
+            assert_eq!(
+                heard(&[running], &[asks]),
+                alone,
+                "{lineage} without its thread"
+            );
+            let archived = |thread: &Arc<Thread>| {
+                let mut thread = (**thread).clone();
+                thread.archived_at = Some("2026-10-28T10:00:00.000Z".into());
+                Arc::new(thread)
+            };
+            let before = [archived(&before[0]), before[1].clone()];
+            let after = [archived(&after[0]), after[1].clone()];
+            assert_eq!(heard(&before, &after), alone, "{lineage}, archived thread");
         }
     }
 

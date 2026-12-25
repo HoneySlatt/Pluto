@@ -86,6 +86,16 @@ impl KeybindingEdit {
     fn dirty(&self, row: &KbRow) -> bool {
         self.draft != row.key
     }
+
+    #[cfg(test)]
+    pub(crate) fn record(&mut self) {
+        self.recording = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded(&self) -> &str {
+        &self.draft
+    }
 }
 
 /// `shortcutToKeybindingInput`: `{modKey, shiftKey, key: "k"}` reads `mod+shift+k`.
@@ -150,13 +160,18 @@ const CUT_COMMANDS: [&str; 3] = ["theme.select", "appearance.cycle", "themeEdito
 
 /// The commands that T3 has and that Pluto's server from before it lacks: that one refuses a shortcut
 /// for them, and binds none of them.
-const LATER_COMMANDS: [&str; 10] = [
+const LATER_COMMANDS: [&str; 15] = [
+    "workspace.focusNext",
+    "workspace.focusPrevious",
     "terminal.previous",
     "terminal.next",
     "preview.find",
     "composer.decreaseEffort",
     "composer.increaseEffort",
     "composer.sendAndNextThread",
+    "chat.citeSelection",
+    "thread.previousTurn",
+    "thread.nextTurn",
     "thread.recent.next",
     "thread.recent.previous",
     "thread.toggleRead",
@@ -964,6 +979,12 @@ impl App {
         }
     }
 
+    /// The next key pressed is a shortcut to record, whatever else it does.
+    pub(crate) fn records_a_shortcut(&self) -> bool {
+        let edits = [&self.keybinding_edit, &self.new_keybinding];
+        edits.into_iter().flatten().any(|edit| edit.recording)
+    }
+
     /// The edit state of a binding row or of the add-binding row.
     fn edit_slot(&mut self, row: &str) -> &mut Option<KeybindingEdit> {
         if row == NEW_ROW {
@@ -1020,6 +1041,10 @@ const EFFORT: &str = "(!terminalFocus && !previewFocus) && (!editableFocus || co
 /// `DEFAULT_KEYBINDINGS` (`shared/keybindings.ts`): key, command, when.
 const DEFAULTS: &[(&str, &str, &str)] = &[
     ("mod+b", "sidebar.toggle", ""),
+    ("f6", "workspace.focusNext", ""),
+    ("shift+f6", "workspace.focusPrevious", ""),
+    ("mod+f6", "workspace.focusNext", ""),
+    ("mod+shift+f6", "workspace.focusPrevious", ""),
     ("mod+[", "navigation.back", "!terminalFocus"),
     ("mod+]", "navigation.forward", "!terminalFocus"),
     ("mod+j", "terminal.toggle", ""),
@@ -1251,6 +1276,52 @@ mod tests {
         // They came with T3 0.1.17, and Pluto's server from before it has neither.
         for command in ["thread.recent.next", "thread.recent.previous"] {
             assert!(LATER_COMMANDS.contains(&command));
+        }
+    }
+
+    /// F6, with Ctrl or without, is T3's own; a turn and a citation wait for the reader's.
+    #[test]
+    fn the_keys_of_the_window_and_of_the_turns_are_listed_as_in_t3() {
+        let key = |command: &str, held: &[&str]| {
+            let mut shortcut = json!({"key": "f6"});
+            for held in held {
+                shortcut[held] = json!(true);
+            }
+            json!({"command": command, "shortcut": shortcut})
+        };
+        let (next, previous) = ("workspace.focusNext", "workspace.focusPrevious");
+        let rows = build_rows(
+            &json!([
+                key(next, &[]),
+                key(previous, &["shiftKey"]),
+                key(next, &["modKey"]),
+                key(previous, &["modKey", "shiftKey"]),
+            ]),
+            |_| String::new(),
+        );
+        assert!(
+            rows.iter()
+                .all(|row| !row.custom && row.conflicts.is_empty())
+        );
+        let listed = |command: &str| {
+            let of_it = rows.iter().filter(|row| row.command == command);
+            let keys: Vec<&str> = of_it.map(|row| row.key.as_str()).collect();
+            (command_label(command), keys.join(" "))
+        };
+        let wanted = [
+            (next, "Focus Next Workspace Area", "f6 mod+f6"),
+            (
+                previous,
+                "Focus Previous Workspace Area",
+                "shift+f6 mod+shift+f6",
+            ),
+            ("thread.previousTurn", "Thread: Previous Turn", ""),
+            ("thread.nextTurn", "Thread: Next Turn", ""),
+            ("chat.citeSelection", "Chat: Cite Selection", ""),
+        ];
+        for (command, label, keys) in wanted {
+            assert_eq!(listed(command), (label.to_owned(), keys.to_owned()));
+            assert!(rows.iter().any(|row| row.command == command));
         }
     }
 

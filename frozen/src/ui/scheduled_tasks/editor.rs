@@ -46,7 +46,7 @@ impl App {
             draft.follow(task);
         }
         let live = self.scheduled_task_live(&draft);
-        let choices = self.scheduled_choices(&draft);
+        let choices = self.scheduled_choices(&draft, &live);
         let mut open = self.open_menu.take();
         let mut asked = draft.rotation == Some(Rotation::Asked);
         if asked && (!live.rotates() || live.refused(&draft)) {
@@ -126,17 +126,18 @@ impl App {
         self.scheduled.editor = Some(draft);
     }
 
-    fn scheduled_choices(&self, draft: &Draft) -> Choices {
-        // The chosen project stays listed after it is archived.
-        let chosen = self
-            .state
-            .project(&draft.project_id)
-            .filter(|project| project.archived_at.is_some());
+    fn scheduled_choices(&self, draft: &Draft, live: &Live) -> Choices {
+        // The project chosen, and the task's own, stay listed after they are archived.
+        let saved = live.task.as_ref().map(|task| &task["projectId"]);
+        let kept = self.state.projects.iter().filter(|project| {
+            let own = saved.is_some_and(|id| *id == project.id);
+            project.archived_at.is_some() && (own || project.id == draft.project_id)
+        });
         let scope = self.settings_project_ref();
         let projects = self
             .pickable_projects()
             .into_iter()
-            .chain(chosen)
+            .chain(kept)
             .filter(|project| scope.is_none_or(|scope| scope.id == project.id))
             .map(|project| (project.id.clone(), project.title.clone()))
             .collect();

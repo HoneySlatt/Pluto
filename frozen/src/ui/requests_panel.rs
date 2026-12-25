@@ -897,9 +897,11 @@ impl App {
     /// Whether the keys are not for the thread being drawn: a dialog, a menu or the large video is
     /// over it, or the other thread is the active one.
     pub(crate) fn thread_covered(&self, ui: &Ui) -> bool {
-        if !self.pane_has_keys() {
-            return true;
-        }
+        !self.pane_has_keys() || self.floats_over(ui)
+    }
+
+    /// Whether a dialog, a menu or the large video is over the window.
+    pub(crate) fn floats_over(&self, ui: &Ui) -> bool {
         // These float over the thread and leave the keys alone until a field
         // of theirs has the focus.
         let passive = [

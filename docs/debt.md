@@ -44,9 +44,6 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - `pluto_core::durable::write`, which the clients use today, flushes a folder's entry by opening
   the folder, which works on Linux and Android alone; M2.0's durable write is designed for
   Windows and macOS too.
-- An answer's row in `pluto-core`'s timeline holds its changed files twice: `changes`, the old shape,
-  which `pluto-ffi` reads, and `run_changes`, by repository. The old one goes with the Android app's
-  next change, or with the app.
 - The answers typed for a question of a deleted thread stay in `drafts.json`, like its draft.
 - The JSON sent with a secret answer is not erased from memory after sending, where the typed value is.
 - An approval's command is drawn whole, however long: one of a megabyte slows its frames. T3 cuts the
@@ -204,6 +201,16 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   copies that egui, the socket and the clipboard made of a key are freed, not wiped. A large paste
   still being searched when Pluto quits is lost, and two found in one frame may bear the same name.
   The search of 384 KiB takes 0.1 to 1.3 ms, taken on a busy machine: to measure at rest.
+- A screen reader hears the state of answers and requests, the toasts and a thread's error, as T3's
+  "Status only"; not yet the messages and steps themselves (a setting of T3's), nor most errors
+  inside dialogs and forms. Some controls have neither a name nor a focus ring. No real screen
+  reader has been listened to.
+- The keys of the older server bind none of F6, Shift+F6, the previous and next turn, and "Cite the
+  selection": until the new one, only the palette reaches them.
+- After "Change server", a terminal opened on the first server stays still once back on it, and a
+  file attached to words not sent yet keeps the upload of the server left. What was typed in a file
+  and not saved waits for its own server in memory only: quitting loses it, as it loses what was
+  typed in the last 500 ms.
 - The client's settings file holds every key, the ones never touched included
   (`save_client_settings`). A default that changes later reaches new installs only: an install
   that saved its settings once keeps the old value, as if chosen. Seen with the follow-up

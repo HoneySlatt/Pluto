@@ -2428,6 +2428,12 @@ impl App {
             );
             return;
         }
+        // `start_turn` asks it too, once the words have left the composer.
+        if let Some(thread) = self.selected.clone().filter(|_| !draft)
+            && !self.may_write_to(&thread)
+        {
+            return;
+        }
         self.name_copies();
         if self.waits_for_skill_text(draft) || self.send_aside() || self.send_command(draft) {
             return;
@@ -2799,9 +2805,9 @@ impl App {
     /// Sends a message: persists its images, then declines the approvals that
     /// it answers, then each command it waits on, then the message
     /// (`startThreadTurn`). False when nothing leaves, as the thread left for
-    /// another machine, its agent takes no message (`may_start_turn`), its
-    /// folder is missing or turns may not start in this run: what was typed for
-    /// it stays, or comes back.
+    /// another machine, it is being rewound or its agent takes no message
+    /// (`may_start_turn_in`), its folder is missing or turns may not start in
+    /// this run: what was typed for it stays, or comes back.
     pub(crate) fn start_turn(&mut self, mut send: TurnSend) -> bool {
         if !self.may_leave(&send) {
             return false;
@@ -2853,7 +2859,7 @@ impl App {
     pub(crate) fn may_leave(&mut self, send: &TurnSend) -> bool {
         if !self.may_send_to(&send.thread_id)
             || !self.may_start_in_folder(&send.thread_id)
-            || !self.may_start_turn(&send.instance_id())
+            || !self.may_start_turn_in(&send.thread_id, &send.instance_id())
         {
             self.give_back(&send.send_key());
             return false;

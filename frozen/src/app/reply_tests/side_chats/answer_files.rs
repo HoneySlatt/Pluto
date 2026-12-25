@@ -538,7 +538,9 @@ fn a_question_that_takes_no_file_says_so() {
         assert_eq!(held(&mut desk, thread), (0, 0));
         desk.app().status = None;
         desk.steps(1);
-        desk.harness.get_by_label(TOO_OLD).click();
+        // The button: the notice's words are read out as well.
+        let button = egui::accesskit::Role::Button;
+        desk.harness.get_by_role_and_label(button, TOO_OLD).click();
         desk.steps(2);
         assert_eq!(
             desk.app().drafts.questions.readings(),

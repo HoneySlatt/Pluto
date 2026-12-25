@@ -58,6 +58,8 @@ pub(crate) struct TimelineView {
     pub revealed: Option<String>,
     /// The first message or plan in view (find's reading position).
     pub first_entry: Option<String>,
+    /// The turn a key asks for: the next one, or the one before.
+    pub turn: Option<bool>,
     /// When the view stopped following the end (the Scroll to end pill
     /// shows 150ms later).
     pub away_since: Option<f64>,
@@ -167,6 +169,7 @@ impl TimelineView {
         self.seen.clear();
         self.header = 0.0;
         self.revealed = None;
+        self.turn = None;
         // Heights are kept by message and turn ids, so threads opened again
         // come back measured; the map is dropped once it grows large.
         if self.heights.len() > 5000 {

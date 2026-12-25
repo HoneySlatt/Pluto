@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use crate::app::{App, PanelTab};
 use crate::protocol::{Action, Connection, Event, Route};
 
+mod task_folder;
+
 const AT: &str = "2026-12-01T10:00:00.000Z";
 const CWD: &str = "/fixture/demo";
 const COMMITS: &str = "review.getBranchCommits";
@@ -211,6 +213,10 @@ impl Client {
 
     fn shows(&self, wanted: &str) -> bool {
         self.find(wanted).is_some()
+    }
+
+    fn shows_part(&self, wanted: &str) -> bool {
+        self.texts().iter().any(|(text, _)| text.contains(wanted))
     }
 
     fn rect(&self, wanted: &str) -> Rect {

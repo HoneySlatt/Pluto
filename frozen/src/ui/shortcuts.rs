@@ -7,10 +7,12 @@
 //! threads, the terminal drawer and its split, new and close, going round
 //! the terminals, the right panel and diff toggles, closing a surface and
 //! reopening it, thread traversal, jumps and the history (back, forward),
-//! undo, settle, pin, read and unread, a new title, copying the thread's
-//! reference, steering and editing queued messages, the model picker and
-//! the composer's mode, effort and its steps, workspace, branch, previous
-//! worktree, stash and dictation, and find on the browser's page.
+//! undo, settle, pin, read and unread, a new title, the turn before and the
+//! next one, citing the selection, copying the thread's reference, steering and
+//! editing queued messages, the model picker and the composer's mode, effort
+//! and its steps, workspace, branch, previous worktree, stash and dictation,
+//! find on the browser's page, and going round the parts of the window, in the
+//! settings too (`App::go_round`).
 //! A project action's shortcut (`script.<id>.run`) runs it.
 //! The alternate sends are the composer's own (`App::composer`'s keys).
 //! A page that stands in place of the thread hides it from its keys (`App::is_out_of_sight`).
@@ -134,6 +136,12 @@ fn gives_way(binding: &Value, context: &[(&str, bool)]) -> bool {
         && others.iter().all(|key| shortcut[key] != true)
 }
 
+/// F1 and the others, which write nothing.
+fn is_function_key(key: Key) -> bool {
+    let number = key.name().strip_prefix('F').map(str::parse::<u8>);
+    number.is_some_and(|number| number.is_ok())
+}
+
 /// Whether a key is a shortcut of the recent threads, and then whether it goes backwards.
 pub(crate) fn recent_direction(
     bindings: &Value,
@@ -242,8 +250,11 @@ pub(crate) fn effective_shortcut(
 fn of_the_active_thread(command: &str) -> bool {
     let its_own = [
         "chat.find",
+        "chat.citeSelection",
         "thread.copyReference",
         "thread.toggleRead",
+        "thread.previousTurn",
+        "thread.nextTurn",
         "thread.steerQueuedMessage",
         "thread.editQueuedMessage",
     ];
@@ -299,7 +310,7 @@ impl App {
         for (key, physical, modifiers) in presses {
             // Plain keys only count where a binding asks for them (the usage
             // page's c/t/l) and never while typing.
-            if !modifiers.ctrl && !modifiers.alt && focused {
+            if !modifiers.ctrl && !modifiers.alt && focused && !is_function_key(key) {
                 continue;
             }
             let Some(command) = resolve(
@@ -322,6 +333,16 @@ impl App {
                 // In the open project filter, the key is the highlighted project's.
                 "thread.pin" if self.pin_highlighted_project() => true,
                 hidden if self.is_out_of_sight(hidden) => false,
+                // What is over the window keeps the key, which has no other use there.
+                "workspace.focusNext" | "workspace.focusPrevious" => {
+                    self.go_round(ui, command == "workspace.focusNext");
+                    true
+                }
+                "thread.previousTurn" | "thread.nextTurn" | "chat.citeSelection"
+                    if self.floats_over(ui) || !self.active_thread_in_sight() =>
+                {
+                    false
+                }
                 // What these change shows behind the menu, the dialog or the panel that is open; no
                 // command of a thread runs under the palette (`run_command`).
                 "thread.toggleRead" | "thread.regenerateTitle"
@@ -369,6 +390,31 @@ impl App {
         }
     }
 
+    /// The settings stand in the window's place, and their own keys with them: only those that go
+    /// round its parts are read there. Not while a shortcut is being recorded.
+    pub(crate) fn settings_shortcuts(&mut self, ui: &Ui) {
+        if self.records_a_shortcut() {
+            return;
+        }
+        let context = [
+            ("isDesktop", true),
+            ("editableFocus", ui.ctx().text_edit_focused()),
+        ];
+        for (key, physical, modifiers) in presses(ui) {
+            let keys = event_keys(key, physical, modifiers);
+            let bindings = &self.state.config["keybindings"];
+            let typed = !modifiers.ctrl && !modifiers.alt && !is_function_key(key);
+            let command = resolve(bindings, &keys, modifiers, &context).filter(|_| !typed);
+            let forward = match command.as_deref() {
+                Some("workspace.focusNext") => true,
+                Some("workspace.focusPrevious") => false,
+                _ => continue,
+            };
+            self.go_round(ui, forward);
+            ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
+        }
+    }
+
     /// Whether the key that sends the message of the open thread, then opens the next one, was
     /// pressed in its composer. It is read here, where the message is, and by no other.
     pub(crate) fn send_and_next_pressed(&self, ui: &Ui) -> bool {
@@ -406,6 +452,8 @@ impl App {
                 | "thread.next"
                 | "navigation.back"
                 | "navigation.forward"
+                | "workspace.focusNext"
+                | "workspace.focusPrevious"
         ) || command.starts_with("thread.jump.")
             || command.starts_with("thread.recent.")
             || command.starts_with("usage.");
@@ -551,6 +599,9 @@ impl App {
                         .description(value),
                 );
             }
+            "thread.previousTurn" => return self.go_to_turn(false),
+            "thread.nextTurn" => return self.go_to_turn(true),
+            "chat.citeSelection" => return self.ask_to_cite(),
             "thread.toggleRead" => return self.toggle_read(),
             "thread.regenerateTitle" => return self.regenerate_title(),
             "preview.find" => self.find_on_page(),
@@ -677,6 +728,16 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// `thread.previousTurn` and `thread.nextTurn`: the conversation goes there as it is drawn.
+    pub(crate) fn go_to_turn(&mut self, forward: bool) -> bool {
+        let view = &mut self.timeline_view;
+        let shown = self.selected.as_ref() == Some(&view.thread_id) && view.viewport > 0.0;
+        if shown {
+            view.turn = Some(forward);
+        }
+        shown
     }
 
     /// `thread.toggleRead`: a finished answer not seen yet is, else the thread is unread again.

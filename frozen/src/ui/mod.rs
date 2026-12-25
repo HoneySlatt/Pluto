@@ -2,6 +2,7 @@ pub mod accent_picker;
 pub mod access_settings;
 pub mod action_editor;
 pub mod agent_requests;
+pub(crate) mod announcer;
 pub mod attachments;
 pub mod backdrop;
 pub mod branch_picker;

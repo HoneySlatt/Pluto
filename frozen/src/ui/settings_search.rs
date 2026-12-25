@@ -1461,6 +1461,8 @@ const AFTER: &[Item] = &[
 
 /// `STATIC_KEYBINDING_COMMANDS` with their `DEFAULT_KEYBINDINGS` keys.
 const KEYBINDINGS: &[(&str, &[&str])] = &[
+    ("workspace.focusNext", &["f6", "mod+f6"]),
+    ("workspace.focusPrevious", &["shift+f6", "mod+shift+f6"]),
     ("sidebar.toggle", &["mod+b"]),
     ("threadPanel.toggle", &["mod+shift+b"]),
     ("navigation.back", &["mod+["]),
@@ -1503,6 +1505,7 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("chat.newLocal", &["mod+shift+n"]),
     ("chat.newWithoutProject", &["mod+alt+n"]),
     ("chat.find", &["mod+f"]),
+    ("chat.citeSelection", &[]),
     ("editor.openFavorite", &["mod+o"]),
     ("usage.cost", &["c"]),
     ("usage.tokens", &["t"]),
@@ -1528,6 +1531,8 @@ const KEYBINDINGS: &[(&str, &[&str])] = &[
     ("thread.editQueuedMessage", &["alt+arrowup"]),
     ("thread.previous", &["mod+shift+["]),
     ("thread.next", &["mod+shift+]"]),
+    ("thread.previousTurn", &[]),
+    ("thread.nextTurn", &[]),
     ("thread.recent.next", &[]),
     ("thread.recent.previous", &[]),
     ("thread.copyReference", &["mod+shift+c"]),

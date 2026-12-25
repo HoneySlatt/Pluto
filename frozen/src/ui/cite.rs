@@ -42,6 +42,10 @@ pub(crate) struct CiteState {
     pending: Option<Pending>,
     /// The Cite button.
     toolbar: Option<Toolbar>,
+    /// The palette was pressed over it: once closed, what it cites is selected no more.
+    pressed_over: bool,
+    /// A key, or the palette, presses it.
+    asked: bool,
     /// The comment editor of a composer citation.
     pub(crate) comment: Option<CommentEditor>,
     /// A cited source being revealed.
@@ -918,7 +922,10 @@ impl App {
             )
         });
         let plugin = ui.ctx().plugin::<CopyCleanup>();
-        if pressed {
+        if pressed && self.palette.open {
+            // The palette may be about to cite it.
+            self.cite.pressed_over = true;
+        } else if pressed {
             // In a narrow window the panel lies over the main thread's answers.
             self.cite.press = pointer.filter(|at| self.reaches_pane(*at));
             let on_toolbar =
@@ -934,6 +941,10 @@ impl App {
                 self.cite.toolbar = None;
                 self.cite.pending = None;
             }
+        }
+        if !self.palette.open && !self.cite.asked {
+            let pressed_over = std::mem::take(&mut self.cite.pressed_over);
+            self.cite.toolbar.take_if(|_| pressed_over);
         }
         if escape || scrolled {
             self.cite.toolbar = None;
@@ -1105,6 +1116,7 @@ impl App {
 
     /// The buttons at the selection and the comment editor, over everything.
     pub(crate) fn cite_overlays(&mut self, ui: &mut Ui) {
+        let asked = std::mem::take(&mut self.cite.asked);
         if let Some(toolbar) = self.cite.toolbar.take() {
             let (cite_rect, ask_rect) = self.toolbar_buttons(ui, &toolbar);
             let enabled = !toolbar.too_long();
@@ -1122,13 +1134,25 @@ impl App {
             // One side chat starts at a time: refused, the selection stays.
             if ask && self.ask_in_side_chat(&toolbar.citation.serialize()) {
                 clear_selection(ui);
-            } else if cite {
+            } else if cite || asked {
                 self.cite_toolbar(ui, toolbar);
             } else {
                 self.cite.toolbar = Some(toolbar);
             }
         }
         self.citation_comment_editor(ui);
+    }
+
+    /// Whether the thread being drawn has a selection that its Cite button would cite.
+    pub(crate) fn can_cite(&self) -> bool {
+        let toolbar = self.cite.toolbar.as_ref();
+        toolbar.is_some_and(|toolbar| !toolbar.too_long())
+    }
+
+    /// `chat.citeSelection`: presses the Cite button, when it is there to be pressed.
+    pub(crate) fn ask_to_cite(&mut self) -> bool {
+        self.cite.asked = self.can_cite();
+        self.cite.asked
     }
 
     /// `citeAssistantText`: the citation goes into the composer at its

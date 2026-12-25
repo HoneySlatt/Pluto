@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::theme;
+use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
 const DEBOUNCE: Duration = Duration::from_millis(500); // FILE_SAVE_DEBOUNCE_MS
@@ -54,6 +55,8 @@ pub(crate) struct CodeArea<'a> {
 #[derive(Default)]
 pub(crate) struct Edits {
     files: HashMap<String, Edit>,
+    /// What was not saved yet on the other servers, by address.
+    elsewhere: HashMap<String, HashMap<String, Edit>>,
 }
 
 impl Edits {
@@ -74,6 +77,32 @@ impl Edits {
             focused_once: false,
             failed: false,
         });
+    }
+
+    /// A save on its way may not have arrived: it leaves again with the next connection.
+    pub(crate) fn connection_lost(&mut self) {
+        for edit in self.files.values_mut() {
+            edit.saving = None;
+        }
+    }
+
+    /// The server `next` in place of `left`: what was typed for one is never written on the other,
+    /// and waits until it is connected to again. The names of the files that wait.
+    pub(crate) fn change_server(&mut self, left: &str, next: &str) -> Vec<String> {
+        self.connection_lost();
+        let mut unsaved = std::mem::take(&mut self.files);
+        // One that was refused is tried once more on return, as is said.
+        unsaved.retain(|_, edit| {
+            edit.failed = false;
+            edit.revision != edit.confirmed
+        });
+        let name = |key: &String| key.rsplit(['/', '\0']).next().map(str::to_owned);
+        let names = unsaved.keys().filter_map(name).collect();
+        if !unsaved.is_empty() {
+            self.elsewhere.insert(left.to_owned(), unsaved);
+        }
+        self.files = self.elsewhere.remove(next).unwrap_or_default();
+        names
     }
 }
 
@@ -280,6 +309,10 @@ impl App {
     /// `FileSaveCoordinator`, for every edited file (shown or not): one
     /// save at a time, the newest text after a quiet 500ms.
     pub(crate) fn flush_file_edits(&mut self, ctx: &egui::Context) {
+        // Without a connection the edits wait for the next one.
+        if !self.connected() {
+            return;
+        }
         let mut saves = Vec::new();
         for (key, edit) in &mut self.edits.files {
             if edit.revision == edit.confirmed || edit.saving.is_some() || edit.failed {
@@ -300,6 +333,19 @@ impl App {
         for (request, payload) in saves {
             self.send_request(request, "projects.writeFile", payload);
         }
+    }
+
+    /// `forget_server`'s part: the edits of the server `left` do not follow to `next`.
+    pub(crate) fn leave_file_edits(&mut self, left: &str, next: &str) {
+        let unsaved = self.edits.change_server(left, next);
+        let title = match unsaved.as_slice() {
+            [] => return,
+            [name] => format!("{name} is not saved"),
+            names => format!("{} files are not saved", names.len()),
+        };
+        let toast = Toast::new(Kind::Warning, title);
+        let when = format!("What you typed is written once you are back on {left}.");
+        self.toasts.add(toast.description(when));
     }
 
     /// A save's answer: the read shows the saved text, or the failure.
@@ -327,7 +373,7 @@ impl App {
             }
             Err(error) => {
                 edit.failed = true;
-                self.notify(crate::ui::toasts::Kind::Error, error.clone());
+                self.notify(Kind::Error, error.clone());
             }
         }
         true

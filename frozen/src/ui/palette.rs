@@ -331,6 +331,74 @@ impl App {
             .collect()
     }
 
+    /// The parts of the window (`action:workspace-focus`), then what a key does in the thread
+    /// behind the palette, the one that has the keys. T3 gives those keys no entry here.
+    fn places_to_go(&mut self) -> Vec<Item> {
+        let mut places = vec![
+            (
+                "workspace.focusNext",
+                Item::new(
+                    "monitor",
+                    "Focus Next Workspace Area",
+                    Action::Call(|app| app.go_round_after_palette(true)),
+                ),
+                ["accessibility", "navigation", "focus", "f6"].as_slice(),
+            ),
+            (
+                "workspace.focusPrevious",
+                Item::new(
+                    "monitor",
+                    "Focus Previous Workspace Area",
+                    Action::Call(|app| app.go_round_after_palette(false)),
+                ),
+                ["accessibility", "navigation", "focus", "f6"].as_slice(),
+            ),
+        ];
+        let in_sight = self.selected.is_some()
+            && self.page.is_none()
+            && self.settings_page.is_none()
+            && self.active_thread_in_sight();
+        if in_sight {
+            let previous = Action::Call(|app| {
+                app.in_active_pane(|app| app.go_to_turn(false));
+            });
+            let next = Action::Call(|app| {
+                app.in_active_pane(|app| app.go_to_turn(true));
+            });
+            let terms = ["turn", "message", "prompt", "scroll"].as_slice();
+            places.push((
+                "thread.previousTurn",
+                Item::new("arrow-up", "Go to previous turn", previous),
+                terms,
+            ));
+            places.push((
+                "thread.nextTurn",
+                Item::new("arrow-down", "Go to next turn", next),
+                terms,
+            ));
+        }
+        if in_sight && self.in_active_pane(|app| app.can_cite()) == Some(true) {
+            let cite = Action::Call(|app| {
+                app.in_active_pane(App::ask_to_cite);
+            });
+            places.push((
+                "chat.citeSelection",
+                Item::new("quote", "Cite selection", cite),
+                ["cite", "quote", "selection"].as_slice(),
+            ));
+        }
+        let bindings = &self.state.config["keybindings"];
+        let label =
+            |command: &str| crate::ui::shortcuts::effective_shortcut_label(bindings, command, &[]);
+        let named = places.into_iter().map(|(command, mut item, terms)| {
+            item.terms
+                .extend(terms.iter().map(|term| (*term).to_owned()));
+            item.shortcut = label(command).map(Cow::from);
+            item
+        });
+        named.collect()
+    }
+
     /// The visible groups, and the message shown when there are none.
     fn palette_groups(&mut self) -> (Vec<Group>, Option<String>) {
         let query = Zeroizing::new(self.palette.query.trim().to_owned());
@@ -507,6 +575,7 @@ impl App {
                 );
                 usage.shortcut = Some("Ctrl+U".into());
                 actions.push(usage);
+                actions.extend(self.places_to_go());
                 actions.push(Item::new(
                     "settings",
                     "Open settings",

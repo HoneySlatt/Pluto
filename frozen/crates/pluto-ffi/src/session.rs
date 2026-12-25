@@ -256,13 +256,13 @@ impl Session {
             .find(|p| self.project_space(p) == space)
     }
 
-    /// The code projects, by title.
+    /// The code projects a thread can start in, by title: those archived are offered nowhere.
     pub fn code_projects(&self) -> Vec<&Project> {
         let mut projects: Vec<&Project> = self
             .state
             .projects
             .iter()
-            .filter(|p| self.project_space(p) == Space::Code)
+            .filter(|p| p.archived_at.is_none() && self.project_space(p) == Space::Code)
             .collect();
         projects.sort_by_key(|p| p.title.to_lowercase());
         projects

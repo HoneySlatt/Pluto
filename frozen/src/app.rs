@@ -333,6 +333,7 @@ pub struct App {
     /// Toasts, newest last.
     pub(crate) toasts: crate::ui::toasts::Toasts,
     pub(crate) thread_notifications: crate::ui::thread_notifications::ThreadNotifications,
+    pub(crate) announcer: crate::ui::announcer::Announcer,
     /// The header's git actions: what runs, its menu and dialogs.
     pub(crate) git: crate::ui::git_actions::GitActions,
     /// Proposed plan cards: folds, menu and save dialog.
@@ -995,6 +996,7 @@ impl App {
             media_pending: None,
             toasts: Default::default(),
             thread_notifications: Default::default(),
+            announcer: Default::default(),
             git: Default::default(),
             plans: Default::default(),
             publish: None,
@@ -1330,6 +1332,8 @@ impl App {
         if let Some(message) = disconnected {
             // What was on its way may not have arrived: it comes back.
             self.replies_lost();
+            self.files.connection_lost();
+            self.edits.connection_lost();
             self.side_chats_lost();
             self.answers_lost();
             self.provider_saves_lost();
@@ -1380,14 +1384,16 @@ impl App {
             return;
         }
         self.finish_reply(id, Some(&message));
-        let rewound = self.rewind_done(id, Some(&message));
+        let unconfirmed = self.rewind_done(id, Some(&message));
         if self.turn_command_done(id, false) {
             // It never left: it waited on this command.
             self.refused(format!("Message not sent: {message}"), true);
         } else if self.give_back(&format!("command:{id}")) {
             self.refused(not_done("Message not sent", &message), true);
+        } else if unconfirmed {
+            self.refused(crate::ui::rewind::UNCONFIRMED.into(), true);
         } else {
-            self.refused(message, rewound);
+            self.refused(message, false);
         }
     }
 
@@ -2234,7 +2240,9 @@ impl App {
         // What was written in the panel is a draft of that server's thread, not of the next one's.
         let left = self.shell_server.take();
         let left = left.unwrap_or_else(|| self.connect.server.clone());
-        let next = std::mem::replace(&mut self.connect.server, left);
+        let next = std::mem::replace(&mut self.connect.server, left.clone());
+        self.leave_file_edits(left.trim(), next.trim());
+        self.files.forget_server();
         self.close_pane();
         self.forget_side_chats();
         self.connect.server = next;
@@ -2250,6 +2258,7 @@ impl App {
         self.recent = Default::default();
         self.subagents = Default::default();
         self.run_stops = Default::default();
+        self.announcer.forget_server();
         self.thread_retry.clear();
         self.streams.clear();
         self.vcs = None;
@@ -2353,6 +2362,7 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self) {
         self.voice.stop();
+        self.rewinds_lost();
         self.save_drafts();
         if self.prs.unsaved() {
             save_ui_state(self);
@@ -2410,6 +2420,7 @@ impl eframe::App for App {
         self.next_turn(ui.ctx());
         self.watch_side_chat_start(ui.ctx());
         self.poll_events();
+        self.follow_rewinds(ui.ctx());
         self.take_finished_uploads();
         self.poll_thread_find(ui.ctx());
         self.thread_notifications(ui.ctx());
@@ -2456,6 +2467,7 @@ impl eframe::App for App {
         match self.screen {
             Screen::Connect => self.connect_screen(ui, rect),
             Screen::Main if self.settings_page.is_some() => {
+                self.settings_shortcuts(ui);
                 self.settings_screen(ui, rect);
                 self.status_toast(ui, rect);
                 self.memory_edit_dialog(ui, rect);
@@ -2589,6 +2601,10 @@ impl eframe::App for App {
                 self.voice_setup_dialog(ui, rect);
             }
         }
+        if self.screen == Screen::Main {
+            self.follow_areas(ui, rect);
+        }
+        self.announce(ui.ctx());
         // On every screen: what no longer shows a command's output or the local servers no longer
         // asks for them.
         self.command_outputs_end_frame();
@@ -2750,11 +2766,12 @@ impl App {
 impl App {
     /// Opens the diff panel on a run's changes, revealing (expanding) `file`.
     pub(crate) fn open_diff(&mut self, run_id: &str, file: Option<String>) {
+        // A repository's checkpoint has no turn: the run's own one tells it.
         let count = self.current_detail().and_then(|d| {
             d.checkpoints
                 .iter()
-                .find(|c| c.run_id.as_deref() == Some(run_id))
-                .and_then(|c| c.app_run_ordinal)
+                .filter(|c| c.run_id.as_deref() == Some(run_id))
+                .find_map(|c| c.app_run_ordinal)
         });
         if let (Some(count), Some(thread)) = (count, self.selected.clone()) {
             self.diff_scopes
@@ -2850,6 +2867,8 @@ impl App {
             || self.worktree_setup_result(&key, &result)
             || self.commit_result(&key, &result)
             || self.diff_folders_result(&key, &result)
+            || self.answer_file_result(&key, &result)
+            || self.rewind_folder_result(&key, &result)
         {
             return;
         }

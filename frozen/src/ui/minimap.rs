@@ -22,6 +22,35 @@ pub(crate) struct Item<'a> {
 /// `TIMELINE_MINIMAP_PERSISTENT_GUTTER`: from this gutter it always shows.
 const PERSISTENT_GUTTER: f32 = 48.0;
 const SPACING: f32 = 8.0;
+/// What a turn gone to leaves above it (`TIMELINE_MINIMAP_TARGET_OFFSET`).
+const ABOVE: f32 = 24.0;
+
+/// Where to scroll for the turn after the one in sight, or the one before it: `scroll_top` and
+/// `height` say what is on screen, and `end` where the scroll ends. The turn in sight is the first
+/// whose message is, else the one being read.
+pub(crate) fn turn_beside(
+    items: &[Item],
+    (scroll_top, height, end): (f32, f32, f32),
+    forward: bool,
+) -> Option<f32> {
+    // What ends in the space left above a turn is not in sight, or the next one would be the same.
+    let top = scroll_top + ABOVE + 1.0;
+    let first = items.partition_point(|item| item.top + item.height <= top);
+    let shown = items.get(first);
+    let current = if shown.is_some_and(|item| item.top <= scroll_top + height) {
+        first
+    } else {
+        first.checked_sub(1)?
+    };
+    let beside = if !forward {
+        current.checked_sub(1)?
+    } else if scroll_top >= end - 1.0 {
+        return None;
+    } else {
+        current + 1
+    };
+    Some((items.get(beside)?.top - ABOVE).max(0.0))
+}
 
 /// Whitespace collapsed, `None` when empty (`timelineMinimapItems.ts`).
 fn preview_text(text: &str) -> Option<String> {
@@ -192,7 +221,7 @@ pub(crate) fn show(
     if response.clicked()
         && let Some(index) = active
     {
-        return Some((items[index].top - 24.0).max(0.0));
+        return Some((items[index].top - ABOVE).max(0.0));
     }
     None
 }
@@ -211,5 +240,33 @@ mod tests {
         assert_eq!(scale(Some(0)), 1.0);
         assert_eq!(scale(Some(3)), 0.333);
         assert_eq!(scale(None), 0.333);
+    }
+
+    /// Four turns, 400 high each, their message 60: the first starts at 24.
+    #[test]
+    fn a_step_goes_to_the_turn_beside_the_one_in_sight() {
+        let items: Vec<Item> = (0..4)
+            .map(|turn| Item {
+                top: 24.0 + 400.0 * turn as f32,
+                height: 60.0,
+                user: "",
+                assistant: None,
+            })
+            .collect();
+        let go = |from: f32, forward| turn_beside(&items, (from, 300.0, 1400.0), forward);
+        assert_eq!(go(0.0, true), Some(400.0));
+        assert_eq!(go(0.0, false), None, "the first has none before it");
+        // Gone to, it is the one in sight: the next step does not stay on it.
+        assert_eq!(go(400.0, true), Some(800.0));
+        assert_eq!(go(400.0, false), Some(0.0));
+        // In the middle of an answer, no message in sight: the turn is the one being read.
+        assert_eq!(go(500.0, true), Some(800.0));
+        assert_eq!(go(500.0, false), Some(0.0));
+        assert_eq!(go(1200.0, true), None, "the last has none after it");
+        assert_eq!(go(1200.0, false), Some(800.0));
+        // At the end of the scroll nothing lies further, even with a turn left.
+        assert_eq!(turn_beside(&items, (500.0, 300.0, 500.0), true), None);
+        assert_eq!(turn_beside(&[], (0.0, 300.0, 0.0), true), None);
+        assert_eq!(turn_beside(&[], (0.0, 300.0, 0.0), false), None);
     }
 }

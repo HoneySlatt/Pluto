@@ -204,7 +204,7 @@ fun TaskFieldSheet(field: String) {
     val draft = remember(model.revision) { core.taskDraft() } ?: return
     when (field) {
         "project" -> {
-            val projects = remember(model.revision) { core.codeProjects() }
+            val projects = remember(model.revision) { core.taskProjects() }
             for (project in projects) {
                 val interaction = remember { MutableInteractionSource() }
                 Row(

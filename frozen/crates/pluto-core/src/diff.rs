@@ -2,6 +2,11 @@
 //! into files, hunks and change blocks with word-level emphasis for changed
 //! pairs. Blocks are realigned like @pierre/diffs' `parsePatchFiles`
 //! (`realignChangeContent.ts`), which both the unified and split views use.
+use std::ops::Range;
+
+use serde_json::Value;
+
+use crate::timeline::repository_file_path;
 
 #[cfg(test)]
 mod as_before;
@@ -391,6 +396,54 @@ pub fn grouped(number: usize) -> String {
         told.push(digit);
     }
     told
+}
+
+/// `TurnDiffSection`: the files a turn changed in one folder.
+#[derive(Debug, PartialEq)]
+pub struct TurnSection<'a> {
+    /// The repository's entry in the answer; `None` for the thread's own folder.
+    pub repository: Option<&'a Value>,
+    /// Its files' places in the turn's list.
+    pub files: Range<usize>,
+}
+
+/// An `orchestration.getTurnDiff` answer: the files changed in the thread's folder, then those of
+/// each repository the turn changed, all named from the thread's folder
+/// (`getRenderablePatchSections`), so that two repositories may hold the same path. A folder
+/// without a patch has no section.
+pub fn parse_turn(answer: &Value) -> (Vec<FileDiff>, Vec<TurnSection<'_>>) {
+    let patch = |folder: &Value| parse(folder["diff"].as_str().unwrap_or_default());
+    let changed = |folder: &Value| {
+        let patch = folder["diff"].as_str().unwrap_or_default();
+        !patch.trim().is_empty()
+    };
+    let mut files = patch(answer);
+    let mut sections = Vec::new();
+    if changed(answer) {
+        sections.push(TurnSection {
+            repository: None,
+            files: 0..files.len(),
+        });
+    }
+    for repository in answer["repositories"].as_array().into_iter().flatten() {
+        let folder = repository["relativePath"]
+            .as_str()
+            .or(repository["name"].as_str())
+            .unwrap_or_default();
+        let first = files.len();
+        files.extend(patch(repository).into_iter().map(|file| FileDiff {
+            path: repository_file_path(folder, &file.path),
+            old_path: file.old_path.map(|old| repository_file_path(folder, &old)),
+            ..file
+        }));
+        if changed(repository) {
+            sections.push(TurnSection {
+                repository: Some(repository),
+                files: first..files.len(),
+            });
+        }
+    }
+    (files, sections)
 }
 
 /// Appends a parsed line: context extends a context run, a deletion opens a

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use pluto_core::model::{Detail, Run};
 use pluto_core::requests::{self, DraftAnswer, PendingApproval, PendingUserInput, Question};
-use pluto_core::timeline::{self, Row, WorkEntry};
+use pluto_core::timeline::{self, Row, RunChanges, WorkEntry};
 use pluto_core::undrawn;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -720,6 +720,32 @@ fn queued_messages(detail: &Detail) -> Vec<Row> {
         .collect()
 }
 
+/// The files a run changed in every folder, each under the name its turn's diff gives it: a tap
+/// finds it there. A run that lists no file has no card.
+fn changes(run: RunChanges) -> Option<Changes> {
+    let files: Vec<FileStat> = run
+        .folders
+        .iter()
+        .flat_map(|folder| folder.files.iter().map(move |file| (folder, file)))
+        .map(|(folder, file)| FileStat {
+            // No path leads to a folder on another disk: its file keeps its own name.
+            path: folder
+                .diff_path(&file.path)
+                .unwrap_or_else(|| file.path.clone()),
+            additions: file.additions,
+            deletions: file.deletions,
+        })
+        .collect();
+    let total = |count: fn(&FileStat) -> u64| files.iter().map(count).fold(0, u64::saturating_add);
+    let (additions, deletions) = (total(|file| file.additions), total(|file| file.deletions));
+    (!files.is_empty()).then_some(Changes {
+        run: run.run_id,
+        files,
+        additions,
+        deletions,
+    })
+}
+
 fn items(rows: Vec<Row>, thread: &str) -> Vec<Item> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -740,22 +766,12 @@ fn items(rows: Vec<Row>, thread: &str) -> Vec<Item> {
         out.push(match row {
             Row::User(message) => user_item(key, &message),
             Row::Assistant {
-                message, changes, ..
+                message,
+                run_changes,
+                ..
             } => Item::Answer {
                 hash: remember_answer(&key, &message.text, message.run_id.as_deref()),
-                changes: changes.map(|(run, files)| Changes {
-                    run,
-                    additions: files.iter().map(|f| f.additions).sum(),
-                    deletions: files.iter().map(|f| f.deletions).sum(),
-                    files: files
-                        .into_iter()
-                        .map(|f| FileStat {
-                            path: f.path,
-                            additions: f.additions,
-                            deletions: f.deletions,
-                        })
-                        .collect(),
-                }),
+                changes: run_changes.and_then(changes),
                 key,
             },
             Row::Plan(plan) => Item::Answer {
@@ -1811,11 +1827,6 @@ impl Core {
             })
         })
     }
-
-    /// The code projects, by title, as badges.
-    pub fn code_projects(&self) -> Vec<Badge> {
-        self.read(|app| app.session.code_projects().into_iter().map(badge).collect())
-    }
 }
 
 /// A reply as JSON, or its failure.
@@ -2120,6 +2131,75 @@ mod tests {
         let config = json!({"settings": {}, "environment": {"serverVersion": version}});
         let server = online_with(&core, config);
         (core, server)
+    }
+
+    /// Inventory 1.8: a thread in a task folder, whose two repositories hold a file of the same
+    /// path. The card names each as the turn's diff does, so that a tap opens the right one.
+    #[test]
+    fn a_tap_on_a_repositorys_file_finds_it_in_the_turns_diff() {
+        let scope = |id: &str, cwd: &str| {
+            json!({"id": id, "parentScopeId": "root", "cwd": cwd, "label": id,
+                "repositoryPath": cwd})
+        };
+        let checkpoint = |scope: &str, turn: Option<u64>, files: serde_json::Value| {
+            json!({"id": format!("c-{scope}"), "scopeId": scope, "runId": "r1", "status": "ready",
+                "ordinalWithinScope": 1, "appRunOrdinal": turn, "files": files})
+        };
+        let changed = |path: &str| json!([{"path": path, "additions": 2, "deletions": 1}]);
+        let shown = |own: serde_json::Value| {
+            let prompt = user_message("r1", 1, "turn_start");
+            let answer = json!({"id": "i-a", "threadId": "t", "runId": "r1", "ordinal": 2,
+                "status": "completed", "updatedAt": AT, "type": "assistant_message",
+                "messageId": "a", "text": "Done"});
+            let core = open_thread(json!({
+                "runs": [a_run("r1", 1, "completed")],
+                "messages": [{"id": "a", "threadId": "t", "runId": "r1", "role": "assistant",
+                    "text": "Done"}],
+                "turnItems": [prompt, answer],
+                "visibleTurnItems": [shown_row(&prompt), shown_row(&answer)],
+                "checkpointScopes": [{"id": "root", "cwd": "/task"}, scope("api", "/task/api"),
+                    scope("web", "/task/web")],
+                // The server writes the repositories' checkpoints first here: they have no turn.
+                "checkpoints": [checkpoint("api", None, changed("src/main.rs")),
+                    checkpoint("web", None, changed("src/main.rs")),
+                    checkpoint("root", Some(1), own)]}));
+            let mut cards = core.thread("t".into()).items.into_iter();
+            let changes = cards.find_map(|item| match item {
+                Item::Answer { changes, .. } => changes,
+                _ => None,
+            });
+            (core, changes.expect("the answer has its card"))
+        };
+        let (core, card) = shown(json!([]));
+        let names: Vec<&str> = card.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(names, ["api/src/main.rs", "web/src/main.rs"]);
+        assert_eq!((card.additions, card.deletions), (4, 2));
+
+        let view = core.diff("t".into(), Some("r1".into()));
+        let key = view.key.expect("the turn has a range");
+        let patch = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n\
+            +++ b/src/main.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        core.update(|app, _| {
+            app.session.replies.insert(
+                key.clone(),
+                Ok(json!({"diff": "", "repositories": [
+                    {"name": "api", "relativePath": "api", "diff": patch},
+                    {"name": "web", "relativePath": "web", "diff": patch}]})),
+            );
+        });
+        let files = core.diff_files(key);
+        let found: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(found, names);
+        let state = core.diff("t".into(), Some("r1".into())).state;
+        assert!(matches!(
+            state,
+            crate::diff::DiffState::Files { count: 2, .. }
+        ));
+
+        // The thread's own files come first.
+        let (_, card) = shown(changed("notes.md"));
+        assert_eq!(card.files[0].path, "notes.md");
+        assert_eq!(card.files.len(), 3);
     }
 
     fn approvals(requests: &[(&str, serde_json::Value)]) -> Vec<ApprovalCard> {

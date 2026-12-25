@@ -15,6 +15,8 @@
 //! What comes from outside a thread's drawing (a reply, an upload, a refusal) finds its composer by
 //! its key, never by which one is drawn or active: `in_composer`.
 
+mod areas;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -29,7 +31,9 @@ use crate::theme;
 use crate::timeline::Expansion;
 use crate::ui::drafts::OpenDraft;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) use areas::mark_current;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Side {
     #[default]
     Main,
@@ -122,6 +126,7 @@ pub(crate) struct Panes {
     /// The thread whose tab was opened to be written in (`write_in_panel`).
     wanted: Option<String>,
     turns: Turns,
+    areas: areas::Areas,
 }
 
 /// What belongs to one shown thread and is needed to draw it.
@@ -294,9 +299,10 @@ impl App {
         }
     }
 
-    /// Follows the panel to the thread it shows now, and only that one and those that launched the
-    /// workflows on screen, and gives the keys to one of the two. Called on every frame before
-    /// anything is drawn, and again once the window's own keys did what they do.
+    /// Follows the panel to the thread it shows now, and only that one, those that launched the
+    /// workflows on screen and those being rewound, and gives the keys to one of the two on screen.
+    /// Called on every frame before anything is drawn, and again once the window's own keys did
+    /// what they do.
     pub(super) fn sync_panes(&mut self, ctx: &Context, window: Rect) {
         let shown = self.panel_thread();
         let parked = self.panes.parked.as_ref();
@@ -380,12 +386,14 @@ impl App {
         let main = self.selected.as_ref();
         let parents = main.into_iter().chain(&shown);
         let parents = parents.filter_map(|id| Some(self.workflow_parent(id)?.id.clone()));
-        let parents: Vec<String> = parents.filter(|id| Some(id) != main).collect();
+        // So does a thread that is to say when its rewind is over.
+        let parents = parents.chain(self.rewinding_threads().map(str::to_owned));
+        let others: Vec<String> = parents.filter(|id| Some(id) != main).collect();
         let shown = shown.filter(|id| self.panes.gone.as_ref() != Some(id));
         let mut wanted: Vec<String> = shown.into_iter().collect();
-        for parent in parents {
-            if !wanted.contains(&parent) {
-                wanted.push(parent);
+        for other in others {
+            if !wanted.contains(&other) {
+                wanted.push(other);
             }
         }
         let followed: Vec<String> = self.state.followed().map(str::to_owned).collect();
@@ -866,6 +874,7 @@ impl App {
             hero_project_menu: _,
             toasts: _,
             thread_notifications: _,
+            announcer: _,
             git: _,
             plans,
             publish: _,

@@ -216,7 +216,7 @@ fn millis(iso: &str) -> i64 {
 
 /// `latestExecutedRun` (`runRanAfter`): the run that last ran, an unfinished
 /// one first; queued runs and those cancelled before starting never ran.
-fn latest_executed_run(runs: &[Run]) -> Option<&Run> {
+pub(crate) fn latest_executed_run(runs: &[Run]) -> Option<&Run> {
     let end = |run: &Run| run.completed_at.as_deref().map_or(i64::MAX, millis);
     let mut latest: Option<&Run> = None;
     for run in runs {
@@ -877,7 +877,9 @@ impl App {
     }
 
     fn release_queue(&mut self, held: &HeldQueue) {
-        if self.may_start_in_folder(&held.thread_id) && self.may_start_turn(&held.instance_id) {
+        if self.may_start_in_folder(&held.thread_id)
+            && self.may_start_turn_in(&held.thread_id, &held.instance_id)
+        {
             self.dispatch(crate::model::command("queue.resume", &held.thread_id));
         }
     }

@@ -1,0 +1,2 @@
+- What you type in a file is saved again when the connection dropped during the save: it was never saved, without a word. A file whose reading was cut is read again.
+- After "Change server", a file open in the panel is read on the new server, and what you typed is written on its own server only.

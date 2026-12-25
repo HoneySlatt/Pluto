@@ -452,6 +452,8 @@ impl App {
             Vec2::new(label_width + 2.0 + 14.0, 20.0),
         );
         let response = ui.interact(crumb, ui.id().with("usage-environments"), Sense::click());
+        widgets::name_button(&response, label);
+        crate::ui::settings_parts::show_focus(ui, &response, crumb, 6);
         widgets::text_in(
             ui,
             Rect::from_min_max(crumb.min, Pos2::new(x + label_width + 1.0, crumb.bottom())),

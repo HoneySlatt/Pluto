@@ -9,8 +9,10 @@ use eframe::egui::{Rect, Ui};
 use serde_json::{Value, json};
 
 use super::DiffScope;
+use super::answer_file::Search;
 use crate::app::App;
-use crate::model::{Detail, Thread};
+use crate::model::{Detail, State, Thread};
+use crate::timeline::{Repository, RunChanges};
 use crate::ui::context_menu::{self, Item};
 use crate::ui::file_menu::workspace_path;
 
@@ -54,7 +56,7 @@ impl SectionRepository {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct GitRepository {
     path: String,
-    name: String,
+    pub(super) name: String,
     /// Its folder on the server's disk: the tracked one, or the thread's worktree of it.
     pub(super) cwd: String,
 }
@@ -140,7 +142,10 @@ pub(crate) struct Repositories {
     /// The repository a thread's Git scopes read; absent: its own folder.
     git: HashMap<String, String>,
     listing: Option<Listing>,
-    requests: u64,
+    /// The file of an answer whose folder is being looked for.
+    pub(super) answer: Option<Search>,
+    /// Tells a request of these two from an earlier one.
+    pub(super) requests: u64,
     menu: Option<context_menu::State>,
     /// The press that closes the open menu must not open it again on release.
     menu_closing: bool,
@@ -196,7 +201,7 @@ impl Section {
 }
 
 /// `threadChangedRepositories`: the last one changed first, then by name.
-fn changed_repositories(detail: &Detail) -> Vec<GitRepository> {
+pub(super) fn changed_repositories(detail: &Detail) -> Vec<GitRepository> {
     let mut changed: Vec<(u64, GitRepository)> = detail
         .checkpoint_scopes
         .iter()
@@ -225,7 +230,7 @@ fn changed_repositories(detail: &Detail) -> Vec<GitRepository> {
 
 /// `threadGitRepositories`: the changed ones first, each where the thread reaches it now, for a
 /// checkpoint keeps the folder it was taken in, which a moved thread has left.
-fn git_repositories(
+pub(super) fn git_repositories(
     changed: Vec<GitRepository>,
     reached: Option<&Vec<GitRepository>>,
 ) -> Vec<GitRepository> {
@@ -243,8 +248,22 @@ fn git_repositories(
     all
 }
 
+/// What lists the repositories a thread reaches besides those it changed; `None` when its project
+/// tracks no folder.
+pub(super) fn folders_request(state: &State, thread: &Thread) -> Option<(&'static str, Value)> {
+    let project = state.project(&thread.project_id)?;
+    let tracked = project.tracked_folders.as_ref()?;
+    (!tracked.is_empty()).then(|| match &thread.worktree_path {
+        Some(worktree) => ("workspace.taskFolder", json!({"worktreePath": worktree})),
+        None => (
+            "workspace.listFolders",
+            json!({"projectId": thread.project_id}),
+        ),
+    })
+}
+
 /// The repositories of a `workspace.taskFolder` or a `workspace.listFolders` answer.
-fn listed_repositories(value: &Value, thread_cwd: &str) -> Vec<GitRepository> {
+pub(super) fn listed_repositories(value: &Value, thread_cwd: &str) -> Vec<GitRepository> {
     let entries = |list: &Value| list.as_array().cloned().unwrap_or_default();
     if value["taskFolder"].is_object() {
         return entries(&value["taskFolder"]["repositories"])
@@ -272,15 +291,10 @@ impl App {
     /// Asks for the repositories a project tracks besides those the thread changed, once per
     /// thread and again after its files change: work done outside a turn only shows there.
     fn list_folders(&mut self, thread: &Thread) {
-        let tracks = self
-            .state
-            .project(&thread.project_id)
-            .and_then(|project| project.tracked_folders.as_ref())
-            .is_some_and(|folders| !folders.is_empty());
-        if !tracks {
+        let Some((method, payload)) = folders_request(&self.state, thread) else {
             self.diff_repositories.listing = None;
             return;
-        }
+        };
         if !self.connected() {
             return;
         }
@@ -305,18 +319,7 @@ impl App {
             thread_folder: self.workspace_cwd().unwrap_or_default(),
             repositories: kept.and_then(|listing| listing.repositories),
         });
-        match &thread.worktree_path {
-            Some(worktree) => self.send_request(
-                key,
-                "workspace.taskFolder",
-                json!({"worktreePath": worktree}),
-            ),
-            None => self.send_request(
-                key,
-                "workspace.listFolders",
-                json!({"projectId": thread.project_id}),
-            ),
-        }
+        self.send_request(key, method, payload);
     }
 
     /// True when `key` was a listing's. One that fails leaves the repositories the thread changed,
@@ -337,6 +340,46 @@ impl App {
             });
         }
         true
+    }
+
+    /// Whether the thread reaches repositories besides its own folder.
+    pub(in crate::ui) fn tracks_repositories(&self, thread: &Thread) -> bool {
+        folders_request(&self.state, thread).is_some()
+    }
+
+    /// The panel that opens by itself on a turn's changes: its Git scopes read a folder that the
+    /// turn changed, the one they read already when it is one of them, else the first.
+    pub(in crate::ui) fn read_a_changed_repository(
+        &mut self,
+        thread_id: &str,
+        changes: &RunChanges,
+    ) {
+        let read = self
+            .diff_repositories
+            .git
+            .get(thread_id)
+            .map(String::as_str);
+        let mut folders = changes.folders.iter().map(|folder| &folder.repository);
+        let path = |folder: &Option<Repository>| folder.as_ref().map(|r| r.path.clone());
+        if folders
+            .clone()
+            .any(|folder| path(folder).as_deref() == read)
+        {
+            return;
+        }
+        // A plain folder starts on the last repository changed, whichever that becomes.
+        let first = folders
+            .next()
+            .and_then(path)
+            .filter(|_| self.workspace_is_repo());
+        match first {
+            Some(path) => self
+                .diff_repositories
+                .git
+                .insert(thread_id.to_owned(), path),
+            None => self.diff_repositories.git.remove(thread_id),
+        };
+        self.diff_base_refs.remove(thread_id);
     }
 
     /// The repositories the Git scopes can read besides the thread's folder, and the one they do.

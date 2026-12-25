@@ -11,7 +11,10 @@ use crate::ui::markdown::Markdown;
 use crate::ui::thread_find::{self, FindPaint};
 use crate::ui::thread_pane::open_intent;
 use crate::ui::timeline_view::BlockTop;
-use crate::ui::{attachments, project_icon, timeline_view, widgets};
+use crate::ui::{attachments, project_icon, settings_parts, timeline_view, widgets};
+
+/// What an arrow scrolls a conversation by, as a browser does.
+const ARROW: f32 = 40.0;
 
 pub(crate) mod mcp_sign_in;
 mod notices;
@@ -989,7 +992,8 @@ impl App {
             .cite
             .editor_id
             .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
-        let free = ui.memory(|m| m.focused().is_none());
+        let region = self.conversation_control(ui, rect, &thread.id);
+        let free = region.is_some() || ui.memory(|m| m.focused().is_none());
         let covered = self.palette.open || ui.memory(|m| m.top_modal_layer().is_some());
         let page = (viewport_height - 36.0).max(40.0);
         let key = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
@@ -1002,6 +1006,10 @@ impl App {
                 Some(f32::NEG_INFINITY)
             } else if free && key(egui::Key::End) {
                 Some(f32::INFINITY)
+            } else if region.is_some() && key(egui::Key::ArrowUp) {
+                Some(-ARROW)
+            } else if region.is_some() && key(egui::Key::ArrowDown) {
+                Some(ARROW)
             } else {
                 None
             }
@@ -1235,12 +1243,23 @@ impl App {
                 top += height;
             }
             let gutter = column_left - rect.left();
-            if let Some(target) = crate::ui::minimap::show(ui, rect, gutter, &items, next) {
+            let stepped = view.turn.take().and_then(|forward| {
+                let shown = (next, rect.height(), max);
+                crate::ui::minimap::turn_beside(&items, shown, forward)
+            });
+            let pointed = crate::ui::minimap::show(ui, rect, gutter, &items, next);
+            if let Some(target) = pointed.or(stepped) {
                 view.let_go();
                 view.follow = false;
                 next = target.min(max);
                 ui.ctx().request_repaint();
             }
+        }
+        if let Some(region) = &region {
+            // The composer, drawn next, would cut it.
+            let over = egui::LayerId::new(egui::Order::Middle, region.id);
+            let over = ui.new_child(egui::UiBuilder::new().layer_id(over).max_rect(rect));
+            settings_parts::show_focus(&over, region, rect.shrink(4.0), 6);
         }
         let misplaced = held.is_some() && (next - used).abs() > 0.5;
         if misplaced {
@@ -2118,7 +2137,7 @@ impl App {
             self.markdown_media(asset_requests, opened_media, media_menu);
             // `openFileInPanel`: a file chip opens in the right panel.
             if let Some(file) = opened_file {
-                self.open_markdown_file(&file.path);
+                self.open_answer_file(&file.path);
             }
             if let Some(citation) = opened_citation {
                 self.open_citation_source(&citation);

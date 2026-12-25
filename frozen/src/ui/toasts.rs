@@ -9,6 +9,8 @@
 //! by default, paused while hovered or while the window is in the
 //! background), loading ones never. Plain status messages become toasts
 //! without an icon.
+use std::collections::HashMap;
+
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 use crate::theme::{self, Weight, font};
@@ -137,6 +139,8 @@ pub(crate) struct Toasts {
     next_id: u64,
     /// The time of the last pass, to count timeouts down.
     last_time: Option<f64>,
+    /// The title each toast had when a screen reader heard it; `None` while none listens.
+    heard: Option<HashMap<u64, String>>,
     /// Where the cards were drawn last.
     drawn: Vec<Rect>,
 }
@@ -164,6 +168,38 @@ impl Toasts {
             Some((_, existing)) => *existing = toast,
             None => self.list.push((id, toast)),
         }
+    }
+
+    /// What a screen reader has not heard of the toasts shown while `thread` is open, in the order
+    /// they came. One is read again when its title changes, not at each step that its description
+    /// tells. The first call takes those that are there for heard, and each call those that show
+    /// what is `told` now.
+    pub(crate) fn unheard(
+        &mut self,
+        thread: Option<&str>,
+        told: impl Fn(&Toast) -> bool,
+    ) -> Vec<String> {
+        let first = self.heard.is_none();
+        let heard = self.heard.get_or_insert_default();
+        heard.retain(|id, _| self.list.iter().any(|(other, _)| other == id));
+        let mut texts = Vec::new();
+        for (id, toast) in &self.list {
+            let shown = toast.thread.as_deref().is_none_or(|of| Some(of) == thread);
+            if !shown || heard.get(id) == Some(&toast.title) {
+                continue;
+            }
+            heard.insert(*id, toast.title.clone());
+            if !first && !told(toast) {
+                texts.push(toast.title.clone());
+                texts.extend(toast.description.clone());
+            }
+        }
+        texts
+    }
+
+    /// No screen reader listens.
+    pub(crate) fn unfollow(&mut self) {
+        self.heard = None;
     }
 
     pub(crate) fn holds(&self, id: u64) -> bool {

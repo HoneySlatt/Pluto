@@ -13,10 +13,10 @@ use crate::app::App;
 use crate::diff::{self, Block, FileDiff, FileStatus, Gap, LineKind, gaps};
 use crate::highlight::Highlighter;
 use crate::theme::{self, Weight, font};
-use crate::timeline::repository_file_path;
 use crate::ui::context_menu::{self, Item};
 use crate::ui::widgets;
 
+mod answer_file;
 mod commits;
 mod find;
 #[cfg(test)]
@@ -166,45 +166,21 @@ pub enum DiffLoad {
 }
 
 impl DiffLoad {
-    /// A turn's diff: the patch of the thread's folder, then one for each repository the turn
-    /// changed, whose files are named from the thread's folder (`getRenderablePatchSections`).
+    /// A turn's diff, folder by folder.
     pub fn from_result(result: Result<Value, String>) -> Self {
         let value = match result {
             Ok(value) => value,
             Err(message) => return DiffLoad::Failed(message),
         };
-        let patch = |section: &Value| diff::parse(section["diff"].as_str().unwrap_or_default());
+        let (files, sections) = diff::parse_turn(&value);
         // `turnDiffSections`: a side without changes has no entry in the filter.
-        let changed = |section: &Value| {
-            let patch = section["diff"].as_str().unwrap_or_default();
-            !patch.trim().is_empty()
-        };
-        let mut files = patch(&value);
-        let mut sections = Vec::new();
-        if changed(&value) {
-            sections.push(Section {
-                repository: None,
-                files: 0..files.len(),
-            });
-        }
-        for repository in value["repositories"].as_array().into_iter().flatten() {
-            let folder = repository["relativePath"]
-                .as_str()
-                .or(repository["name"].as_str())
-                .unwrap_or_default();
-            let first = files.len();
-            files.extend(patch(repository).into_iter().map(|file| FileDiff {
-                path: repository_file_path(folder, &file.path),
-                old_path: file.old_path.map(|old| repository_file_path(folder, &old)),
-                ..file
-            }));
-            if changed(repository) {
-                sections.push(Section {
-                    repository: Some(SectionRepository::read(repository)),
-                    files: first..files.len(),
-                });
-            }
-        }
+        let mut sections: Vec<Section> = sections
+            .into_iter()
+            .map(|section| Section {
+                repository: section.repository.map(SectionRepository::read),
+                files: section.files,
+            })
+            .collect();
         if sections.iter().all(|section| section.repository.is_none()) {
             sections.clear();
         }
@@ -992,6 +968,8 @@ impl App {
     /// The scope menu's button.
     fn diff_scope_button(&mut self, ui: &mut Ui, rect: Rect, label: &str) {
         let response = ui.interact(rect, ui.id().with("diff-scope"), Sense::click());
+        widgets::name_button(&response, label);
+        crate::ui::settings_parts::show_focus(ui, &response, rect, 8);
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(8),
