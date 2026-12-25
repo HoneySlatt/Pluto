@@ -1,0 +1,1 @@
+- "Open in my browser" is always in sight on an agent's page and in the browser's address bar.

@@ -241,8 +241,8 @@ impl App {
         }
     }
 
-    /// Back, forward, refresh, the address field with its hover "Open in
-    /// system browser" button, and the loading bar.
+    /// Back, forward, refresh, the address field with its "Open in my
+    /// browser" button, and the loading bar.
     fn preview_chrome(
         &mut self,
         ui: &mut Ui,
@@ -411,7 +411,7 @@ impl App {
                 self.browser_navigate(tab, url);
             }
         }
-        if external && hovered {
+        if external {
             let open = Rect::from_min_size(
                 Pos2::new(field.right() - 26.0, field.center().y - 12.0),
                 Vec2::splat(24.0),
@@ -422,8 +422,12 @@ impl App {
                 ("preview-external", tab),
                 "external-link",
                 14.0,
-                theme::foreground(),
-                "Open in system browser",
+                if hovered {
+                    theme::foreground()
+                } else {
+                    theme::muted_foreground()
+                },
+                "Open in my browser",
             )
             .clicked()
             {

@@ -12,6 +12,7 @@ use crate::protocol::{Action, Connection, Event, Route};
 use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 
 mod activity_widths;
+mod agents_pages;
 mod command_outputs;
 mod fallback_model;
 mod files_being_read;

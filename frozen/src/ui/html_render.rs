@@ -10,9 +10,10 @@
 //! fits its reported height, and pauses while scrolled out of view; a page
 //! unseen for a while gives its tab back.
 //!
-//! Differences from upstream: the hover buttons open the page in the Design
+//! Differences from upstream: the buttons open the page in the Design
 //! surface (`crate::ui::design`, instead of a full-screen dialog) or in the
-//! system browser, links the page opens go to the system browser (like chat
+//! system browser, whose button is always in sight and not on hover only, a
+//! tall page is drawn around what is seen of it only, links the page opens go to the system browser (like chat
 //! links here), app shortcuts are not passed out of a focused page, and the
 //! loading skeleton is the generic one (the server's outline is not drawn).
 
@@ -142,7 +143,10 @@ impl App {
                 .engine
                 .as_ref()
                 .is_some_and(|e| e.failure.lock().is_ok_and(|f| f.is_some()));
+        let signed = matches!(page.url, Url::Ready(_));
+        let buttons = buttons(ui, area, signed, !in_panel);
         if failed {
+            self.html_render_buttons(ui, &id, &buttons);
             let text = format!("Unable to load {}", render.title);
             let text_width =
                 widgets::text_width(ui, &text, theme::font(12.0, theme::Weight::Regular));
@@ -185,6 +189,9 @@ impl App {
             self.page_link_card(&mut page_ui, area, tab);
             // Shown once the page reported its height, like upstream's
             // `ready` on the frame's first size message.
+            self.preview
+                .over
+                .extend(buttons.iter().filter(|b| b.shown).map(|b| b.rect));
             let input = PageInput {
                 wheel: scrolls,
                 ..PageInput::default()
@@ -196,50 +203,41 @@ impl App {
             // The frame stays clear until the page is ready.
             ui.painter().rect_filled(area, 0.0, theme::background());
             skeleton(ui, area, now);
+            self.html_render_buttons(ui, &id, &buttons);
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
-        // Open in the Design surface or the system browser, shown on hover
-        // (`variant="glass"` buttons at `end-2 top-2`).
-        if ui.rect_contains_pointer(area) {
-            let mut right = area.right() - 8.0;
-            for (icon, tip) in [
-                ("external-link", "Open in browser"),
-                ("palette", "Open in Design"),
-            ] {
-                // The Design surface shows the main thread's pages.
-                if icon == "palette" && in_panel {
-                    continue;
-                }
-                let button = Rect::from_min_size(
-                    Pos2::new(right - 24.0, area.top() + 8.0),
-                    Vec2::splat(24.0),
-                );
-                right -= 24.0 + 4.0;
+        self.html_render_buttons(ui, &id, &buttons);
+    }
+
+    /// Opens the page elsewhere (`variant="glass"` buttons at `end-2 top-2`).
+    fn html_render_buttons(&mut self, ui: &mut Ui, id: &str, buttons: &[Button]) {
+        for Button { open, rect, shown } in buttons {
+            let (icon, tip) = match open {
+                Open::Browser => ("external-link", "Open in my browser"),
+                Open::Design => ("palette", "Open in Design"),
+            };
+            if *shown {
                 ui.painter().rect(
-                    button,
+                    *rect,
                     CornerRadius::same(6),
                     theme::alpha(theme::popover(), 0.9),
                     Stroke::new(1.0, theme::border()),
                     StrokeKind::Inside,
                 );
-                let response = widgets::icon_button(
-                    ui,
-                    button,
-                    ("html-render-open", icon, &id),
-                    icon,
-                    14.0,
-                    theme::muted_foreground(),
-                    tip,
-                );
-                if !response.clicked() {
-                    continue;
-                }
-                if icon == "palette" {
-                    self.open_design(Some(id.clone()));
-                } else if let Some(Ok(url)) = self.html_render_url(&id) {
-                    widgets::open_external(&url);
+            }
+            let salt = ("html-render-open", icon, id);
+            let response = widgets::icon_button_while(*shown, ui, *rect, salt, icon, 14.0, tip);
+            if !response.clicked() {
+                continue;
+            }
+            match open {
+                Open::Design => self.open_design(Some(id.to_owned())),
+                Open::Browser => {
+                    if let Some(Ok(url)) = self.html_render_url(id) {
+                        widgets::open_external(&url);
+                    }
                 }
             }
         }
@@ -326,6 +324,39 @@ impl App {
             self.preview.forget(tab);
         }
     }
+}
+
+/// Where a page opens from the chat.
+#[derive(Clone, Copy)]
+enum Open {
+    Browser,
+    Design,
+}
+
+struct Button {
+    open: Open,
+    rect: Rect,
+    /// Drawn; else it waits for the pointer or the keyboard.
+    shown: bool,
+}
+
+/// The buttons of a page in `area`, at the top of the part of it that is seen. The owner's browser,
+/// which shows a page that this client draws badly, is always in sight once the page has an
+/// address; the Design surface, which shows the main thread's pages, comes with the pointer.
+fn buttons(ui: &Ui, area: Rect, signed: bool, design: bool) -> Vec<Button> {
+    let hovered = ui.rect_contains_pointer(area);
+    let browser = signed.then_some((Open::Browser, true));
+    let design = design.then_some((Open::Design, hovered));
+    let seen = ui.clip_rect().top().max(area.top()) + 8.0;
+    let top = seen.min(area.bottom() - 32.0).max(area.top() + 8.0);
+    let places = browser.into_iter().chain(design).enumerate();
+    places
+        .map(|(at, (open, shown))| {
+            let right = area.right() - 8.0 - 28.0 * at as f32;
+            let rect = Rect::from_min_size(Pos2::new(right - 24.0, top), Vec2::splat(24.0));
+            Button { open, rect, shown }
+        })
+        .collect()
 }
 
 /// `HtmlRenderSkeleton` without an outline: a heading, a line of text and a

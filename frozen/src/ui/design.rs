@@ -503,7 +503,7 @@ impl App {
             "external-link",
             16.0,
             theme::muted_foreground(),
-            "Open in browser",
+            "Open in my browser",
         )
         .clicked()
             && let Some(Ok(url)) = &url

@@ -268,6 +268,22 @@ part of the page, twice the height of what is seen (`frozen/src/preview/window.r
 | A still (`Page.captureScreenshot`) | 849 ms | 56 to 75 ms |
 | The first frame after a jump elsewhere in the page | not measured | about 40 ms |
 
+## At rest, with a page and a browser tab open
+
+The client in Yuna, 3840 x 2160 at 240 Hz and a scale of 1.5, its server a disposable one, on
+2026-12-25, 15 to 20 seconds each, on a machine loaded by other builds. The composer's caret, which
+blinks twice a second while it has the keyboard, is left out: the page has it.
+
+| What is open | Frames | Wake-ups of the client | Wake-ups of its Chromium |
+|---|---|---|---|
+| A page of 13,000 pixels in the chat | 0 in 15 s | 3.7 a second: AccessKit 2.2, the connection 1.2, others 0.3 | 14 a second |
+| The same page and a tab of the server's browser | 1 in 20 s | 5.2 a second: AccessKit 3.3, the connection 1.7, others 0.3 | 4 a second |
+
+Neither the page nor the tab adds a wake-up: the client's are those of [the client at
+rest](#the-client-at-rest), more on a loaded machine, and the threads that follow Chromium and the
+server's browser have none. The one frame is the age of the threads in the sidebar. Chromium's are
+its own timers.
+
 ## The fork
 
 Budget: at most 80 MB resident at rest, agents' processes and Chromium excluded; 0 wake-ups of its
