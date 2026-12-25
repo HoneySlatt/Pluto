@@ -22,6 +22,7 @@ use crate::server_browser::asks::{Download, Place};
 use crate::theme::{self, Weight, font};
 use crate::ui::widgets;
 
+mod address;
 mod find;
 mod keys;
 
@@ -79,32 +80,6 @@ fn page_id(ui: &Ui, tab: u64) -> egui::Id {
 /// `PreviewChromeRow` in the inline panel: `h-7` with `mb-3` below.
 const CHROME: f32 = 28.0;
 const CHROME_GAP: f32 = 12.0;
-
-/// `normalizePreviewUrl` (packages/shared/src/preview.ts): bare loopback
-/// hosts get `http://`, other bare hosts `https://`; only http(s) URLs
-/// open.
-fn normalize_preview_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_lowercase();
-    // `LOOPBACK_PREFIX_PATTERN`.
-    let loopback = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "[::]"]
-        .iter()
-        .any(|host| {
-            lower.strip_prefix(host).is_some_and(|rest| {
-                rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')
-            })
-        });
-    let candidate = if trimmed.contains("://") {
-        trimmed.to_owned()
-    } else {
-        format!("{}://{trimmed}", if loopback { "http" } else { "https" })
-    };
-    let parsed = url::Url::parse(&candidate).ok()?;
-    matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
-}
 
 impl App {
     pub(crate) fn preview_engine(&mut self, ctx: &egui::Context) -> &Preview {
@@ -429,7 +404,7 @@ impl App {
         if submit && !text.trim().is_empty() {
             self.preview.drafts.remove(&tab);
             ui.memory_mut(|m| m.surrender_focus(id));
-            if let Some(url) = normalize_preview_url(&text) {
+            if let Some(url) = address::resolve(&text) {
                 self.browser_navigate(tab, url);
             }
         }
@@ -974,21 +949,5 @@ mod tests {
         let odd = drawn_size([1501, 900], Some((1001.0, 600.0)), 1.5);
         assert!((odd * 1.5 - Vec2::new(1501.0, 900.0)).length() < 0.01);
         assert_eq!(drawn_size([300, 200], None, 2.0), Vec2::new(150.0, 100.0));
-    }
-
-    #[test]
-    fn addresses_normalize_like_upstream() {
-        let n = |s: &str| normalize_preview_url(s);
-        assert_eq!(
-            n("localhost:5173").as_deref(),
-            Some("http://localhost:5173/")
-        );
-        assert_eq!(
-            n("example.com/docs").as_deref(),
-            Some("https://example.com/docs")
-        );
-        assert_eq!(n("https://a.b").as_deref(), Some("https://a.b/"));
-        assert_eq!(n("file:///etc/passwd"), None);
-        assert_eq!(n("  "), None);
     }
 }

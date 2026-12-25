@@ -1,0 +1,1 @@
+- Words typed in the browser's address bar are searched with DuckDuckGo.
