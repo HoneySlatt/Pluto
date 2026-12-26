@@ -32,7 +32,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **The order, decided by the owner**: CH1 now; A1 and A2; PH1; A3. Then two agents at once: CH2, CH3,
   CH4, DW3, CH5, DW4 for one, PH2, PH3, PH4 for the other, PH4 never beside CH4. PH5 last.
 - **Design sessions**, which build nothing: the desktop's interface, then the phone's, both made with
-  Pluto's design tool; beside them, an agent that drives the owner's computer, with Yuna and Hollow.
+  Pluto's design tool. An agent that drives the owner's computer is decided and waits for Yuna and
+  Hollow: it is Stage D ([On the screen](on-screen.md)).
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and moves to uwui after the desktop client
   ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the

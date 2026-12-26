@@ -185,6 +185,19 @@ The Android app moves to uwui after the desktop client, at uwui's Stage 5
 ends. The Kotlin app's start, frames, memory and power are measured before its port. Until then the Kotlin app takes fixes, and what the owner asks
 ([ADR-0119](adr/0119-what-the-phone-gains-before-uwui.md)).
 
+### Stage D — On the screen
+
+**Goal.** The owner speaks to an assistant that sees what they show it, answers aloud, points, works
+beside them, and acts in the applications they entrusted to it.
+
+- It opens once Yuna is the owner's desktop and Hollow draws its surfaces.
+  What it is, what it needs and its first milestones are in [On the screen](on-screen.md)
+  ([ADR-0120](adr/0120-the-assistant-on-the-screen-waits-for-yuna-and-hollow.md) to
+  [ADR-0122](adr/0122-an-agent-beside-the-owner-has-a-lasting-space-of-its-own.md)).
+- It begins with ten real sentences of the owner's and a trial of the delay.
+
+**Exit.** Written when it opens.
+
 ### After
 
 Not planned, kept in [`ideas.md`](ideas.md): the personal assistant, going public.
