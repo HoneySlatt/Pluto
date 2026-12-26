@@ -109,6 +109,7 @@ pub mod question_answers;
 pub mod question_previews;
 pub mod queue;
 pub mod quit_hold;
+pub(crate) mod read_aloud;
 pub mod recent_threads;
 pub mod request_card;
 #[cfg(test)]

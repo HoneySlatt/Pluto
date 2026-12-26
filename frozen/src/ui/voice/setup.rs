@@ -41,11 +41,11 @@ pub(in crate::ui) fn download_label(model: &Model) -> String {
 }
 
 /// How far a download is (`VoiceInputSetup.tsx`).
-pub(in crate::ui) fn progress_label(model: &Model) -> String {
-    match model.state {
+pub(in crate::ui) fn progress_label(state: &ModelState, downloaded: u64, percent: u64) -> String {
+    match state {
         ModelState::Verifying => "Verifying…".into(),
-        _ if model.downloaded == 0 => "Starting download…".into(),
-        _ => format!("{}% downloaded", model.percent()),
+        _ if downloaded == 0 => "Starting download…".into(),
+        _ => format!("{percent}% downloaded"),
     }
 }
 
@@ -64,13 +64,13 @@ pub(in crate::ui) fn languages_label(model: &Model) -> String {
 }
 
 /// A bar that fills with the download, and the room it took.
-pub(in crate::ui) fn progress_bar(ui: &Ui, at: Pos2, width: f32, model: &Model) {
+pub(in crate::ui) fn progress_bar(ui: &Ui, at: Pos2, width: f32, state: &ModelState, percent: u64) {
     let track = Rect::from_min_size(at, Vec2::new(width, 4.0));
     ui.painter().rect_filled(track, 2.0, theme::overlay(0.1));
-    let part = if model.state == ModelState::Verifying {
+    let part = if *state == ModelState::Verifying {
         1.0
     } else {
-        model.percent() as f32 / 100.0
+        percent as f32 / 100.0
     };
     let done = Rect::from_min_size(at, Vec2::new(width * part, 4.0));
     ui.painter().rect_filled(done, 2.0, theme::primary());
@@ -194,10 +194,11 @@ impl App {
                 paragraph(ui, line, false);
             }
             if let Some(model) = &arriving {
-                paragraph(ui, &progress_label(model), false);
+                let (state, percent) = (&model.state, model.percent());
+                paragraph(ui, &progress_label(state, model.downloaded, percent), false);
                 let at = ui.cursor().min + Vec2::new(0.0, 10.0);
                 let width = ui.available_width();
-                progress_bar(ui, at, width, model);
+                progress_bar(ui, at, width, state, percent);
                 ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
             }
             if let Some(trouble) = &trouble {

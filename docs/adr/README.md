@@ -135,6 +135,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0110](0110-several-servers-wait-for-uwui.md) | Several servers on screen wait for uwui; the core is ready for them | Accepted |
 | [0111](0111-agents-may-look-at-the-owners-tabs.md) | Agents may look at the owner's browser tabs, and act only in one handed over | Accepted; amends 0108 |
 | [0112](0112-deepseek-mistral-and-local-models-through-opencode.md) | DeepSeek, Mistral and local models go through OpenCode; T3's releases are taken monthly | Accepted; supersedes 0021 and 0086; supersedes in part 0100; superseded in part by 0115 |
+| [0113](0113-answers-are-read-aloud-by-the-systems-programs.md) | Answers are read aloud by the system's programs, off until a voice is chosen | Accepted |
 | [0114](0114-the-chats-foundations-before-uwui.md) | The chat's foundations are built before uwui | Accepted; supersedes in part 0107; superseded in part by 0120; amended by 0119 |
 | [0115](0115-one-memory-its-traces-and-who-receives-it.md) | One memory: the server writes it, shows it, and says who receives it | Accepted; supersedes in part 0020 and 0112 |
 | [0116](0116-what-a-chats-agent-is-given.md) | What a chat's agent is given | Accepted; supersedes in part 0020 |

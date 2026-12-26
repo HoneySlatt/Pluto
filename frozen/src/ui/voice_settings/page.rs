@@ -1,7 +1,9 @@
 //! The page as it is drawn. What the person does comes back as `Act`s, which the client carries out
 //! once the page is drawn.
 
-use eframe::egui::{Id, Key, Pos2, Rect, Ui, UiBuilder, Vec2};
+mod read_aloud;
+
+use eframe::egui::{self, Id, Key, Pos2, Rect, Ui, UiBuilder, Vec2};
 use pluto_core::voice::{
     AUTOMATIC, CLOUD_LANGUAGES, Call, Capabilities, Destination, EngineState, Model, ModelState,
     OPENROUTER, PROVIDERS, Proposal, Provider, Status, Word, add_words, effective, few_languages,
@@ -9,7 +11,7 @@ use pluto_core::voice::{
 };
 use serde_json::{Value, json};
 
-use super::dialogs::{Dialog, field};
+use super::dialogs::{Dialog, Purpose, field};
 use super::select::{self, Choice, select};
 use super::{VOICE_PAGE, VoiceSettings};
 use crate::app::App;
@@ -23,6 +25,8 @@ use crate::ui::voice::{
     COMMAND, MANAGE, download_label, languages_label, progress_bar, progress_label, why,
 };
 use crate::ui::widgets;
+pub(crate) use read_aloud::READ_ALOUD;
+pub(super) use read_aloud::sent_to;
 
 pub(crate) const DESTINATION: &str = "voice-transcription-destination";
 const LANGUAGE: &str = "speech-language";
@@ -82,6 +86,12 @@ pub(crate) const SEARCHED: &[Item] = &[
         VOICE_PAGE,
         "speech voice stt download whisper parakeet canary moonshine languages",
     ),
+    setting(
+        READ_ALOUD,
+        "Read aloud",
+        VOICE_PAGE,
+        "tts text to speech speak read aloud grok openrouter elevenlabs voice playback",
+    ),
 ];
 /// The rows that no search leads to.
 const MODEL: &str = "voice-model";
@@ -110,6 +120,28 @@ enum Act {
     Cancel(String),
     /// Asks the server again for what it refused.
     Again,
+    /// Changes what is read aloud with, and how fast.
+    ReadWith(Value),
+    ReadAt(f64),
+    DownloadVoice(String),
+    CancelVoice(String),
+    ReloadVoices,
+    /// Plays the sample, or stops it.
+    Sample(bool),
+}
+
+/// A model on its way, as its row shows it.
+struct Coming<'a> {
+    id: &'a str,
+    title: &'a str,
+    /// The name of the button that gives it up.
+    cancel: &'a str,
+    size: &'a str,
+    state: &'a ModelState,
+    downloaded: u64,
+    percent: u64,
+    /// The server has begun, and nobody gave it up yet.
+    known: bool,
 }
 
 struct Page<'a> {
@@ -120,6 +152,8 @@ struct Page<'a> {
     sheet: Sheet,
     rows: Vec<(&'static str, Rect)>,
     acts: Vec<Act>,
+    /// The button of the sample was drawn.
+    sampled: bool,
 }
 
 impl App {
@@ -134,21 +168,26 @@ impl App {
             sheet: Sheet::new(left, top, width),
             rows: Vec::new(),
             acts: Vec::new(),
+            sampled: false,
         };
         page.draw(ui);
         let (bottom, rows, acts) = (page.sheet.y, page.rows, page.acts);
+        if page.sampled {
+            self.sample_can_be_read();
+            self.read_aloud.look_for_players(ui.ctx());
+        }
         self.voice.page = state;
         self.open_menu = open;
         for (target, row) in rows {
             self.settings_target_row(ui, target, row);
         }
         for act in acts {
-            self.do_in_voice(act);
+            self.do_in_voice(ui.ctx(), act);
         }
         bottom
     }
 
-    fn do_in_voice(&mut self, act: Act) {
+    fn do_in_voice(&mut self, ctx: &egui::Context, act: Act) {
         match act {
             Act::Set(key, value) => self.update_setting(Store::Client, key, value),
             Act::Send(destination) => self.set_voice_destination(&destination),
@@ -160,6 +199,13 @@ impl App {
             Act::Download(id) => self.download_model(id),
             Act::Cancel(id) => self.cancel_download(id),
             Act::Again => self.forget_voice_lists(),
+            Act::ReadWith(changes) => self.change_read_aloud(&changes),
+            Act::ReadAt(speed) => self.set_read_aloud_speed(speed),
+            Act::DownloadVoice(id) => self.download_voice(id),
+            Act::CancelVoice(id) => self.cancel_voice(id),
+            Act::ReloadVoices => self.read_aloud.offer.reload(),
+            Act::Sample(true) => self.read_sample(ctx),
+            Act::Sample(false) => self.read_aloud.stop(),
         }
     }
 }
@@ -183,6 +229,7 @@ impl Page<'_> {
                 );
                 page.sheet.say(ui, Tone::Quiet, &words);
             });
+            self.read_aloud(ui);
             return;
         } else {
             self.transcription(ui, capabilities);
@@ -193,6 +240,7 @@ impl Page<'_> {
         if self.app.connected() && capabilities.server && here {
             self.models(ui);
         }
+        self.read_aloud(ui);
     }
 
     /// A card of the page's rows.
@@ -269,6 +317,21 @@ impl Page<'_> {
         enabled: bool,
     ) {
         let on = self.app.client_setting(key) == true;
+        if self.switched(ui, target, title, about, on, enabled) {
+            self.acts.push(Act::Set(key, json!(!on)));
+        }
+    }
+
+    /// The row of something that is on or off. Whether it was pressed.
+    fn switched(
+        &mut self,
+        ui: &mut Ui,
+        target: &'static str,
+        title: &str,
+        about: &str,
+        on: bool,
+        enabled: bool,
+    ) -> bool {
         let place = self.row(ui, target, title, about, SWITCH);
         let mut part = ui.new_child(UiBuilder::new().id_salt(target));
         if !enabled {
@@ -279,9 +342,7 @@ impl Page<'_> {
         if let Some(response) = part.ctx().read_response(id) {
             show_focus(ui, &response, place, 9);
         }
-        if pressed {
-            self.acts.push(Act::Set(key, json!(!on)));
-        }
+        pressed
     }
 
     /// The row of a setting with a list of choices. Returns the one chosen.
@@ -293,11 +354,24 @@ impl Page<'_> {
         current: (&str, &str),
         choices: impl FnOnce() -> Vec<Choice>,
     ) -> Option<String> {
+        self.choose_as(ui, title, target, (title, about), current, choices)
+    }
+
+    /// The same, the list called `name`: another of the page has its title.
+    fn choose_as(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        target: &'static str,
+        (title, about): (&str, &str),
+        current: (&str, &str),
+        choices: impl FnOnce() -> Vec<Choice>,
+    ) -> Option<String> {
         let width = select::width(ui, current.1, self.inner().min(260.0));
         let size = Vec2::new(width, select::HEIGHT);
         let place = self.row(ui, target, title, about, size);
         let list = &mut self.state.list;
-        select(ui, self.open, list, place, title, current, choices)
+        select(ui, self.open, list, place, name, current, choices)
     }
 
     fn transcription(&mut self, ui: &mut Ui, capabilities: Capabilities) {
@@ -333,16 +407,22 @@ impl Page<'_> {
 
     /// What the server refused, or could not say.
     fn trouble(&mut self, ui: &mut Ui) {
-        let Some(trouble) = &self.app.voice.trouble else {
-            return;
-        };
-        self.sheet.say(ui, Tone::Error, trouble);
-        let button = Button::new("Try again", Look::Outline);
-        let at = Pos2::new(self.sheet.left + PAD + 22.0, self.sheet.y - 4.0);
-        if button.show(ui, at, Id::new("voice-again")).clicked() {
+        let trouble = &self.app.voice.trouble;
+        if let Some(trouble) = trouble
+            && self.refused(ui, trouble, "voice-again")
+        {
             self.acts.push(Act::Again);
         }
+    }
+
+    /// Says `trouble` over a button to try again. Whether it was clicked.
+    fn refused(&mut self, ui: &mut Ui, trouble: &str, button: &str) -> bool {
+        self.sheet.say(ui, Tone::Error, trouble);
+        let again = Button::new("Try again", Look::Outline);
+        let at = Pos2::new(self.sheet.left + PAD + 22.0, self.sheet.y - 4.0);
+        let clicked = again.show(ui, at, Id::new(button)).clicked();
         self.sheet.y += BUTTON + 8.0;
+        clicked
     }
 
     fn destination(&mut self, ui: &mut Ui, capabilities: Capabilities, now: &Destination) {
@@ -422,14 +502,14 @@ impl Page<'_> {
         };
         self.acts.push(match Provider::find(&chosen) {
             // Who hears the recordings is said before they do.
-            Some(provider) => Act::Open(Dialog::cloud(provider, true)),
+            Some(provider) => Act::Open(Dialog::cloud(provider, Purpose::Dictation, true)),
             None if chosen == OFF => Act::Send(Destination::Off),
             None => Act::Send(Destination::Server),
         });
     }
 
-    /// The service's key, and the model it asks to choose.
-    fn cloud(&mut self, ui: &mut Ui, provider: &'static Provider, model: Option<&str>) {
+    /// The key that the server holds for a service, whoever uses it.
+    fn key(&mut self, ui: &mut Ui, provider: &'static Provider, purpose: Purpose) {
         let app = self.app;
         let environment = app.environment_label();
         let held = app.voice.keys.as_ref().map(|keys| keys.held(provider.id));
@@ -456,16 +536,27 @@ impl Page<'_> {
         let title = format!("{} API key", provider.company);
         let more = if kept { remove.width(ui) + 8.0 } else { 0.0 };
         let size = Vec2::new(change.width(ui) + more, BUTTON);
-        let place = self.row(ui, "voice-key", &title, &about, size);
-        if change.show(ui, place.min, Id::new("voice-key")).clicked() {
-            self.acts.push(Act::Open(Dialog::cloud(provider, false)));
+        let row = match purpose {
+            Purpose::Dictation => "voice-key",
+            Purpose::ReadAloud => "read-aloud-key",
+        };
+        let place = self.row(ui, row, &title, &about, size);
+        if change.show(ui, place.min, Id::new(row)).clicked() {
+            let dialog = Dialog::cloud(provider, purpose, false);
+            self.acts.push(Act::Open(dialog));
         }
         if kept {
             let at = Pos2::new(place.right() - remove.width(ui), place.top());
-            if remove.show(ui, at, Id::new("voice-key-remove")).clicked() {
+            if remove.show(ui, at, Id::new((row, "remove"))).clicked() {
                 self.acts.push(Act::Open(Dialog::RemoveKey(provider)));
             }
         }
+    }
+
+    /// The service's key, and the model it asks to choose.
+    fn cloud(&mut self, ui: &mut Ui, provider: &'static Provider, model: Option<&str>) {
+        self.key(ui, provider, Purpose::Dictation);
+        let app = self.app;
         if provider.id != OPENROUTER {
             return;
         }
@@ -590,21 +681,36 @@ impl Page<'_> {
 
     /// A model on its way, with how much of it came.
     fn arriving(&mut self, ui: &mut Ui, target: &'static str, model: &Model) {
-        let about = format!("{} \u{b7} {}", model.size_label(), progress_label(model));
-        let name = format!("Cancel {} download", model.name);
-        let known = model.arriving() && !self.state.gave_up(&model.id);
-        let cancel = Button::new("Cancel", Look::Outline)
-            .named(&name)
-            .enabled(known && self.app.access.may(MANAGE));
-        let size = Vec2::new(cancel.width(ui), BUTTON);
-        let place = self.row(ui, target, &model.name, &about, size);
-        let id = Id::new(("voice-cancel", target, &model.id));
-        if cancel.show(ui, place.min, id).clicked() {
+        let coming = Coming {
+            id: &model.id,
+            title: &model.name,
+            cancel: &format!("Cancel {} download", model.name),
+            size: &model.size_label(),
+            state: &model.state,
+            downloaded: model.downloaded,
+            percent: model.percent(),
+            known: model.arriving() && !self.state.gave_up(&model.id),
+        };
+        if self.on_its_way(ui, target, &coming) {
             self.acts.push(Act::Cancel(model.id.clone()));
         }
+    }
+
+    /// The row of a download. Whether the person gives it up.
+    fn on_its_way(&mut self, ui: &mut Ui, target: &'static str, coming: &Coming) -> bool {
+        let progress = progress_label(coming.state, coming.downloaded, coming.percent);
+        let about = format!("{} \u{b7} {progress}", coming.size);
+        let cancel = Button::new("Cancel", Look::Outline)
+            .named(coming.cancel)
+            .enabled(coming.known && self.app.access.may(MANAGE));
+        let size = Vec2::new(cancel.width(ui), BUTTON);
+        let place = self.row(ui, target, coming.title, &about, size);
+        let id = Id::new(("voice-cancel", target, coming.id));
+        let clicked = cancel.show(ui, place.min, id).clicked();
         let at = Pos2::new(self.sheet.left + PAD, self.sheet.y - 4.0);
-        progress_bar(ui, at, self.inner(), model);
+        progress_bar(ui, at, self.inner(), coming.state, coming.percent);
         self.sheet.y += 12.0;
+        clicked
     }
 
     /// The server is changing which model it has.
@@ -651,26 +757,14 @@ impl Page<'_> {
         let system = app.system_languages();
         let cloud = matches!(destination, Destination::Cloud { .. });
         let choices = || {
-            let mut codes: Vec<&str> = if cloud {
+            let codes: Vec<&str> = if cloud {
                 CLOUD_LANGUAGES.to_vec()
             } else {
                 let models = app.voice.models.iter().flatten();
                 let languages = models.flat_map(|model| &model.languages);
                 languages.map(String::as_str).collect()
             };
-            if wish != AUTOMATIC {
-                codes.push(&wish);
-            }
-            let own = |code: &str| system.iter().any(|spoken| spoken == code);
-            // The person's own languages first, then by name.
-            codes.sort_by_key(|code| (!own(code), language_name(code), *code));
-            codes.dedup();
-            let named = codes.iter().map(|code| {
-                let hint = if own(code) { "Your system’s" } else { "" };
-                Choice::new(code, language_name(code), hint)
-            });
-            let automatic = Choice::new(AUTOMATIC, "Automatic", "");
-            std::iter::once(automatic).chain(named).collect()
+            languages(&system, codes, &wish)
         };
         let current = (wish.as_str(), label);
         if let Some(code) = self.choose(ui, LANGUAGE, ("Language", &about), current, choices) {
@@ -1011,6 +1105,23 @@ impl Page<'_> {
             }
         }
     }
+}
+
+/// The choices of a language among `codes`, the one wished with them: Automatic, those of the
+/// person's own `system`, then the others by name.
+fn languages<'a>(system: &[String], mut codes: Vec<&'a str>, wish: &'a str) -> Vec<Choice> {
+    if wish != AUTOMATIC {
+        codes.push(wish);
+    }
+    let own = |code: &str| system.iter().any(|spoken| spoken == code);
+    codes.sort_by_key(|code| (!own(code), language_name(code), *code));
+    codes.dedup();
+    let named = codes.iter().map(|code| {
+        let hint = if own(code) { "Your system’s" } else { "" };
+        Choice::new(code, language_name(code), hint)
+    });
+    let automatic = Choice::new(AUTOMATIC, "Automatic", "");
+    std::iter::once(automatic).chain(named).collect()
 }
 
 /// Said when one language was chosen.

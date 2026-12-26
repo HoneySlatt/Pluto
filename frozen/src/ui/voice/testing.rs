@@ -2,7 +2,7 @@
 //! microphone: no test listens to the machine it runs on, nor downloads a model.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,6 +15,9 @@ use zeroize::Zeroizing;
 use crate::app::App;
 use crate::protocol::{Action, Connection, Event, Route};
 use crate::ui::settings_parts::testing::Client;
+use crate::ui::voice::Phase;
+use crate::ui::voice::recorder::Recorders;
+use crate::ui::voice::recorder::tests::{PATIENT, script};
 
 const AT: &str = "2026-12-24T10:00:00.000Z";
 pub(in crate::ui) const TOKEN: &str = "session-token-1f3a";
@@ -25,6 +28,8 @@ pub(in crate::ui) const ENGLISH_ONLY: &str = "handy-computer/parakeet-unified-en
 pub(in crate::ui) const SENSEVOICE: &str = "handy-computer/SenseVoiceSmall-gguf";
 pub(in crate::ui) const ALL: &[&str] = &["orchestration:operate", "settings:write"];
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Between two looks at whether the client still waits.
+const LOOK: Duration = Duration::from_millis(20);
 
 /// A request the server got.
 #[derive(Debug)]
@@ -50,21 +55,32 @@ impl Asked {
     }
 }
 
+/// What a path answers.
+#[derive(Clone)]
+struct Said {
+    status: u16,
+    body: Vec<u8>,
+    /// The connection closes before the whole body, as when the server dies.
+    cut: bool,
+}
+
 #[derive(Default)]
 struct Answers {
-    said: Mutex<HashMap<String, (u16, String)>>,
+    said: Mutex<HashMap<String, Said>>,
     changed: Condvar,
+    /// The paths whose client left before they answered.
+    given_up: Mutex<Vec<String>>,
 }
 
 /// The server's HTTP side. A request waits until the test has said what its path answers.
 pub(in crate::ui) struct Server {
-    address: String,
+    pub(in crate::ui) address: String,
     asked: Receiver<Asked>,
     answers: Arc<Answers>,
 }
 
 impl Server {
-    fn start() -> Self {
+    pub(in crate::ui) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let (got, asked) = channel();
@@ -85,8 +101,20 @@ impl Server {
 
     /// From now on `path` answers this.
     pub(in crate::ui) fn say(&self, path: &str, status: u16, body: &Value) {
+        let body = body.to_string().into_bytes();
+        let cut = false;
+        self.answer(path, Said { status, body, cut });
+    }
+
+    /// From now on `path` gives this sound, the connection lost after it when it is `cut`.
+    pub(in crate::ui) fn sound(&self, path: &str, body: Vec<u8>, cut: bool) {
+        let status = 200;
+        self.answer(path, Said { status, body, cut });
+    }
+
+    fn answer(&self, path: &str, answer: Said) {
         let mut said = self.answers.said.lock().unwrap();
-        said.insert(path.to_owned(), (status, body.to_string()));
+        said.insert(path.to_owned(), answer);
         self.answers.changed.notify_all();
     }
 
@@ -131,6 +159,12 @@ impl Server {
         self.asked.recv_timeout(PATIENCE).expect("a request")
     }
 
+    /// Whether the client left while it waited for `path` to answer.
+    pub(in crate::ui) fn was_given_up(&self, path: &str) -> bool {
+        let given_up = self.answers.given_up.lock().unwrap();
+        given_up.iter().any(|route| route == path)
+    }
+
     /// The paths asked for since the last look.
     pub(in crate::ui) fn paths(&self) -> Vec<String> {
         self.asked.try_iter().map(|asked| asked.path).collect()
@@ -151,7 +185,10 @@ fn serve(stream: TcpStream, got: &Sender<Asked>, answers: &Answers) {
         return;
     };
     let path = path.strip_prefix("/api/voice/").unwrap_or(path).to_owned();
-    assert!(head.contains(&format!("Authorization: Bearer {TOKEN}")));
+    // The address of a sound holds what lets one listen to it, and never the client's token.
+    let listens = path.starts_with("synthesis/audio?token=");
+    let signed = head.contains(&format!("Authorization: Bearer {TOKEN}"));
+    assert_ne!(signed, listens, "{path}");
     let length = head
         .iter()
         .find_map(|line| line.strip_prefix("Content-Length: "));
@@ -161,17 +198,38 @@ fn serve(stream: TcpStream, got: &Sender<Asked>, answers: &Answers) {
     }
     let route = path.split('?').next().unwrap_or_default().to_owned();
     let _ = got.send(Asked { path, body });
-    let said = answers.said.lock().unwrap();
-    let waits = |said: &mut HashMap<_, _>| !said.contains_key(&route);
-    let waited = answers.changed.wait_timeout_while(said, PATIENCE, waits);
-    let Some((status, body)) = waited.unwrap().0.get(&route).cloned() else {
-        return;
+    let deadline = Instant::now() + PATIENCE;
+    let mut said = answers.said.lock().unwrap();
+    let Said { status, body, cut } = loop {
+        if let Some(answer) = said.get(&route) {
+            break answer.clone();
+        }
+        if has_left(reader.get_ref()) {
+            answers.given_up.lock().unwrap().push(route);
+            return;
+        }
+        if Instant::now() > deadline {
+            return;
+        }
+        said = answers.changed.wait_timeout(said, LOOK).unwrap().0;
     };
-    let size = body.len();
-    let _ = write!(
-        reader.get_mut(),
-        "HTTP/1.1 {status} Said\r\nContent-Length: {size}\r\n\r\n{body}"
-    );
+    drop(said);
+    let size = body.len() + usize::from(cut);
+    let head = format!("HTTP/1.1 {status} Said\r\nContent-Length: {size}\r\n\r\n");
+    let _ = reader
+        .get_mut()
+        .write_all(&[head.as_bytes(), &body].concat());
+}
+
+/// Whether the client closed its end. It says nothing more while it waits for an answer.
+fn has_left(client: &TcpStream) -> bool {
+    client.set_nonblocking(true).unwrap();
+    let more = client.peek(&mut [0]);
+    client.set_nonblocking(false).unwrap();
+    match more {
+        Ok(more) => more == 0,
+        Err(error) => error.kind() != ErrorKind::WouldBlock,
+    }
 }
 
 /// The client in a thread of its own, `a`, with another, `b`, in the list.
@@ -295,6 +353,14 @@ impl Desk {
         self.client.steps(3);
     }
 
+    /// The microphone is this script.
+    pub(in crate::ui) fn microphone(&mut self, sound: &'static str) {
+        self.app().voice.recorders = Some(Recorders {
+            programs: Arc::new(move || vec![script(sound)]),
+            limits: PATIENT,
+        });
+    }
+
     /// The person's system is in these languages.
     pub(in crate::ui) fn speaks(&mut self, languages: &[&str]) {
         let languages = languages.iter().map(|code| (*code).to_owned());
@@ -416,6 +482,14 @@ impl Desk {
     /// Whether the server was asked nothing since the last look, and is not being asked.
     pub(in crate::ui) fn asked_nothing(&mut self) -> bool {
         self.app().voice.jobs.is_empty() && self.server.paths().is_empty()
+    }
+}
+
+/// How much the open microphone heard.
+pub(in crate::ui) fn recorded(app: &App) -> Duration {
+    match app.voice.dictation.as_ref().map(|it| &it.phase) {
+        Some(Phase::Recording(recording)) => recording.length(),
+        _ => Duration::ZERO,
     }
 }
 

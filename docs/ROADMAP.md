@@ -137,7 +137,8 @@ out, and Pluto keeps what T3 lacks.
   6. pasted keys kept out of the conversation (done);
   7. workflows and webhook tasks (done), issues: reading them, linking them to a thread and writing
      to them (done);
-  8. dictation (done), answers read aloud, mathematics
+  8. dictation (done), answers read aloud
+     ([ADR-0113](adr/0113-answers-are-read-aloud-by-the-systems-programs.md)) (done), mathematics
      ([ADR-0104](adr/0104-mathematics-are-drawn-through-ratex.md)) (done), what the core
      needs for several servers, whose screen waits for uwui
      ([ADR-0110](adr/0110-several-servers-wait-for-uwui.md)), a QR code to pair a phone

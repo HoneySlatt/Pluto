@@ -23,6 +23,8 @@ use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::citations::{self, Citation};
 use crate::ui::composer::takes_enter;
+use crate::ui::markdown::read_aloud::place_of;
+use crate::ui::md_copy::Recipe;
 use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets::{self, CopyCleanup};
 
@@ -81,6 +83,8 @@ struct Pending {
     /// The message's rendered text and where the selection's first text starts.
     stream: String,
     from: usize,
+    /// Its texts: where each starts in it, and what it is among the answer's.
+    texts: Vec<(usize, Arc<Galley>, Arc<Recipe>)>,
     bounds: Rect,
     frames: u8,
 }
@@ -89,6 +93,32 @@ struct Toolbar {
     citation: Citation,
     pos: Pos2,
     row: Rect,
+    /// Where the selection starts in the answer's speech.
+    from: Option<SpeechPlace>,
+}
+
+/// A piece of an answer's speech, a part of it and a character of that (`markdown::read_aloud`).
+type SpeechPlace = (u64, usize, usize);
+
+/// The boxes of the toolbar's buttons, those that the answer and its thread offer.
+struct ToolbarButtons {
+    cite: Rect,
+    ask: Option<Rect>,
+    read: Option<Rect>,
+}
+
+impl Pending {
+    /// Where the byte `at` of the text is in the answer's speech.
+    fn speech_place(&self, at: usize) -> Option<SpeechPlace> {
+        let next = self.texts.partition_point(|(start, ..)| *start <= at);
+        let (start, galley, recipe) = self.texts.get(next.checked_sub(1)?)?;
+        let before = self.stream[*start..at].chars().count();
+        // The text was taken without the marks of the breaks that the layout added.
+        let chars = galley.text().chars().enumerate();
+        let mut kept = chars.filter(|(_, c)| *c != '\u{200B}');
+        let (index, _) = kept.nth(before)?;
+        Some(place_of(recipe, index))
+    }
 }
 
 impl Toolbar {
@@ -98,6 +128,7 @@ impl Toolbar {
 }
 
 const ASK_ASIDE: &str = "Ask in side chat";
+const READ_FROM: &str = "Read from here";
 
 /// `Button size="xs" variant="glass"`: 24px, 7px padding, a 14px icon, a 4px gap, 12px medium text.
 fn glass_button_width(ui: &Ui, label: &str) -> f32 {
@@ -954,8 +985,11 @@ impl App {
                     .as_ref()
                     .zip(pointer)
                     .is_some_and(|(toolbar, at)| {
-                        let (cite, ask) = self.toolbar_buttons(ui, toolbar);
-                        cite.contains(at) || ask.is_some_and(|ask| ask.contains(at))
+                        let buttons = self.toolbar_buttons(ui, toolbar);
+                        let others = buttons.ask.into_iter().chain(buttons.read);
+                        std::iter::once(buttons.cite)
+                            .chain(others)
+                            .any(|button| button.contains(at))
                     });
             if !on_toolbar {
                 self.cite.toolbar = None;
@@ -1001,6 +1035,7 @@ impl App {
             {
                 let message_id = sourced[first].source.clone();
                 let mut stream = String::new();
+                let mut texts = Vec::new();
                 let mut from = 0;
                 let top = first.min(last);
                 for (index, galley) in sourced.iter().enumerate() {
@@ -1009,6 +1044,9 @@ impl App {
                     }
                     if !stream.is_empty() {
                         stream.push('\n');
+                    }
+                    if let Some(recipe) = plugin.lock().recipes.get(&galley.id) {
+                        texts.push((stream.len(), galley.galley.clone(), recipe.clone()));
                     }
                     if index == top {
                         from = stream.len();
@@ -1032,6 +1070,7 @@ impl App {
                     row,
                     stream,
                     from,
+                    texts,
                     bounds,
                     frames: 0,
                 });
@@ -1053,10 +1092,11 @@ impl App {
             if let Some(quote) = captured {
                 let pending = self.cite.pending.take().expect("pending selection");
                 if let Some(thread) = self.current_thread() {
-                    let selector = citations::find_quote(&pending.stream, &quote, pending.from)
-                        .and_then(|(start, end)| {
-                            citations::create_selector(&pending.stream, start, end)
-                        });
+                    let found = citations::find_quote(&pending.stream, &quote, pending.from);
+                    let place = found.and_then(|(start, _)| pending.speech_place(start));
+                    let selector = found.and_then(|(start, end)| {
+                        citations::create_selector(&pending.stream, start, end)
+                    });
                     let (start, end, prefix, suffix) = match selector {
                         Some(s) => (s.start, s.end, s.prefix, s.suffix),
                         None => (
@@ -1102,6 +1142,7 @@ impl App {
                             citation,
                             pos,
                             row: pending.row,
+                            from: place,
                         });
                     }
                 }
@@ -1113,47 +1154,68 @@ impl App {
         }
     }
 
-    /// The boxes of the Cite button and of "Ask in side chat", which has one when the thread can
-    /// have a side chat, kept inside the window.
-    fn toolbar_buttons(&self, ui: &Ui, toolbar: &Toolbar) -> (Rect, Option<Rect>) {
+    /// The boxes of the buttons, kept inside the window: Cite, "Ask in side chat" when the thread
+    /// can have a side chat, and "Read from here" when its answers are read aloud.
+    fn toolbar_buttons(&self, ui: &Ui, toolbar: &Toolbar) -> ToolbarButtons {
         let cite = if toolbar.too_long() {
             "Shorten selection"
         } else {
             "Cite"
         };
-        let cite = glass_button_width(ui, cite);
         let ask = self.side_chat_blocked().is_none();
-        let ask = ask.then(|| glass_button_width(ui, ASK_ASIDE));
-        let width = cite + ask.map_or(0.0, |ask| 4.0 + ask);
+        let read = toolbar.from.is_some() && self.reads_from_here(&toolbar.citation.message_id);
+        let labels = [
+            Some(cite),
+            ask.then_some(ASK_ASIDE),
+            read.then_some(READ_FROM),
+        ];
+        let widths = labels.map(|label| label.map(|label| glass_button_width(ui, label)));
+        let width: f32 = widths.iter().flatten().map(|width| width + 4.0).sum();
         let screen = ui.ctx().content_rect();
-        let x = toolbar.pos.x.min(screen.right() - width - 8.0).max(8.0);
+        let mut x = toolbar
+            .pos
+            .x
+            .min(screen.right() - width + 4.0 - 8.0)
+            .max(8.0);
         let y = toolbar.pos.y.min(screen.bottom() - 24.0 - 8.0).max(8.0);
-        let cite = Rect::from_min_size(Pos2::new(x, y), Vec2::new(cite, 24.0));
-        let next = Pos2::new(cite.right() + 4.0, y);
-        let ask = ask.map(|ask| Rect::from_min_size(next, Vec2::new(ask, 24.0)));
-        (cite, ask)
+        let [cite, ask, read] = widths.map(|width| {
+            let button = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width?, 24.0));
+            x = button.right() + 4.0;
+            Some(button)
+        });
+        ToolbarButtons {
+            cite: cite.expect("it has a label"),
+            ask,
+            read,
+        }
     }
 
     /// The buttons at the selection and the comment editor, over everything.
     pub(crate) fn cite_overlays(&mut self, ui: &mut Ui) {
         let asked = std::mem::take(&mut self.cite.asked);
         if let Some(toolbar) = self.cite.toolbar.take() {
-            let (cite_rect, ask_rect) = self.toolbar_buttons(ui, &toolbar);
+            let buttons = self.toolbar_buttons(ui, &toolbar);
             let enabled = !toolbar.too_long();
-            let (mut cite, mut ask) = (false, false);
+            let (mut cite, mut ask, mut read) = (false, false, false);
             egui::Area::new(toolbar_layer(self.in_panel()))
                 .order(egui::Order::Foreground)
-                .fixed_pos(cite_rect.min)
+                .fixed_pos(buttons.cite.min)
                 .show(ui.ctx(), |ui| {
                     let label = if enabled { "Cite" } else { "Shorten selection" };
-                    cite = glass_button(ui, cite_rect, "quote", label, enabled);
-                    if let Some(rect) = ask_rect {
+                    cite = glass_button(ui, buttons.cite, "quote", label, enabled);
+                    if let Some(rect) = buttons.ask {
                         ask = glass_button(ui, rect, "messages-square", ASK_ASIDE, enabled);
+                    }
+                    if let Some(rect) = buttons.read {
+                        read = glass_button(ui, rect, "volume-2", READ_FROM, true);
                     }
                 });
             // One side chat starts at a time: refused, the selection stays.
             if ask && self.ask_in_side_chat(&toolbar.citation.serialize()) {
                 clear_selection(ui);
+            } else if let Some(from) = toolbar.from.filter(|_| read) {
+                clear_selection(ui);
+                self.read_from(ui.ctx(), &toolbar.citation.message_id, from);
             } else if cite || asked {
                 self.cite_toolbar(ui, toolbar);
             } else {

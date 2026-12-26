@@ -48,6 +48,8 @@ pub(crate) enum Kind {
 pub(crate) struct Recipe {
     pub(crate) kind: Kind,
     pub(crate) prefixes: Vec<Prefix>,
+    /// Its id in the speech, when it is read aloud (`markdown::read_aloud`).
+    pub(crate) piece: egui::Id,
     /// Each inline with its character range in the galley.
     pub(crate) segments: Vec<(Range<usize>, Inline)>,
 }
@@ -465,6 +467,7 @@ mod tests {
         Arc::new(Recipe {
             kind,
             prefixes,
+            piece: egui::Id::NULL,
             segments,
         })
     }
@@ -510,6 +513,7 @@ mod tests {
                 language: "rust".into(),
             },
             prefixes: Vec::new(),
+            piece: egui::Id::NULL,
             segments: Vec::new(),
         });
         let text = "fn main() {}\n";

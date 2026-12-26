@@ -1,0 +1,2 @@
+- Have a finished answer read aloud: press the button under it, or select a passage and choose "Read from here". The word being said is marked and the thread follows it; press a word to go there. Pause, speed and stop are above the composer.
+- Settings → Voice chooses what reads answers: a model on your server, Grok TTS, OpenRouter or ElevenLabs with your own key. It is off until you choose, and says which services receive the text and bill for it. Hearing answers needs `ffmpeg`, and PipeWire or PulseAudio.

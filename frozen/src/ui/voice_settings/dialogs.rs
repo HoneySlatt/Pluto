@@ -4,9 +4,11 @@
 use eframe::egui::{
     self, CornerRadius, Id, Key as Pressed, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
-use pluto_core::voice::{Call, Destination, Key, Model, Provider};
+use pluto_core::read_aloud::Service;
+use pluto_core::voice::{Call, Key, Model, Provider};
 use zeroize::Zeroizing;
 
+use super::page::sent_to;
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::secret_field::{forget_typing, forget_undo};
@@ -18,13 +20,28 @@ pub(super) enum Dialog {
     /// Asks before a model is downloaded, by its id.
     Download(String),
     RemoveModel(String),
+    /// A model of *Read aloud*.
+    RemoveVoice {
+        id: String,
+        name: String,
+        /// Its file is the person's own.
+        linked: bool,
+    },
     Cloud(Cloud),
     RemoveKey(&'static Provider),
+}
+
+/// What a cloud service is used for: the server's key for it is the same.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Purpose {
+    Dictation,
+    ReadAloud,
 }
 
 /// A cloud service to use, or its key to change.
 pub(super) struct Cloud {
     pub(super) provider: &'static Provider,
+    pub(super) purpose: Purpose,
     /// The person chose it: it is used once this is accepted.
     pub(super) enables: bool,
     pub(super) typed: Zeroizing<String>,
@@ -34,9 +51,10 @@ pub(super) struct Cloud {
 }
 
 impl Dialog {
-    pub(super) fn cloud(provider: &'static Provider, enables: bool) -> Self {
+    pub(super) fn cloud(provider: &'static Provider, purpose: Purpose, enables: bool) -> Self {
         Self::Cloud(Cloud {
             provider,
+            purpose,
             enables,
             typed: Zeroizing::new(String::new()),
             sent: false,
@@ -77,10 +95,25 @@ impl App {
                 };
                 confirm(ui, screen, &format!("Delete {name}?"), &about, "Delete")
             }
+            Dialog::RemoveVoice { name, linked, .. } => {
+                let about = if *linked {
+                    format!("{environment} forgets it. Its file stays where it is.")
+                } else {
+                    format!("Its file is deleted from {environment}. Using it again downloads it.")
+                };
+                confirm(ui, screen, &format!("Delete {name}?"), &about, "Delete")
+            }
             Dialog::RemoveKey(provider) => {
                 let company = provider.company;
+                let read = pluto_core::read_aloud::offered(&self.state.config)
+                    && pluto_core::read_aloud::cloud().any(|service| service.id == provider.id);
+                let used = if read {
+                    "dictation or read aloud"
+                } else {
+                    "dictation"
+                };
                 let about = format!(
-                    "Everyone using {company} for dictation on {environment} will lose access."
+                    "Everyone using {company} for {used} on {environment} will lose access."
                 );
                 let title = format!("Remove the {company} key?");
                 confirm(ui, screen, &title, &about, "Remove key")
@@ -107,6 +140,7 @@ impl App {
                 self.voice.trouble = None;
                 self.ask_voice(Call::Remove(id));
             }
+            (Some(Said::Go), Dialog::RemoveVoice { id, .. }) => self.remove_voice(id),
             (Some(Said::Go), Dialog::RemoveKey(provider)) => {
                 self.ask_voice(Call::SaveKey {
                     provider,
@@ -120,11 +154,7 @@ impl App {
     /// Saves the key typed, or uses the service whose key is already there.
     fn accept_cloud(&mut self, ui: &Ui, mut cloud: Cloud) {
         if cloud.typed.trim().is_empty() {
-            let provider = cloud.provider;
-            self.set_voice_destination(&Destination::Cloud {
-                provider,
-                model: provider.default_model().map(str::to_owned),
-            });
+            self.use_cloud(cloud.provider, cloud.purpose);
             return;
         }
         match Key::new(std::mem::take(&mut cloud.typed)) {
@@ -182,14 +212,26 @@ fn cloud_dialog(
     environment: &str,
 ) -> Option<Said> {
     let company = cloud.provider.company;
-    let title = if cloud.enables {
-        format!("Use {} for dictation?", cloud.provider.label)
+    let reads = cloud.purpose == Purpose::ReadAloud;
+    let service = Service::Cloud(cloud.provider);
+    let title = match cloud.purpose {
+        _ if !cloud.enables => format!("Manage {company} key"),
+        Purpose::Dictation => format!("Use {} for dictation?", cloud.provider.label),
+        Purpose::ReadAloud => format!("Read replies aloud with {}?", service.label()),
+    };
+    let about = if reads {
+        sent_to(cloud.provider, environment)
     } else {
-        format!("Manage {company} key")
+        cloud.provider.disclosure(environment)
+    };
+    let enable = if reads {
+        format!("Use {}", service.label())
+    } else {
+        "Enable".to_owned()
     };
     let heading = Heading {
         title: &title,
-        about: &cloud.provider.disclosure(environment),
+        about: &about,
         closes: !state.saving,
     };
     let typed = !cloud.typed.trim().is_empty();
@@ -197,7 +239,7 @@ fn cloud_dialog(
         label: match (cloud.enables, typed || !state.held) {
             _ if state.saving => "Saving…",
             (true, true) => "Save and enable",
-            (true, false) => "Enable",
+            (true, false) => &enable,
             (false, _) => "Save key",
         },
         enabled: state.connected
@@ -232,7 +274,11 @@ fn cloud_dialog(
         if state.held && !cloud.enables {
             line(
                 ui,
-                "Updating the key keeps dictation enabled.",
+                if reads {
+                    "Updating the key keeps read aloud on."
+                } else {
+                    "Updating the key keeps dictation enabled."
+                },
                 theme::muted_foreground(),
             );
         }

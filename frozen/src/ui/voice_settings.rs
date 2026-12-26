@@ -1,8 +1,10 @@
 //! Settings → Voice (`VoiceSettingsPanel.tsx`): where speech is turned into text, the model and its
-//! download, the language, the clean-up, the person's dictionary and how the shortcut works.
+//! download, the language, the clean-up, the person's dictionary, how the shortcut works, and what
+//! reads the answers aloud.
 //!
-//! What the server says is kept in `ui::voice`, which the composer reads too. Here are what the
-//! page has open, what it asks for when it opens, and its drawing (`page`, `dialogs`).
+//! What the server says is kept in `ui::voice`, which the composer reads too, and in
+//! `ui::read_aloud`. Here are what the page has open, what it asks for when it opens, and its drawing
+//! (`page`, `dialogs`).
 
 mod dialogs;
 pub(crate) mod page;
@@ -10,12 +12,13 @@ mod select;
 #[cfg(test)]
 mod tests;
 
+use pluto_core::read_aloud::{Service, Settings, offered};
 use pluto_core::voice::{Call, Destination, OPENROUTER, Provider};
 
 use crate::app::{App, Screen};
 use crate::ui::settings::Store;
 use crate::ui::toasts::{Kind, Toast};
-use dialogs::Dialog;
+use dialogs::{Dialog, Purpose};
 
 /// Index of the Voice page in `PAGES`.
 pub const VOICE_PAGE: usize = 15;
@@ -29,11 +32,15 @@ pub(crate) struct VoiceSettings {
     dialog: Option<Dialog>,
     /// Every model is listed, not only those on the server.
     all: bool,
+    /// The same for those that read aloud.
+    all_voices: bool,
     /// What is typed for the dictionary, and what is wrong with it.
     typed: String,
     /// The word that takes a misspelling, and what is typed for it.
     misspelling: Option<(usize, String)>,
     fault: Option<String>,
+    /// What is typed for a voice that no list has.
+    voice: Option<String>,
     /// Where the open list of choices is.
     list: select::List,
     /// The downloads the person gave up: they end without an error.
@@ -70,11 +77,14 @@ impl VoiceSettings {
 }
 
 impl App {
+    pub(super) fn voice_page_open(&self) -> bool {
+        self.screen == Screen::Main && self.settings_page == Some(VOICE_PAGE)
+    }
+
     /// Every frame: asks for what the open page shows and is not known yet. A question that failed
     /// is asked again when the person says so.
     pub(crate) fn watch_voice_page(&mut self) {
-        let open = self.screen == Screen::Main && self.settings_page == Some(VOICE_PAGE);
-        if !open {
+        if !self.voice_page_open() {
             if self.voice.page.open {
                 self.voice.page.close();
                 self.voice.trouble = None;
@@ -100,7 +110,8 @@ impl App {
         if capabilities.server && self.voice.models.is_none() {
             self.ask_voice(Call::Models);
         }
-        if capabilities.cloud && self.voice.keys.is_none() {
+        let reads = offered(&self.state.config);
+        if (capabilities.cloud || reads) && self.voice.keys.is_none() {
             self.ask_voice(Call::Keys);
         }
         let router = matches!(
@@ -126,17 +137,34 @@ impl App {
         }
     }
 
+    /// A service whose key the server holds is used from now on.
+    fn use_cloud(&mut self, provider: &'static Provider, purpose: Purpose) {
+        match purpose {
+            Purpose::Dictation => self.set_voice_destination(&Destination::Cloud {
+                provider,
+                model: provider.default_model().map(str::to_owned),
+            }),
+            Purpose::ReadAloud => {
+                let service = Service::Cloud(provider);
+                let changes = Settings::choosing(&service, self.voice_environment());
+                self.change_read_aloud(&changes);
+            }
+        }
+    }
+
     /// The server took the key, or forgot it.
     pub(super) fn cloud_key_saved(&mut self, provider: &'static Provider, held: bool) {
         // The dialog may have closed, and another be open.
         let dialog = &mut self.voice.page.dialog;
         let sent = dialog.take_if(|open| matches!(open, Dialog::Cloud(cloud) if cloud.sent));
-        if held && matches!(sent, Some(Dialog::Cloud(cloud)) if cloud.enables) {
-            self.set_voice_destination(&Destination::Cloud {
-                provider,
-                model: provider.default_model().map(str::to_owned),
-            });
+        if held
+            && let Some(Dialog::Cloud(cloud)) = sent
+            && cloud.enables
+        {
+            self.use_cloud(provider, cloud.purpose);
         }
+        // What the service offers may depend on the key.
+        self.read_aloud.offer.reload();
         let title = if held {
             format!("{} API key saved", provider.company)
         } else {

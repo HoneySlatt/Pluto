@@ -263,6 +263,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   that saved its settings once keeps the old value, as if chosen. Seen with the follow-up
   behaviour, which became "Steer" on 2026-12-25. To fix by saving only what differs from the
   defaults.
+- Reading aloud was never heard: it was tried with stand-ins for the voice service and for
+  `pw-play`. What an output may hold and not have played yet (0.15 s for `pw-play`, 0.6 s for
+  PulseAudio, `read_aloud/player.rs`) is reasoned, not measured: were it wrong, the marked word
+  would run ahead of the voice or trail it. To do: a listen by the owner, then a measure of both.
 
 ## The server
 

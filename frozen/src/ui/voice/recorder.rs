@@ -386,7 +386,7 @@ fn level(sound: &[u8]) -> f32 {
 
 /// Has the kernel kill `program` when the thread that starts it ends. That thread reads its sound
 /// to the end, so it ends first only when the client dies: a crash leaves no microphone open.
-fn die_with_this_thread(program: &mut Command) {
+pub(in crate::ui) fn die_with_this_thread(program: &mut Command) {
     let client = std::process::id();
     // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe
     // calls are allowed: `prctl` and `getppid` are bare system calls, the errors are made of a
@@ -461,7 +461,7 @@ fn installed() -> Vec<Command> {
 }
 
 /// `name` with its `arguments`, when it is installed.
-fn program(name: &str, arguments: &[&str]) -> Option<Command> {
+pub(in crate::ui) fn program(name: &str, arguments: &[&str]) -> Option<Command> {
     let folders = std::env::var_os("PATH")?;
     let mut paths = std::env::split_paths(&folders).map(|folder| folder.join(name));
     let mut command = Command::new(paths.find(|path| path.is_file())?);

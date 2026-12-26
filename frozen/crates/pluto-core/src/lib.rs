@@ -38,6 +38,7 @@ pub mod projects;
 pub mod protocol;
 pub mod provider_setup;
 pub mod pull_requests;
+pub mod read_aloud;
 pub mod repositories;
 pub mod requests;
 pub mod secret_requests;

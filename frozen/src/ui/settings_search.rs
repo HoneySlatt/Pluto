@@ -22,6 +22,7 @@ use crate::ui::settings::{
 };
 use crate::ui::source_control::FETCH_TARGET;
 use crate::ui::tools_settings::{AGENTS_TARGET, TOOLS_PAGE};
+use crate::ui::voice_settings::page::READ_ALOUD;
 use crate::ui::widgets;
 use crate::ui::worktree_layout::LAYOUT_TARGET;
 
@@ -189,6 +190,7 @@ impl App {
             crate::ui::fallback_model::ROW => self.has_fallback_model() && !self.is_project_scope(),
             AGENTS_TARGET => self.shows_agent_servers(),
             LINKS_TARGET => pluto_core::peer_links::offered(&self.state.config),
+            READ_ALOUD => pluto_core::read_aloud::offered(&self.state.config),
             REPOSITORIES_TARGET => place.is_some_and(|project| self.lists_folders(project)),
             LAYOUT_TARGET => place.is_some_and(|project| self.shows_layout(project)),
             crate::ui::server_browser::profile::ROW => self.server_browser_enabled(),

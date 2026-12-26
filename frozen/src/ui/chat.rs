@@ -805,6 +805,7 @@ impl App {
         } else {
             Vec::new()
         };
+        self.thread_can_be_read(&thread.id, &detail);
         let calls = self.tool_calls_shown();
         let mut rows =
             self.timeline_view
@@ -1077,7 +1078,9 @@ impl App {
                         let revealing = matches!(
                             (row, &reveal),
                             (Row::Assistant { message, .. }, Some(id)) if &message.id == id
-                        ) || find_key == Some(*key);
+                        ) || find_key == Some(*key)
+                            || matches!(row, Row::Assistant { message, .. }
+                                if self.wants_answer(&message.id));
                         if first_entry.is_none()
                             && top + guess > viewport.top()
                             && let Some(entry) = row_entry(row)
@@ -1202,6 +1205,17 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             }
+        }
+        // The word read aloud stays in view, until the reader scrolls away.
+        let seen = Rect::from_min_max(
+            output.inner_rect.min,
+            output.inner_rect.max - Vec2::new(0.0, bottom_padding),
+        );
+        let scrolled = view.scrolled && !cut_short;
+        if let Some(to) = self.follow_reading(ui, seen, (next, max), scrolled) {
+            view.let_go();
+            view.follow = false;
+            next = to;
         }
         // `chat-scroll-to-bottom`: away from the end for 150ms, a "Scroll to
         // end" pill above the composer brings the view back and follows.
@@ -2106,19 +2120,19 @@ impl App {
             // in the composer of its own thread.
             plugin.lock().source = Some(message.id.clone());
             let marks = self.find_marks(&message.id);
+            let said = self.said_of(&message.id);
+            let text_id = self.answer_text_id(&message.id);
             let word_wrap = self.client_setting("wordWrap") != false;
             let math = self.renders_math();
             let project = self.current_thread().map(|t| t.project_id.clone());
             let can_run_shell =
                 !message.streaming && project.is_some() && self.shares_main_folder();
             let sources = self.answer_sources(message.run_id.as_deref());
-            let mut markdown = Markdown::new(
-                &mut self.highlighter,
-                ui.id().with(("markdown", &message.id)),
-            );
+            let mut markdown = Markdown::new(&mut self.highlighter, text_id);
             markdown.sources = sources;
             markdown.highlight = highlight;
             markdown.find = marks;
+            markdown.said = said;
             markdown.media_root = workspace;
             markdown.media_thread = self.selected.clone();
             markdown.word_wrap = word_wrap;
@@ -2131,6 +2145,7 @@ impl App {
             let run_command = markdown.run_command.take();
             let opened_thread = markdown.opened_context.take();
             let marks = markdown.find.take();
+            let said = markdown.said.take();
             plugin.lock().source = None;
             let opened_file = markdown.opened_file.take();
             let opened_citation = markdown.opened_citation.take();
@@ -2138,6 +2153,9 @@ impl App {
             let opened_media = markdown.opened_media.take();
             let media_menu = markdown.media_menu.take();
             self.found_mark(marks);
+            if let Some(said) = said {
+                self.answer_drawn(ui, &said);
+            }
             // Images in the answer: their signed URLs, then a click expands
             // one and a right click opens its menu.
             self.markdown_media(asset_requests, opened_media, media_menu);
@@ -2190,20 +2208,24 @@ impl App {
             ui.add_space(6.0);
             let (meta, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
             let row_rect = Rect::from_min_max(Pos2::new(left, top), meta.max);
-            if ui.rect_contains_pointer(row_rect) {
-                // An answer that did not complete says how it ended first.
-                let mut x = meta.left() + 4.0;
-                if !matches!(message.status.as_str(), "" | "completed") {
-                    let width = status_pill_width(ui, &message.status, false);
+            let hovered = ui.rect_contains_pointer(row_rect);
+            // An answer that did not complete says how it ended first.
+            let ended = !matches!(message.status.as_str(), "" | "completed");
+            let ended = ended.then(|| status_pill_width(ui, &message.status, false));
+            let x = meta.left() + 4.0 + ended.map_or(0.0, |width| width + 8.0);
+            let copy = Rect::from_min_size(Pos2::new(x, meta.top()), Vec2::splat(24.0));
+            // The keyboard reaches this one, in sight or not.
+            let read = copy.translate(Vec2::new(28.0, 0.0));
+            let reads = self.read_aloud_button(ui, read, message, hovered);
+            if hovered {
+                if let Some(width) = ended {
                     status_pill_at(
                         ui,
-                        Pos2::new(x + width, meta.top() + 2.0),
+                        Pos2::new(meta.left() + 4.0 + width, meta.top() + 2.0),
                         &message.status,
                         false,
                     );
-                    x += width + 8.0;
                 }
-                let copy = Rect::from_min_size(Pos2::new(x, meta.top()), Vec2::splat(24.0));
                 widgets::copy_button(
                     ui,
                     copy,
@@ -2216,7 +2238,7 @@ impl App {
                     || message.text.clone(),
                 );
                 // Pluto: a chat's last answer can be regenerated (`chat_versions`).
-                let mut after = copy.right();
+                let mut after = if reads { read.right() } else { copy.right() };
                 let main = !self.in_panel();
                 if main
                     && !message.streaming

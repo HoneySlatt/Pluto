@@ -5,7 +5,7 @@
 //!
 //! What a newer server says that is not known here is kept as an `Unknown`, for the client to show.
 
-mod calls;
+pub(crate) mod calls;
 mod insertion;
 mod language;
 #[cfg(test)]
@@ -135,16 +135,27 @@ pub enum ModelState {
     Unknown(String),
 }
 
+impl ModelState {
+    pub(crate) fn read(state: &str) -> Self {
+        match state {
+            "downloadable" => Self::Downloadable,
+            "downloading" => Self::Downloading,
+            "verifying" => Self::Verifying,
+            "installed" => Self::Installed,
+            other => Self::Unknown(other.to_owned()),
+        }
+    }
+
+    /// Its bytes are on their way, or being checked.
+    pub fn arriving(&self) -> bool {
+        matches!(self, Self::Downloading | Self::Verifying)
+    }
+}
+
 impl Model {
     fn read(model: &Value) -> Option<Self> {
         let id = model["id"].as_str().filter(|id| !id.is_empty())?;
-        let state = match model["state"].as_str()? {
-            "downloadable" => ModelState::Downloadable,
-            "downloading" => ModelState::Downloading,
-            "verifying" => ModelState::Verifying,
-            "installed" => ModelState::Installed,
-            other => ModelState::Unknown(other.to_owned()),
-        };
+        let state = ModelState::read(model["state"].as_str()?);
         Some(Self {
             id: id.to_owned(),
             name: model["name"].as_str().unwrap_or(id).to_owned(),
@@ -165,26 +176,33 @@ impl Model {
         self.state == ModelState::Installed
     }
 
-    /// Its bytes are on their way, or being checked.
     pub fn arriving(&self) -> bool {
-        matches!(self.state, ModelState::Downloading | ModelState::Verifying)
+        self.state.arriving()
     }
 
     /// How much of it has come, in percent (`speechModelDownloadPercent`). Never 100: the last
     /// bytes come before the server has finished with the file.
     pub fn percent(&self) -> u64 {
-        let percent = self.downloaded.saturating_mul(100) / self.size.max(1);
-        percent.min(99)
+        percent(self.downloaded, self.size)
     }
 
     /// Its size as T3 writes it: `697 MB`, `2.2 GB`.
     pub fn size_label(&self) -> String {
-        let megabytes = self.size as f64 / (1024.0 * 1024.0);
-        if megabytes < 1024.0 {
-            format!("{} MB", megabytes.round())
-        } else {
-            format!("{:.1} GB", megabytes / 1024.0)
-        }
+        size_label(self.size)
+    }
+}
+
+pub(crate) fn percent(downloaded: u64, size: u64) -> u64 {
+    let percent = downloaded.saturating_mul(100) / size.max(1);
+    percent.min(99)
+}
+
+pub(crate) fn size_label(size: u64) -> String {
+    let megabytes = size as f64 / (1024.0 * 1024.0);
+    if megabytes < 1024.0 {
+        format!("{} MB", megabytes.round())
+    } else {
+        format!("{:.1} GB", megabytes / 1024.0)
     }
 }
 
@@ -346,13 +364,13 @@ impl Destination {
     }
 }
 
-fn strings(list: &Value) -> Vec<String> {
+pub(crate) fn strings(list: &Value) -> Vec<String> {
     let list = list.as_array().into_iter().flatten();
     list.filter_map(|item| Some(item.as_str()?.to_owned()))
         .collect()
 }
 
 /// A number of bytes, which JavaScript may write with a fraction.
-fn bytes(size: &Value) -> u64 {
+pub(crate) fn bytes(size: &Value) -> u64 {
     size.as_f64().map_or(0, |size| size.max(0.0) as u64)
 }

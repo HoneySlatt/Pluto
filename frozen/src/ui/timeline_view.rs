@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui::Id;
 
 use crate::model::{Detail, Thread};
-use crate::timeline::{self, Expansion, Row, Showing, ToolCalls};
+use crate::timeline::{self, Expansion, Message, Row, Showing, ToolCalls};
 use crate::ui::composer_fold::ComposerFold;
 
 /// The space above the first row.
@@ -141,6 +141,14 @@ impl TimelineView {
     /// What the agent is writing, where its answer shows only once it is whole.
     pub fn live_answer(&self) -> Option<&str> {
         self.rows.as_ref()?.live_answer.as_deref()
+    }
+
+    /// The answer `id`, among the rows made last.
+    pub fn answer(&self, id: &str) -> Option<&Message> {
+        self.rows.as_ref()?.rows.iter().find_map(|row| match row {
+            Row::Assistant { message, .. } if message.id == id => Some(message),
+            _ => None,
+        })
     }
 
     /// The revision of the rows made last, if they are those of the thread `id`.

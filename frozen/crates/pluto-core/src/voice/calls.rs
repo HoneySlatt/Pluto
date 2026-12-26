@@ -14,11 +14,11 @@ use super::{
 use crate::http::{Cancel, Patience};
 
 /// The content type, and the bytes: they may hold a key or what was said.
-type Body = (&'static str, Zeroizing<Vec<u8>>);
+pub(crate) type Body = (&'static str, Zeroizing<Vec<u8>>);
 
-const JSON: &str = "application/json";
+pub(crate) const JSON: &str = "application/json";
 /// The models with their languages and figures are the longest answer, about 60 KB.
-const LARGEST_ANSWER: u64 = 4 * 1024 * 1024;
+pub(crate) const LARGEST_ANSWER: u64 = 4 * 1024 * 1024;
 /// `SPEECH_MAX_OPTIONS_BYTES`: the server reads no more before the sound.
 const LARGEST_OPTIONS: usize = 300_000;
 /// Set in the length of the options when the samples after them are 16-bit ones.
@@ -183,7 +183,7 @@ pub enum Reason {
 }
 
 impl Failure {
-    fn new(reason: Reason, message: impl Into<String>) -> Self {
+    pub(crate) fn new(reason: Reason, message: impl Into<String>) -> Self {
         Self {
             reason,
             message: message.into(),
@@ -361,26 +361,48 @@ pub(super) fn framed(sound: &[u8], with: &Recorded) -> Option<Vec<u8>> {
 
 /// Makes `call` on `server` with the client's `token`, until `cancel` gives it up.
 pub fn send(server: &str, token: &str, call: &Call, cancel: &Cancel) -> Result<Answer, Failure> {
-    let failed = |message: String| Failure::new(Reason::Failed, message);
-    let mut url = crate::protocol::http_origin(server).map_err(failed)?;
     let (path, query) = call.path();
-    url.set_path(&format!("/api/voice/{path}"));
+    let mut url = address(server, &path)?;
     if let Some((name, value)) = query {
         url.query_pairs_mut().append_pair(name, value);
     }
-    let body = call.body()?;
+    let answer = ask(&url, token, call.body()?, call.patience(), cancel, refusal)?;
+    call.read(&answer).ok_or_else(unreadable)
+}
+
+/// Where the server answers what is under `/api/voice/`.
+pub(crate) fn address(server: &str, path: &str) -> Result<url::Url, Failure> {
+    let mut url = crate::protocol::http_origin(server)
+        .map_err(|message| Failure::new(Reason::Failed, message))?;
+    url.set_path(&format!("/api/voice/{path}"));
+    Ok(url)
+}
+
+/// What the server answers there, `refused` saying why when it does not.
+pub(crate) fn ask(
+    url: &url::Url,
+    token: &str,
+    body: Option<Body>,
+    patience: Patience,
+    cancel: &Cancel,
+    refused: impl Fn(u16, &[u8]) -> Failure,
+) -> Result<Vec<u8>, Failure> {
     let upload = body.as_ref().map(|(kind, body)| (*kind, body.as_slice()));
-    let (status, answer) =
-        crate::http::call(&url, token, upload, call.patience(), cancel).map_err(failed)?;
-    if !(200..300).contains(&status) {
-        return Err(refusal(status, &answer));
+    let answer = crate::http::call(url, token, upload, patience, cancel);
+    let (status, answer) = answer.map_err(|message| Failure::new(Reason::Failed, message))?;
+    if (200..300).contains(&status) {
+        Ok(answer)
+    } else {
+        Err(refused(status, &answer))
     }
-    let read = call.read(&answer);
-    read.ok_or_else(|| failed("The server's answer could not be read.".into()))
+}
+
+pub(crate) fn unreadable() -> Failure {
+    Failure::new(Reason::Failed, "The server's answer could not be read.")
 }
 
 /// The refusals of T3's `environmentHttp.ts` and `CloudSpeech.ts`, which the server sends as codes.
-pub(super) fn refusal(status: u16, answer: &[u8]) -> Failure {
+pub(crate) fn refusal(status: u16, answer: &[u8]) -> Failure {
     let error: Value = serde_json::from_slice(answer).unwrap_or_default();
     let text = |key: &str| error[key].as_str().filter(|text| !text.trim().is_empty());
     let reason = text("reason").unwrap_or("no reason given");

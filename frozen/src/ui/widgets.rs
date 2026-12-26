@@ -269,6 +269,7 @@ pub fn selectable_galley(
         if let Some(source) = plugin.source.clone() {
             plugin.sourced.push(Sourced {
                 source,
+                id,
                 pos,
                 galley: galley.clone(),
             });
@@ -312,6 +313,8 @@ pub fn selectable_galley(
 pub struct Sourced {
     /// The message id.
     pub source: String,
+    /// The galley's.
+    pub id: egui::Id,
     pub pos: Pos2,
     pub galley: Arc<Galley>,
 }

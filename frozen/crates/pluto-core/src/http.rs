@@ -11,12 +11,17 @@
 //! for the whole of it, which each byte moves on at the slowest steady rate it
 //! waits for; an answer past either fails rather than being taken cut. One
 //! given before the whole request was read, by a server that then closes, is
-//! taken when it is a refusal.
+//! taken when it is a refusal. `stream` gives a body piece by piece, as a sound comes while it is
+//! being made.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
+
+mod stream;
+
+pub use stream::{Cut, stream};
 
 /// The TLS client configuration, built once from the system roots.
 fn tls_config() -> Option<Arc<rustls::ClientConfig>> {
@@ -139,6 +144,21 @@ fn request(
     exchange(url, &host, stream, upload, headers, limits).ok_or(GetError::Failed)
 }
 
+/// What a request asks for, and of whom.
+fn target(url: &url::Url) -> Option<(String, String)> {
+    let path = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
+    // RFC 9112 §3.2: the URL's authority, an IPv6 address in brackets, the port when it is not
+    // the scheme's default. The host stays bare for the TLS server name.
+    let authority = match url.port() {
+        Some(port) => format!("{}:{port}", url.host_str()?),
+        None => url.host_str()?.to_owned(),
+    };
+    Some((path, authority))
+}
+
 /// Sends the request on a connected stream and reads the answer.
 fn exchange(
     url: &url::Url,
@@ -154,16 +174,7 @@ fn exchange(
         limits,
         transferred: 0,
     };
-    let path = match url.query() {
-        Some(query) => format!("{}?{query}", url.path()),
-        None => url.path().to_owned(),
-    };
-    // RFC 9112 §3.2: the URL's authority, an IPv6 address in brackets, the port when it is not
-    // the scheme's default. `host` stays bare for the TLS server name.
-    let authority = match url.port() {
-        Some(port) => format!("{}:{port}", url.host_str()?),
-        None => url.host_str()?.to_owned(),
-    };
+    let (path, authority) = target(url)?;
     let request = match upload {
         None => format!(
             "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: pluto\r\nAccept: */*\r\n{headers}Connection: close\r\n\r\n"
@@ -599,8 +610,9 @@ pub(crate) fn fuzz(response: &[u8]) {
     let head = String::from_utf8_lossy(&response[..split.unwrap_or(0)]);
     let _ = header(&head, "transfer-encoding");
     let mut body = response.to_vec();
-    dechunk(&mut body);
+    let ended = dechunk(&mut body);
     assert!(body.len() <= response.len());
+    stream::fuzz(response, ended.then_some(body.as_slice()));
 }
 
 /// Joins a chunked body in place. False when its last chunk did not come.

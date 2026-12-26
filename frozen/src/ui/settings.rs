@@ -8,6 +8,8 @@
 //! them in local storage). Not ported: the other pages, settings search, the
 //! scope pickers, the default model pickers, the token-streaming warning and
 //! the background activity details dialog.
+use std::sync::LazyLock;
+
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
@@ -61,8 +63,22 @@ pub const PAGES: [(&str, &str); 16] = [
     ("Voice", "mic"),
 ];
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread built the defaults.
+    static DEFAULTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What a client setting is until it is chosen.
+fn client_default(key: &str) -> &'static Value {
+    static DEFAULTS: LazyLock<Value> = LazyLock::new(default_client_settings);
+    &DEFAULTS[key]
+}
+
 /// `DEFAULT_CLIENT_SETTINGS` for the client keys the General page edits.
 pub fn default_client_settings() -> Value {
+    #[cfg(test)]
+    DEFAULTS_BUILT.set(DEFAULTS_BUILT.get() + 1);
     let mut settings = json!({
         "notificationMode": "off",
         "inAppNotificationsEnabled": false,
@@ -114,14 +130,15 @@ pub fn default_client_settings() -> Value {
 
 /// Pluto's client state kept with the settings but not a setting: the
 /// Code | Chat mode, the sidebar's width and its folded groups; and what the person
-/// agreed to or wrote for the dictation. Loaded back, left alone by Restore device
-/// defaults.
-const KEPT_STATE: [&str; 5] = [
+/// agreed to or wrote for the dictation and for what reads aloud. Loaded back, left alone
+/// by Restore device defaults.
+const KEPT_STATE: [&str; 6] = [
     "plutoMode",
     "plutoSidebarWidth",
     crate::ui::sidebar_layout::FOLDS,
     "voiceDestination",
     "speechCustomWords",
+    pluto_core::read_aloud::SETTING,
 ];
 
 /// Client settings saved at `path`, over the defaults; a missing or
@@ -453,7 +470,7 @@ impl App {
         self.client_settings
             .get(key)
             .cloned()
-            .unwrap_or_else(|| default_client_settings()[key].clone())
+            .unwrap_or_else(|| client_default(key).clone())
     }
 
     fn server_setting(&self, key: &str) -> Value {
@@ -641,7 +658,7 @@ impl App {
             width,
             icon: None,
         };
-        let is_default = |key: &str| self.client_setting(key) == default_client_settings()[key];
+        let is_default = |key: &str| self.client_setting(key) == *client_default(key);
         let server_default = |key: &str| self.server_setting(key) == default_server_setting(key);
         let switch = |key: &str| Control::Switch(self.client_setting(key) == true);
 
@@ -1305,7 +1322,7 @@ impl App {
                         Toggle(on) => json!(on),
                         Select(value) | Text(value) => json!(value),
                         Number(n) => json!(n),
-                        Reset => default_client_settings()[key].clone(),
+                        Reset => client_default(key).clone(),
                         Click | Menu(_) => return,
                     };
                     client(self, key, value);
@@ -1815,7 +1832,7 @@ impl App {
             width: 160.0,
             icon: None,
         };
-        let changed = |key: &str| self.client_setting(key) != default_client_settings()[key];
+        let changed = |key: &str| self.client_setting(key) != *client_default(key);
         let shown = |key: &str, id: &str, title: &str, description: &str, heading| Row {
             id: id.into(),
             title: title.into(),
@@ -2472,9 +2489,8 @@ impl App {
         }
         if page == 0 {
             let changed = self.client_settings.as_object().is_some_and(|o| {
-                o.iter().any(|(k, v)| {
-                    !KEPT_STATE.contains(&k.as_str()) && default_client_settings()[k] != *v
-                })
+                o.iter()
+                    .any(|(k, v)| !KEPT_STATE.contains(&k.as_str()) && client_default(k) != v)
             });
             if self.restore_button(ui, x, main.right() - 20.0, changed) && changed {
                 let mut defaults = default_client_settings();
@@ -4564,6 +4580,24 @@ mod tests {
         assert_eq!(settings["confirmThreadDelete"], true);
         assert!(settings.get("bogus").is_none());
         assert_eq!(load_client_settings(None), default_client_settings());
+    }
+
+    /// What a setting is until it is chosen is looked up at every frame.
+    #[test]
+    fn a_frame_builds_no_defaults() {
+        use crate::ui::settings_parts::testing::Client;
+        let size = Vec2::new(1440.0, 900.0);
+        let mut client = Client::new("", size, Some(&[]));
+        let unset = |client: &mut Client| client.app().client_setting("readAloud");
+        assert_eq!(unset(&mut client), Value::Null);
+        assert_eq!(client.app().client_setting("fontSizeCode"), 13);
+        for (page, (name, _)) in PAGES.iter().enumerate() {
+            client.open(page);
+            let before = DEFAULTS_BUILT.get();
+            client.steps(5);
+            unset(&mut client);
+            assert_eq!(DEFAULTS_BUILT.get(), before, "{name}");
+        }
     }
 
     #[test]

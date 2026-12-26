@@ -437,13 +437,13 @@ impl App {
         };
         let notices =
             Self::notices_height(ui, width, &self.composer_notices(self.selected.is_none()));
-        if below > 0.0 && notices > 0.0 {
-            below + notices
-        } else if notices > 0.0 {
-            notices + OVERLAP
-        } else {
-            below
-        }
+        // The notices, and what is read aloud between them and the rest.
+        [self.reading_bar_height(), notices]
+            .into_iter()
+            .filter(|height| *height > 0.0)
+            .fold(below, |below, height| {
+                height + if below > 0.0 { below } else { OVERLAP }
+            })
     }
 
     fn mode_banner_height(&self, ui: &Ui, width: f32, mode: &Mode) -> f32 {
@@ -512,7 +512,8 @@ impl App {
         // and the notices, over them all, behind either: they are drawn first.
         self.check_queued_edit(ui.ctx());
         let notices = self.composer_notices(draft);
-        if !notices.is_empty() {
+        let reading = self.reading_bar_height();
+        if !notices.is_empty() || reading > 0.0 {
             let below = if draft {
                 0.0
             } else {
@@ -529,7 +530,10 @@ impl App {
             } else {
                 surface.top()
             };
-            self.paint_notices(ui, surface, bottom, &notices);
+            self.paint_notices(ui, surface, bottom - reading, &notices);
+            if reading > 0.0 {
+                self.reading_bar(ui, surface, bottom);
+            }
         }
         if !draft {
             let lower = self.mode_banner_height(ui, width, mode);

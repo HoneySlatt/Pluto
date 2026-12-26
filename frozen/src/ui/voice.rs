@@ -31,7 +31,7 @@ use pluto_core::voice::{
 };
 use serde_json::Value;
 
-use crate::app::{App, Screen};
+use crate::app::App;
 use crate::ui::cite;
 use crate::ui::composer::{Mode, SendIntent};
 use crate::ui::drafts::ComposerDraft;
@@ -41,12 +41,13 @@ use crate::ui::voice_settings::VOICE_PAGE;
 use recorder::{Progress, Recorders, Recording, Trouble};
 
 pub(super) use controls::COMMAND;
+pub(super) use recorder::{die_with_this_thread, program};
 pub(super) use setup::{
     MANAGE, download_label, languages_label, progress_bar, progress_label, why,
 };
 
 /// The scope that lets a client dictate, as it lets it send a message.
-const OPERATE: &str = "orchestration:operate";
+pub(super) const OPERATE: &str = "orchestration:operate";
 /// Between two looks at a download's progress, while it is shown.
 const DOWNLOAD_POLL: Duration = Duration::from_secs(1);
 /// How long "No speech heard" stays.
@@ -198,6 +199,11 @@ impl Voice {
         self.dictation = None;
     }
 
+    /// Whether a dictation is open, in whatever step it is.
+    pub(super) fn dictating(&self) -> bool {
+        self.dictation.is_some()
+    }
+
     /// Whether a transcript is still to come for `composer`.
     pub(crate) fn awaited_in(&self, composer: &str) -> bool {
         self.dictation
@@ -341,6 +347,8 @@ impl App {
     }
 
     fn start_dictation(&mut self) {
+        // The microphone would hear the answer being read.
+        self.read_aloud.stop();
         let project = self
             .current_thread()
             .map(|thread| thread.project_id.clone());
@@ -1151,8 +1159,7 @@ impl App {
 
     /// Looks at a download's progress, only while something on screen shows it.
     fn watch_downloads(&mut self, ctx: &egui::Context) {
-        let page = self.screen == Screen::Main && self.settings_page == Some(VOICE_PAGE);
-        if !(page || self.voice.setup.is_some()) || !self.connected() {
+        if !(self.voice_page_open() || self.voice.setup.is_some()) || !self.connected() {
             return;
         }
         let arriving = self.voice.models.iter().flatten().any(Model::arriving);

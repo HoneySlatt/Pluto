@@ -27,6 +27,7 @@ use crate::ui::settings_parts::{follow_keyboard, show_focus};
 use crate::ui::timeline_view::BlockTop;
 use crate::ui::{in_view, widgets};
 
+pub(crate) mod read_aloud;
 mod strangers;
 pub(crate) use strangers::Strangers;
 
@@ -773,6 +774,20 @@ fn autolink_emails(list: &mut Vec<Inline>) {
     *list = out;
 }
 
+/// Where a bare `url` ends when the mark of a script that puts no space after it, Chinese, Japanese
+/// or Arabic, comes next (`scriptPunctuationAfterAscii`). Past a letter of one of them, the mark may
+/// belong to the address.
+fn ends_at_mark(url: &str) -> usize {
+    let mark = |c: char| {
+        matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}' | '،' | '؛' | '؟' | '۔')
+            && !c.is_alphanumeric()
+    };
+    let foreign = url.char_indices().find(|(_, c)| !c.is_ascii_graphic());
+    foreign
+        .filter(|(_, c)| mark(*c))
+        .map_or(url.len(), |(at, _)| at)
+}
+
 fn autolink_urls(list: &mut Vec<Inline>) {
     let mut out = Vec::with_capacity(list.len());
     for inline in list.drain(..) {
@@ -810,6 +825,7 @@ fn autolink_urls(list: &mut Vec<Inline>) {
             let end = text[found..]
                 .find(|c: char| c.is_whitespace() || c == '<')
                 .map_or(text.len(), |e| found + e);
+            let end = found + ends_at_mark(&text[found..end]);
             let opened = text[found..end].matches('(').count();
             let mut closed = text[found..end].matches(')').count();
             let mut url_end = end;
@@ -1944,15 +1960,27 @@ fn char_sections(galley: &Galley) -> Vec<usize> {
     galley.job.text.char_indices().map(at).collect()
 }
 
-/// Registers how the galley copies as markdown (`md_copy`): each inline's
-/// character range.
-fn register_copy(
-    ui: &Ui,
-    id: egui::Id,
-    inlines: &Inlines,
+/// What a text is among the answer's, for a selection of it.
+struct Copied {
     kind: md_copy::Kind,
     prefixes: Vec<md_copy::Prefix>,
-) {
+    /// Its id in the speech (`read_aloud`).
+    piece: egui::Id,
+}
+
+/// What is marked in a text.
+struct Marks<'m> {
+    /// A cited quote and its strength.
+    quote: Option<&'m (String, f32)>,
+    find: Option<&'m mut FindMarks>,
+    said: Option<&'m mut read_aloud::Said>,
+    /// A press on it does something else than read from there.
+    pressed: bool,
+}
+
+/// Registers how the galley copies as markdown (`md_copy`): each inline's
+/// character range.
+fn register_copy(ui: &Ui, id: egui::Id, inlines: &Inlines, copy: Copied) {
     let text = &inlines.galley.job.text;
     let mut segments: Vec<(Range<usize>, Inline)> = Vec::new();
     let mut last_owner = None;
@@ -1975,8 +2003,9 @@ fn register_copy(
         }
     }
     let recipe = md_copy::Recipe {
-        kind,
-        prefixes,
+        kind: copy.kind,
+        prefixes: copy.prefixes,
+        piece: copy.piece,
         segments,
     };
     ui.ctx()
@@ -1984,6 +2013,36 @@ fn register_copy(
         .lock()
         .recipes
         .insert(id, Arc::new(recipe));
+}
+
+/// Where the characters of `range` are drawn, for a galley at `pos`: one box on each row.
+fn boxes(pos: Pos2, galley: &Galley, range: &Range<usize>) -> Vec<Rect> {
+    let mut boxes = Vec::new();
+    let mut char_index = 0usize;
+    for placed in &galley.rows {
+        if char_index >= range.end {
+            break;
+        }
+        let mut span: Option<(f32, f32)> = None;
+        for glyph in &placed.row.glyphs {
+            if range.contains(&char_index) {
+                let right = glyph.pos.x + glyph.advance_width;
+                span = Some(span.map_or((glyph.pos.x, right), |(l, _)| (l, right)));
+            }
+            char_index += 1;
+        }
+        if placed.ends_with_newline {
+            char_index += 1;
+        }
+        if let Some((left, right)) = span {
+            let row = placed.rect().translate(pos.to_vec2());
+            boxes.push(Rect::from_min_max(
+                Pos2::new(pos.x + placed.pos.x + left, row.top()),
+                Pos2::new(pos.x + placed.pos.x + right, row.bottom()),
+            ));
+        }
+    }
+    boxes
 }
 
 /// A cited quote marked in the galley (`::highlight(t3-assistant-citation)`:
@@ -2000,30 +2059,8 @@ fn paint_quote_highlight(ui: &Ui, pos: Pos2, galley: &Galley, quote: &str, alpha
             continue;
         };
         let range = text[..start].chars().count()..text[..end].chars().count();
-        let mut char_index = 0usize;
-        for placed in &galley.rows {
-            let mut span: Option<(f32, f32)> = None;
-            for glyph in &placed.row.glyphs {
-                if range.contains(&char_index) {
-                    let right = glyph.pos.x + glyph.advance_width;
-                    span = Some(span.map_or((glyph.pos.x, right), |(l, _)| (l, right)));
-                }
-                char_index += 1;
-            }
-            if let Some((left, right)) = span {
-                let row = placed.rect().translate(pos.to_vec2());
-                ui.painter().rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(pos.x + placed.pos.x + left, row.top()),
-                        Pos2::new(pos.x + placed.pos.x + right, row.bottom()),
-                    ),
-                    0.0,
-                    color,
-                );
-            }
-            if placed.ends_with_newline {
-                char_index += 1;
-            }
+        for rect in boxes(pos, galley, &range) {
+            ui.painter().rect_filled(rect, 0.0, color);
         }
     }
 }
@@ -2102,27 +2139,7 @@ impl FindMarks {
         for range in find_occurrences(galley.text(), &self.query) {
             let active = self.active == Some(self.seen);
             self.seen += 1;
-            let mut char_index = 0usize;
-            for placed in &galley.rows {
-                let mut span: Option<(f32, f32)> = None;
-                for glyph in &placed.row.glyphs {
-                    if range.contains(&char_index) {
-                        let right = glyph.pos.x + glyph.advance_width;
-                        span = Some(span.map_or((glyph.pos.x, right), |(l, _)| (l, right)));
-                    }
-                    char_index += 1;
-                }
-                if placed.ends_with_newline {
-                    char_index += 1;
-                }
-                let Some((left, right)) = span else {
-                    continue;
-                };
-                let row = placed.rect().translate(pos.to_vec2());
-                let rect = Rect::from_min_max(
-                    Pos2::new(pos.x + placed.pos.x + left, row.top()),
-                    Pos2::new(pos.x + placed.pos.x + right, row.bottom()),
-                );
+            for rect in boxes(pos, galley, &range) {
                 if active {
                     self.active_rect = Some(self.active_rect.map_or(rect, |r| r.union(rect)));
                 }
@@ -2164,18 +2181,17 @@ fn paint_inlines(
     pos: Pos2,
     inlines: &Inlines,
     id: egui::Id,
-    highlight: Option<&(String, f32)>,
-    find: Option<&mut FindMarks>,
-    copy: Option<(md_copy::Kind, Vec<md_copy::Prefix>)>,
+    copy: Copied,
+    marks: Marks<'_>,
 ) -> Option<Opened> {
-    if let Some((kind, prefixes)) = copy {
-        register_copy(ui, id, inlines, kind, prefixes);
-    }
+    let piece = copy.piece;
+    register_copy(ui, id, inlines, copy);
     let painter = ui.painter().clone();
-    if let Some((quote, alpha)) = highlight {
+    if let Some((quote, alpha)) = marks.quote {
         paint_quote_highlight(ui, pos, &inlines.galley, quote, *alpha);
     }
-    let marks = find.map(|find| find.mark(ui, pos, &inlines.galley));
+    let (mut said, pressed) = (marks.said, marks.pressed);
+    let marks = marks.find.map(|find| find.mark(ui, pos, &inlines.galley));
     let sections = char_sections(&inlines.galley);
     let chip_size = inlines.size * 0.86;
     let [chip_border, chip_fill, _] =
@@ -2329,6 +2345,10 @@ fn paint_inlines(
             char_index += 1;
         }
     }
+    // Over the chips, whose fill would hide it.
+    if let Some(said) = &mut said {
+        said.tint(ui, pos, inlines, piece);
+    }
     let copies = has_formula(&inlines.source).then(|| {
         let copies = ui.ctx().plugin::<widgets::CopyCleanup>();
         let gathered = copies.lock().gathered();
@@ -2390,7 +2410,14 @@ fn paint_inlines(
         if let Some((_, reason)) = refused {
             response.clone().on_hover_text(&**reason);
         }
-        if let Some(url) = section.and_then(|s| inlines.links.get(s).cloned().flatten()) {
+        let link = section.and_then(|s| inlines.links.get(s).cloned().flatten());
+        if link.is_none()
+            && !pressed
+            && let Some(said) = said
+        {
+            said.point(ui, &response, pos, inlines, (piece, cursor.index.0));
+        }
+        if let Some(url) = link {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 // `handleMarkdownFragmentClick`: a plain click on `#…`
@@ -2539,6 +2566,8 @@ pub struct Markdown<'a> {
     pub(crate) highlight: Option<(String, f32)>,
     /// Find in thread's marks on this entry.
     pub(crate) find: Option<FindMarks>,
+    /// What is being read aloud of this answer.
+    pub(crate) said: Option<read_aloud::Said>,
     /// The lists and quotes around the block being drawn (copies).
     prefixes: Vec<md_copy::Prefix>,
     /// Parent-folder suffixes of file chips sharing a basename.
@@ -2604,6 +2633,7 @@ impl<'a> Markdown<'a> {
             opened_citation: None,
             highlight: None,
             find: None,
+            said: None,
             prefixes: Vec::new(),
             suffixes: Arc::default(),
             quoted: false,
@@ -2649,6 +2679,23 @@ impl<'a> Markdown<'a> {
             (12.0, 19.5)
         } else {
             (BODY, BODY_LINE)
+        }
+    }
+
+    fn copied(&self, kind: md_copy::Kind, piece: egui::Id) -> Copied {
+        Copied {
+            kind,
+            prefixes: self.prefixes.clone(),
+            piece,
+        }
+    }
+
+    fn marks(&mut self) -> Marks<'_> {
+        Marks {
+            quote: self.highlight.as_ref(),
+            find: self.find.as_mut(),
+            said: self.said.as_mut(),
+            pressed: false,
         }
     }
 
@@ -2860,9 +2907,8 @@ impl<'a> Markdown<'a> {
                     rect.min,
                     &laid,
                     id,
-                    self.highlight.as_ref(),
-                    self.find.as_mut(),
-                    Some((md_copy::Kind::Paragraph, self.prefixes.clone())),
+                    self.copied(md_copy::Kind::Paragraph, id),
+                    self.marks(),
                 ) {
                     self.open(opened);
                 }
@@ -2897,9 +2943,8 @@ impl<'a> Markdown<'a> {
                     rect.min,
                     &laid,
                     id,
-                    self.highlight.as_ref(),
-                    self.find.as_mut(),
-                    Some((md_copy::Kind::Heading(*level), self.prefixes.clone())),
+                    self.copied(md_copy::Kind::Heading(*level), id),
+                    self.marks(),
                 ) {
                     self.open(opened);
                 }
@@ -3163,9 +3208,11 @@ impl<'a> Markdown<'a> {
             Pos2::new(left + 24.0, row.top() + 8.0),
             &laid,
             id.with("summary"),
-            self.highlight.as_ref(),
-            self.find.as_mut(),
-            Some((md_copy::Kind::Paragraph, self.prefixes.clone())),
+            self.copied(md_copy::Kind::Paragraph, id.with("summary")),
+            Marks {
+                pressed: true,
+                ..self.marks()
+            },
         ) {
             self.open(opened);
         }
@@ -3872,6 +3919,9 @@ impl Markdown<'_> {
         }
         if wrapped || galley.size().x <= inner_width {
             let marks = self.find.as_mut().map(|find| find.mark(ui, pos, &galley));
+            if let Some(said) = &mut self.said {
+                said.tint(ui, pos, &*galley, id.with("code"));
+            }
             widgets::selectable_galley(
                 ui,
                 id.with("code"),
@@ -3890,6 +3940,9 @@ impl Markdown<'_> {
                 .id_salt(id.with("scroll"))
                 .show(&mut child, |ui| {
                     let (inner, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                    if let Some(said) = &mut self.said {
+                        said.tint(ui, inner.min, &*galley, id.with("code"));
+                    }
                     widgets::selectable_galley(
                         ui,
                         id.with("code"),
@@ -3910,6 +3963,7 @@ impl Markdown<'_> {
                         language: language.to_owned(),
                     },
                     prefixes: self.prefixes.clone(),
+                    piece: id.with("code"),
                     segments: Vec::new(),
                 }),
             );
@@ -3937,6 +3991,7 @@ impl Markdown<'_> {
         let owner = self.chips().owner;
         let images = self.strangers.as_ref().and_then(Strangers::images);
         let mut find = self.find.take();
+        let mut said = self.said.take();
         let mut chosen = None;
         let measure = |ui: &Ui, cell: &[Inline], weight| {
             let widths = cell_parts(cell).into_iter().map(|part| match part {
@@ -4105,10 +4160,8 @@ impl Markdown<'_> {
                             at,
                             words,
                             own,
-                            highlight.as_ref(),
-                            find.as_mut(),
-                            Some((
-                                md_copy::Kind::Cell {
+                            Copied {
+                                kind: md_copy::Kind::Cell {
                                     table: id,
                                     row,
                                     alignment: alignments
@@ -4116,8 +4169,15 @@ impl Markdown<'_> {
                                         .copied()
                                         .unwrap_or(Alignment::None),
                                 },
-                                prefixes.clone(),
-                            )),
+                                prefixes: prefixes.clone(),
+                                piece: read_aloud::cell_piece(id, row, i),
+                            },
+                            Marks {
+                                quote: highlight.as_ref(),
+                                find: find.as_mut(),
+                                said: said.as_mut(),
+                                pressed: false,
+                            },
                         ),
                         CellPart::Image(picture) => {
                             let place = Rect::from_min_size(at, *size);
@@ -4164,6 +4224,7 @@ impl Markdown<'_> {
             paint_all(ui);
         }
         self.find = find;
+        self.said = said;
         if let Some(opened) = chosen {
             self.open(opened);
         }
@@ -4378,10 +4439,7 @@ pub(crate) fn inline_markdown(inlines: &[Inline]) -> String {
             Inline::Text(text, style) => styled(text.clone(), style),
             Inline::Math(formula, style) => styled(formula.markdown(), style),
             Inline::Code(text) => code(text),
-            Inline::File(file) => code(&match file.line {
-                Some(line) => format!("{}:{line}", file.path),
-                None => file.path.clone(),
-            }),
+            Inline::File(file) => code(&file.written()),
             Inline::Citation(citation) => citation.serialize(),
             Inline::Context { kind, id, .. } if kind == "skill" => format!("${id}"),
             Inline::Context { kind, label, id } => {
@@ -4404,10 +4462,7 @@ fn plain(inlines: &[Inline]) -> String {
         .iter()
         .map(|i| match i {
             Inline::Text(t, _) | Inline::Code(t) => t.clone(),
-            Inline::File(file) => match file.line {
-                Some(line) => format!("{}:{line}", file.path),
-                None => file.path.clone(),
-            },
+            Inline::File(file) => file.written(),
             Inline::Citation(citation) => citation.text.clone(),
             Inline::Context { label, .. } => label.clone(),
             Inline::Image(picture) => picture.alt.clone(),
@@ -4680,6 +4735,39 @@ mod tests {
         // A definition nothing refers to is left out.
         let unreferenced = parse_with("Text.\n\n[^x]: Unused.", false);
         assert_eq!(unreferenced.len(), 1);
+    }
+
+    /// No space follows them: the rest of the sentence is no part of the address.
+    #[test]
+    fn a_bare_url_ends_at_the_marks_of_other_scripts() {
+        let linked = |text: &str| {
+            let blocks = parse_with(text, false);
+            let Block::Paragraph(inlines) = &blocks[0] else {
+                panic!("{blocks:?}")
+            };
+            let mut all = texts(inlines).into_iter();
+            let link = all.find(|(_, link)| link.is_some()).expect("a link");
+            let after: String = all.map(|(text, _)| text).collect();
+            (link.0, link.1.unwrap(), after)
+        };
+        for (address, rest) in [
+            ("https://example.com/api/v2", "。不要安装旧版。"),
+            ("https://example.com/api/v2", "؟لا تثبت الإصدار القديم."),
+            ("https://example.com/a", "，然后重启"),
+            ("https://example.com/a", "）。"),
+            // What GFM leaves out before the mark stays out.
+            ("https://example.com/a", ".」と"),
+        ] {
+            let wished = (address.to_owned(), address.to_owned(), rest.to_owned());
+            assert_eq!(linked(&format!("下载 {address}{rest}")), wished);
+        }
+        // After another letter than ASCII's, the mark may be the address's own.
+        for address in [
+            "https://ja.wikipedia.org/wiki/東京（曖昧）",
+            "https://example.dev/９",
+        ] {
+            assert_eq!(linked(address).0, address);
+        }
     }
 
     #[test]

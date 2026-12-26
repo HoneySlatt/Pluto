@@ -295,6 +295,7 @@ pub struct App {
     pub(crate) text_generators: crate::ui::providers::TextGenerators,
     /// Dictation, and Settings → Voice (`ui/voice.rs`).
     pub(crate) voice: crate::ui::voice::Voice,
+    pub(crate) read_aloud: crate::ui::read_aloud::ReadAloud,
     /// The changes of `ui/server_settings.rs` on their way.
     pub(crate) unsaved_settings: crate::ui::server_settings::Unsaved,
     /// The sign-in of the provider on its settings page (`ui/providers/sign_in.rs`).
@@ -985,6 +986,7 @@ impl App {
             diagnostics: Default::default(),
             text_generators: Default::default(),
             voice: Default::default(),
+            read_aloud: Default::default(),
             unsaved_settings: Default::default(),
             provider_sign_in: Default::default(),
             provider_install: Default::default(),
@@ -2292,6 +2294,7 @@ impl App {
         self.scheduled.forget_server();
         self.text_generators.forget_server();
         self.voice.forget_server();
+        self.read_aloud.forget_server();
         self.workflows.forget_server();
         self.forget_pull_requests();
         self.forget_issues();
@@ -2367,6 +2370,7 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self) {
         self.voice.stop();
+        self.read_aloud.stop();
         self.rewinds_lost();
         self.save_drafts();
         if self.prs.unsaved() || self.issues.unsaved() {
@@ -2465,6 +2469,7 @@ impl eframe::App for App {
         self.watch_access();
         self.watch_diagnostics();
         self.watch_voice(ui.ctx());
+        self.watch_read_aloud(ui.ctx());
         self.watch_workflows();
         self.watch_pull_requests(ui.ctx());
         self.watch_issues(ui.ctx());

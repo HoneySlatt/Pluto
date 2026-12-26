@@ -18,6 +18,19 @@ pub(crate) struct FileRef {
     pub(crate) path: String,
     pub(crate) line: Option<u32>,
     pub(crate) column: Option<u32>,
+    /// The last line of a range such as `:42-64`. The file opens at `line`.
+    pub(crate) end_line: Option<u32>,
+}
+
+impl FileRef {
+    /// As text: the path and its lines.
+    pub(crate) fn written(&self) -> String {
+        match (self.line, self.end_line) {
+            (Some(line), Some(end)) => format!("{}:{line}-{end}", self.path),
+            (Some(line), None) => format!("{}:{line}", self.path),
+            _ => self.path.clone(),
+        }
+    }
 }
 
 const POSIX_FILE_ROOTS: [&str; 24] = [
@@ -88,62 +101,95 @@ fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
 }
 
-/// `:12` or `:12:3` at the end (`POSITION_SUFFIX_PATTERN`): the split point.
-fn position_suffix(path: &str) -> Option<(usize, u32, Option<u32>)> {
-    let mut rest = path;
-    let mut numbers = Vec::new();
-    for _ in 0..2 {
-        let colon = rest.rfind(':')?;
-        let digits = &rest[colon + 1..];
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            break;
-        }
-        numbers.push(digits.parse::<u32>().ok()?);
-        rest = &rest[..colon];
-        if rest.rfind(':').is_none_or(|c| {
-            let d = &rest[c + 1..];
-            d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit())
-        }) {
-            break;
-        }
+/// Where in its file a reference points: a line, its column, the last line of a range.
+#[derive(Clone, Copy, Default)]
+struct Position {
+    line: u32,
+    column: Option<u32>,
+    end_line: Option<u32>,
+}
+
+/// The number that ends `text`, and what comes before it.
+fn last_number(text: &str) -> Option<(&str, u32)> {
+    let before = text.trim_end_matches(|c: char| c.is_ascii_digit());
+    Some((before, text[before.len()..].parse().ok()?))
+}
+
+/// `:12`, `:12:3` or `:12-40` at the end (`POSITION_SUFFIX_CAPTURE_PATTERN`), and where it starts.
+fn position_suffix(path: &str) -> Option<(usize, Position)> {
+    let found = |before: &str, line, column, end_line| {
+        let position = Position {
+            line,
+            column,
+            end_line,
+        };
+        Some((before.len(), position))
+    };
+    let (before, last) = last_number(path)?;
+    if let Some(before) = before.strip_suffix('-') {
+        let (before, line) = last_number(before)?;
+        return found(before.strip_suffix(':')?, line, None, Some(last));
     }
-    match numbers.as_slice() {
-        [line] => Some((rest.len(), *line, None)),
-        [column, line] => Some((rest.len(), *line, Some(*column))),
+    let before = before.strip_suffix(':')?;
+    if let Some((before, line)) = last_number(before)
+        && let Some(before) = before.strip_suffix(':')
+    {
+        return found(before, line, Some(last), None);
+    }
+    found(before, last, None, None)
+}
+
+/// `#L12`, `#L12C3` or `#L12-L40` (`POSITION_HASH_PATTERN`).
+fn position_hash(hash: &str) -> Option<Position> {
+    let number = |digits: &str| match last_number(digits) {
+        Some(("", number)) => Some(number),
         _ => None,
+    };
+    let place = |place: &str| match place.split_once('c') {
+        Some((line, column)) => Some((number(line)?, Some(number(column)?))),
+        None => Some((number(place)?, None)),
+    };
+    let lower = hash.to_ascii_lowercase();
+    let lines = lower.strip_prefix("#l")?;
+    let (first, last) = match lines.split_once('-') {
+        Some((first, last)) => (first, Some(last)),
+        None => (lines, None),
+    };
+    let (line, column) = place(first)?;
+    let end_line = match last {
+        Some(last) => Some(place(last.strip_prefix('l').unwrap_or(last))?.0),
+        None => None,
+    };
+    Some(Position {
+        line,
+        column,
+        end_line,
+    })
+}
+
+/// `splitFilePathPosition`: a `:line[:column]` or `:line-line` suffix, else a hash of the same.
+fn split_position(path: &str, hash: &str) -> FileRef {
+    let suffix = position_suffix(path);
+    let path = &path[..suffix.map_or(path.len(), |(end, _)| end)];
+    let position = suffix.map(|(_, position)| position);
+    let position = position.or_else(|| position_hash(hash)).unwrap_or_default();
+    let line = position.line;
+    FileRef {
+        path: path.to_owned(),
+        line: (line > 0).then_some(line),
+        column: position.column.filter(|column| *column > 0),
+        end_line: position.end_line.filter(|end| line > 0 && *end > line),
     }
 }
 
-/// `splitFilePathPosition`: a `:line[:column]` suffix, else a `#L12C3` hash.
-fn split_position(path: &str, hash: &str) -> FileRef {
-    if let Some((end, line, column)) = position_suffix(path) {
-        return FileRef {
-            path: path[..end].to_owned(),
-            line: (line > 0).then_some(line),
-            column: column.filter(|c| *c > 0),
-        };
-    }
-    let lower = hash.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("#l") {
-        let (line, column) = match rest.split_once('c') {
-            Some((l, c)) => (l, Some(c)),
-            None => (rest, None),
-        };
-        if let Ok(line) = line.parse::<u32>()
-            && column.is_none_or(|c| c.bytes().all(|b| b.is_ascii_digit()) && !c.is_empty())
-        {
-            return FileRef {
-                path: path.to_owned(),
-                line: (line > 0).then_some(line),
-                column: column.and_then(|c| c.parse().ok()).filter(|c| *c > 0),
-            };
-        }
-    }
-    FileRef {
-        path: path.to_owned(),
-        line: None,
-        column: None,
-    }
+/// `INLINE_CODE_POSITION_PATTERN`: `code` without the position at its end, and whether it had one.
+fn without_position(code: &str) -> (&str, bool) {
+    let hash = || {
+        let start = code.rfind('#')?;
+        position_hash(&code[start..]).map(|_| start)
+    };
+    let end = position_suffix(code).map(|(end, _)| end).or_else(hash);
+    (&code[..end.unwrap_or(code.len())], end.is_some())
 }
 
 fn has_extension(name: &str) -> bool {
@@ -200,7 +246,7 @@ pub(crate) fn inline_code_candidate(code: &str) -> Option<String> {
         return None;
     }
     let candidate = trimmed.replace('\\', "/");
-    let has_position = position_suffix(&candidate).is_some();
+    let (without, has_position) = without_position(&candidate);
     if !has_position && !candidate.contains('/') {
         return None;
     }
@@ -209,10 +255,6 @@ pub(crate) fn inline_code_candidate(code: &str) -> Option<String> {
         || candidate.starts_with("../")
         || candidate.starts_with('/');
     if !explicit {
-        let without = match position_suffix(&candidate) {
-            Some((end, ..)) => &candidate[..end],
-            None => candidate.as_str(),
-        };
         let first = without.split('/').next().unwrap_or(without);
         if looks_like_hostname(first, has_position) {
             return None;
@@ -301,17 +343,14 @@ pub(crate) fn parse_file_link(href: &str) -> Option<FileRef> {
         return None;
     }
     // An external scheme (`https:`, `mailto:`), but not `file.rs:12`.
-    if let Some((scheme, rest)) = path.split_once(':')
+    let position = position_suffix(&path).map(|(start, _)| start);
+    if let Some((scheme, _)) = path.split_once(':')
         && !scheme.is_empty()
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-        && (rest.starts_with("//")
-            || !(rest
-                .split(':')
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-                && rest.split(':').count() <= 2))
+        && position != Some(scheme.len())
     {
         return None;
     }
@@ -371,16 +410,17 @@ pub(crate) fn parent_suffixes(paths: &[String]) -> HashMap<String, String> {
     suffixes
 }
 
-/// The chip's label: `basename · parent · L12:C3`.
+/// The chip's label: `basename · parent · L12:C3`, or `L12–40` for a range (`fileLinkLabel`).
 pub(crate) fn chip_label(file: &FileRef, suffixes: &HashMap<String, String>) -> String {
     let mut parts = vec![basename(&file.path).to_owned()];
     if let Some(suffix) = suffixes.get(&file.path).filter(|s| !s.is_empty()) {
         parts.push(suffix.clone());
     }
     if let Some(line) = file.line {
-        parts.push(match file.column {
-            Some(column) => format!("L{line}:C{column}"),
-            None => format!("L{line}"),
+        parts.push(match (file.end_line, file.column) {
+            (Some(end), _) => format!("L{line}–{end}"),
+            (None, Some(column)) => format!("L{line}:C{column}"),
+            (None, None) => format!("L{line}"),
         });
     }
     parts.join(" · ")
@@ -639,7 +679,8 @@ mod tests {
             Some(FileRef {
                 path: "src/main.rs".into(),
                 line: Some(10),
-                column: None
+                column: None,
+                end_line: None
             })
         );
         assert_eq!(
@@ -647,13 +688,87 @@ mod tests {
             Some(FileRef {
                 path: "crates/a.rs".into(),
                 line: Some(3),
-                column: Some(7)
+                column: Some(7),
+                end_line: None
             })
         );
         assert_eq!(parse_file_link("https://github.com/x"), None);
         assert_eq!(parse_file_link("#section"), None);
         assert_eq!(parse_file_link("/chat/settings"), None);
         assert!(parse_file_link("/home/me/notes").is_some());
+    }
+
+    /// The first four are of T3's own tests (`fileLinks.test.ts`).
+    #[test]
+    fn a_link_may_name_a_range_of_lines() {
+        let place = |href: &str| {
+            let file = parse_file_link(href)?;
+            Some((file.path, file.line, file.column, file.end_line))
+        };
+        for (href, line, column, end_line) in [
+            ("src/main.ts:12:5", Some(12), Some(5), None),
+            ("src/main.ts#L18C2", Some(18), Some(2), None),
+            ("src/main.ts:42-64", Some(42), None, Some(64)),
+            ("src/main.ts#L12C5-L14C2", Some(12), Some(5), Some(14)),
+            ("src/main.ts#l3-9", Some(3), None, Some(9)),
+            // No range goes back, and no line is the zeroth.
+            ("src/main.ts:20-10", Some(20), None, None),
+            ("src/main.ts:20-20", Some(20), None, None),
+            ("src/main.ts:0-4", None, None, None),
+            // The path's own position is the one meant.
+            ("src/main.ts:5#L9", Some(5), None, None),
+            // They are no position.
+            ("src/main.ts#L3-", None, None, None),
+            ("src/main.ts#L3C", None, None, None),
+            ("src/main.ts#L+3", None, None, None),
+            ("src/main.ts#Lines", None, None, None),
+        ] {
+            let wished = ("src/main.ts".to_owned(), line, column, end_line);
+            assert_eq!(place(href), Some(wished), "{href}");
+        }
+        // A file alone, whose lines look like what follows a scheme.
+        let alone = ("main.ts".to_owned(), Some(42), None, Some(64));
+        assert_eq!(place("main.ts:42-64"), Some(alone));
+        for other in [
+            "tel:555-1234-9",
+            "main.ts:-4",
+            "main.ts:4-",
+            "main.ts:1:2:3",
+        ] {
+            assert_eq!(place(other), None, "{other}");
+        }
+        let shown = |code: &str| {
+            let candidate = inline_code_candidate(code)?;
+            let file = parse_file_link(&candidate)?;
+            Some((file.line?, file.end_line))
+        };
+        for (code, lines) in [
+            ("a.ts:4-9", (4, Some(9))),
+            ("a.ts#L4", (4, None)),
+            ("src/a.ts#L4C2-L9", (4, Some(9))),
+            ("Makefile:3-7", (3, Some(7))),
+        ] {
+            assert_eq!(shown(code), Some(lines), "{code}");
+        }
+        for code in ["a.ts#L", "a.ts-4", "10:20-30", "example.com:80-90"] {
+            assert_eq!(shown(code), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_shown_and_written_whole() {
+        let written = |href: &str| {
+            let file = parse_file_link(href).unwrap();
+            (chip_label(&file, &HashMap::new()), file.written())
+        };
+        let pair = |label: &str, text: &str| (label.to_owned(), text.to_owned());
+        assert_eq!(
+            written("/repo/L1.ts:3-40"),
+            pair("L1.ts · L3–40", "/repo/L1.ts:3-40")
+        );
+        assert_eq!(written("a.ts#L3C2-L9"), pair("a.ts · L3–9", "a.ts:3-9"));
+        assert_eq!(written("a.ts#L3"), pair("a.ts · L3", "a.ts:3"));
+        assert_eq!(written("./a.ts"), pair("a.ts", "./a.ts"));
     }
 
     #[test]
@@ -673,6 +788,7 @@ mod tests {
             path: "src/app.rs".into(),
             line: Some(58),
             column: None,
+            end_line: None,
         };
         assert_eq!(chip_label(&file, &suffixes), "app.rs · L58");
     }

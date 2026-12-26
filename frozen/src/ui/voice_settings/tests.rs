@@ -1,6 +1,8 @@
 //! The page and its dialogs, against a server that answers what the tests say. No model is
 //! downloaded: the server of the tests only says that one is.
 
+mod read_aloud;
+
 use std::time::Duration;
 
 use eframe::egui::{Key, Modifiers, Vec2};

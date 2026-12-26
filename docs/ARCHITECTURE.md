@@ -294,6 +294,13 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
   by then. The recorder is a program: it dies with its recording, and with the client. Where the
   sound may go, and which model is proposed:
   [ADR-0095](adr/0095-dictation-follows-the-languages-spoken.md).
+- **An answer read aloud.** The other way round: `pluto-core`'s `read_aloud` chooses what is said of an
+  answer and asks the server for its sound, one request per 32,000 characters at most, taken as it is
+  made (`http/stream.rs`). `ui/read_aloud/player.rs` decodes and plays it with the system's programs,
+  counts the samples that went out, and so knows the word being heard, which the conversation marks
+  and follows. The programs run only while something is heard, and die with the client. Nothing is
+  asked until a service is chosen. Why it is made so:
+  [ADR-0113](adr/0113-answers-are-read-aloud-by-the-systems-programs.md).
 
 The screens of `frozen/src/ui/`, by group:
 
@@ -308,6 +315,7 @@ The screens of `frozen/src/ui/`, by group:
 | Settings | `settings*`, `shown_items` (what the sidebar's rows and a thread's details show), `setting_inheritance`, `providers*` (and `providers/`), `server_settings` (and `server_settings/`), `access_settings`, `qr_code` (a pairing link drawn as a code), `links_settings`, `diagnostics_settings` (and their folders), `settings_parts`, `memory_settings`, `usage*`, `scheduled_tasks`, `custom_model_editor`, `action_editor` |
 | Workflows | `workflows` (and `workflows/`): the runs, the questions that wait, the files and their editor |
 | Dictation | `voice` (and `voice/`): the recording, its keys and its first use; `voice_settings` (and `voice_settings/`): the page |
+| Reading aloud | `read_aloud` (and `read_aloud/`): the reading, its player and its bar; `markdown/read_aloud`: the word marked in the text; `voice_settings/page/read_aloud`: its settings |
 | Chats | `chat_mode`, `chat_projects`, `chat_research`, `chat_image`, `chat_versions` |
 | Shared widgets | `widgets`, `typography`, `design*`, `lucide`, `emoji`, `icon_picker`, `accent_picker`, `backdrop`, `logo` |
 
@@ -317,7 +325,8 @@ The screens of `frozen/src/ui/`, by group:
 |---|---|
 | `protocol.rs` | The connection, its worker thread and the RPC envelopes (above) |
 | `wake.rs` | How a thread that sleeps on a socket is woken by another |
-| `http.rs` | A small blocking HTTP/1.1 client over rustls, for the calls outside the socket |
+| `http.rs` | A small blocking HTTP/1.1 client over rustls, for the calls outside the socket; `http/stream.rs` takes a body as it is made |
+| `read_aloud.rs` | What is said of an answer, the services and their requests, and which word is heard at which second |
 | `model.rs` | `State`: the shell (projects, threads) and the open thread's detail, updated by events |
 | `timeline.rs` (and `timeline/visibility.rs`) | The rows of a conversation, built from its turns: folds, tool groups, the tool calls that a setting hides |
 | `command_output.rs`, `terminal_output.rs` | A running command's output as it comes, bounded, and its terminal's colours and line edits as text |

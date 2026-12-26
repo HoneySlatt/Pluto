@@ -840,6 +840,7 @@ impl App {
             diagnostics: _,
             text_generators: _,
             voice: _,
+            read_aloud: _,
             unsaved_settings: _,
             organize: _,
             deleted_threads: _,
