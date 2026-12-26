@@ -350,12 +350,13 @@ mod tests {
     fn a_request_made_while_the_app_was_stopped_is_told_when_it_starts_again() {
         let dir = std::env::temp_dir().join(format!("pluto-notices-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let written = |count: usize| {
+        // Waits for the file to tell of so many requests, or to be emptied: it is written beside.
+        let written = |requests: Option<usize>| {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 let text = std::fs::read_to_string(dir.join(FILE)).unwrap_or_default();
                 let told = Told::read(&text);
-                if told.map(|t| t.heard.attention.len()) == Some(count) {
+                if told.map(|t| t.heard.attention.len()) == requests {
                     return;
                 }
                 assert!(Instant::now() < deadline, "not written: {text:?}");
@@ -365,7 +366,7 @@ mod tests {
         let mut before = Notices::load(Some(&dir));
         before.scan(&[thread("running", None)], HERE, true, true);
         assert!(before.waiting.is_empty(), "the first list is no news");
-        written(0);
+        written(Some(0));
 
         let mut elsewhere = Notices::load(Some(&dir));
         elsewhere.store = Store::new(None, FILE, "");
@@ -377,13 +378,14 @@ mod tests {
         again.lost();
         again.scan(&[asks()], HERE, true, true);
         assert_eq!(titles(&again), ["Input needed"]);
-        written(1);
+        written(Some(1));
 
         let mut third = Notices::load(Some(&dir));
         third.scan(&[asks()], HERE, true, true);
         assert!(third.waiting.is_empty(), "told already");
         third.forget();
         assert_eq!(third.saved, None);
+        written(None);
 
         for broken in ["", "{", "[]", r#"{"version":2,"heard":{}}"#] {
             std::fs::write(dir.join(FILE), broken).unwrap();
