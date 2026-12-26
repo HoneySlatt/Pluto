@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -102,7 +103,10 @@ fun ThreadView(id: String, page: Boolean) {
         }
     }
     // Reading the thread clears its unread state (once per change).
-    LaunchedEffect(model.revision, id) { core.visit(id) }
+    LaunchedEffect(model.revision, id) {
+        core.visit(id)
+        core.threadShown(id)
+    }
     Box(Modifier.fillMaxSize().background(P.canvas)) {
         Column(Modifier.fillMaxSize().safeBars().imePadding()) {
             Header(id, view, page)
@@ -153,6 +157,25 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 320 } }
+    // A new row comes under the one at the end, which the list holds in
+    // place: the end is asked for again, unless the user went up to read. A
+    // message sent from here is always gone to.
+    var following by remember { mutableStateOf(true) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress }.collect { moving -> if (!moving) following = !away }
+    }
+    val newest = newestKey(view)
+    LaunchedEffect(newest) {
+        if (following && !list.isScrollInProgress) list.requestScrollToItem(0)
+    }
+    val sent = model.follow?.takeIf { it.first == id }?.second
+    val opened = remember { sent }
+    LaunchedEffect(sent) {
+        if (sent != opened) {
+            following = true
+            list.requestScrollToItem(0)
+        }
+    }
     // The clock ticks only while the thread works ("Working for …").
     var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(view.running) {
@@ -260,6 +283,15 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
         }
     }
 }
+
+// The key of the timeline's last row, the first of its reversed list.
+private fun newestKey(view: ThreadView): String? =
+    view.subagent?.let { "subagent" }
+        ?: view.requests.lastOrNull()?.let { "r:${it.id}" }
+        ?: view.secrets.lastOrNull()?.let { "s:${it.id}" }
+        ?: view.questions.lastOrNull()?.let { "q:${it.requestId}" }
+        ?: view.approvals.lastOrNull()?.let { "p:${it.requestId}" }
+        ?: view.items.lastOrNull()?.let(::itemKey)
 
 private fun itemKey(item: Item): String = when (item) {
     is Item.User -> item.key

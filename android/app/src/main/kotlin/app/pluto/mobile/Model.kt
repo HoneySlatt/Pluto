@@ -81,6 +81,15 @@ class Model(context: Context) {
         keep.run()
     }
 
+    // The thread a message was just sent to, and which message of this run
+    // of the app it was: its timeline goes to the end.
+    var follow by mutableStateOf<Pair<String, Int>?>(null)
+        private set
+
+    fun follow(thread: String) {
+        follow = thread to (follow?.second ?: 0) + 1
+    }
+
     // The image shown full screen, over everything.
     var viewer by mutableStateOf<Viewed?>(null)
 }

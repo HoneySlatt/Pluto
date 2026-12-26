@@ -1,0 +1,2 @@
+- On Android, a thread shows the message you just sent and what follows it, unless you scrolled up.
+- On Android, the Code composer no longer promises files and commands it does not have.

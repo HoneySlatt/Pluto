@@ -150,9 +150,8 @@ fun Home() {
 }
 
 private fun placeholder(home: app.pluto.core.HomeView) = when {
-    !home.chat -> "Ask anything, @ files, / commands"
-    home.research -> "What should I research?"
-    home.image -> "Describe an image"
+    home.chat && home.research -> "What should I research?"
+    home.chat && home.image -> "Describe an image"
     else -> "Ask anything"
 }
 
@@ -308,6 +307,7 @@ fun Composer(target: Target, placeholder: String) {
                     val error = outcome.error
                     if (error == null) {
                         model.sent(key)
+                        if (target is Target.Thread) model.follow(target.id)
                         outcome.created?.let { nav.openThread(it) }
                     } else if (error.isNotEmpty()) {
                         core.toast(error)
