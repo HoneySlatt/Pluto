@@ -39,8 +39,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 
 | Milestone | Goal | Status |
 |---|---|---|
-| [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress |
-| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: left are the Android app on a phone, the measurements and the closing review |
+| [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress: the closing review found the migration sound and points to repair, in three lots on branches of the server's repository |
+| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: the closing review holds the first group's repairs good, and found others to make, in three lots (`a2-kept`, `a2-timeline`, `a2-states`). Then the Android app on a phone and the measurements |
 | [A3](#a3--the-switch) | The owner's daily server is the new one | Planned |
 | [A4](#a4--the-next-update) | An update is a written procedure, used once more | Planned |
 | [DW1](design-and-web.md#dw1--the-browser-and-the-pages-in-the-client-2-sessions) | The browser and agents' pages, repaired and safe, in the client | Done. Agents' pages and MCP apps are held to their hosts ([ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)), and open no tab, window or mail program; the browser's keys, shortcuts, dialogs, lists, files, downloads, search and tabs after a restart are repaired; pages show at full height, wide ones fitted in the studio. Lists, file choosers and downloads show once A3 has switched the server |
@@ -87,10 +87,12 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 ### A3 — The switch
 
 - **Goal.** The owner's daily server is the new one.
-- **Delivers.** A backup of `~/.pluto`; the branch the NixOS configuration follows moved; the way
-  back written: the old package with the backup, since the old server refuses a migrated database.
-  Then the database's space given back (T3's "Reclaim", or `pluto-server doctor`) and its size
-  read again: about 12 of its 18 GiB are an event log the new server prunes
+- **Delivers.** The steps of the server's `PLUTO.md`, *Moving the owner's server to a new version*:
+  the server stopped, `~/.pluto` copied and checked, the branch the NixOS configuration follows
+  moved. The way back restores that copy first: **the old server does not refuse a migrated
+  database**, it opens it and writes in it. A day later at least, the database's space given back
+  with the server stopped (`pluto-server doctor --fix`; T3's "Reclaim" cannot do it here) and its
+  size read again: about 12 of its 18 GiB are an event log the new server prunes
   ([the figures](measurements.md#what-fills-the-database)).
 - **Before it.** The Android app, built from the same commit, was run against the new server on the
   fixture: connection, threads, a request answered, a diff.
