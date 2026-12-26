@@ -17,6 +17,7 @@ use crate::ui::sidebar_layout::FOLDS;
 mod arrows;
 mod keys;
 mod lists;
+mod saved_actions;
 mod settings_rows;
 mod shown_rows;
 mod snoozing;

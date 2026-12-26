@@ -923,6 +923,7 @@ impl App {
             design: _,
             design_home: _,
             chat_mode,
+            chat_files: _,
             chat_versions: _,
             chat_projects: _,
             pending_chat_export: _,

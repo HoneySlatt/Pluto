@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::chat_files::{Change, ChatFile, FileKind, Unreadable};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -22,9 +23,8 @@ use crate::theme::{self, Weight, font};
 use crate::timeline::Message;
 use crate::timeline::notices::sent_to_user;
 use crate::ui::composer::{TurnSend, launch_input, message_dispatch};
+use crate::ui::toasts::{self, Toast};
 use crate::ui::widgets;
-
-const VERSIONS_PATH: &str = ".pluto/versions.json";
 
 /// The id of the message that `item` shows as the agent's own words: its reply, or what it sent
 /// with a tool.
@@ -44,7 +44,12 @@ pub(crate) struct ChatVersions {
     /// First-message versions: thread → the conversation's first chat.
     /// `None` until read.
     roots: Option<HashMap<String, String>>,
-    reading: bool,
+    /// Those of `roots` that the file does not have yet, each with its first
+    /// chat.
+    unsaved: Vec<(String, String)>,
+    /// The server was asked for the file, or handed the links above: not
+    /// again on its own, whatever came of it, before the connection is back.
+    asked: bool,
 }
 
 /// Where versions of a message branch off.
@@ -411,7 +416,8 @@ impl App {
             return;
         }
         let version = uuid::Uuid::new_v4().to_string();
-        let send = match point {
+        let mut first = None;
+        let mut send = match point {
             BranchPoint::After { thread: owner, run } => TurnSend {
                 thread_id: version.clone(),
                 before: vec![json!({
@@ -430,16 +436,13 @@ impl App {
                 redirect: None,
             },
             BranchPoint::Start(root) => {
-                // Writing before the file is read would lose its links.
-                let Some(roots) = &mut self.chat_versions.roots else {
-                    self.notify(
-                        crate::ui::toasts::Kind::Warning,
-                        "Chat versions are still loading; try again",
-                    );
+                // Without the file, this chat may itself be a version of
+                // another, which the new one would not be linked to.
+                if self.chat_versions.roots.is_none() {
+                    self.versions_unread();
                     return;
-                };
-                roots.insert(version.clone(), root);
-                self.write_versions(&version);
+                }
+                first = Some(root);
                 let mut message = launch_input(
                     &version,
                     &thread.project_id,
@@ -461,7 +464,6 @@ impl App {
                 }
             }
         };
-        let mut send = send;
         send.set_attachments(attachments);
         if context.is_object() {
             if send.launch {
@@ -470,82 +472,113 @@ impl App {
                 send.message["context"] = context;
             }
         }
+        if !self.start_turn(send) {
+            // It said why. What was written stays in its editor.
+            return;
+        }
+        if let Some(first) = first {
+            let versions = &mut self.chat_versions;
+            let roots = versions.roots.get_or_insert_default();
+            roots.insert(version.clone(), first.clone());
+            versions.unsaved.push((version.clone(), first));
+            versions.asked = false;
+        }
         self.chat_versions.editing = None;
-        self.start_turn(send);
         self.select_thread(Some(version));
     }
 
-    /// Reads the first-message versions once the chat space exists.
+    /// Reads the first-message versions once the chat space exists, and saves
+    /// the new ones.
     pub(crate) fn poll_chat_versions(&mut self) {
-        if self.chat_versions.roots.is_some() || self.chat_versions.reading || !self.connected() {
+        let versions = &self.chat_versions;
+        let nothing = versions.roots.is_some() && versions.unsaved.is_empty();
+        if versions.asked || nothing || !self.connected() {
             return;
         }
         let Some(chats) = self.chats_project() else {
             return;
         };
-        self.chat_versions.reading = true;
-        self.send_request(
-            "chat-versions:read".into(),
-            "projects.readFile",
-            json!({"cwd": chats.workspace_root, "relativePath": VERSIONS_PATH}),
-        );
+        self.chat_versions.asked = true;
+        let unsaved = std::mem::take(&mut self.chat_versions.unsaved);
+        if unsaved.is_empty() {
+            self.read_chat_file(&ChatFile::new(FileKind::Versions, chats.workspace_root));
+        } else {
+            self.change_chat_file(&chats.workspace_root, Change::Versions(unsaved));
+        }
     }
 
-    /// Writes the first-message versions of live threads and `fresh`, the
-    /// version just made, which the shell does not list yet.
-    fn write_versions(&mut self, fresh: &str) {
-        let Some(chats) = self.chats_project() else {
-            return;
-        };
-        let roots: serde_json::Map<String, Value> = self
-            .chat_versions
-            .roots
-            .iter()
-            .flatten()
-            .filter(|(id, _)| self.live_thread(id).is_some() || id.as_str() == fresh)
-            .map(|(id, root)| (id.clone(), json!(root)))
-            .collect();
-        let contents = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&json!({"version": 1, "roots": roots}))
-                .unwrap_or_default()
-        );
-        self.send_request(
-            "chat-versions:write".into(),
-            "projects.writeFile",
-            json!({"cwd": chats.workspace_root, "relativePath": VERSIONS_PATH, "contents": contents}),
-        );
-    }
-
-    pub(crate) fn chat_versions_result(
-        &mut self,
-        key: &str,
-        result: &Result<Value, String>,
-    ) -> bool {
-        match key {
-            "chat-versions:read" => {
-                self.chat_versions.reading = false;
-                // A chat space without the file has no first-message versions.
-                let roots = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|file| serde_json::from_str::<Value>(file["contents"].as_str()?).ok())
-                    .map(|file| parse_roots(&file))
-                    .unwrap_or_default();
+    /// The versions' `file` was read or written, or could not be.
+    pub(crate) fn chat_versions_read(&mut self, file: &ChatFile) {
+        match self.chat_files.shown(file) {
+            Some(Ok(held)) => {
+                let mut roots = parse_roots(&held);
+                roots.extend(self.chat_versions.unsaved.iter().cloned());
                 self.chat_versions.roots = Some(roots);
-                true
             }
-            "chat-versions:write" => {
-                if let Err(error) = result {
-                    self.notify(
-                        crate::ui::toasts::Kind::Error,
-                        format!("Could not save the chat versions: {error}"),
-                    );
-                }
-                true
+            // The links it had when it was read last stay.
+            Some(Err(error)) if self.chat_versions.roots.is_none() => {
+                let title = "Could not read the chat versions";
+                let shows = "Until they are, each version of a first message shows as a chat.";
+                let toast = Toast::new(toasts::Kind::Warning, title);
+                self.toasts
+                    .add_once(toast.description(format!("{} {shows}", error.reason())));
             }
-            _ => false,
+            _ => {}
         }
+    }
+
+    /// The versions' `file` was damaged, and starts over: the links that were
+    /// read before are written again.
+    pub(crate) fn chat_versions_started_over(&mut self, file: &ChatFile) {
+        let Some(Ok(held)) = self.chat_files.shown(file) else {
+            return;
+        };
+        let held = parse_roots(&held);
+        let versions = &mut self.chat_versions;
+        let known = versions.roots.iter().flatten();
+        let lost = known.filter(|(chat, _)| !held.contains_key(*chat));
+        let lost: Vec<(String, String)> = lost.map(|(a, b)| (a.clone(), b.clone())).collect();
+        if !lost.is_empty() {
+            // Those that waited already are among them.
+            versions.unsaved = lost;
+            versions.asked = false;
+        }
+    }
+
+    /// Versions that could not be saved: they show here, and are saved with
+    /// the next one, or once the connection is back.
+    pub(crate) fn chat_versions_unsaved(&mut self, linked: Vec<(String, String)>) {
+        self.chat_versions.unsaved.splice(0..0, linked);
+    }
+
+    pub(crate) fn chat_versions_lost(&mut self) {
+        self.chat_versions.asked = false;
+    }
+
+    /// A first message was written again before the versions could be read:
+    /// says why, and reads them.
+    fn versions_unread(&mut self) {
+        let chats = self.chats_project();
+        let file = chats.map(|chats| ChatFile::new(FileKind::Versions, chats.workspace_root));
+        let how = match file.and_then(|file| self.chat_files.shown(&file)?.err()) {
+            // Reading it again would not do.
+            Some(Unreadable::Later(why)) => why.clone(),
+            Some(error) => format!(
+                "Could not read the chat versions: {} They are being read again: send it once \
+                 more.",
+                error.reason()
+            ),
+            None => {
+                self.notify(
+                    crate::ui::toasts::Kind::Warning,
+                    "Chat versions are still loading; try again",
+                );
+                return;
+            }
+        };
+        self.chat_versions.asked = false;
+        let toast = Toast::new(toasts::Kind::Error, "Your message was not sent");
+        self.toasts.add_once(toast.description(how));
     }
 }
 

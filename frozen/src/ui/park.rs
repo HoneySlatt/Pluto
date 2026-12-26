@@ -38,6 +38,8 @@ pub(crate) struct Continuation {
     pub undo: Option<crate::ui::undo::Undoable>,
     /// The restart of a thread's session that goes on once the server took it.
     pub restart: Option<crate::ui::session_restart::Restart>,
+    /// The removal of a project, asked again when it gained a thread meanwhile.
+    pub removal: Option<crate::ui::project_removal::Removal>,
 }
 
 /// A move waiting for the shell to show the thread parked.
@@ -55,10 +57,7 @@ impl App {
             command,
             Continuation {
                 failure,
-                advance: None,
-                busy: None,
-                undo: None,
-                restart: None,
+                ..Default::default()
             },
         );
     }
@@ -73,8 +72,6 @@ impl App {
             crate::model::command("thread.unpin", &thread.id),
             Continuation {
                 failure: "Failed to unpin thread",
-                advance: None,
-                busy: None,
                 undo: Some(crate::ui::undo::Undoable {
                     action: "Unpinned",
                     kind: "pin",
@@ -82,7 +79,7 @@ impl App {
                     commands: vec![pin],
                     failure: "Failed to undo unpin",
                 }),
-                restart: None,
+                ..Default::default()
             },
         );
     }
@@ -93,8 +90,6 @@ impl App {
             crate::model::command("thread.archive", thread_id),
             Continuation {
                 failure: "Failed to archive thread",
-                advance: None,
-                busy: None,
                 undo: Some(crate::ui::undo::Undoable {
                     action: "Archived",
                     kind: "archive",
@@ -102,7 +97,7 @@ impl App {
                     commands: vec![crate::model::command("thread.unarchive", thread_id)],
                     failure: "Failed to undo archive",
                 }),
-                restart: None,
+                ..Default::default()
             },
         );
     }
@@ -115,10 +110,8 @@ impl App {
             command,
             Continuation {
                 failure,
-                advance: None,
                 busy: Some(busy.to_owned()),
-                undo: None,
-                restart: None,
+                ..Default::default()
             },
         );
     }
@@ -199,7 +192,7 @@ impl App {
                 advance,
                 busy: None,
                 undo,
-                restart: None,
+                ..Default::default()
             },
         );
     }
@@ -278,6 +271,9 @@ impl App {
                     toasts::Toast::new(toasts::Kind::Error, continuation.failure)
                         .description(description),
                 );
+                if let Some(removal) = continuation.removal {
+                    self.removal_refused(removal, message);
+                }
             }
             None => {
                 if let Some(undoable) = continuation.undo {

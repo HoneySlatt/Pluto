@@ -798,15 +798,20 @@ impl App {
         if !keybinding.is_empty() && script_command(&id).is_none() {
             return Err("Invalid keybinding.".into());
         }
-        // `buildProjectScript`.
+        // `buildProjectScript`, over the action as saved: what the form does not show stays.
         let preview = editor.preview_url.trim();
-        let mut script = json!({
-            "id": id,
-            "name": name,
-            "command": command,
-            "icon": editor.icon,
-            "runOnWorktreeCreate": editor.run_on_worktree_create,
-        });
+        let saved = current.iter().find(|script| script["id"] == id.as_str());
+        let mut script = saved.cloned().unwrap_or_else(|| json!({}));
+        if let Some(fields) = script.as_object_mut() {
+            for shown in ["async", "previewUrl", "autoOpenPreview"] {
+                fields.remove(shown);
+            }
+        }
+        script["id"] = json!(id);
+        script["name"] = json!(name);
+        script["command"] = json!(command);
+        script["icon"] = json!(editor.icon);
+        script["runOnWorktreeCreate"] = json!(editor.run_on_worktree_create);
         if editor.run_on_worktree_create && editor.wait_for_setup {
             script["async"] = json!(false);
         }

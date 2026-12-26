@@ -18,7 +18,7 @@
 //!
 //! Not ported: the Kitty keyboard protocol, links opening in the preview
 //! browser, server session labels and the read-only mode.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use eframe::egui::{
@@ -35,6 +35,9 @@ use crate::timeline::notices::web_url;
 use crate::ui::widgets;
 
 mod focus;
+mod input;
+
+use input::{Answer, Input, PASTE_END, PASTE_START, Write};
 
 const PADDING: f32 = 4.0;
 const CURSOR: Color32 = Color32::from_rgb(180, 203, 255);
@@ -89,6 +92,8 @@ pub struct TerminalView {
     terminal: Terminal,
     status: String,
     error: Option<String>,
+    /// Why something that was typed did not arrive, until its program takes something again.
+    refused: Option<String>,
     /// Lines scrolled back into the history.
     offset: usize,
     /// The selection's anchor and head as (buffer line, column), lines
@@ -356,6 +361,7 @@ impl TerminalView {
             terminal: Terminal::new(cols, rows),
             status: "starting".into(),
             error: None,
+            refused: None,
             offset: 0,
             selection: None,
             replies: String::new(),
@@ -420,6 +426,10 @@ pub struct Terminals {
     menu: Option<(String, crate::ui::context_menu::State)>,
     /// Input typed once a terminal has attached (a project action's command).
     pending: HashMap<String, String>,
+    /// What is on its way to the programs, by the same keys.
+    inputs: HashMap<String, Input>,
+    /// Those that the server stops when their thread settles.
+    stopped_on_settle: HashSet<String>,
 }
 
 impl App {
@@ -527,13 +537,60 @@ impl App {
     }
 }
 
+/// A session's key: its stream's.
+fn terminal_key(thread: &str, id: &str) -> String {
+    format!("term:{thread}\0{id}")
+}
+
+/// How the keys of the writes start: their id follows, then the session's key.
+const WRITE: &str = "term-write:";
+
 impl Terminals {
+    /// The session of `thread` is one that the server stops when the thread settles. It is known
+    /// by this mark when it starts.
+    pub(crate) fn stop_on_settle(&mut self, thread: &str, id: &str) {
+        self.stopped_on_settle.insert(terminal_key(thread, id));
+    }
+
+    pub(crate) fn stops_on_settle(&self, thread: &str, id: &str) -> bool {
+        self.stopped_on_settle.contains(&terminal_key(thread, id))
+    }
+
+    /// The connection is gone: no write on its way will be answered.
+    pub(crate) fn connection_lost(&mut self) {
+        for (key, input) in std::mem::take(&mut self.inputs) {
+            if input.is_busy()
+                && let Some(view) = self.views.get_mut(&key)
+            {
+                let lost = "The connection dropped: what was typed last may be missing.";
+                view.refused = Some(lost.into());
+            }
+        }
+    }
+
+    /// Its program is over: nothing more is for it.
+    fn program_ended(&mut self, key: &str) {
+        let input = self.inputs.remove(key);
+        if input.is_some_and(|input| input.is_splitting())
+            && let Some(view) = self.views.get_mut(key)
+        {
+            view.refused = Some("The paste stopped: the program ended.".into());
+        }
+    }
+
     /// Applies a stream event (`TerminalAttachStreamEvent`); returns whether
     /// the key was a terminal stream.
     pub(crate) fn receive(&mut self, key: &str, result: Result<Value, String>) -> bool {
         let Some(view) = self.views.get_mut(key) else {
             return key.starts_with("term:");
         };
+        let ends = |event: &Value| {
+            matches!(
+                event["type"].as_str(),
+                Some("restarted" | "exited" | "closed")
+            )
+        };
+        let ended = result.as_ref().is_ok_and(ends);
         match result {
             Err(error) => view.error = Some(error),
             Ok(event) => match event["type"].as_str() {
@@ -555,6 +612,9 @@ impl Terminals {
                 Some("error") => view.error = event["message"].as_str().map(str::to_owned),
                 _ => {}
             },
+        }
+        if ended {
+            self.program_ended(key);
         }
         true
     }
@@ -625,14 +685,12 @@ fn paste_bytes(text: &str, bracketed: bool) -> String {
     if !bracketed {
         return text.to_owned();
     }
-    const START: &str = "\x1b[200~";
-    const END: &str = "\x1b[201~";
-    let mut bytes = String::with_capacity(START.len() + text.len() + END.len());
-    bytes.push_str(START);
+    let mut bytes = String::with_capacity(PASTE_START.len() + text.len() + PASTE_END.len());
+    bytes.push_str(PASTE_START);
     // ESC, its 8-bit form of the control sequence introducer, and Ctrl-C.
     let kept = |c: &char| !matches!(c, '\x1b' | '\u{9b}' | '\x03');
     bytes.extend(text.chars().filter(kept));
-    bytes.push_str(END);
+    bytes.push_str(PASTE_END);
     bytes
 }
 
@@ -863,25 +921,84 @@ impl App {
 
     /// Types `data` into a terminal now, or once it has attached.
     pub(crate) fn queue_terminal_input(&mut self, thread: &str, id: &str, data: String) {
-        let key = format!("term:{thread}\0{id}");
+        let key = terminal_key(thread, id);
         let ready = self
             .terminals
             .views
             .get(&key)
             .is_some_and(|view| view.status != "starting");
         if ready {
-            self.terminal_write(thread, id, &data);
+            self.terminal_write(thread, id, Zeroizing::new(data));
         } else {
-            self.terminals.pending.insert(key, data);
+            self.terminals
+                .pending
+                .entry(key)
+                .or_default()
+                .push_str(&data);
         }
     }
 
-    fn terminal_write(&mut self, thread: &str, id: &str, data: &str) {
-        self.send_request(
-            "term-write".into(),
-            "terminal.write",
-            json!({"threadId": thread, "terminalId": id, "data": data}),
-        );
+    fn terminal_write(&mut self, thread: &str, id: &str, data: Zeroizing<String>) {
+        let key = terminal_key(thread, id);
+        let input = self.terminals.inputs.entry(key.clone()).or_default();
+        let writes = input.push(data);
+        self.send_terminal_writes(&key, writes);
+    }
+
+    fn send_terminal_writes(&mut self, key: &str, writes: Vec<Write>) {
+        let Some((thread, id)) = key.strip_prefix("term:").and_then(|at| at.split_once('\0'))
+        else {
+            return;
+        };
+        for write in writes {
+            let mut payload =
+                json!({"threadId": thread, "terminalId": id, "data": write.data.as_str()});
+            if let Some((phase, bracketed)) = write.part {
+                let part = if bracketed {
+                    "bracketedPaste"
+                } else {
+                    "plainWrite"
+                };
+                payload[part] = json!(phase.name());
+            }
+            let key = format!("{WRITE}{}:{key}", write.id);
+            self.send_request(key, "terminal.write", payload);
+        }
+    }
+
+    /// A terminal took a write, or refused it.
+    pub(crate) fn terminal_write_result(
+        &mut self,
+        key: &str,
+        result: &Result<Value, String>,
+    ) -> bool {
+        let Some((id, key)) = key.strip_prefix(WRITE).and_then(|of| of.split_once(':')) else {
+            return false;
+        };
+        // A paste goes on under a drawer that was closed, not in a thread that was left.
+        let thread = key.strip_prefix("term:").and_then(|at| at.split_once('\0'));
+        let here = thread.is_some_and(|(thread, _)| self.composer_on_screen(thread));
+        let input = self.terminals.inputs.get_mut(key);
+        let (Some(input), Ok(id)) = (input, id.parse()) else {
+            // Its terminal was closed.
+            return true;
+        };
+        let (writes, answer) = input.answered(id, result.is_ok(), here);
+        if !input.is_busy() {
+            self.terminals.inputs.remove(key);
+        }
+        if let Some(view) = self.terminals.views.get_mut(key) {
+            match answer {
+                Answer::Taken => view.refused = None,
+                Answer::Refused => view.refused = result.as_ref().err().cloned(),
+                Answer::Stopped => {
+                    view.refused = Some("The paste stopped when its thread was left.".into());
+                }
+                Answer::Silent => {}
+            }
+        }
+        self.send_terminal_writes(key, writes);
+        true
     }
 
     /// Draws the terminal that a page borrows, and tells it what the user did there.
@@ -935,15 +1052,20 @@ impl App {
             );
             return;
         };
-        let key = format!("term:{thread}\0{id}");
+        let key = terminal_key(&thread, id);
         let (_, cols, rows) = grid(ui, body);
         if !self.terminals.views.contains_key(&key) {
             let view = TerminalView::new(cols, rows);
             self.terminals.views.insert(key.clone(), view);
+            let mut payload = json!({"threadId": thread, "terminalId": id, "cwd": cwd,
+                "cols": cols, "rows": rows, "restartIfNotRunning": true});
+            if self.terminals.stops_on_settle(&thread, id) {
+                payload["stopOnSettle"] = json!(true);
+            }
             self.send(crate::protocol::Action::Stream {
                 key: key.clone(),
                 method: "terminal.attach",
-                payload: json!({"threadId": thread, "terminalId": id, "cwd": cwd, "cols": cols, "rows": rows, "restartIfNotRunning": true}),
+                payload,
             });
         }
         // Queued input goes out once the session has attached.
@@ -953,7 +1075,7 @@ impl App {
             .get(&key)
             .is_some_and(|view| view.status != "starting");
         if attached && let Some(data) = self.terminals.pending.remove(&key) {
-            self.terminal_write(&thread, id, &data);
+            self.terminal_write(&thread, id, Zeroizing::new(data));
         }
         let replies = self
             .terminals
@@ -963,7 +1085,7 @@ impl App {
             .map(|view| std::mem::take(&mut view.replies))
             .unwrap_or_default();
         if !replies.is_empty() {
-            self.terminal_write(&thread, id, &replies);
+            self.terminal_write(&thread, id, Zeroizing::new(replies));
         }
         // Follow the panel's size.
         let resized = self
@@ -987,7 +1109,7 @@ impl App {
         };
         let done = self.terminal_screen(ui, body, &key, owner);
         if !done.typed.is_empty() {
-            self.terminal_write(&thread, id, &done.typed);
+            self.terminal_write(&thread, id, done.typed);
         }
         match done.link {
             Some((true, url)) => widgets::open_external(&url),
@@ -1387,7 +1509,7 @@ impl App {
                 );
             }
         }
-        if let Some(error) = &view.error {
+        if let Some(error) = view.refused.as_ref().or(view.error.as_ref()) {
             widgets::text(
                 ui,
                 Pos2::new(origin.x, body.bottom() - 28.0),
@@ -1656,9 +1778,12 @@ impl App {
 
     /// Closes the terminal session and its tab.
     pub(crate) fn close_terminal(&mut self, thread: &str, id: &str) {
-        let key = format!("term:{thread}\0{id}");
+        let key = terminal_key(thread, id);
         self.send(crate::protocol::Action::StopStream(key.clone()));
         self.terminals.views.remove(&key);
+        self.terminals.inputs.remove(&key);
+        self.terminals.pending.remove(&key);
+        self.terminals.stopped_on_settle.remove(&key);
         self.send_request(
             "term-close".into(),
             "terminal.close",
@@ -1845,6 +1970,7 @@ mod tests {
             terminal,
             status: "running".into(),
             error: None,
+            refused: None,
             offset: 0,
             selection: Some(((1, 3), (0, 0))),
             replies: String::new(),

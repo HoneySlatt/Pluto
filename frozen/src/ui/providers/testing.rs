@@ -266,9 +266,12 @@ impl Client {
         self.answer(key, Err(crate::protocol::remote_error(&exit)));
     }
 
-    /// What the client sent since the last look.
+    /// What the client sent since the last look. Not the favicons' requests: what is known of those
+    /// is the whole process's, and so depends on the tests that run beside this one.
     pub fn sent(&mut self) -> Vec<Action> {
-        self.actions.try_iter().collect()
+        let favicon = |action: &Action| matches!(action, Action::Request { key, .. } if key.starts_with("favicon:"));
+        let sent = self.actions.try_iter();
+        sent.filter(|action| !favicon(action)).collect()
     }
 
     /// The server's answer to the request or the stream of `key`.

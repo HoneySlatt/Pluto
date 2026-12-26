@@ -388,7 +388,7 @@ impl App {
             return;
         };
         let text = read["contents"].as_str().unwrap_or_default().to_owned();
-        let tasks = read["truncated"].as_bool() != Some(true);
+        let tasks = super::files::can_edit(read);
         let folder = path.rsplit_once('/').map(|(folder, _)| folder);
         let base = match folder {
             Some(folder) => format!("{}/{folder}", cwd.trim_end_matches('/')),

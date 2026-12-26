@@ -261,7 +261,8 @@ mod tests {
         app.state.config["scratchWorkspaceRoot"] = "/fixture/scratch".into();
         app.state.projects[0].workspace_root = "/fixture/chats".into();
         client.harness.run_steps(3);
-        client.answer("chat-versions:read", Err("No such file.".into()));
+        let versions = "chat-file:read:versions:/fixture/chats";
+        client.answer(versions, Ok(json!({"exists": false})));
         client.sent();
     }
 
@@ -280,10 +281,7 @@ mod tests {
         let app = client.harness.state_mut();
         app.branch_message("m", "Read the notes");
         client.harness.run_steps(2);
-        let started = ["projects.writeFile", "orchestration.launchThread"];
-        let mut left = client.turns();
-        left.sort_by_key(|name| started.iter().position(|other| other == name));
-        assert_eq!(left, started);
+        assert_eq!(client.turns(), ["orchestration.launchThread"]);
         assert_ne!(client.harness.state().selected.as_deref(), Some("t"));
     }
 

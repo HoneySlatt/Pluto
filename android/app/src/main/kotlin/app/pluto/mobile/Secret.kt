@@ -10,11 +10,32 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+// Where the next content of `file` is written before it takes its place.
+private fun beside(file: File) = File("${file.path}.new")
+
+// Has `file` hold `text`. Stopped in the middle, or without room, it still holds
+// what it held.
+internal fun replaceText(file: File, text: String) {
+    val next = beside(file)
+    try {
+        FileOutputStream(next).use {
+            it.write(text.toByteArray(Charsets.UTF_8))
+            it.fd.sync()
+        }
+        if (!next.renameTo(file)) throw IOException("${file.name} could not be replaced")
+    } catch (error: IOException) {
+        next.delete()
+        throw error
+    }
+}
 
 class Secret(context: Context) {
     private val file = File(context.filesDir, "server")
@@ -56,17 +77,20 @@ class Secret(context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val sealed = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
-        file.writeText("$server\n${hex(cipher.iv)}\n${hex(sealed)}\n")
+        replaceText(file, "$server\n${hex(cipher.iv)}\n${hex(sealed)}\n")
         null
     }.getOrElse { it.message ?: "The token could not be saved" }
 
     fun forget() {
         file.delete()
+        beside(file).delete()
     }
 
-    // Keeps the address, drops the sealed token.
+    // Keeps the address, drops the sealed token. When the phone cannot write,
+    // both go: the token never stays.
     fun forgetToken() {
-        server()?.let { file.writeText("$it\n") }
+        val server = server() ?: return
+        runCatching { replaceText(file, "$server\n") }.onFailure { forget() }
     }
 
     private companion object {

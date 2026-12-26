@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::clone_address::{CloneAddress, without_logins};
+use crate::model::State;
 use crate::repositories::Named;
 
 fn new_id() -> String {
@@ -35,6 +36,37 @@ pub fn pin(project_id: &str, pinned: bool) -> Value {
 /// `project.update` that archives the project, or brings it back. Its threads and files stay.
 pub fn archive(project_id: &str, archived: bool) -> Value {
     update(project_id, "archived", archived)
+}
+
+/// `project.update` that has its new threads start with `model`, as the server writes one.
+pub fn set_model(project_id: &str, model: Value) -> Value {
+    update(project_id, "defaultModelSelection", model)
+}
+
+/// `project.delete` with all its threads, for the question that is asked now: it names those that
+/// `state` holds, subagents and side chats included, and where in the server's history they were
+/// read (`planProjectRemoval`). The server refuses when another came since. An older one takes no
+/// notice.
+pub fn remove(state: &State, project_id: &str) -> Value {
+    let mut command = json!({
+        "type": "project.delete",
+        "commandId": new_id(),
+        "projectId": project_id,
+        "force": true,
+    });
+    if let Some(sequence) = state.list_sequence() {
+        let threads = state.threads.of_project(project_id);
+        let threads: Vec<&str> = threads.map(|thread| thread.id.as_str()).collect();
+        command["expectedThreadIds"] = json!(threads);
+        command["snapshotSequence"] = json!(sequence);
+    }
+    command
+}
+
+/// Whether a removal was refused for a thread that the project gained since the question
+/// (`ProjectService.ts`): the question is to be asked again.
+pub fn gained_threads(refusal: &str) -> bool {
+    refusal.contains("new threads since removal was confirmed")
 }
 
 /// `project.update` that adds `folder` to the project. It goes alone, never with the list that
@@ -315,6 +347,37 @@ mod tests {
             assert_eq!(made.as_str().map(str::len), Some(36), "{id}: {made}");
         }
         value
+    }
+
+    #[test]
+    fn a_removal_names_every_thread_it_takes() {
+        let mut state = State::default();
+        let bare = json!({"type": "project.delete", "projectId": "p", "force": true});
+        // Without a list there is nothing to vouch for.
+        assert_eq!(without_ids(remove(&state, "p"), &["commandId"]), bare);
+        let thread = |id: &str, project: &str, more: Value| {
+            let mut thread = json!({"id": id, "projectId": project, "title": id});
+            let fields = thread.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            thread
+        };
+        let snapshot = json!({"snapshotSequence": 7,
+        "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/w"}],
+        "threads": [
+            thread("main", "p", json!({})),
+            thread("elsewhere", "q", json!({})),
+            thread("agent", "p", json!({"lineage": {"relationshipToParent": "subagent"}})),
+            thread("old", "p", json!({"archivedAt": "2026-12-01T00:00:00.000Z"})),
+        ]});
+        let shell = json!({"kind": "snapshot", "snapshot": snapshot});
+        state.shell(&shell).unwrap();
+        let sent = without_ids(remove(&state, "p"), &["commandId"]);
+        assert_eq!(sent["expectedThreadIds"], json!(["main", "agent", "old"]));
+        assert_eq!(sent["snapshotSequence"], 7);
+        let refusal =
+            "The project has new threads since removal was confirmed. Review them and try again.";
+        assert!(gained_threads(refusal));
+        assert!(!gained_threads("The disk is full."));
     }
 
     #[test]

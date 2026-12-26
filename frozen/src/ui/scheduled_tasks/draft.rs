@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use pluto_core::scheduled_tasks::time_of_day;
 use pluto_core::webhook_tasks::{self, Parts};
 use serde_json::{Value, json};
 
@@ -419,18 +420,11 @@ impl Draft {
                 Ok(schedule)
             }
             Mode::Fixed => {
-                let time = if timing.time_of_day.trim().is_empty() {
-                    "09:00".to_owned()
-                } else {
-                    timing.time_of_day.trim().to_owned()
+                let time = match timing.time_of_day.trim() {
+                    "" => "09:00",
+                    time => time,
                 };
-                let valid = time.len() == 5
-                    && time.as_bytes()[2] == b':'
-                    && time[..2].parse::<u8>().is_ok_and(|h| h < 24)
-                    && time[3..].parse::<u8>().is_ok_and(|m| m < 60);
-                if !valid {
-                    return Err("Enter the time as HH:MM.".into());
-                }
+                let time = time_of_day(time).ok_or("Enter the time as HH:MM.")?;
                 let every_day = timing.weekdays.is_empty() || timing.weekdays.len() == 7;
                 let mut schedule = self.kept("fixed_time");
                 schedule["timeOfDay"] = json!(time);

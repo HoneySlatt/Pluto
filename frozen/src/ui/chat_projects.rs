@@ -18,17 +18,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::chat_files::{Change, ChatFile, FileKind, MemoryChange, Unreadable};
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::model::{Project, Thread};
 use crate::theme::{self, Weight, font};
 use crate::ui::context_menu;
+use crate::ui::memory_settings::{MemoryScope, Repair, unread_card};
+use crate::ui::toasts::{self, Toast};
 use crate::ui::widgets;
 
 const PROFILE: &str = "{\n  \"version\": 1\n}\n";
-const PROJECT_PATH: &str = ".pluto/project.json";
-const MEMORY_PATH: &str = ".pluto/memory.json";
 /// "Delete all"'s confirmation command: handled here, never dispatched.
 pub(crate) const CLEAR_MEMORY_COMMAND: &str = "pluto.project-memory.clear";
 const FILES: &str = "files";
@@ -48,6 +49,9 @@ pub(crate) struct ChatProjects {
     dialog: Option<(Option<String>, String, bool)>,
     /// Projects being created: command id → (name, folder).
     creating: HashMap<String, (String, String)>,
+    /// Those whose creation got no answer (name, folder): set up if they
+    /// show all the same.
+    unanswered: Vec<(String, String)>,
     /// Open the page of the project in this folder once it reaches the shell.
     open_root: Option<String>,
     /// Projects whose chat profile was written this run.
@@ -61,17 +65,31 @@ pub(crate) struct ChatProjects {
 
 #[derive(Default)]
 struct Page {
-    /// The saved instructions, once read, and the ones being edited.
-    instructions: Option<String>,
-    draft: String,
+    /// The instructions as edited, while they differ from the saved ones.
+    draft: Option<String>,
     /// The reference files, once listed: name and size.
     files: Option<Vec<(String, Option<u64>)>>,
     /// Files being written.
     uploading: HashSet<String>,
-    /// The project's memory file, once read: an error when it holds
-    /// something else than memory JSON.
-    memory: Option<Result<Value, String>>,
 }
+
+/// A memory of a project's page.
+struct ShownMemory {
+    id: String,
+    text: String,
+    /// Else it waits to be saved again.
+    saved: bool,
+}
+
+impl ShownMemory {
+    fn new(id: &str, text: &str, saved: bool) -> Self {
+        let (id, text) = (id.to_owned(), text.to_owned());
+        Self { id, text, saved }
+    }
+}
+
+/// Beside a memory that could not be saved.
+const NOT_SAVED: &str = "Not saved";
 
 /// A safe file name: no folders, no leading dots.
 fn file_name(name: &str) -> String {
@@ -159,67 +177,22 @@ impl App {
         self.start_draft(Some(project.id));
     }
 
-    /// Reads a project's instructions and lists its files.
+    /// Reads a project's instructions and memory, and lists its files.
     fn load_project_page(&mut self, project: &Project) {
         self.chat_projects
             .pages
             .entry(project.id.clone())
             .or_default();
-        self.send_request(
-            format!("chat-project-json:{}", project.id),
-            "projects.readFile",
-            json!({"cwd": project.workspace_root, "relativePath": PROJECT_PATH}),
-        );
-        self.send_request(
-            format!("chat-project-memory:{}", project.id),
-            "projects.readFile",
-            json!({"cwd": project.workspace_root, "relativePath": MEMORY_PATH}),
-        );
+        for kind in [FileKind::Project, FileKind::Memory] {
+            self.read_chat_file(&ChatFile::new(kind, &project.workspace_root));
+        }
         self.list_project_files(project);
     }
 
     /// "Delete all", once confirmed.
     pub(crate) fn clear_project_memory(&mut self, project_id: &str) {
-        self.forget_project_memory(project_id, None);
-    }
-
-    /// Forgets one of a project's memories, or all of them (`None`).
-    fn forget_project_memory(&mut self, project_id: &str, memory_id: Option<&str>) {
-        self.change_project_memory(project_id, |memory| {
-            if let Some(entries) = memory["memories"].as_array_mut() {
-                entries.retain(|entry| memory_id.is_some_and(|id| entry["id"] != id));
-            }
-        });
-    }
-
-    /// Changes a project's loaded memory and writes it back.
-    pub(crate) fn change_project_memory(
-        &mut self,
-        project_id: &str,
-        change: impl FnOnce(&mut Value),
-    ) {
-        let Some(project) = self.state.project(project_id).cloned() else {
-            return;
-        };
-        let Some(Some(Ok(memory))) = self
-            .chat_projects
-            .pages
-            .get_mut(&project.id)
-            .map(|page| page.memory.as_mut())
-        else {
-            return;
-        };
-        change(memory);
-        let contents = format!(
-            "{}\n",
-            serde_json::to_string_pretty(memory).unwrap_or_default()
-        );
-        self.send_request(
-            format!("chat-project-memory-save:{}", project.id),
-            "projects.writeFile",
-            json!({"cwd": project.workspace_root, "relativePath": MEMORY_PATH,
-                "contents": contents}),
-        );
+        let scope = MemoryScope::Project(project_id.to_owned());
+        self.change_memory(&scope, MemoryChange::Clear);
     }
 
     fn list_project_files(&mut self, project: &Project) {
@@ -230,21 +203,35 @@ impl App {
         );
     }
 
-    /// Writes a project's `project.json`.
-    fn write_project_json(&mut self, project: &Project, name: &str, instructions: &str) {
-        let contents = format!(
-            "{}\n",
-            serde_json::to_string_pretty(
-                &json!({"version": 1, "name": name, "instructions": instructions})
-            )
-            .unwrap_or_default()
-        );
-        self.send_request(
-            format!("chat-project-save:{}", project.id),
-            "projects.writeFile",
-            json!({"cwd": project.workspace_root, "relativePath": PROJECT_PATH,
-                "contents": contents}),
-        );
+    /// Instructions that a project's `file` could not take are back in their
+    /// field.
+    pub(crate) fn project_instructions_unsaved(&mut self, file: &ChatFile, text: String) {
+        let mut projects = self.state.projects.iter();
+        let project = projects.find(|project| project.workspace_root == file.root);
+        if let Some(id) = project.map(|project| project.id.clone()) {
+            // What was typed since is newer.
+            let page = self.chat_projects.pages.entry(id).or_default();
+            page.draft.get_or_insert(text);
+        }
+    }
+
+    /// The connection is gone: what was on its way is not awaited any more.
+    pub(crate) fn chat_projects_lost(&mut self) {
+        const LOST: &str = "The connection dropped before the server answered.";
+        let mut lost = Vec::new();
+        for (name, folder) in std::mem::take(&mut self.chat_projects.creating).into_values() {
+            lost.push(format!("The project \"{name}\" may not have been created"));
+            self.chat_projects.unanswered.push((name, folder));
+        }
+        for page in self.chat_projects.pages.values_mut() {
+            for name in std::mem::take(&mut page.uploading) {
+                lost.push(format!("Could not add {name} to the project"));
+            }
+        }
+        for title in lost {
+            self.toasts
+                .add(Toast::new(toasts::Kind::Error, title).description(LOST));
+        }
     }
 
     /// Creates a chat project named `name` and opens its page.
@@ -276,7 +263,7 @@ impl App {
         }));
     }
 
-    fn rename_chat_project(&mut self, project_id: &str, name: &str) {
+    pub(crate) fn rename_chat_project(&mut self, project_id: &str, name: &str) {
         let Some(project) = self.state.project(project_id).cloned() else {
             return;
         };
@@ -287,23 +274,16 @@ impl App {
             "title": name,
         }));
         // The chats read the name from project.json.
-        let instructions = self
-            .chat_projects
-            .pages
-            .get(project_id)
-            .and_then(|page| page.instructions.clone());
-        match instructions {
-            Some(instructions) => self.write_project_json(&project, name, &instructions),
-            None => self.send_request(
-                format!("chat-project-rename:{project_id}:{name}"),
-                "projects.readFile",
-                json!({"cwd": project.workspace_root, "relativePath": PROJECT_PATH}),
-            ),
-        }
+        let change = Change::Project {
+            name: Some(name.to_owned()),
+            instructions: None,
+            title: name.to_owned(),
+        };
+        self.change_chat_file(&project.workspace_root, change);
     }
 
     /// Asks before deleting a project and its chats.
-    fn confirm_delete_chat_project(&mut self, project_id: &str) {
+    pub(crate) fn confirm_delete_chat_project(&mut self, project_id: &str) {
         let Some(project) = self.state.project(project_id).cloned() else {
             return;
         };
@@ -311,12 +291,7 @@ impl App {
             title: format!("Delete project \"{}\"?", project.title),
             message: "Its chats, instructions and memory are deleted with it.".into(),
             confirm_label: "Delete",
-            command: json!({
-                "type": "project.delete",
-                "commandId": uuid::Uuid::new_v4().to_string(),
-                "projectId": project.id,
-                "force": true,
-            }),
+            command: pluto_core::projects::remove(&self.state, &project.id),
             more: Vec::new(),
         });
     }
@@ -375,8 +350,34 @@ impl App {
         }
     }
 
+    /// The server made the project `name` in `folder`: writes its files.
+    fn set_up_chat_project(&mut self, name: &str, folder: &str) {
+        let held = json!({"version": 1, "name": name, "instructions": ""});
+        let held = serde_json::to_string_pretty(&held).unwrap_or_default();
+        for (path, contents) in [
+            (".pluto/chat.json", PROFILE.to_owned()),
+            (FileKind::Project.path(), format!("{held}\n")),
+        ] {
+            self.send_request(
+                format!("chat-project-setup:{folder}:{path}"),
+                "projects.writeFile",
+                json!({"cwd": folder, "relativePath": path, "contents": contents}),
+            );
+        }
+        self.share_instructions(folder);
+    }
+
     /// Opens created projects, and writes picked files.
     pub(crate) fn poll_chat_projects(&mut self) {
+        if !self.chat_projects.unanswered.is_empty() && self.connected() {
+            let projects = &self.state.projects;
+            let made = |folder: &str| projects.iter().any(|p| p.workspace_root == folder);
+            let unanswered = &mut self.chat_projects.unanswered;
+            let made = unanswered.extract_if(.., |(_, folder)| made(folder));
+            for (name, folder) in made.collect::<Vec<_>>() {
+                self.set_up_chat_project(&name, &folder);
+            }
+        }
         if let Some(root) = self.chat_projects.open_root.clone()
             && let Some(project) = self
                 .state
@@ -427,26 +428,7 @@ impl App {
         {
             match result {
                 Ok(_) => {
-                    for (path, contents) in [
-                        (".pluto/chat.json", PROFILE.to_owned()),
-                        (
-                            PROJECT_PATH,
-                            format!(
-                                "{}\n",
-                                serde_json::to_string_pretty(
-                                    &json!({"version": 1, "name": name, "instructions": ""})
-                                )
-                                .unwrap_or_default()
-                            ),
-                        ),
-                    ] {
-                        self.send_request(
-                            format!("chat-project-setup:{folder}:{path}"),
-                            "projects.writeFile",
-                            json!({"cwd": folder, "relativePath": path, "contents": contents}),
-                        );
-                    }
-                    self.share_instructions(&folder);
+                    self.set_up_chat_project(&name, &folder);
                     self.chat_projects.open_root = Some(folder);
                 }
                 Err(error) => self.notify(
@@ -463,18 +445,6 @@ impl App {
             return false;
         };
         match kind {
-            "json" => {
-                let instructions = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|file| file["contents"].as_str())
-                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                    .and_then(|file| file["instructions"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let page = self.chat_projects.pages.entry(rest.to_owned()).or_default();
-                page.draft = instructions.clone();
-                page.instructions = Some(instructions);
-            }
             "files" => {
                 let names: Vec<String> = result
                     .as_ref()
@@ -505,20 +475,6 @@ impl App {
                 let page = self.chat_projects.pages.entry(rest.to_owned()).or_default();
                 page.files = Some(names.into_iter().map(|name| (name, None)).collect());
             }
-            // A missing file is no memory yet.
-            "memory" => {
-                let memory = match result {
-                    Ok(file) => crate::ui::memory_settings::parse(
-                        file["contents"].as_str().unwrap_or_default(),
-                    ),
-                    Err(_) => Ok(json!({"version": 1, "memories": []})),
-                };
-                self.chat_projects
-                    .pages
-                    .entry(rest.to_owned())
-                    .or_default()
-                    .memory = Some(memory);
-            }
             "sizes" => {
                 if let (Ok(value), Some(files)) = (
                     result,
@@ -548,20 +504,7 @@ impl App {
                     self.list_project_files(&project);
                 }
             }
-            "rename" => {
-                let (project_id, name) = rest.split_once(':').unwrap_or((rest, ""));
-                let instructions = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|file| file["contents"].as_str())
-                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                    .and_then(|file| file["instructions"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                if let Some(project) = self.state.project(project_id).cloned() {
-                    self.write_project_json(&project, name, &instructions);
-                }
-            }
-            "save" | "profile" | "setup" | "file-delete" | "memory-save" => {
+            "profile" | "setup" | "file-delete" => {
                 if let Err(error) = result {
                     self.notify(
                         crate::ui::toasts::Kind::Error,
@@ -913,6 +856,18 @@ impl App {
         top: f32,
         width: f32,
     ) -> f32 {
+        let file = ChatFile::new(FileKind::Project, &project.workspace_root);
+        let shown = self.chat_files.shown(&file);
+        let saved = match shown {
+            None => None,
+            Some(Ok(held)) => Some(held["instructions"].as_str().unwrap_or_default().to_owned()),
+            Some(Err(error)) => {
+                let error = error.clone();
+                let title = "Could not read the project's instructions";
+                let at = Pos2::new(left, top);
+                return self.unread_project_card(ui, project, &file, at, width, (title, &error));
+            }
+        };
         let field_height = 5.0 * 20.0 + 16.0;
         let card = Rect::from_min_size(
             Pos2::new(left, top),
@@ -930,9 +885,10 @@ impl App {
         let Some(page) = self.chat_projects.pages.get_mut(&project.id) else {
             return card.bottom();
         };
-        let Some(saved) = page.instructions.clone() else {
+        let Some(saved) = saved else {
             return card.bottom();
         };
+        let mut text = page.draft.take().unwrap_or_else(|| saved.clone());
         let field = Rect::from_min_size(
             Pos2::new(left + 16.0, top + 62.0),
             Vec2::new(width - 32.0, field_height),
@@ -953,7 +909,7 @@ impl App {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.add(
-                    egui::TextEdit::multiline(&mut page.draft)
+                    egui::TextEdit::multiline(&mut text)
                         .id_salt(("project-instructions-edit", &project.id))
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
@@ -964,8 +920,8 @@ impl App {
                         .desired_rows(5),
                 );
             });
-        let changed = page.draft.trim() != saved.trim();
-        let draft = page.draft.trim().to_owned();
+        let changed = text.trim() != saved.trim();
+        page.draft = (text != saved).then_some(text);
         use crate::ui::action_editor::{Kind, footer_button, footer_rect};
         let save = footer_rect(ui, card.right() - 16.0, card.bottom() - 16.0 - 32.0, "Save");
         if footer_button(
@@ -979,12 +935,45 @@ impl App {
             },
         ) && changed
         {
-            if let Some(page) = self.chat_projects.pages.get_mut(&project.id) {
-                page.instructions = Some(draft.clone());
-            }
-            self.write_project_json(project, &project.title, &draft);
+            let page = self.chat_projects.pages.get_mut(&project.id);
+            let text = page.and_then(|page| page.draft.take()).unwrap_or_default();
+            let change = Change::Project {
+                name: None,
+                instructions: Some(text.trim().to_owned()),
+                title: project.title.clone(),
+            };
+            self.change_chat_file(&project.workspace_root, change);
         }
         card.bottom()
+    }
+
+    /// In place of a card whose `file` could not be read: why, "Try again",
+    /// which loads the page again, and "Start over" when it is damaged.
+    /// Returns its bottom.
+    fn unread_project_card(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        file: &ChatFile,
+        at: Pos2,
+        width: f32,
+        (title, error): (&str, &Unreadable),
+    ) -> f32 {
+        let (bottom, clicked) = unread_card(ui, at, width, title, error);
+        match clicked {
+            Some(Repair::ReadAgain) => self.load_project_page(project),
+            Some(Repair::StartOver) => {
+                // The server reads no project's file without its name.
+                let named = (file.kind == FileKind::Project).then(|| Change::Project {
+                    name: None,
+                    instructions: None,
+                    title: project.title.clone(),
+                });
+                self.start_chat_file_over(file, named);
+            }
+            None => {}
+        }
+        bottom
     }
 
     /// The project's reference files, with Add files and a remove button
@@ -1114,14 +1103,40 @@ impl App {
         top: f32,
         width: f32,
     ) -> f32 {
-        let memory = self
-            .chat_projects
-            .pages
-            .get(&project.id)
-            .and_then(|page| page.memory.clone());
-        let entries: Vec<Value> = match &memory {
-            Some(Ok(memory)) => memory["memories"].as_array().cloned().unwrap_or_default(),
-            _ => Vec::new(),
+        let file = ChatFile::new(FileKind::Memory, &project.workspace_root);
+        let scope = MemoryScope::Project(project.id.clone());
+        let unsaved = self.unsaved_memories(&scope);
+        let mut entries: Vec<ShownMemory> = unsaved
+            .map(|(id, text)| ShownMemory::new(id, text, false))
+            .collect();
+        let read = match self.chat_files.shown(&file) {
+            None => false,
+            Some(Ok(held)) => {
+                let saved = held["memories"].as_array().into_iter().flatten().rev();
+                let field = |entry: &Value, key: &str| entry[key].as_str().map(str::to_owned);
+                entries.extend(saved.filter_map(|entry| {
+                    let id = field(entry, "id").unwrap_or_default();
+                    let text = field(entry, "text").unwrap_or_default();
+                    let waits = self.unsaved_memory(&scope, &id).is_some();
+                    (!waits).then(|| ShownMemory::new(&id, &text, true))
+                }));
+                true
+            }
+            Some(Err(error)) => {
+                let error = error.clone();
+                let title = "Could not read the project's memory";
+                let at = Pos2::new(left, top);
+                let bottom =
+                    self.unread_project_card(ui, project, &file, at, width, (title, &error));
+                if entries.is_empty() {
+                    return bottom;
+                }
+                let size = Vec2::new(width, 24.0 + entries.len() as f32 * 36.0);
+                let card = Rect::from_min_size(Pos2::new(left, bottom + 16.0), size);
+                Self::card(ui, card);
+                self.project_memories(ui, project, card.shrink2(Vec2::new(16.0, 12.0)), &entries);
+                return card.bottom();
+            }
         };
         let card = Rect::from_min_size(
             Pos2::new(left, top),
@@ -1153,40 +1168,50 @@ impl App {
                 });
             }
         }
-        if matches!(memory, Some(Ok(_))) {
+        if read {
             let add = footer_rect(ui, right, top + 14.0, "Add");
             if footer_button(ui, add, "Add", Kind::Outline) {
-                self.edit_memory(
-                    crate::ui::memory_settings::MemoryScope::Project(project.id.clone()),
-                    "",
-                    "",
-                );
+                self.edit_memory(MemoryScope::Project(project.id.clone()), "", "");
             }
         }
-        let mut y = top + 62.0;
-        let empty = match &memory {
-            None => Some("Loading…".to_owned()),
-            Some(Err(error)) => Some(error.clone()),
-            Some(Ok(_)) if entries.is_empty() => {
-                Some("Nothing remembered yet. Ask a chat here to remember something.".to_owned())
-            }
-            Some(Ok(_)) => None,
+        let y = top + 62.0;
+        let empty = if !entries.is_empty() {
+            None
+        } else if !read {
+            Some("Loading…")
+        } else {
+            Some("Nothing remembered yet. Ask a chat here to remember something.")
         };
         if let Some(text) = empty {
             widgets::text_in(
                 ui,
                 Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width - 32.0, 36.0)),
-                &text,
+                text,
                 font(13.0, Weight::Regular),
                 theme::muted_foreground(),
             );
         }
+        let rows = Rect::from_min_max(
+            Pos2::new(left + 16.0, y),
+            Pos2::new(card.right() - 16.0, card.bottom()),
+        );
+        self.project_memories(ui, project, rows, &entries);
+        card.bottom()
+    }
+
+    /// A row for each memory from the top of `area`, with Edit and Forget.
+    fn project_memories(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        area: Rect,
+        entries: &[ShownMemory],
+    ) {
+        let mut y = area.top();
         let mut forget = None;
         let mut edit = None;
-        for entry in entries.iter().rev() {
-            let id = entry["id"].as_str().unwrap_or_default().to_owned();
-            let text = entry["text"].as_str().unwrap_or_default();
-            let row = Rect::from_min_size(Pos2::new(left + 16.0, y), Vec2::new(width - 32.0, 36.0));
+        for ShownMemory { id, text, saved } in entries {
+            let row = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), 36.0));
             theme::paint_icon(
                 ui,
                 "brain",
@@ -1197,17 +1222,24 @@ impl App {
                 15.0,
                 theme::muted_foreground(),
             );
-            let text_rect = Rect::from_min_max(
+            let mut text_rect = Rect::from_min_max(
                 Pos2::new(row.left() + 26.0, row.top()),
                 Pos2::new(row.right() - 60.0, row.bottom()),
             );
+            if !saved {
+                let small = font(12.0, Weight::Regular);
+                let width = widgets::text_width(ui, NOT_SAVED, small.clone()).ceil();
+                let label = text_rect.with_min_x(text_rect.right() - width);
+                widgets::text_in(ui, label, NOT_SAVED, small, theme::muted_foreground());
+                text_rect.set_right(label.left() - 8.0);
+            }
             if widgets::icon_button(
                 ui,
                 Rect::from_min_size(
                     Pos2::new(row.right() - 54.0, row.center().y - 12.0),
                     Vec2::splat(24.0),
                 ),
-                ("project-memory-edit", &project.id, &id),
+                ("project-memory-edit", &project.id, id),
                 "pencil",
                 14.0,
                 theme::muted_foreground(),
@@ -1215,7 +1247,7 @@ impl App {
             )
             .clicked()
             {
-                edit = Some((id.clone(), text.to_owned()));
+                edit = Some((id, text));
             }
             widgets::text_in(
                 ui,
@@ -1227,7 +1259,7 @@ impl App {
             // The whole memory on hover, when the row cuts it.
             ui.interact(
                 text_rect,
-                ui.id().with(("project-memory", &id)),
+                ui.id().with(("project-memory", id)),
                 Sense::hover(),
             )
             .on_hover_text(text);
@@ -1237,7 +1269,7 @@ impl App {
                     Pos2::new(row.right() - 26.0, row.center().y - 12.0),
                     Vec2::splat(24.0),
                 ),
-                ("project-memory-forget", &project.id, &id),
+                ("project-memory-forget", &project.id, id),
                 "x",
                 14.0,
                 theme::muted_foreground(),
@@ -1249,17 +1281,13 @@ impl App {
             }
             y += 36.0;
         }
+        let scope = MemoryScope::Project(project.id.clone());
         if let Some(id) = forget {
-            self.forget_project_memory(&project.id, Some(&id));
+            self.change_memory(&scope, MemoryChange::Forget { id: id.clone() });
         }
         if let Some((id, text)) = edit {
-            self.edit_memory(
-                crate::ui::memory_settings::MemoryScope::Project(project.id.clone()),
-                &id,
-                &text,
-            );
+            self.edit_memory(scope, id, text);
         }
-        card.bottom()
     }
 
     /// The project's chats, newest first. Returns where the list ends.
@@ -1378,6 +1406,52 @@ mod tests {
         // The pickers leave it out.
         let offered: Vec<Project> = app.pickable_projects().into_iter().cloned().collect();
         assert!(!ids(offered).contains(&"archived".to_owned()));
+    }
+
+    /// The connection drops before the server says that it made the project: it is made ready
+    /// once it shows, with the instructions that every chat space has.
+    #[test]
+    fn a_project_made_without_an_answer_is_set_up_when_it_shows() {
+        use crate::protocol::{Action, Connection, Event, Route};
+        use crate::ui::chat_mode::fixture::chats;
+        let (mut harness, actions, events) = chats(&[]);
+        harness.state_mut().create_chat_project("Trip");
+        harness.run_steps(2);
+        let made = actions.try_iter().find_map(|action| match action {
+            Action::Request {
+                method: "projects.mutate",
+                payload,
+                ..
+            } => Some(payload),
+            _ => None,
+        });
+        let made = made.expect("a project asked for");
+        events.send(Event::Disconnected("gone".into())).unwrap();
+        harness.run_steps(3);
+        let (connection, actions, events) = Connection::fake(crate::repaint(&harness.ctx));
+        harness.state_mut().use_connection_for_tests(connection);
+        let shown = json!({"kind": "project.updated", "sequence": 9, "project": {
+            "id": made["projectId"], "title": "Trip", "workspaceRoot": made["workspaceRoot"]}});
+        events.send(Event::Data(Route::Shell, shown)).unwrap();
+        harness.run_steps(3);
+        let asked: Vec<(String, Value)> = actions
+            .try_iter()
+            .filter_map(|action| match action {
+                Action::Request { key, payload, .. } => Some((key, payload)),
+                _ => None,
+            })
+            .collect();
+        let wrote = |path: &str| {
+            asked.iter().any(|(_, payload)| {
+                payload["cwd"] == made["workspaceRoot"]
+                    && payload["relativePath"] == path
+                    && payload["contents"].is_string()
+            })
+        };
+        assert!(wrote(".pluto/chat.json"), "{asked:?}");
+        assert!(wrote(".pluto/project.json"), "{asked:?}");
+        let reads = "chat-file:read:instructions:/x/chats";
+        assert!(asked.iter().any(|(key, _)| key == reads), "{asked:?}");
     }
 
     #[test]

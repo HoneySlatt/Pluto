@@ -1055,6 +1055,10 @@ pub const NO_RECEIPT: &str = "No receipt received. The operation may have been a
 pub const UNNAMED_ERROR: &str = "The server rejected the request";
 /// What it says of a new thread whose id the server gave already: the thread is there, or was.
 pub const THREAD_ID_TAKEN: &str = "The server already has this thread";
+/// What it says of a file to read that is not there.
+pub const NO_SUCH_FILE: &str = "This file does not exist";
+/// What it says of a file to read that holds something else than text.
+pub const NOT_TEXT: &str = "This file is not text";
 /// What it says of a method the server does not have, being older than this client.
 pub const UNKNOWN_REQUEST: &str = "The server does not know this request";
 
@@ -1081,6 +1085,15 @@ pub fn remote_error(exit: &Value) -> String {
     if errors().any(|error| error["threadIdTaken"] == true) {
         return THREAD_ID_TAKEN.to_owned();
     }
+    if errors().any(no_such_file) {
+        return NO_SUCH_FILE.to_owned();
+    }
+    let not_text = |error: &Value| {
+        error["_tag"] == "ProjectReadFileError" && error["failure"] == "binary_file"
+    };
+    if errors().any(not_text) {
+        return NOT_TEXT.to_owned();
+    }
     // The failure of a request answered here carries a reason, its message being a client-side
     // getter.
     for error in errors() {
@@ -1106,6 +1119,18 @@ pub fn remote_error(exit: &Value) -> String {
         .find(|words| !words.trim().is_empty())
         .unwrap_or(UNNAMED_ERROR)
         .to_owned()
+}
+
+/// Whether a file could not be read because it is not there, the folder it was looked for in being
+/// there. The words of the error are those of any other failure: what the system said is in its
+/// cause.
+fn no_such_file(error: &Value) -> bool {
+    let causes = std::iter::successors(Some(&error["cause"]), |cause| cause.get("cause"));
+    error["_tag"] == "ProjectReadFileError"
+        && error["operation"] != "realpath-workspace-root"
+        && causes
+            .filter_map(|cause| cause["message"].as_str())
+            .any(|words| words.starts_with("ENOENT"))
 }
 
 /// `SecretRequestError`'s messages by reason.
@@ -1236,6 +1261,37 @@ mod tests {
         for other in [Value::Null, json!(false), json!("true")] {
             assert_eq!(refused(other), "Failed to launch thread");
         }
+    }
+
+    /// `ProjectReadFileError`, as the server in daily use sends it: only its cause says why.
+    #[test]
+    fn a_file_that_is_not_there_is_told_from_one_that_could_not_be_read() {
+        let words = "Failed to read workspace file '.pluto/memory.json' in '/srv/chats'.";
+        let refused = |operation: &str, system: &str| {
+            let cause = json!({"name": "PlatformError", "message": "NotFound: FileSystem.realPath",
+                "cause": {"name": "Error", "message": system}});
+            let error = json!({"_tag": "ProjectReadFileError", "message": words,
+                "operation": operation, "cause": cause});
+            remote_error(&json!({"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]}))
+        };
+        let missing = "ENOENT: no such file or directory, realpath '/srv/chats/.pluto/memory.json'";
+        assert_eq!(refused("realpath-target", missing), NO_SUCH_FILE);
+        // The disk of the whole space is away: its files are somewhere.
+        assert_eq!(refused("realpath-workspace-root", missing), words);
+        let forbidden = "EACCES: permission denied, open '/srv/chats/.pluto/memory.json'";
+        assert_eq!(refused("open", forbidden), words);
+    }
+
+    /// `ProjectReadFileError` again: no copy of such a file can be made from its text.
+    #[test]
+    fn a_file_that_holds_no_text_is_told_from_one_that_could_not_be_read() {
+        let refused = |failure: &str| {
+            let error = json!({"_tag": "ProjectReadFileError", "failure": failure,
+                "message": "Failed to read workspace file 'a' in '/srv'."});
+            remote_error(&json!({"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]}))
+        };
+        assert_eq!(refused("binary_file"), NOT_TEXT);
+        assert_ne!(refused("path_not_file"), NOT_TEXT);
     }
 
     /// Half of a character, which JavaScript sends as it is.

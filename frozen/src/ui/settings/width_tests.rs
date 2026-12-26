@@ -370,9 +370,12 @@ fn answers() -> [(&'static str, Value); 16] {
             "threads": [thread("x", "Notes"), thread("y", "Move the settings of every page to one \
                 width, then look at each of them in a small window again")]}),
         ),
-        ("chat-memory:read", json!({"contents": memory.to_string()})),
         (
-            "chat-instructions:read",
+            "chat-file:read:memory:",
+            json!({"contents": memory.to_string()}),
+        ),
+        (
+            "chat-file:read:instructions:",
             json!({"contents": json!({"version": 1, "about": "Nurse", "style": "Short"}).to_string()}),
         ),
         (
@@ -1140,6 +1143,8 @@ fn what_is_typed_outlives_a_change_of_width() {
                 app.state.config = config;
                 // Nothing answers the save, and its options would stay ahead of the server's.
                 app.organize.snooze_options = Default::default();
+                // Instructions that are not saved wait on their page.
+                app.memory = Default::default();
                 let changed = std::mem::replace(&mut app.client_settings, settings);
                 ((shown, saved), changed)
             };

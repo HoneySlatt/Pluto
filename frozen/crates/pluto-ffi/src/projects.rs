@@ -347,21 +347,29 @@ impl Core {
         });
     }
 
-    /// The removal's confirmation.
+    /// The removal's confirmation. `remove_project` agrees to the threads
+    /// that the last one counted.
     pub fn remove_project_view(&self, project: String) -> RemoveProjectView {
-        self.read(|app| remove_view(app, &project))
+        // Nothing changes on screen: no notification.
+        let mut app = self.hub.lock();
+        let removal = pluto_core::projects::remove(&app.session.state, &project);
+        app.session.removal = Some(removal);
+        remove_view(&app, &project)
     }
 
     /// Removes a project and its threads (`project.delete`, forced); the key
-    /// to follow (`reply_state`).
+    /// to follow (`reply_state`). Refused when the project gained a thread
+    /// since its confirmation: it is shown again, with the new count.
     pub fn remove_project(&self, project: String) -> String {
         self.update(|app, _| {
-            app.session.dispatch_tracked(json!({
-                "type": "project.delete",
-                "commandId": uuid::Uuid::new_v4().to_string(),
-                "projectId": project,
-                "force": true,
-            }))
+            let session = &mut app.session;
+            let removal = session.removal.take();
+            let removal = removal
+                .filter(|removal| removal["projectId"] == project.as_str())
+                .unwrap_or_else(|| pluto_core::projects::remove(&session.state, &project));
+            let key = format!("project-removal:{project}");
+            session.request(key.clone(), "projects.mutate", removal);
+            key
         })
     }
 }
@@ -429,6 +437,60 @@ mod tests {
             view.lines[0],
             "Remove project \"Demo\" and delete its 3 threads?"
         );
+    }
+
+    /// A thread that joined between the sheet and the tap was not agreed to: the server refuses,
+    /// and the sheet asks again with the new count.
+    #[test]
+    fn removing_a_project_names_the_threads_its_sheet_counted() {
+        use crate::session::fake_server::{core, online};
+        let core = core();
+        let server = online(&core);
+        // Neither server takes a project's command among the threads'.
+        let removal = || {
+            let mut sent = server.requests();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            let (key, method, mut payload) = sent.remove(0);
+            assert_eq!(method, "projects.mutate");
+            assert!(
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("commandId")
+                    .is_some()
+            );
+            (key, payload)
+        };
+        let thread = |id: &str| json!({"id": id, "projectId": "p", "title": id});
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 4,
+            "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+            "threads": [thread("one"), thread("two")]}});
+        let joined = |sequence: u64, id: &str| {
+            json!({"kind": "thread.updated", "sequence": sequence, "location": "active",
+                "thread": thread(id)})
+        };
+        core.update(|app, _| app.session.state.shell(&shell).unwrap());
+        core.remove_project_view("p".into());
+        core.update(|app, _| app.session.state.shell(&joined(5, "three")).unwrap());
+        let sent = core.remove_project("p".into());
+        let (key, payload) = removal();
+        let wanted = json!({"type": "project.delete", "projectId": "p", "force": true,
+            "expectedThreadIds": ["one", "two"], "snapshotSequence": 4});
+        assert_eq!(payload, wanted);
+        let gained =
+            "The project has new threads since removal was confirmed. Review them and try again.";
+        server.replies(&core, &key, Err(gained));
+        assert_eq!(core.reply_state(sent).error.as_deref(), Some(gained));
+        // The sheet counts again.
+        let view = core.remove_project_view("p".into());
+        assert_eq!(
+            view.lines[0],
+            "Remove project \"Demo\" and delete its 3 threads?"
+        );
+        core.remove_project("p".into());
+        let (_, payload) = removal();
+        assert_eq!(payload["expectedThreadIds"], json!(["one", "two", "three"]));
+        assert_eq!(payload["snapshotSequence"], 5);
     }
 
     /// What a project says of a thread is what the list of threads does.

@@ -575,6 +575,49 @@ pub fn message_payload(text: &str, records: &[Value], inline: bool) -> (String, 
     }
 }
 
+/// The records that a queued message has once its text is edited (`submitQueuedRunEdit`): `own`,
+/// those it had, but for the threads and the machines whose chip is gone, then those of `records`
+/// that `text` references.
+pub fn edited_records(own: &[Value], text: &str, records: &[Value]) -> Vec<Value> {
+    let go_with_their_chip =
+        |record: &&Value| matches!(record["kind"].as_str(), Some("thread" | "environment"));
+    let mut kept: Vec<Value> = own
+        .iter()
+        .filter(|r| !go_with_their_chip(r))
+        .cloned()
+        .collect();
+    for record in referenced(text, records) {
+        if !kept
+            .iter()
+            .any(|held| held["contextId"] == record["contextId"])
+        {
+            kept.push(record);
+        }
+    }
+    kept
+}
+
+/// `text` and its `records` without the chips of attachments: what a message leaves to a draft,
+/// which does not have the message's attachments.
+pub fn without_attachments(text: &str, records: &[Value]) -> (String, Vec<Value>) {
+    let of_attachment = |record: &&Value| record["attachmentId"].is_string();
+    let gone: Vec<&Value> = records.iter().filter(of_attachment).collect();
+    let mut left = text.to_owned();
+    for reference in collect(text).into_iter().rev() {
+        let id = reference.context_id.as_str();
+        if gone.iter().any(|record| record["contextId"] == id) {
+            let mut range = reference.range;
+            // The space that parted it from what follows goes with it.
+            if left[range.end..].starts_with(' ') {
+                range.end += 1;
+            }
+            left.replace_range(range, "");
+        }
+    }
+    let kept = records.iter().filter(|record| !of_attachment(record));
+    (left, kept.cloned().collect())
+}
+
 /// A chip's accent (`contextChipVariants`): `oklch(0.62 chroma hue)`.
 pub fn kind_accent(kind: &str) -> (f32, f32) {
     match kind {
@@ -632,6 +675,41 @@ mod tests {
             "label": "Terminal 1 lines 3-4", "terminalId": "default",
             "terminalLabel": "Terminal 1", "lineStart": 3, "lineEnd": 4,
             "text": "$ cargo build\nerror: oops\n"})
+    }
+
+    #[test]
+    fn an_edited_message_keeps_its_records_but_for_the_threads_left_out() {
+        let of = |kind: &str, id: &str| json!({"version": 1, "kind": kind, "contextId": id});
+        let chip = |kind: &str, id: &str| format_reference(kind, id, "x");
+        let own = [
+            of("terminal", "terminal_a"),
+            of("thread", "thread_b"),
+            of("environment", "environment_c"),
+        ];
+        let added = of("thread", "thread_d");
+        let held = [&own[..], &[added.clone(), of("thread", "thread_e")]].concat();
+        let text = format!(
+            "{} {}",
+            chip("environment", "environment_c"),
+            chip("thread", "thread_d")
+        );
+        let expected = [own[0].clone(), own[2].clone(), added];
+        assert_eq!(edited_records(&own, &text, &held), expected);
+        assert!(edited_records(&own[1..], "no chip", &held).is_empty());
+    }
+
+    #[test]
+    fn a_draft_takes_no_chip_of_a_messages_attachment() {
+        let image = json!({"version": 1, "kind": "image", "contextId": "image_a",
+            "attachmentId": "i"});
+        let records = [image, record()];
+        let picture = format_reference("image", "image_a", "plan.png");
+        let output = format_reference("terminal", "terminal_abc", "Terminal 1");
+        let text = format!("See {picture} and {output}");
+        let (left, kept) = without_attachments(&text, &records);
+        assert_eq!(left, format!("See and {output}"));
+        assert_eq!(kept, [record()]);
+        assert_eq!(without_attachments("", &[]), (String::new(), Vec::new()));
     }
 
     #[test]

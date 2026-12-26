@@ -1486,6 +1486,109 @@ fn the_key_that_asks_to_remove_a_project_does_not_confirm_it() {
     assert_eq!(client.command().1["type"], "project.delete");
 }
 
+/// What the server says when a thread joined the project since the question.
+const GAINED: &str =
+    "The project has new threads since removal was confirmed. Review them and try again.";
+
+/// Asks to remove `project` from its page, and says yes.
+fn remove(client: &mut Client, project: &str) {
+    client.app().open_project_settings(project);
+    client.harness.run_steps(3);
+    client.tab_to("Remove project");
+    client.press(Key::Enter);
+    client.press(Key::Enter);
+}
+
+/// A thread joins `project` on the server.
+fn thread_joins(client: &mut Client, id: &str, project: &str, sequence: u64) {
+    let joined = json!({"kind": "thread.updated", "sequence": sequence, "location": "active",
+        "thread": thread(id, project, json!({}))});
+    client.receive(Event::Data(Route::Shell, joined));
+}
+
+/// T3's `planProjectRemoval`: the server refuses when the project gained a thread since.
+#[test]
+fn a_removal_names_the_threads_it_counted() {
+    let mut client = Client::new();
+    remove(&mut client, "docs");
+    let (_, sent) = client.command();
+    let wanted = json!({"type": "project.delete", "projectId": "docs", "force": true,
+        "expectedThreadIds": ["moved"], "snapshotSequence": 1});
+    assert_eq!(sent, wanted);
+}
+
+/// The server's list goes on between the question and the click: the answer is about what the
+/// question said.
+#[test]
+fn a_thread_that_joins_while_the_question_is_open_was_not_agreed_to() {
+    let mut client = Client::new();
+    client.app().open_project_settings("docs");
+    client.harness.run_steps(3);
+    client.tab_to("Remove project");
+    client.press(Key::Enter);
+    thread_joins(&mut client, "late", "docs", 2);
+    client.press(Key::Enter);
+    let (_, sent) = client.command();
+    assert_eq!(sent["expectedThreadIds"], json!(["moved"]));
+    assert_eq!(sent["snapshotSequence"], 1);
+}
+
+#[test]
+fn a_removal_refused_for_a_new_thread_asks_again_with_the_new_count() {
+    // The list learns of the thread before the refusal, or after it.
+    for early in [true, false] {
+        let mut client = Client::new();
+        remove(&mut client, "docs");
+        let (key, _) = client.command();
+        if early {
+            thread_joins(&mut client, "late", "docs", 2);
+        }
+        client.answer(&key, Err(GAINED));
+        let toasts = client.toasts();
+        assert_eq!(toasts, ["Failed to remove project"], "{early}");
+        if !early {
+            assert!(!client.shows("Remove"), "the old count is not asked again");
+            thread_joins(&mut client, "late", "docs", 2);
+        }
+        let asked = "Remove project \"Docs\" and delete its 2 threads?";
+        client.assert_shows(&[asked, "Remove"]);
+        client.press(Key::Enter);
+        let (_, sent) = client.command();
+        assert_eq!(sent["expectedThreadIds"], json!(["moved", "late"]));
+        assert_eq!(sent["snapshotSequence"], 2);
+    }
+}
+
+/// Any other refusal is said, and asks nothing.
+#[test]
+fn a_removal_that_failed_says_so_and_asks_nothing() {
+    let mut client = Client::new();
+    remove(&mut client, "docs");
+    let (key, _) = client.command();
+    client.answer(&key, Err("The disk is full."));
+    assert_eq!(client.toasts(), ["Failed to remove project"]);
+    thread_joins(&mut client, "late", "docs", 2);
+    assert!(!client.shows("Remove"));
+}
+
+/// A chat project's removal follows the same rule.
+#[test]
+fn a_chat_project_gone_names_its_chats_too() {
+    let mut client = Client::new();
+    client.app().confirm_delete_chat_project("novel");
+    client.harness.run_steps(3);
+    client.press(Key::Enter);
+    let (key, sent) = client.command();
+    assert_eq!(sent["expectedThreadIds"], json!(["chapter"]));
+    assert_eq!(sent["snapshotSequence"], 1);
+    thread_joins(&mut client, "epilogue", "novel", 2);
+    client.answer(&key, Err(GAINED));
+    client.assert_shows(&["Delete project \"Novel\"?", "Delete"]);
+    client.press(Key::Enter);
+    let (_, sent) = client.command();
+    assert_eq!(sent["expectedThreadIds"], json!(["chapter", "epilogue"]));
+}
+
 #[test]
 fn no_folder_is_taken_while_the_server_looks() {
     // Added: nothing is sent, and the button says what comes.

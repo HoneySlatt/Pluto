@@ -11,7 +11,10 @@
 //!
 //! Not ported: the grip's arrow keys, the rows of messages still on their
 //! way to the server, and changing a queued message's attachments (an edit
-//! sends its text and keeps them).
+//! sends its text and what its chips stand for, and keeps them).
+//!
+//! Unlike upstream, a changed edit is never dropped but by Cancel: refused,
+//! or its run gone, or its thread left, it joins the thread's own draft.
 
 use std::collections::HashMap;
 
@@ -21,7 +24,10 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::model::{Detail, Run};
 use crate::theme::{self, Weight, font};
+use crate::ui::composer_context;
+use crate::ui::drafts::ComposerDraft;
 use crate::ui::requests_panel::OVERLAP;
+use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
 /// A row, the header's and the queued messages' (`size-6` controls).
@@ -80,9 +86,36 @@ pub(crate) struct QueuedEdit {
     thread_id: String,
     pub(crate) run_id: String,
     original: String,
+    /// The context records the message has.
+    context: Vec<Value>,
     attachments: usize,
     /// The thread's own draft, which the composer holds again when the edit ends.
-    pub(crate) saved: crate::ui::drafts::ComposerDraft,
+    pub(crate) saved: ComposerDraft,
+}
+
+impl QueuedEdit {
+    /// What the user wrote in the message, given the composer that shows it: none when they
+    /// changed nothing, or left no text to keep.
+    pub(crate) fn unsaved(&self, text: &str, contexts: &[Value]) -> Option<ComposerDraft> {
+        if text == self.original {
+            return None;
+        }
+        let (text, contexts) = composer_context::without_attachments(text, contexts);
+        (!text.trim().is_empty()).then(|| ComposerDraft {
+            text,
+            contexts,
+            ..Default::default()
+        })
+    }
+}
+
+/// The context records of the queued message of `run_id`.
+fn context_of(detail: &Detail, run_id: &str) -> Vec<Value> {
+    let run = detail.runs.iter().find(|run| run.id == run_id);
+    let mut messages = detail.messages.iter();
+    let message = run.and_then(|run| messages.find(|m| m["id"] == run.user_message_id.as_str()));
+    let records = message.and_then(|m| m["context"]["records"].as_array());
+    records.cloned().unwrap_or_default()
 }
 
 /// `resolveActiveThreadRun`.
@@ -934,20 +967,25 @@ impl App {
         thread_id: &str,
         run: &QueuedRun,
     ) {
-        self.close_queued_edit();
+        self.leave_queued_edit();
+        let detail = self.open_detail(thread_id);
+        let context = detail.map_or_else(Vec::new, |detail| context_of(&detail, &run.run_id));
         let saved = self.take_composer();
         self.composer = crate::ui::cite::confirm_last_chip(run.text.clone());
+        self.composer_contexts = context.clone();
         self.queue.editing = Some(QueuedEdit {
             thread_id: thread_id.to_owned(),
             run_id: run.run_id.clone(),
             original: self.composer.clone(),
+            context,
             attachments: run.attachments.len(),
             saved,
         });
         self.place_composer_caret_at_end(ctx);
     }
 
-    /// `cancelEditingQueuedRun`: the thread's draft comes back.
+    /// `cancelEditingQueuedRun`: the thread's draft comes back, and what was
+    /// written in the message goes.
     pub(crate) fn end_queued_edit(&mut self, ctx: &egui::Context) {
         if self.close_queued_edit() {
             self.place_composer_caret_at_end(ctx);
@@ -963,9 +1001,8 @@ impl App {
         Some(edit)
     }
 
-    /// Ends the edit, if any, unsaved: the thread's draft takes the composer back. Whatever
-    /// moves the composer's content elsewhere calls this first, or it would take the queued
-    /// message's text for the draft. Whether an edit was open.
+    /// Ends the edit, if any, unsaved: the thread's draft takes the composer back. Whether an
+    /// edit was open.
     pub(crate) fn close_queued_edit(&mut self) -> bool {
         let Some(edit) = self.take_queued_edit() else {
             return false;
@@ -979,6 +1016,32 @@ impl App {
         true
     }
 
+    /// Ends the edit, if any, without the user's word: what they wrote in it joins the thread's
+    /// draft, which has the composer back. Whatever moves the composer's content elsewhere calls
+    /// this first, or it would take the queued message's text for the draft. The edit's thread,
+    /// when something joined its draft.
+    pub(crate) fn join_queued_edit(&mut self) -> Option<String> {
+        let edit = self.queue.editing.as_ref()?;
+        let unsaved = edit.unsaved(&self.composer, &self.composer_contexts);
+        let thread = edit.thread_id.clone();
+        self.close_queued_edit();
+        self.take_back(unsaved?);
+        Some(thread)
+    }
+
+    /// The same, and says it.
+    pub(crate) fn leave_queued_edit(&mut self) {
+        if let Some(thread) = self.join_queued_edit() {
+            self.say_edit_joined(&thread);
+        }
+    }
+
+    pub(crate) fn say_edit_joined(&mut self, thread: &str) {
+        let toast = Toast::new(Kind::Info, "Queued message not updated");
+        let toast = self.elsewhere(toast, thread, true);
+        self.toasts.add(toast);
+    }
+
     /// Whether the prompt waits behind a queued message, whose text the composer shows. The page of
     /// a new design shows the composer's files, and no message.
     pub(crate) fn prompt_is_aside(&self) -> bool {
@@ -987,7 +1050,7 @@ impl App {
 
     /// The prompt that waits behind a queued message: what is read meanwhile is for it, since a
     /// queued message takes no file.
-    pub(crate) fn prompt_aside(&mut self) -> Option<&mut crate::ui::drafts::ComposerDraft> {
+    pub(crate) fn prompt_aside(&mut self) -> Option<&mut ComposerDraft> {
         let aside = self.prompt_is_aside();
         let edit = self.queue.editing.as_mut().filter(|_| aside);
         edit.map(|edit| &mut edit.saved)
@@ -995,7 +1058,6 @@ impl App {
 
     /// Something that was read joined the prompt: says so where the composer does not show it.
     pub(crate) fn say_the_prompt_has_it(&mut self) {
-        use crate::ui::toasts::{Kind, Toast};
         if !self.prompt_is_aside() {
             return self.say_where_it_went();
         }
@@ -1041,7 +1103,8 @@ impl App {
     }
 
     /// Saves the composer's text into the queued message (`queued-run.edit`)
-    /// and brings the thread's draft back.
+    /// and brings the thread's draft back. The text is kept until the server
+    /// took it: refused, it joins that draft (`command_refused`).
     pub(crate) fn save_queued_edit(&mut self, ctx: &egui::Context) {
         if self.waits_for_skill_text(false) {
             return;
@@ -1051,7 +1114,7 @@ impl App {
         };
         // Sent and refused as the thread left, the text would be lost.
         if let Some(reason) = self.move_send_block() {
-            self.notify(crate::ui::toasts::Kind::Warning, reason);
+            self.notify(Kind::Warning, reason);
             return;
         }
         if !self.composer_images.is_empty() || !self.composer_files.is_empty() {
@@ -1067,10 +1130,7 @@ impl App {
         }
         // It stays in its thread: saved, the text would go to the main agent.
         if crate::ui::side_chat::side_prompt(text).is_some() {
-            let toast = crate::ui::toasts::Toast::new(
-                crate::ui::toasts::Kind::Warning,
-                "Queued message not updated",
-            );
+            let toast = Toast::new(Kind::Warning, "Queued message not updated");
             self.toasts.add(toast.description(
                 "A queued message can't move to a side chat. Remove /side or /btw to save it.",
             ));
@@ -1078,25 +1138,50 @@ impl App {
         }
         let mut command = crate::model::command("queued-run.edit", &edit.thread_id);
         command["runId"] = json!(edit.run_id);
-        command["text"] = json!(if text.is_empty() {
-            ATTACHMENT_ONLY_PROMPT
+        if text.is_empty() {
+            command["text"] = json!(ATTACHMENT_ONLY_PROMPT);
         } else {
-            text
-        });
-        self.dispatch(command);
+            let inline = self.inline_message_context();
+            composer_context::apply(&mut command, text, &self.composer_contexts, inline);
+            let records =
+                composer_context::edited_records(&edit.context, text, &self.composer_contexts);
+            if inline && !(records.is_empty() && edit.context.is_empty()) {
+                command["context"] = json!({"version": 1, "records": records});
+            }
+        }
+        let (thread, unsaved) = (
+            edit.thread_id.clone(),
+            edit.unsaved(&self.composer, &self.composer_contexts),
+        );
         self.end_queued_edit(ctx);
+        if let Some(unsaved) = unsaved {
+            let id = command["commandId"].as_str().unwrap_or_default();
+            self.hold_sent(edit_key(id), thread, unsaved);
+        }
+        self.dispatch(command);
+    }
+
+    /// The server refused the command `id`: whether it was an edit of a
+    /// queued message, whose text is back in its thread's composer.
+    pub(crate) fn edit_refused(&mut self, id: &str) -> bool {
+        self.give_back(&edit_key(id))
+    }
+
+    /// The server took the command `id`: if it was an edit, it is saved.
+    pub(crate) fn edit_saved(&mut self, id: &str) {
+        self.sent_done(&edit_key(id));
     }
 
     /// Ends the edit once its run leaves the queue (it started, or another
-    /// client cancelled it) or the thread changes. A changed edit moves into
-    /// the thread's draft when that is empty, else it is dropped
-    /// (`recoverQueuedMessageEdit`).
+    /// client cancelled it) or the thread changes. A changed edit joins the
+    /// thread's draft (`recoverQueuedMessageEdit`, which drops it when that
+    /// is not empty).
     pub(crate) fn check_queued_edit(&mut self, ctx: &egui::Context) {
         let Some(edit) = self.queue.editing.as_ref() else {
             return;
         };
         if self.selected.as_deref() != Some(edit.thread_id.as_str()) {
-            self.end_queued_edit(ctx);
+            self.leave_queued_edit();
             return;
         }
         let Some(detail) = self.current_detail() else {
@@ -1109,28 +1194,20 @@ impl App {
         {
             return;
         }
-        let dirty = self.composer != edit.original;
-        // The text joins the files that wait there.
-        let draft_empty = edit.saved.text.trim().is_empty();
-        use crate::ui::toasts::{Kind, Toast};
-        if dirty && draft_empty {
-            if let Some(edit) = self.take_queued_edit() {
-                self.take_back(edit.saved);
-            }
+        if self.join_queued_edit().is_some() {
             self.toasts.add(
                 Toast::new(Kind::Info, "Queued message is no longer queued")
                     .description("Your unsaved edit was kept in the composer."),
             );
-            return;
         }
-        self.end_queued_edit(ctx);
-        if dirty {
-            self.toasts.add(
-                Toast::new(Kind::Warning, "Queued message is no longer queued")
-                    .description("Your unsaved edit was discarded."),
-            );
-        }
+        self.place_composer_caret_at_end(ctx);
     }
+}
+
+/// What an edit on its way is held under, until the server took the command
+/// `id` ([`App::hold_sent`]).
+fn edit_key(id: &str) -> String {
+    format!("edit:{id}")
 }
 
 /// What the rows asked for this frame.

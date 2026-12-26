@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::model::Detail;
+use crate::model::{Detail, ModelSelection};
 use crate::undrawn::named;
 use crate::version::server_behind;
 
@@ -191,6 +191,8 @@ pub struct PendingUserInput {
     pub created_at: String,
     pub questions: Vec<Question>,
     pub dismissible: bool,
+    /// The answer goes to the agent as a message, in a run of its own.
+    pub starts_run: bool,
 }
 
 /// The first release sure to take a multi-select with nothing checked: 0.1.12
@@ -198,6 +200,16 @@ pub struct PendingUserInput {
 const TAKES_EMPTY_CHOICE: &str = "0.1.13";
 
 impl PendingUserInput {
+    /// The model to send with the answer (`questionAnswerModel`): that of another agent than the
+    /// thread's, picked since, when the answer starts a run.
+    pub fn answer_model<'a>(
+        &self,
+        saved: &ModelSelection,
+        picked: Option<&'a ModelSelection>,
+    ) -> Option<&'a ModelSelection> {
+        picked.filter(|picked| self.starts_run && picked.instance_id != saved.instance_id)
+    }
+
     /// Sets how the server of `config` takes the answers. T3's servers take a
     /// multi-select with nothing checked since 0.1.12; an older one refuses it
     /// or gives the agent an empty text, and one that does not say its version
@@ -367,6 +379,7 @@ pub fn derive(detail: &Detail) -> Pending {
                 created_at: request.created_at.clone(),
                 questions,
                 dismissible: item.str("responseMode") == Some("message") || capability == "message",
+                starts_run: capability == "message",
             });
             continue;
         }

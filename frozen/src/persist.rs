@@ -19,11 +19,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 /// file that is there but does not parse is first renamed beside itself, as
 /// `<name>.unreadable-<seconds since 1970>`, since the next write would replace it.
 pub(crate) fn read_json(path: &Path) -> Option<serde_json::Value> {
-    let text = std::fs::read_to_string(path).ok()?;
-    match serde_json::from_str(&text) {
+    // Bytes: a file that holds no text does not parse either.
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes) {
         Ok(value) => Some(value),
         Err(_) => {
-            if !text.trim().is_empty() {
+            if !bytes.trim_ascii().is_empty() {
                 set_aside(path);
             }
             None
@@ -363,6 +364,27 @@ mod tests {
             ["{\"drafts\": {\"a\": cut here"]
         );
         assert_eq!(set_aside(&folder, "stash.json"), ["not json"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Nor is one that holds no text at all: a crash can leave a file of zeros, or half a
+    /// character.
+    #[test]
+    fn a_file_of_no_text_is_set_aside_too() {
+        let folder = folder();
+        let settings = folder.join("settings.json");
+        let cut = b"{\"drafts\": {\"a\": \"caf\xc3";
+        std::fs::write(folder.join("drafts.json"), cut).unwrap();
+        let _ = crate::ui::drafts::saved(Some(&settings));
+        let names = std::fs::read_dir(&folder).unwrap();
+        let kept: Vec<Vec<u8>> = names
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(kept, [cut]);
+        assert!(
+            !folder.join("drafts.json").exists(),
+            "it is still in the way"
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

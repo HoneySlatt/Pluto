@@ -756,14 +756,8 @@ impl App {
                     for command in std::iter::once(&confirm.command).chain(&confirm.more) {
                         self.deletion_confirmed(command);
                     }
-                    // Pluto: deleting the open chat project leaves for a new chat.
-                    if confirm.command["type"] == "project.delete"
-                        && self
-                            .open_chat_project()
-                            .is_some_and(|p| confirm.command["projectId"] == p.id.as_str())
-                    {
-                        self.dispatch(confirm.command);
-                        self.new_chat();
+                    if confirm.command["type"] == "project.delete" {
+                        self.remove_project(confirm.command);
                         return;
                     }
                     let deleted = confirm.command["type"] == "thread.delete";

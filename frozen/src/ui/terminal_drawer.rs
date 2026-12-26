@@ -152,6 +152,23 @@ impl App {
         active
     }
 
+    /// Opens the drawer on a new terminal; returns its id.
+    pub(crate) fn open_new_terminal(&mut self, thread: &str) -> String {
+        let fresh = !self.drawers.contains_key(thread);
+        let first = self.open_terminal_drawer(thread);
+        self.drawer_action(thread, DrawerAction::New);
+        let Some(drawer) = self.drawers.get_mut(thread) else {
+            return first;
+        };
+        if fresh {
+            // The terminal that a drawer opens with was not asked for.
+            drawer.groups.retain(|group| !group.ids.contains(&first));
+            crate::app::save_ui_state(self);
+        }
+        let drawer = self.drawers.get(thread);
+        drawer.map_or(first, |drawer| drawer.active.clone())
+    }
+
     /// The open drawer's height for the current thread.
     pub(crate) fn drawer_height(&self, available: f32) -> Option<f32> {
         let drawer = self.drawers.get(self.selected.as_ref()?)?;

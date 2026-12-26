@@ -4,8 +4,8 @@ package app.pluto.mobile.ui
 // ("About you", "How chats should respond"), and what Chat remembers about
 // the user: Use memory, Learn from chats, Add a memory, Delete all
 // memories, then the saved memories with Edit and Forget. The core
-// (memory.rs) reads and writes the chat spaces' files; the instructions
-// being typed stay here until Save.
+// (memory.rs) reads and writes the chat spaces' files, and keeps what could
+// not be saved; the instructions being typed stay here until Save.
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -54,7 +54,6 @@ fun MemoryPage() {
     val core = model.core
     // The page reads the files again each time it opens.
     LaunchedEffect(Unit) { core.personalizationLoad() }
-    LaunchedEffect(model.revision) { core.personalizationFollow() }
     val view = remember(model.revision) { core.personalization() }
     PageFrame("Personalization") {
         if (!view.hasChats) {
@@ -72,30 +71,38 @@ fun MemoryPage() {
     }
 }
 
-/// A failed read, with Retry.
+/// A failed read, with Retry, and Start over when the file is damaged.
 @Composable
-private fun Unreadable(title: String, error: String) {
+private fun Unreadable(title: String, error: String, damaged: Boolean, startOver: () -> Unit) {
     val core = LocalModel.current.core
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         T(title, 17f, weight = FontWeight.Medium, align = TextAlign.Center, modifier = Modifier.padding(bottom = 6.dp))
         T(error, 15f, P.muted, align = TextAlign.Center)
-        Btn("Retry", Modifier.padding(top = 16.dp)) { core.personalizationLoad() }
+        if (damaged) T(START_OVER_HELP, 15f, P.muted, align = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (damaged) Btn("Start over", tone = Tone.Danger, onClick = startOver)
+            Btn("Retry") { core.personalizationLoad() }
+        }
     }
 }
+
+private const val START_OVER_HELP = "Start over keeps a copy of what the file holds beside it, then makes a new one."
 
 @Composable
 private fun Instructions(view: PersonalizationView) {
     val core = LocalModel.current.core
     when {
         view.instructionsLoading -> LoadingNote()
-        view.instructionsError != null -> Unreadable("Could not read the instructions", view.instructionsError!!)
+        view.instructionsError != null ->
+            Unreadable("Could not read the instructions", view.instructionsError!!, view.instructionsDamaged) { core.startInstructionsOver() }
         else -> {
-            // The fields start over with each read of the saved text.
-            val drafts = remember(view.generation) { view.instructions.map { mutableStateOf(it.saved) } }
+            // The fields start over when the saved text changed elsewhere.
+            val drafts = remember(view.generation) { view.instructions.map { mutableStateOf(it.text) } }
             for ((index, field) in view.instructions.withIndex()) {
                 InstructionField(field.title, field.description, drafts[index].value) { drafts[index].value = it }
             }
-            val dirty = view.instructions.withIndex().any { (index, field) -> drafts[index].value != field.saved }
+            val dirty = view.unsaved ||
+                view.instructions.withIndex().any { (index, field) -> drafts[index].value.trim() != field.saved.trim() }
             Row(
                 Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -104,15 +111,16 @@ private fun Instructions(view: PersonalizationView) {
                 when {
                     view.saving -> T("Saving…", 13f, P.muted)
                     dirty -> {
-                        Btn("Cancel", height = 44.dp) {
-                            for ((index, field) in view.instructions.withIndex()) drafts[index].value = field.saved
-                        }
+                        Btn("Cancel", height = 44.dp) { core.discardInstructions() }
                         Btn("Save", tone = Tone.Primary, height = 44.dp) {
                             core.saveInstructions(drafts.getOrNull(0)?.value.orEmpty(), drafts.getOrNull(1)?.value.orEmpty())
                         }
                     }
                     else -> T("Saved", 13f, P.muted)
                 }
+            }
+            view.spacesError?.let { error ->
+                Unreadable("Some chats could not take your instructions", error, true) { core.startInstructionsOver() }
             }
         }
     }
@@ -155,7 +163,13 @@ private fun Memories(view: PersonalizationView) {
     val nav = model.nav
     when {
         view.memoryLoading -> LoadingNote("Loading memories")
-        view.memoryError != null -> Unreadable("Could not read the memories", view.memoryError!!)
+        view.memoryError != null -> {
+            Unreadable("Could not read the memories", view.memoryError!!, view.memoryDamaged) { core.startMemoriesOver() }
+            if (view.entries.isNotEmpty()) {
+                GroupLabel("Waiting to be saved")
+                MemoryRows(view)
+            }
+        }
         else -> {
             Group {
                 SetToggle(
@@ -195,13 +209,16 @@ private fun Memories(view: PersonalizationView) {
                     T("Tell a chat to remember something, or share what it should know about you.", 15f, P.muted, align = TextAlign.Center)
                 }
             } else {
-                Box(Modifier.alpha(if (view.enabled) 1f else .45f)) {
-                    Group {
-                        for (entry in view.entries) androidx.compose.runtime.key(entry.id) { MemoryRow(entry) }
-                    }
-                }
+                Box(Modifier.alpha(if (view.enabled) 1f else .45f)) { MemoryRows(view) }
             }
         }
+    }
+}
+
+@Composable
+private fun MemoryRows(view: PersonalizationView) {
+    Group {
+        for (entry in view.entries) androidx.compose.runtime.key(entry.id) { MemoryRow(entry) }
     }
 }
 

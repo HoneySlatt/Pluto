@@ -134,6 +134,12 @@ pub(crate) fn file_icon(path: &str) -> (&'static str, Color32) {
         .unwrap_or(("file-text", Color32::from_rgb(0xad, 0xad, 0xb1)))
 }
 
+/// Whether a file, as `projects.readFile` gave it, can be written back: it is whole here, and the
+/// server takes writes of it.
+pub(crate) fn can_edit(read: &Value) -> bool {
+    read["truncated"] != true && read["readOnly"] != true
+}
+
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -668,7 +674,7 @@ impl App {
         };
         let mut rect = rect;
         rect.min.y += file_previews::truncated_notice(ui, rect, value);
-        let editable = value["truncated"].as_bool() != Some(true);
+        let editable = can_edit(value);
         let contents = value["contents"].as_str().unwrap_or_default();
         // The read's text stays put until the file is read again.
         let identity = (contents.as_ptr() as usize, contents.len());

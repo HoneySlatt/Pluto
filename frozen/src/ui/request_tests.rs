@@ -740,6 +740,47 @@ fn a_question_starts_from_its_initial_answer() {
     assert_eq!(sent[0]["answers"], json!({"name": "pluto "}));
 }
 
+/// T3's `questionAnswerModel`: an answer that starts a run takes the agent picked meanwhile.
+#[test]
+fn an_answer_that_starts_a_run_takes_the_agent_picked() {
+    let picks = |instance: &str| crate::model::ModelSelection {
+        instance_id: instance.into(),
+        model: "newer".into(),
+        options: Some(json!([{"id": "effort", "value": "high"}])),
+    };
+    let choice = json!({"instanceId": "claude", "model": "newer",
+        "options": [{"id": "effort", "value": "high"}]});
+    for (capability, picked, wanted) in [
+        ("message", Some("claude"), Some(&choice)),
+        // The run goes on with the thread's own agent.
+        ("message", Some("codex"), None),
+        ("message", None, None),
+        // The live turn takes the answer: it cannot change its agent.
+        ("live", Some("claude"), None),
+    ] {
+        let mut request = pending("user_input");
+        request[0]["responseCapability"] = json!({"type": capability});
+        let asked = asked(
+            json!([{"id": "name", "header": "Name", "question": "Which name?",
+            "options": [], "initialAnswer": "pluto"}]),
+        );
+        let mut scene = Scene::new(json!([asked]), request);
+        if let Some(instance) = picked {
+            let app = scene.app();
+            let key = app.composer_key(false);
+            app.composer_selection.insert(key, picks(instance));
+        }
+        scene.click("Submit");
+        let sent = scene.commands();
+        assert_eq!(sent.len(), 1, "{capability} {picked:?}");
+        assert_eq!(
+            sent[0].get("modelSelection"),
+            wanted,
+            "{capability} {picked:?}"
+        );
+    }
+}
+
 /// The text a question starts from is no prompt: it goes with it.
 #[test]
 fn an_initial_answer_leaves_with_its_question() {

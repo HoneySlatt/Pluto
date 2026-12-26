@@ -60,6 +60,8 @@ pub(crate) struct ProjectRequests {
     waiting: BTreeMap<u64, Asked>,
     pub(crate) moving: Option<MoveDialog>,
     pub(crate) folder: Option<FolderCheck>,
+    /// The removal to ask about again, once the list has what the project gained.
+    pub(crate) removal: Option<super::project_removal::Removal>,
 }
 
 impl App {

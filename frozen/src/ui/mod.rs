@@ -9,6 +9,7 @@ pub mod branch_picker;
 pub mod changed_files;
 pub mod chat;
 pub mod chat_export;
+pub mod chat_files;
 pub mod chat_image;
 pub mod chat_mode;
 pub mod chat_projects;
@@ -93,6 +94,7 @@ pub mod project_grouping;
 pub mod project_icon;
 pub(crate) mod project_missing;
 pub(crate) mod project_move;
+pub(crate) mod project_removal;
 pub(crate) mod project_requests;
 pub mod project_scope;
 #[cfg(test)]

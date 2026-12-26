@@ -1163,7 +1163,6 @@ impl Core {
             app.answers.clear();
             app.texts.keep(Default::default());
             crate::usage::reset();
-            crate::memory::reset();
             crate::tasks::reset();
             crate::diff::reset();
             reset_answers();

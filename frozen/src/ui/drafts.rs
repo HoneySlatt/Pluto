@@ -17,6 +17,7 @@
 //! keeps a reattach row), and the drafts' model and mode picks (kept for the
 //! run only).
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -97,26 +98,26 @@ impl ComposerDraft {
 
 /// A [`ComposerDraft`] borrowed from wherever a thread on screen has its own.
 pub(crate) struct OpenDraft<'a> {
-    text: &'a str,
+    text: Cow<'a, str>,
     images: &'a [ComposerImage],
     files: &'a [ComposerFile],
-    contexts: &'a [Value],
+    contexts: Cow<'a, [Value]>,
 }
 
 impl<'a> From<&'a ComposerDraft> for OpenDraft<'a> {
     fn from(draft: &'a ComposerDraft) -> Self {
         OpenDraft {
-            text: &draft.text,
+            text: Cow::Borrowed(&draft.text),
             images: &draft.images,
             files: &draft.files,
-            contexts: &draft.contexts,
+            contexts: Cow::Borrowed(&draft.contexts),
         }
     }
 }
 
 impl<'a> OpenDraft<'a> {
-    /// The draft of a composer that holds these, or what it held before a queued message was opened
-    /// in it.
+    /// The draft of a composer that holds these. While a queued message is open in it, that is what
+    /// it held before, then what the user wrote in the message.
     pub(crate) fn of(
         editing: Option<&'a crate::ui::queue::QueuedEdit>,
         text: &'a str,
@@ -124,15 +125,26 @@ impl<'a> OpenDraft<'a> {
         files: &'a [ComposerFile],
         contexts: &'a [Value],
     ) -> Self {
-        match editing {
-            Some(edit) => (&edit.saved).into(),
-            None => OpenDraft {
-                text,
+        let Some(edit) = editing else {
+            return OpenDraft {
+                text: Cow::Borrowed(text),
                 images,
                 files,
-                contexts,
-            },
+                contexts: Cow::Borrowed(contexts),
+            };
+        };
+        let mut draft = OpenDraft::from(&edit.saved);
+        if let Some(unsaved) = edit.unsaved(text, contexts) {
+            let mut joined = ComposerDraft {
+                text: draft.text.into_owned(),
+                contexts: draft.contexts.into_owned(),
+                ..Default::default()
+            };
+            joined.take_back(unsaved);
+            draft.text = Cow::Owned(joined.text);
+            draft.contexts = Cow::Owned(joined.contexts);
         }
+        draft
     }
 
     /// `composerDraftHasUserContent`.
@@ -145,7 +157,7 @@ impl<'a> OpenDraft<'a> {
 
     /// Whether the user wrote in it: a quote that was put there, without a comment, is not enough.
     fn is_written(&self) -> bool {
-        let text = cite::collapse(self.text);
+        let text = cite::collapse(&self.text);
         let typed = |c: char| !c.is_whitespace() && cite::placeholder_index(c).is_none();
         let bare = |chip: &Chip| matches!(chip, Chip::Citation(quote) if quote.comment.is_none());
         text.display.chars().any(typed)
@@ -163,21 +175,21 @@ impl<'a> OpenDraft<'a> {
             file.id.hash(hasher);
             matches!(file.upload, Some(Ok(_))).hash(hasher);
         }
-        for context in self.contexts {
+        for context in self.contexts.iter() {
             context.to_string().hash(hasher);
         }
     }
 
     fn entry(&self, encoded: &mut HashMap<String, String>) -> Value {
-        draft_entry(self.text, self.images, self.files, self.contexts, encoded)
+        draft_entry(&self.text, self.images, self.files, &self.contexts, encoded)
     }
 
     fn to_draft(&self) -> ComposerDraft {
         ComposerDraft {
-            text: self.text.to_owned(),
+            text: self.text.clone().into_owned(),
             images: self.images.to_vec(),
             files: self.files.to_vec(),
-            contexts: self.contexts.to_vec(),
+            contexts: self.contexts.clone().into_owned(),
             comment: None,
         }
     }
@@ -712,9 +724,13 @@ impl App {
     pub(crate) fn put_away_composer(&mut self) {
         self.keep_comment();
         // A queued message open in the composer is not the thread's draft: the edit ends first.
-        self.close_queued_edit();
+        let edited = self.join_queued_edit();
         let draft = self.take_composer();
         let owner = std::mem::take(&mut self.composer_owner);
+        // Said once the composer is nobody's: the thread is not on screen any more.
+        if let Some(thread) = edited {
+            self.say_edit_joined(&thread);
+        }
         let scope = self.draft_scope(&owner);
         let incoming = std::mem::take(&mut self.incoming_images);
         if attachments::expected(&incoming) {
@@ -885,9 +901,15 @@ impl App {
     /// A linked prompt takes the open thread's draft's place (the toast's "Replace draft").
     pub(crate) fn replace_draft(&mut self, prompt: String) {
         // A queued message open in the composer ends first, or the prompt would be taken for
-        // its text, and lost when the edit ended.
+        // its text, and lost when the edit ended. What the user wrote in it is no draft: it
+        // follows the prompt.
+        let edit = self.queue.editing.as_ref();
+        let edited = edit.and_then(|edit| edit.unsaved(&self.composer, &self.composer_contexts));
         self.close_queued_edit();
         self.composer = prompt;
+        if let Some(edited) = edited {
+            self.take_back(edited);
+        }
     }
 
     /// `text` joins the open thread's draft, after what it already holds: the composer, or the
@@ -960,7 +982,7 @@ impl App {
     pub(crate) fn take_draft(&mut self, thread: &str) -> ComposerDraft {
         let open = self.in_composer(thread, |app| {
             app.keep_comment();
-            app.close_queued_edit();
+            app.join_queued_edit();
             app.incoming_images = Incoming::default();
             app.take_composer()
         });

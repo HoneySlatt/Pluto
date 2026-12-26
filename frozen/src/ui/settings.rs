@@ -2341,6 +2341,7 @@ impl App {
             || (page == TOOLS_PAGE && self.tools.dialog_open())
             || self.access.dialog_open()
             || self.diagnostics.dialog_open()
+            || self.memory.editing.is_some()
             || (page == PROVIDERS_PAGE && self.text_generators.dialog_open())
             || self.voice.page.takes_escape()
             // A sign-in's program has every key but Tab.

@@ -26,7 +26,6 @@ use crate::ui::settings::{
     Control, Flow, Row, RowAction, TEXT_MIN, card_border, card_fill, row_divider, row_height,
 };
 use crate::ui::settings_parts::told;
-use crate::ui::thread_menu::Confirm;
 use crate::ui::{project_icon, widgets};
 
 /// The page index, after the entries of `PAGES`.
@@ -660,49 +659,7 @@ impl App {
                     self.open_action_editor(&project.id, Some(&script));
                 }
             }
-            ("remove-project", RowAction::Click) => {
-                // `removeMembers` for the whole (single-member) project.
-                let threads = self
-                    .state
-                    .threads
-                    .iter()
-                    .filter(|t| {
-                        t.project_id == project.id && t.archived_at.is_none() && t.is_listed()
-                    })
-                    .count();
-                let title = if threads > 0 {
-                    format!(
-                        "Remove project \"{}\" and delete its {threads} thread{}?",
-                        project.title,
-                        if threads == 1 { "" } else { "s" }
-                    )
-                } else {
-                    format!("Remove project \"{}\"?", project.title)
-                };
-                let mut lines = vec![format!("Path: {}", project.workspace_root)];
-                if let Some(label) = self.state.config["environment"]["label"].as_str() {
-                    lines.push(format!("Environment: {label}"));
-                }
-                lines.push(if threads > 0 {
-                    "This permanently clears conversation history for those threads and any archived threads.".into()
-                } else {
-                    "This permanently clears any archived conversation history.".into()
-                });
-                lines.push("This removes only the project entries, not the files on disk.".into());
-                lines.push("This action cannot be undone.".into());
-                self.confirm = Some(Confirm {
-                    title,
-                    message: lines.join("\n"),
-                    confirm_label: "Remove",
-                    command: json!({
-                        "type": "project.delete",
-                        "commandId": uuid::Uuid::new_v4().to_string(),
-                        "projectId": project.id,
-                        "force": true,
-                    }),
-                    more: Vec::new(),
-                });
-            }
+            ("remove-project", RowAction::Click) => self.confirm_remove_project(project),
             (id, action) => self.apply_general(id, action),
         }
     }

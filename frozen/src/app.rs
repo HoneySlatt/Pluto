@@ -401,6 +401,7 @@ pub struct App {
     pub(crate) design: crate::ui::design::DesignState,
     pub(crate) design_home: crate::ui::design_home::DesignHome,
     pub(crate) chat_mode: crate::ui::chat_mode::ChatMode,
+    pub(crate) chat_files: pluto_core::chat_files::ChatFiles,
     pub(crate) chat_versions: crate::ui::chat_versions::ChatVersions,
     pub(crate) chat_projects: crate::ui::chat_projects::ChatProjects,
     /// A chat to export as Markdown once its history is loaded.
@@ -1053,6 +1054,7 @@ impl App {
             design: Default::default(),
             design_home: Default::default(),
             chat_mode: Default::default(),
+            chat_files: Default::default(),
             chat_versions: Default::default(),
             chat_projects: Default::default(),
             pending_chat_export: None,
@@ -1291,6 +1293,7 @@ impl App {
                         }
                         self.clean_after_the_gone();
                         self.forget_ended_secrets();
+                        self.ask_removal_again();
                         self.tell_titles();
                     }
                     Route::Thread(id) => {
@@ -1312,6 +1315,7 @@ impl App {
                         app.finish_reply(&id, None);
                         app.rewind_done(&id, None);
                         app.sent_done(&format!("command:{id}"));
+                        app.edit_saved(&id);
                         app.turn_command_done(&id, true);
                     }),
                     Route::Rpc(key) => self.answer_rpc(key, Ok(value)),
@@ -1403,6 +1407,8 @@ impl App {
             self.session_restarts_lost();
             self.deleted_threads.connection_lost();
             self.commands_lost();
+            self.chat_files_lost();
+            self.terminals.connection_lost();
             self.titles_connection_lost();
             if self.screen == Screen::Main && !self.connect.busy {
                 // A session lost after it was established comes back by itself;
@@ -1441,6 +1447,8 @@ impl App {
             self.refused(format!("Message not sent: {message}"), true);
         } else if self.give_back(&format!("command:{id}")) {
             self.refused(not_done("Message not sent", &message), true);
+        } else if self.edit_refused(id) {
+            self.refused(not_done("Queued message not updated", &message), true);
         } else if unconfirmed {
             self.refused(crate::ui::rewind::UNCONFIRMED.into(), true);
         } else {
@@ -2302,6 +2310,7 @@ impl App {
         self.unsaved_settings = Default::default();
         self.settings_edits.clear();
         self.provider_saves = Default::default();
+        self.forget_chat_files();
     }
 
     fn sync_vcs_watch(&mut self) {
@@ -2877,8 +2886,8 @@ impl App {
             || self.thread_search_result(&key, &result)
             || self.branch_result(&key, &result)
             || self.scheduled_result(&key, &result)
-            || self.memory_result(&key, &result)
-            || self.chat_versions_result(&key, &result)
+            || self.chat_file_result(&key, &result)
+            || self.terminal_write_result(&key, &result)
             || self.file_upload_result(&key, &result)
             || self.notice_result(&key, &result)
             || self.secret_result(&key, &result)

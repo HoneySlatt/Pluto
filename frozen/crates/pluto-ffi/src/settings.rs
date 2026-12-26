@@ -294,12 +294,8 @@ fn pick_model(app: &mut App, key: &str, instance_id: String, model: String) {
             let Some(project) = session.space_project(Space::Chats).map(|p| p.id.clone()) else {
                 return;
             };
-            session.dispatch(json!({
-                "type": "project.update",
-                "commandId": uuid::Uuid::new_v4().to_string(),
-                "projectId": project,
-                "defaultModelSelection": catalog::wire(&picked),
-            }));
+            let command = pluto_core::projects::set_model(&project, catalog::wire(&picked));
+            session.mutate("projects.mutate", command);
         }
         "codeModel" => session.update_setting("defaultModelSelection", catalog::wire(&picked)),
         _ => {}
@@ -389,5 +385,29 @@ mod tests {
         // No chat space yet: the sheet says where it comes from.
         assert!(sheet_view(&session, "chatModel").note.is_some());
         assert_eq!(choice_title("diffState"), "Default diff file state");
+    }
+
+    /// Neither server takes a project's command among the threads'.
+    #[test]
+    fn the_chats_model_is_saved_where_projects_are() {
+        use crate::session::fake_server::{core, online_with};
+        let core = core();
+        let config = json!({"settings": {}, "scratchWorkspaceRoot": "/srv/scratch"});
+        let server = online_with(&core, config);
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1, "threads": [],
+            "projects": [{"id": "chats", "title": "Chats", "workspaceRoot": "/srv/chats"}]}});
+        core.update(|app, _| app.session.state.shell(&shell).unwrap());
+        core.pick_setting_model("chatModel".into(), "claude".into(), "opus".into());
+        let sent = server.requests();
+        let [(_, "projects.mutate", command)] = &sent[..] else {
+            panic!("not sent to the projects: {sent:?}");
+        };
+        assert_eq!(command["type"], "project.update");
+        assert_eq!(command["projectId"], "chats");
+        let model = &command["defaultModelSelection"];
+        assert_eq!(
+            (&model["instanceId"], &model["model"]),
+            (&json!("claude"), &json!("opus"))
+        );
     }
 }

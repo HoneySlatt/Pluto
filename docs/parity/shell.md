@@ -93,7 +93,7 @@ Size means the effort to finish: S < 1 day, M = a few days, L = a week or more, 
 | Manual drag reorder of projects | LegacySidebar.tsx 3129-3175 | done | No auto-scroll near the list edges | legacy_sidebar.rs:1423-1576 | S |
 | List animations (autoAnimate 180ms) | LegacySidebar.tsx 3480 | missing | - | - | M |
 | Project menu (Rename, Group into…, Copy Path, Project settings, Remove) and both dialogs | LegacySidebar.tsx 1700-1824, 2581-2705 | done | Copy Path shows a plain status message instead of a "Path copied" success toast. The "This connection cannot change projects." line is missing. | legacy_sidebar.rs:563-1193 | S |
-| Remove project flow | LegacySidebar.tsx 1533-1698 | partial | No "Project is not empty" / "Delete anyway" step. `force` is sent only when there are threads (upstream always sends it). Drafts are not cleared. No failure toast. | legacy_sidebar.rs:689-729 | S |
+| Remove project flow | LegacySidebar.tsx 1533-1698 | partial | No "Project is not empty" / "Delete anyway" step: the question counts the threads. Drafts are not cleared. | legacy_sidebar.rs:689-729 | S |
 | Thread status pills (7) | Sidebar.logic 1180-1270 | done | - | legacy_sidebar.rs:174-221 | - |
 | PR glyph | LegacySidebar.tsx 761-799 | partial | It always opens the browser. Upstream opens the in-app PR panel (`pullRequestLinksOpenInApp`). | legacy_sidebar.rs:1797 | M |
 | Terminal glyph | ThreadStatusIndicators.tsx 791-838 | partial | Clicking does nothing (upstream opens that terminal). The tooltip lacks the "N terminal processes running. Open terminal" wording. | legacy_sidebar.rs:1861 | S |

@@ -3,11 +3,12 @@
 //! `components/ChatView.tsx`).
 //!
 //! With actions, the header shows the preferred one (the last run, else the
-//! first that is not a setup action) and a menu of all of them; running opens
-//! the bottom terminal drawer and types the command into its active terminal
-//! (queued until that terminal has attached). Not ported: opening a second
-//! terminal when the active one is busy, and the script environment
-//! variables (`projectScriptRuntimeEnv`).
+//! first that runs neither on worktree creation nor when a thread settles) and
+//! a menu of all of them; running opens the bottom terminal drawer and types
+//! the command into its active terminal (queued until that terminal has
+//! attached). One that stops when the thread settles has a terminal of its own.
+//! Not ported: opening a second terminal when the active one is busy, and the
+//! script environment variables (`projectScriptRuntimeEnv`).
 
 use eframe::egui::{self, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::Value;
@@ -19,12 +20,16 @@ use crate::ui::widgets;
 
 const MENU_ID: &str = "project-actions-menu";
 
-/// `primaryProjectScript` with the preferred (last run) action first.
+/// `primaryProjectScript` with the preferred (last run) action first. What runs
+/// when a thread settles is in the menu alone.
 fn primary_script<'a>(scripts: &'a [Value], preferred: Option<&str>) -> Option<&'a Value> {
     preferred
         .and_then(|id| scripts.iter().find(|s| s["id"] == id))
-        .or_else(|| scripts.iter().find(|s| s["runOnWorktreeCreate"] != true))
-        .or(scripts.first())
+        .or_else(|| {
+            let offered = || scripts.iter().filter(|s| s["runOnSettle"] != true);
+            let mut daily = offered().filter(|s| s["runOnWorktreeCreate"] != true);
+            daily.next().or_else(|| offered().next())
+        })
 }
 
 /// The menus' "Add action" item; returns whether it was clicked.
@@ -56,7 +61,8 @@ fn add_action_item(ui: &mut Ui, item: Rect, label_font: &egui::FontId) -> bool {
 
 impl App {
     /// The header control from `right`; returns its left edge. With no
-    /// actions it is the "Add action" button.
+    /// actions it is the "Add action" button; with none to run from there,
+    /// "Actions", which opens their menu.
     pub(crate) fn project_actions_control(
         &mut self,
         ui: &mut Ui,
@@ -67,7 +73,11 @@ impl App {
         let scripts = self.project_scripts(project_id);
         let preferred = self.last_script.get(project_id).cloned();
         let Some(primary) = primary_script(&scripts, preferred.as_deref()).cloned() else {
-            let label = if compact { "" } else { "Add action" };
+            let (icon, name) = match scripts.is_empty() {
+                true => ("plus", "Add action"),
+                false => ("wrench", "Actions"),
+            };
+            let label = if compact { "" } else { name };
             let width = if compact {
                 24.0
             } else {
@@ -75,18 +85,25 @@ impl App {
             };
             let button =
                 Rect::from_min_size(Pos2::new(right - width, 14.0), Vec2::new(width, 24.0));
-            if widgets::outline_button(
+            let response = widgets::outline_button(
                 ui,
                 button,
                 "add-action",
-                Some(("plus", theme::muted_foreground())),
+                Some((icon, theme::muted_foreground())),
                 label,
                 CornerRadius::same(8),
-            )
-            .clicked()
-            {
-                self.open_action_editor(project_id, None);
+            );
+            widgets::name_button(&response, name);
+            if scripts.is_empty() {
+                if response.clicked() {
+                    self.open_action_editor(project_id, None);
+                }
+                return button.left();
             }
+            if response.clicked() {
+                self.toggle_project_actions_menu();
+            }
+            self.project_actions_menu(ui, button, project_id, &scripts);
             return button.left();
         };
 
@@ -144,14 +161,15 @@ impl App {
             self.run_project_script(project_id, &primary);
         }
         if menu.clicked() {
-            self.open_menu = if self.open_menu.as_deref() == Some(MENU_ID) {
-                None
-            } else {
-                Some(MENU_ID.to_owned())
-            };
+            self.toggle_project_actions_menu();
         }
         self.project_actions_menu(ui, chevron, project_id, &scripts);
         main.left()
+    }
+
+    fn toggle_project_actions_menu(&mut self) {
+        let open = self.open_menu.as_deref() == Some(MENU_ID);
+        self.open_menu = (!open).then(|| MENU_ID.to_owned());
     }
 
     /// The actions menu: each action (its shortcut, or the edit gear while
@@ -319,7 +337,20 @@ impl App {
             self.last_script
                 .insert(project_id.to_owned(), id.to_owned());
         }
-        let terminal = self.open_terminal_drawer(&thread);
+        // `terminalLaunchContext`: the server stops the whole terminal when the
+        // thread settles, so nothing else runs in it.
+        let stops = script["stopOnSettle"] == true;
+        let active = self.drawers.get(&thread).map(|drawer| &drawer.active);
+        let terminal = if stops
+            || active.is_some_and(|active| self.terminals.stops_on_settle(&thread, active))
+        {
+            self.open_new_terminal(&thread)
+        } else {
+            self.open_terminal_drawer(&thread)
+        };
+        if stops {
+            self.terminals.stop_on_settle(&thread, &terminal);
+        }
         let command = script["command"].as_str().unwrap_or_default();
         self.queue_terminal_input(&thread, &terminal, format!("{command}\r"));
         // "Open preview automatically": the action's preview URL opens in a
@@ -352,5 +383,22 @@ mod tests {
             "setup"
         );
         assert_eq!(primary_script(&scripts[..1], None).unwrap()["id"], "setup");
+    }
+
+    /// `primaryProjectScript`: what runs when a thread settles, such as a clean-up, is not one
+    /// click away.
+    #[test]
+    fn what_runs_on_settle_is_not_the_headers_button() {
+        let scripts = vec![
+            json!({"id": "clean", "runOnWorktreeCreate": false, "runOnSettle": true}),
+            json!({"id": "setup", "runOnWorktreeCreate": true}),
+            json!({"id": "test", "runOnWorktreeCreate": false}),
+        ];
+        let first = |scripts, last| primary_script(scripts, last).map(|script| &script["id"]);
+        assert_eq!(first(&scripts, None), Some(&json!("test")));
+        assert_eq!(first(&scripts[..2], None), Some(&json!("setup")));
+        assert_eq!(first(&scripts[..1], None), None);
+        // The one the user ran last is theirs to run again.
+        assert_eq!(first(&scripts, Some("clean")), Some(&json!("clean")));
     }
 }

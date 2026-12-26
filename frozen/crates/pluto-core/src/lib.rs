@@ -11,6 +11,7 @@ pub mod agent_names;
 pub mod agent_requests;
 pub mod background_tasks;
 pub mod change_request;
+pub mod chat_files;
 pub mod chat_requests;
 pub mod clone_address;
 pub mod command_output;

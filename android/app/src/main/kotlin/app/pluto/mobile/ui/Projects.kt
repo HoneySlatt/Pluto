@@ -199,12 +199,16 @@ fun RemoveProjectSheet(project: String) {
     val model = LocalModel.current
     val core = model.core
     val nav = model.nav
-    // `removeMembers`'s confirmation (`projects_page.rs`).
-    val view = remember(project) { core.removeProjectView(project) }
+    val title = remember(project) { core.removeProjectView(project).title }
     val outcome = rememberOutcome {
-        core.toast("${view.title} removed")
+        core.toast("$title removed")
         nav.reset()
     }
+    // `removeMembers`'s confirmation (`projects_page.rs`). The user agrees to what it counted:
+    // it stays as it was, until the server refuses for a thread that joined since. The list may
+    // learn of that one after the refusal.
+    val refused = if (outcome.error == null) null else model.revision
+    val view = remember(project, refused) { core.removeProjectView(project) }
     for ((index, line) in view.lines.withIndex()) {
         T(
             line,

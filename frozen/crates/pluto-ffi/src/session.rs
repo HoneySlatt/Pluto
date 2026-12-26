@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak, mpsc};
 use std::time::Duration;
 
+use pluto_core::chat_files::ChatFiles;
 use pluto_core::model::{Project, State, Thread};
 use pluto_core::protocol::{Action, Event, Route};
 use pluto_core::server_link::ServerLink;
@@ -139,6 +140,11 @@ pub struct Session {
     pub unsent: HashMap<String, Vec<String>>,
     /// What was typed and chosen in the agents' requests (`asks.rs`).
     pub asks: crate::asks::Asks,
+    /// The memories and instructions, and those that could not be saved
+    /// (`memory.rs`).
+    pub personalization: crate::memory::Personalization,
+    /// The removal of a project that its sheet asks about (`remove_project_view`).
+    pub removal: Option<Value>,
     /// The agents whose usage access is being saved (`usage_access.rs`), each
     /// with its settings as sent.
     pub usage_answers: HashMap<String, Value>,
@@ -202,6 +208,8 @@ impl Session {
             setting_backups: HashMap::new(),
             unsent: HashMap::new(),
             asks: Default::default(),
+            personalization: Default::default(),
+            removal: None,
             usage_answers: HashMap::new(),
             tasks: None,
             tasks_streaming: false,
@@ -458,7 +466,11 @@ impl Session {
                 "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",
             );
         }
+        crate::memory::lost(self);
         for key in std::mem::take(&mut self.pending) {
+            if ChatFiles::asked(&key) {
+                continue;
+            }
             let error = crate::asks::dropped(&key);
             if !self.usage_access_saved(&key, Some(error)) {
                 self.replies.insert(key, Err(error.to_owned()));
@@ -1080,6 +1092,9 @@ impl Session {
 
     fn rpc_result(&mut self, key: String, result: Result<Value, String>) {
         self.pending.remove(&key);
+        if crate::memory::answered(self, &key, &result) {
+            return;
+        }
         let result = self.asks.answered(&key, result);
         if self.usage_access_saved(&key, result.as_ref().err().map(String::as_str)) {
             return;

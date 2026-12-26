@@ -3,24 +3,23 @@
 //! respond", in each chat space's `.pluto/instructions.json`, the temporary
 //! one included), and what Chat remembers about the user (the chat space's
 //! `.pluto/memory.json`): Use memory, Learn from chats, Add a memory, Delete
-//! all memories, then the saved memories with Edit and Forget. Read and
-//! written with `projects.readFile` and `projects.writeFile`. A change reads
-//! the file again first (the computer may have changed it), and shows as
-//! done once the server wrote it; a read that failed for another reason
-//! than a missing file blocks every change until it is read again.
+//! all memories, then the saved memories with Edit and Forget. Every change
+//! is made to the file as it is then (the core's `chat_files`).
 //!
-//! The page's state lives here while the app runs; the instructions being
-//! typed stay in the interface until Save.
+//! The instructions being typed stay in the interface until Save. What was
+//! saved and that the server did not take stays in the session: the page
+//! offers it again.
 
-use std::sync::Mutex;
-
+use pluto_core::chat_files::{
+    self, Change, ChatFile, ChatFiles, FileKind, LaggingSpaces, Request, Settled, StartedOver,
+    Unreadable, Unsaved,
+};
 use pluto_core::spaces::Space;
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use crate::session::Session;
 use crate::{App, Core};
 
-const MEMORY_PATH: &str = ".pluto/memory.json";
-const INSTRUCTIONS_PATH: &str = ".pluto/instructions.json";
 /// `INSTRUCTION_FIELDS`: key, title, description.
 const FIELDS: [(&str, &str, &str); 2] = [
     (
@@ -35,35 +34,21 @@ const FIELDS: [(&str, &str, &str); 2] = [
     ),
 ];
 
-/// The page's state: the memory file, the saved instructions.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Personalization {
-    /// `None` while it loads; an error when the file could not be read or
-    /// is not memory JSON (the page then changes nothing).
-    memory: Option<Result<Value, String>>,
-    /// `None` while they load; an error blocks Save.
-    saved: Option<Result<[String; 2], String>>,
-    /// Counts the reads of the instructions: the fields start over with
-    /// the text read.
+/// What the page shows, and what it could not save.
+#[derive(Default)]
+pub struct Personalization {
+    files: ChatFiles,
+    lagging: LaggingSpaces,
+    /// The instructions handed to Save, until the chat space has them.
+    sent: Option<[String; 2]>,
+    /// The first failure of the instructions on their way.
+    refusal: Option<String>,
+    /// What the fields of the instructions hold, but for what is being typed.
+    fields: [String; 2],
+    /// Counts the times that the fields start over.
     generation: u64,
-    /// The instructions being written, and the first failure.
-    writing: Vec<String>,
-    pending: [String; 2],
-    write_error: Option<String>,
-    /// The memory change on its way (read again, then written).
-    change: Option<MemoryChange>,
-}
-
-static STATE: Mutex<Option<Personalization>> = Mutex::new(None);
-
-/// Leaving the server forgets what its page showed.
-pub fn reset() {
-    *STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
-fn with_state<R>(change: impl FnOnce(&mut Personalization) -> R) -> R {
-    let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
-    change(state.get_or_insert_with(Default::default))
+    /// Memories that could not be saved: their id and text, the newest last.
+    unsaved: Vec<(String, String)>,
 }
 
 /// A change of the memory file, applied to its latest contents.
@@ -77,68 +62,41 @@ pub enum MemoryChange {
     Learn { on: bool },
 }
 
-impl MemoryChange {
-    fn apply(&self, memory: &mut Value) {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let entries = memory["memories"].as_array_mut();
-        match (self, entries) {
-            (MemoryChange::Add { text }, Some(entries)) => {
-                let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
-                entries.push(json!({"id": id, "text": text, "createdAt": now, "updatedAt": now}));
-            }
-            (MemoryChange::Edit { id, text }, Some(entries)) => {
-                for entry in entries.iter_mut().filter(|e| e["id"] == id.as_str()) {
-                    entry["text"] = json!(text);
-                    entry["updatedAt"] = json!(now);
-                }
-            }
-            (MemoryChange::Forget { id }, Some(entries)) => {
-                entries.retain(|entry| entry["id"] != id.as_str());
-            }
-            (MemoryChange::Clear, _) => memory["memories"] = json!([]),
-            (MemoryChange::Enabled { on }, _) => memory["enabled"] = json!(on),
-            (MemoryChange::Learn { on }, _) => memory["auto"] = json!(on),
-            _ => {}
-        }
-    }
-
-    /// What the toast says once it is written.
-    fn done(&self) -> &'static str {
-        match self {
-            MemoryChange::Add { .. } => "Memory added",
-            MemoryChange::Edit { .. } => "Memory saved",
-            MemoryChange::Forget { .. } => "Memory forgotten",
-            MemoryChange::Clear => "All memories deleted",
-            MemoryChange::Enabled { .. } | MemoryChange::Learn { .. } => "",
+impl From<MemoryChange> for chat_files::MemoryChange {
+    fn from(change: MemoryChange) -> Self {
+        match change {
+            MemoryChange::Add { text } => Self::Set {
+                id: chat_files::new_memory_id(),
+                text,
+            },
+            MemoryChange::Edit { id, text } => Self::Set { id, text },
+            MemoryChange::Forget { id } => Self::Forget { id },
+            MemoryChange::Clear => Self::Clear,
+            MemoryChange::Enabled { on } => Self::Enabled(on),
+            MemoryChange::Learn { on } => Self::Learn(on),
         }
     }
 }
 
-/// A read's result: the server reports a missing file as a failure to read
-/// it (a chat space without one has saved nothing yet); a failure of the
-/// connection itself is not a missing file.
-fn read_result(result: &Result<Value, String>) -> Result<Option<String>, String> {
-    match result {
-        Ok(file) => Ok(Some(
-            file["contents"].as_str().unwrap_or_default().to_owned(),
-        )),
-        Err(error) if error.starts_with("Failed to read workspace file") => Ok(None),
-        Err(error) => Err(error.clone()),
+/// What the toast says once `change` is written in `memory`.
+fn done(change: &chat_files::MemoryChange, memory: &Value) -> Option<&'static str> {
+    use chat_files::MemoryChange;
+    match change {
+        MemoryChange::Set { id, .. } => {
+            let mut entries = memory["memories"].as_array().into_iter().flatten();
+            let entry = entries.find(|entry| entry["id"] == id.as_str())?;
+            let new = entry["createdAt"] == entry["updatedAt"];
+            Some(if new { "Memory added" } else { "Memory saved" })
+        }
+        MemoryChange::Forget { .. } => Some("Memory forgotten"),
+        MemoryChange::Clear => Some("All memories deleted"),
+        MemoryChange::Enabled(_) | MemoryChange::Learn(_) => None,
     }
 }
 
-/// An instructions file's fields; empty when missing or unreadable.
-fn parse_instructions(contents: &str) -> [String; 2] {
-    let file = serde_json::from_str::<Value>(contents).unwrap_or_default();
+/// An instructions file's fields; empty when it lacks them.
+fn instructions(file: &Value) -> [String; 2] {
     FIELDS.map(|(key, ..)| file[key].as_str().unwrap_or_default().to_owned())
-}
-
-/// A memory file's contents, checked enough not to overwrite a stranger.
-fn parse(contents: &str) -> Result<Value, String> {
-    serde_json::from_str::<Value>(contents)
-        .ok()
-        .filter(|memory| memory["version"] == 1 && memory["memories"].is_array())
-        .ok_or_else(|| format!("{MEMORY_PATH} in the chat space is not a memory file."))
 }
 
 /// `relative_time_label`.
@@ -155,154 +113,174 @@ fn relative(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-fn chats_root(app: &App) -> Option<String> {
-    app.session
-        .space_project(Space::Chats)
-        .map(|p| p.workspace_root.clone())
+/// The chat space's file of `kind`, once the space exists.
+fn chats_file(session: &Session, kind: FileKind) -> Option<ChatFile> {
+    let chats = session.space_project(Space::Chats)?;
+    Some(ChatFile::new(kind, &chats.workspace_root))
 }
 
-/// Reads the chat space's memories and instructions.
-fn load(app: &mut App) {
-    with_state(|state| {
-        let generation = state.generation + 1;
-        *state = Personalization {
-            generation,
-            ..Default::default()
-        };
-    });
-    let Some(root) = chats_root(app) else {
+/// The folders of the chat spaces, which all have the instructions.
+fn chat_roots(session: &Session) -> Vec<String> {
+    let projects = session.state.projects.iter();
+    let chats = projects.filter(|project| session.project_space(project).is_chat());
+    chats
+        .map(|project| project.workspace_root.clone())
+        .collect()
+}
+
+/// Whether a chat space is being given the instructions.
+fn saving(session: &Session) -> bool {
+    let files = &session.personalization.files;
+    let mut roots = chat_roots(session).into_iter();
+    roots.any(|root| files.changing(&ChatFile::new(FileKind::Instructions, root)))
+}
+
+fn ask(session: &mut Session, request: Option<Request>) {
+    let Some(request) = request else {
         return;
     };
-    app.session.request(
-        "chat-memory:read",
-        "projects.readFile",
-        json!({"cwd": root, "relativePath": MEMORY_PATH}),
-    );
-    app.session.request(
-        "chat-instructions:read",
-        "projects.readFile",
-        json!({"cwd": root, "relativePath": INSTRUCTIONS_PATH}),
-    );
+    let key = request.key.clone();
+    session.request(request.key, request.method, request.payload);
+    // Without a connection, the answer is there already.
+    if let Some(answer) = session.replies.remove(&key) {
+        answered(session, &key, &answer);
+    }
 }
 
-/// Follows the files' replies: the first reads, a change's read and write,
-/// the instructions' writes. True when something changed.
-fn follow(app: &mut App) -> bool {
-    let root = chats_root(app);
-    let session = &mut app.session;
-    let reply = |key: &str| session.replies.get(key).cloned();
-    let (memory, instructions, fresh, written) = (
-        reply("chat-memory:read"),
-        reply("chat-instructions:read"),
-        reply("chat-memory:fresh"),
-        reply("chat-memory:write"),
-    );
-    let writes: Vec<(String, Result<Value, String>)> = with_state(|state| {
-        state
-            .writing
-            .iter()
-            .filter_map(|key| Some((key.clone(), session.replies.get(key)?.clone())))
-            .collect()
-    });
-    if memory.is_none()
-        && instructions.is_none()
-        && fresh.is_none()
-        && written.is_none()
-        && writes.is_empty()
-    {
+/// Takes the answer to a request about the chat spaces' files. False when
+/// `key` is another's.
+pub fn answered(session: &mut Session, key: &str, answer: &Result<Value, String>) -> bool {
+    if !ChatFiles::asked(key) {
         return false;
     }
-    let mut forget = Vec::new();
-    let mut toast = None;
-    let mut write = None;
-    with_state(|state| {
-        if let Some(result) = memory {
-            forget.push("chat-memory:read".to_owned());
-            state.memory = Some(match read_result(&result) {
-                Ok(Some(contents)) => parse(&contents),
-                Ok(None) => Ok(json!({"version": 1, "memories": []})),
-                Err(error) => Err(error),
-            });
+    if let Some(answered) = session.personalization.files.answered(key, answer) {
+        if let Some(over) = answered.started_over {
+            started_over(session, &answered.file, &over);
         }
-        if let Some(result) = instructions {
-            forget.push("chat-instructions:read".to_owned());
-            let saved = read_result(&result)
-                .map(|contents| contents.map(|c| parse_instructions(&c)).unwrap_or_default());
-            state.saved = Some(saved);
-            state.generation += 1;
+        if let Some(changes) = answered.settled {
+            settled(session, changes);
         }
-        if let Some(result) = fresh {
-            forget.push("chat-memory:fresh".to_owned());
-            let latest = read_result(&result).and_then(|contents| match contents {
-                Some(contents) => parse(&contents),
-                None => Ok(json!({"version": 1, "memories": []})),
-            });
-            match (latest, state.change.clone(), &root) {
-                (Ok(mut latest), Some(change), Some(root)) => {
-                    change.apply(&mut latest);
-                    let contents = format!(
-                        "{}\n",
-                        serde_json::to_string_pretty(&latest).unwrap_or_default()
-                    );
-                    state.memory = Some(Ok(latest));
-                    write = Some(
-                        json!({"cwd": root, "relativePath": MEMORY_PATH, "contents": contents}),
-                    );
-                }
-                (Err(error), ..) => {
-                    state.change = None;
-                    toast = Some(format!("Nothing changed: {error}"));
-                }
-                _ => state.change = None,
-            }
-        }
-        if let Some(result) = written {
-            forget.push("chat-memory:write".to_owned());
-            let change = state.change.take();
-            match result {
-                Ok(_) => {
-                    toast = change
-                        .map(|c| c.done().to_owned())
-                        .filter(|t| !t.is_empty())
-                }
-                Err(error) => toast = Some(format!("The memories were not saved: {error}")),
-            }
-        }
-        if !writes.is_empty() {
-            for (key, result) in &writes {
-                state.writing.retain(|k| k != key);
-                if let Err(error) = result
-                    && state.write_error.is_none()
-                {
-                    state.write_error = Some(error.clone());
-                }
-            }
-            if state.writing.is_empty() {
-                match state.write_error.take() {
-                    None => {
-                        state.saved = Some(Ok(state.pending.clone()));
-                        toast = Some("Instructions saved".into());
-                    }
-                    Some(error) => {
-                        toast = Some(format!("The instructions were not saved: {error}"))
-                    }
-                }
-            }
-        }
-    });
-    for key in forget {
-        session.replies.remove(&key);
-    }
-    for (key, _) in writes {
-        session.replies.remove(&key);
-    }
-    if let Some(payload) = write {
-        session.request("chat-memory:write", "projects.writeFile", payload);
-    }
-    if let Some(text) = toast {
-        session.show_toast(text);
+        follow_fields(session);
+        ask(session, answered.next);
     }
     true
+}
+
+/// A damaged file was replaced: says so, and where what it held is.
+fn started_over(session: &mut Session, file: &ChatFile, over: &StartedOver) {
+    let title = match file.kind {
+        FileKind::Memory => "The memories start over",
+        _ => "The instructions start over",
+    };
+    session.show_toast(format!("{title}. {}", over.kept(file)));
+}
+
+/// The chat spaces that could not take the instructions because their copy is
+/// damaged.
+fn damaged_spaces(page: &Personalization) -> Vec<ChatFile> {
+    let lagging = page.lagging.roots();
+    lagging
+        .map(|root| ChatFile::new(FileKind::Instructions, root))
+        .filter(|file| page.files.damaged(file))
+        .collect()
+}
+
+/// The connection is gone: the page says so, and offers again what was on
+/// its way.
+pub fn lost(session: &mut Session) {
+    for changes in session.personalization.files.lost() {
+        settled(session, changes);
+    }
+}
+
+/// The fields start over when the file holds something else than they do.
+fn follow_fields(session: &mut Session) {
+    let Some(file) = chats_file(session, FileKind::Instructions) else {
+        return;
+    };
+    let page = &mut session.personalization;
+    let held = page.files.shown(&file).and_then(Result::ok);
+    let held = held.map(|held| instructions(&held));
+    if let Some(now) = page.sent.clone().or(held)
+        && now != page.fields
+    {
+        page.fields = now;
+        page.generation += 1;
+    }
+}
+
+/// Changes were saved, or come back.
+fn settled(session: &mut Session, settled: Settled) {
+    let toast = match settled.file.kind {
+        FileKind::Memory => memories_settled(&mut session.personalization, settled),
+        FileKind::Instructions => instructions_settled(session, settled),
+        // The phone changes neither.
+        FileKind::Project | FileKind::Versions => None,
+    };
+    if let Some(toast) = toast {
+        session.show_toast(toast);
+    }
+}
+
+fn memories_settled(page: &mut Personalization, settled: Settled) -> Option<String> {
+    let changes = settled
+        .changes
+        .into_iter()
+        .filter_map(|change| match change {
+            Change::Memory(change) => Some(change),
+            _ => None,
+        });
+    let why = match settled.result {
+        Ok(()) => {
+            let memory = page.files.shown(&settled.file)?.ok()?;
+            let said = changes
+                .filter_map(|change| done(&change, &memory))
+                .next_back()?;
+            return Some(said.into());
+        }
+        Err(Unsaved::Unread(reason)) => format!("Nothing changed: {reason}"),
+        Err(Unsaved::Unwritten(reason)) => format!("The memories were not saved: {reason}"),
+    };
+    let before = page.unsaved.len();
+    for change in changes {
+        if let chat_files::MemoryChange::Set { id, text } = change {
+            page.unsaved.push((id, text));
+        }
+    }
+    let kept = page.unsaved.len() > before;
+    Some(if kept {
+        format!("{why} What you wrote is kept in the list.")
+    } else {
+        why
+    })
+}
+
+fn instructions_settled(session: &mut Session, settled: Settled) -> Option<String> {
+    let main = chats_file(session, FileKind::Instructions).as_ref() == Some(&settled.file);
+    let page = &mut session.personalization;
+    match settled.result {
+        Ok(()) if main => page.sent = None,
+        Ok(()) => {}
+        Err(why) => {
+            page.refusal.get_or_insert(why.reason().to_owned());
+            for change in settled.changes {
+                if let Change::Instructions { about, style } = change
+                    && !main
+                {
+                    page.lagging.refused(&settled.file.root, [about, style]);
+                }
+            }
+        }
+    }
+    if saving(session) {
+        return None;
+    }
+    let page = &mut session.personalization;
+    Some(match page.refusal.take() {
+        None => "Instructions saved".into(),
+        Some(error) if page.sent.is_some() => format!("The instructions were not saved: {error}"),
+        Some(error) => format!("Some chats do not have the new instructions yet: {error}"),
+    })
 }
 
 /// One custom instruction: its title, help and saved text.
@@ -311,6 +289,9 @@ pub struct Instruction {
     pub title: String,
     pub description: String,
     pub saved: String,
+    /// What its field starts with: the saved text, or the one that is not
+    /// saved yet.
+    pub text: String,
 }
 
 /// A saved memory, with when it was saved or updated.
@@ -328,73 +309,111 @@ pub struct PersonalizationView {
     pub has_chats: bool,
     pub instructions_loading: bool,
     pub instructions_error: Option<String>,
+    /// They can start over: what the file holds is kept in a copy beside it.
+    pub instructions_damaged: bool,
+    /// Why some chats cannot take the instructions, until their copy starts
+    /// over.
+    pub spaces_error: Option<String>,
     pub instructions: Vec<Instruction>,
-    /// Counts the reads: the fields start over with the saved text.
+    /// The fields start over each time this changes.
     pub generation: u64,
     pub saving: bool,
+    /// Save has something to try again, whatever the fields hold.
+    pub unsaved: bool,
     pub memory_loading: bool,
     pub memory_error: Option<String>,
+    /// The memories can start over, like the instructions.
+    pub memory_damaged: bool,
     pub enabled: bool,
     pub learn: bool,
-    /// The newest first.
+    /// The newest first. Those that are not saved yet are there even when the
+    /// others cannot be read.
     pub entries: Vec<MemoryEntry>,
     /// A change is on its way.
     pub changing: bool,
 }
 
-fn view(app: &App, state: &Personalization) -> PersonalizationView {
-    let now = chrono::Utc::now();
-    let (enabled, learn, entries) = match &state.memory {
-        Some(Ok(memory)) => (
-            memory["enabled"] != false,
-            memory["auto"] != false,
-            memory["memories"].as_array().cloned().unwrap_or_default(),
-        ),
-        _ => (true, true, Vec::new()),
-    };
-    let saved = match &state.saved {
-        Some(Ok(saved)) => saved.clone(),
+fn view(app: &App) -> PersonalizationView {
+    let session = &app.session;
+    let page = &session.personalization;
+    let memory_file = chats_file(session, FileKind::Memory);
+    let instructions_file = chats_file(session, FileKind::Instructions);
+    let shown = |file: &Option<ChatFile>| page.files.shown(file.as_ref()?);
+    let (memory, held) = (shown(&memory_file), shown(&instructions_file));
+    let saving = saving(session);
+    let saved = match &held {
+        Some(Ok(held)) => instructions(held),
         _ => Default::default(),
     };
+    let texts = page.sent.clone().unwrap_or_else(|| saved.clone());
+    let fields = FIELDS.iter().zip(saved.into_iter().zip(texts));
+    let known = match &memory {
+        Some(Ok(memory)) => Some(memory),
+        _ => None,
+    };
+    let is_on = |key: &str| known.is_none_or(|memory| memory[key] != false);
+    let is_damaged = |file: &Option<ChatFile>| {
+        let file = file.as_ref();
+        file.is_some_and(|file| page.files.damaged(file))
+    };
+    let spaces = damaged_spaces(page);
+    let spaces = spaces
+        .first()
+        .and_then(|file| page.files.shown(file)?.err());
+    let words = |error: &Unreadable| error.reason().to_owned();
     PersonalizationView {
-        has_chats: chats_root(app).is_some(),
-        instructions_loading: state.saved.is_none(),
-        instructions_error: state.saved.clone().and_then(Result::err),
-        instructions: FIELDS
-            .iter()
-            .zip(saved)
-            .map(|((_, title, description), saved)| Instruction {
+        has_chats: memory_file.is_some(),
+        instructions_loading: held.is_none(),
+        instructions_error: held.and_then(Result::err).map(words),
+        instructions_damaged: is_damaged(&instructions_file),
+        spaces_error: spaces.map(words),
+        instructions: fields
+            .map(|((_, title, description), (saved, text))| Instruction {
                 title: (*title).into(),
                 description: (*description).into(),
                 saved,
+                text,
             })
             .collect(),
-        generation: state.generation,
-        saving: !state.writing.is_empty(),
-        memory_loading: state.memory.is_none(),
-        memory_error: state.memory.clone().and_then(Result::err),
-        enabled,
-        learn,
-        entries: entries
-            .iter()
-            .rev()
-            .map(|entry| {
-                let created = entry["createdAt"].as_str().unwrap_or_default();
-                let updated = entry["updatedAt"].as_str().unwrap_or(created);
-                let verb = if updated == created {
-                    "Saved"
-                } else {
-                    "Updated"
-                };
-                MemoryEntry {
-                    id: entry["id"].as_str().unwrap_or_default().to_owned(),
-                    text: entry["text"].as_str().unwrap_or_default().to_owned(),
-                    when: format!("{verb} {}", relative(updated, now)),
-                }
-            })
-            .collect(),
-        changing: state.change.is_some(),
+        generation: page.generation,
+        saving,
+        unsaved: !saving && (page.sent.is_some() || !page.lagging.is_empty()),
+        memory_loading: memory.is_none(),
+        enabled: is_on("enabled"),
+        learn: is_on("auto"),
+        entries: entries(known.map_or(&Value::Null, |memory| memory), &page.unsaved),
+        memory_damaged: is_damaged(&memory_file),
+        changing: memory_file.is_some_and(|file| page.files.changing(&file)),
+        memory_error: memory.and_then(Result::err).map(words),
     }
+}
+
+/// The memories, the newest first; before them, with their text as written,
+/// those that could not be saved.
+fn entries(memory: &Value, unsaved: &[(String, String)]) -> Vec<MemoryEntry> {
+    let now = chrono::Utc::now();
+    let saved = memory["memories"].as_array().into_iter().flatten().rev();
+    let saved = saved.filter(|entry| !unsaved.iter().any(|(id, _)| entry["id"] == id.as_str()));
+    let not_saved = unsaved.iter().rev().map(|(id, text)| MemoryEntry {
+        id: id.clone(),
+        text: text.clone(),
+        when: "Not saved. Edit it to try again.".into(),
+    });
+    let saved = saved.map(|entry| {
+        let created = entry["createdAt"].as_str().unwrap_or_default();
+        let updated = entry["updatedAt"].as_str().unwrap_or(created);
+        let verb = if updated == created {
+            "Saved"
+        } else {
+            "Updated"
+        };
+        MemoryEntry {
+            id: entry["id"].as_str().unwrap_or_default().to_owned(),
+            text: entry["text"].as_str().unwrap_or_default().to_owned(),
+            when: format!("{verb} {}", relative(updated, now)),
+        }
+    });
+    not_saved.chain(saved).collect()
 }
 
 #[uniffi::export]
@@ -402,147 +421,130 @@ impl Core {
     /// Reads the chat space's memories and instructions (the page opened,
     /// or Retry).
     pub fn personalization_load(&self) {
-        self.update(|app, _| load(app));
-    }
-
-    /// Follows the files' replies; tells the screens only when something
-    /// changed.
-    pub fn personalization_follow(&self) {
-        let changed = follow(&mut self.hub.lock());
-        if changed {
-            self.hub.listener.changed();
-        }
-    }
-
-    pub fn personalization(&self) -> PersonalizationView {
-        self.read(|app| with_state(|state| view(app, state)))
-    }
-
-    /// Writes the instructions to every chat space.
-    pub fn save_instructions(&self, about: String, style: String) {
         self.update(|app, _| {
-            let [about, style] = [about, style].map(|t| t.trim().to_owned());
-            let contents = format!(
-                "{}\n",
-                serde_json::to_string_pretty(
-                    &json!({"version": 1, "about": about, "style": style})
-                )
-                .unwrap_or_default()
-            );
-            let session = &mut app.session;
-            let roots: Vec<String> = session
-                .state
-                .projects
-                .iter()
-                .filter(|p| session.project_space(p).is_chat())
-                .map(|p| p.workspace_root.clone())
-                .collect();
-            with_state(|state| {
-                state.pending = [about, style];
-                state.write_error = None;
-                state.writing = roots
-                    .iter()
-                    .map(|root| format!("instructions-write:{root}"))
-                    .collect();
-            });
-            for root in roots {
-                session.request(
-                    format!("instructions-write:{root}"),
-                    "projects.writeFile",
-                    json!({"cwd": root, "relativePath": INSTRUCTIONS_PATH, "contents": contents}),
-                );
+            for kind in [FileKind::Memory, FileKind::Instructions] {
+                if let Some(file) = chats_file(&app.session, kind) {
+                    let request = app.session.personalization.files.read(&file);
+                    ask(&mut app.session, request);
+                }
+            }
+            for file in damaged_spaces(&app.session.personalization) {
+                let request = app.session.personalization.files.read(&file);
+                ask(&mut app.session, request);
             }
         });
     }
 
-    /// Reads the memory file again, applies `change` to it and writes it
-    /// back; one change at a time.
-    pub fn change_memory(&self, change: MemoryChange) {
+    /// Replaces the damaged memory file by a new one, once what it holds is
+    /// kept in a copy beside it.
+    pub fn start_memories_over(&self) {
         self.update(|app, _| {
-            let Some(root) = chats_root(app) else {
+            if let Some(file) = chats_file(&app.session, FileKind::Memory) {
+                let request = app.session.personalization.files.start_over(&file, None);
+                ask(&mut app.session, request);
+            }
+        });
+    }
+
+    /// The same for the instructions, or for the copies of them that the other
+    /// chat spaces have, which are given the saved ones.
+    pub fn start_instructions_over(&self) {
+        self.update(|app, _| {
+            let session = &mut app.session;
+            let Some(file) = chats_file(session, FileKind::Instructions) else {
                 return;
             };
-            let started = with_state(|state| {
-                if state.change.is_some() || !matches!(state.memory, Some(Ok(_))) {
-                    return false;
-                }
-                state.change = Some(change);
-                true
-            });
-            if started {
-                app.session.request(
-                    "chat-memory:fresh",
-                    "projects.readFile",
-                    json!({"cwd": root, "relativePath": MEMORY_PATH}),
-                );
+            let page = &mut session.personalization;
+            if page.files.damaged(&file) {
+                let request = page.files.start_over(&file, None);
+                return ask(session, request);
             }
+            let Some(Ok(held)) = page.files.shown(&file) else {
+                return;
+            };
+            let [about, style] = instructions(&held).map(Some);
+            for file in damaged_spaces(page) {
+                let page = &mut session.personalization;
+                page.lagging.caught_up(&file.root);
+                let (about, style) = (about.clone(), style.clone());
+                let given = Change::Instructions { about, style };
+                let request = page.files.start_over(&file, Some(given));
+                ask(session, request);
+            }
+        });
+    }
+
+    pub fn personalization(&self) -> PersonalizationView {
+        self.read(view)
+    }
+
+    /// Saves the instructions that differ from the saved ones in every chat
+    /// space, and in those that refused the last ones what they lack.
+    pub fn save_instructions(&self, about: String, style: String) {
+        self.update(|app, _| {
+            let session = &mut app.session;
+            let roots = chat_roots(session);
+            let Some(file) = chats_file(session, FileKind::Instructions) else {
+                return;
+            };
+            let page = &mut session.personalization;
+            let Some(Ok(held)) = page.files.shown(&file) else {
+                return;
+            };
+            let mut texts = [about, style].map(|text| text.trim().to_owned());
+            let mut edited = [None, None];
+            for ((text, saved), edited) in
+                texts.iter_mut().zip(instructions(&held)).zip(&mut edited)
+            {
+                if *text == saved.trim() {
+                    *text = saved;
+                } else {
+                    *edited = Some(text.clone());
+                }
+            }
+            if edited.iter().any(Option::is_some) {
+                page.sent = Some(texts.clone());
+            }
+            page.fields = texts;
+            for (root, change) in page.lagging.changes(roots, edited) {
+                let request = session.personalization.files.change(&root, change);
+                ask(session, request);
+            }
+        });
+    }
+
+    /// Cancel: the fields hold the saved instructions again.
+    pub fn discard_instructions(&self) {
+        self.update(|app, _| {
+            let page = &mut app.session.personalization;
+            page.sent = None;
+            page.lagging = Default::default();
+            page.generation += 1;
+            follow_fields(&mut app.session);
+        });
+    }
+
+    /// Makes `change` to the memory file. A text that cannot be saved stays
+    /// in the list.
+    pub fn change_memory(&self, change: MemoryChange) {
+        self.update(|app, _| {
+            let Some(file) = chats_file(&app.session, FileKind::Memory) else {
+                return;
+            };
+            let page = &mut app.session.personalization;
+            match &change {
+                MemoryChange::Edit { id, .. } | MemoryChange::Forget { id } => {
+                    page.unsaved.retain(|(unsaved, _)| unsaved != id);
+                }
+                MemoryChange::Clear => page.unsaved.clear(),
+                _ => {}
+            }
+            let change = Change::Memory(change.into());
+            let request = page.files.change(&file.root, change);
+            ask(&mut app.session, request);
         });
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_only_memory_files() {
-        assert_eq!(
-            parse(r#"{"version":1,"enabled":false,"memories":[]}"#).unwrap()["enabled"],
-            false
-        );
-        assert!(parse(r#"{"version":2,"memories":[]}"#).is_err());
-        assert!(parse(r#"{"version":1}"#).is_err());
-        assert_eq!(
-            parse_instructions(r#"{"version":1,"about":"Nurse","style":""}"#),
-            ["Nurse".to_owned(), String::new()]
-        );
-        assert_eq!(
-            parse_instructions("not json"),
-            [String::new(), String::new()]
-        );
-    }
-
-    /// A missing file reads as empty; a lost connection blocks changes.
-    #[test]
-    fn only_a_missing_file_reads_as_empty() {
-        let missing = Err("Failed to read workspace file '.pluto/memory.json' in '/c'.".into());
-        assert_eq!(read_result(&missing), Ok(None));
-        let lost = Err("The connection dropped before the server answered.".to_owned());
-        assert!(read_result(&lost).is_err());
-        assert_eq!(
-            read_result(&Ok(json!({"contents": "{}"}))),
-            Ok(Some("{}".into()))
-        );
-    }
-
-    #[test]
-    fn changes_apply_to_the_latest_file() {
-        let mut memory = json!({"version": 1, "memories": [{"id": "a", "text": "old"}]});
-        MemoryChange::Edit {
-            id: "a".into(),
-            text: "new".into(),
-        }
-        .apply(&mut memory);
-        assert_eq!(memory["memories"][0]["text"], "new");
-        MemoryChange::Add {
-            text: "more".into(),
-        }
-        .apply(&mut memory);
-        assert_eq!(memory["memories"].as_array().unwrap().len(), 2);
-        MemoryChange::Forget { id: "a".into() }.apply(&mut memory);
-        assert_eq!(memory["memories"][0]["text"], "more");
-        MemoryChange::Enabled { on: false }.apply(&mut memory);
-        assert_eq!(memory["enabled"], false);
-        MemoryChange::Clear.apply(&mut memory);
-        assert_eq!(memory["memories"], json!([]));
-    }
-
-    #[test]
-    fn memory_times_read_like_the_desktop() {
-        let now = chrono::Utc::now();
-        let ago = |s: i64| (now - chrono::Duration::seconds(s)).to_rfc3339();
-        assert_eq!(relative(&ago(10), now), "just now");
-        assert_eq!(relative(&ago(300), now), "5m ago");
-        assert_eq!(relative(&ago(3 * 86_400), now), "3d ago");
-    }
-}
+mod tests;

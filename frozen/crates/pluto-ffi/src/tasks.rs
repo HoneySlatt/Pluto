@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use pluto_core::model::{ModelSelection, Project};
-use pluto_core::scheduled_tasks::reported_run_status;
+use pluto_core::scheduled_tasks::{reported_run_status, time_of_day};
 use serde_json::{Value, json};
 
 use crate::badge::{Badge, badge};
@@ -249,18 +249,11 @@ impl TaskDraft {
                 Ok(schedule)
             }
             TaskMode::Fixed => {
-                let time = if self.time.trim().is_empty() {
-                    "09:00".to_owned()
-                } else {
-                    self.time.trim().to_owned()
+                let time = match self.time.trim() {
+                    "" => "09:00",
+                    time => time,
                 };
-                let valid = time.len() == 5
-                    && time.as_bytes()[2] == b':'
-                    && time[..2].parse::<u8>().is_ok_and(|h| h < 24)
-                    && time[3..].parse::<u8>().is_ok_and(|m| m < 60);
-                if !valid {
-                    return Err("Enter the time as HH:MM.".into());
-                }
+                let time = time_of_day(time).ok_or("Enter the time as HH:MM.")?;
                 if self.weekdays.is_empty() {
                     return Err("Pick at least one day.".into());
                 }
@@ -832,6 +825,16 @@ mod tests {
             (TaskMode::Interval, "2")
         );
         assert_eq!(edited.input(true).unwrap()["requireExisting"], true);
+    }
+
+    /// The contract allows an hour of one digit: a task that another client saved so can be saved
+    /// again without typing its time anew.
+    #[test]
+    fn a_task_saved_elsewhere_at_half_past_nine_can_be_saved_again() {
+        let schedule = json!({"type": "fixed_time", "timeOfDay": "9:30"});
+        let draft = TaskDraft::from_task(&json!({"id": "t", "schedule": schedule}));
+        let saved = draft.schedule();
+        assert_eq!(saved.unwrap_or_default()["timeOfDay"], "09:30");
     }
 
     #[test]

@@ -297,3 +297,23 @@ fn a_refusal_of_any_length_leaves_the_buttons_in_the_window() {
     client.click("Save task");
     asked(&mut client, SAVE);
 }
+
+/// The contract allows an hour of one digit, and T3's editor pads it: a task that another client
+/// or an agent saved so can be saved again without typing its time anew.
+#[test]
+fn a_task_saved_elsewhere_at_half_past_nine_can_be_saved_again() {
+    let mut client = page();
+    let mut early = daily();
+    early["schedule"]["timeOfDay"] = json!("9:30");
+    list(&mut client, &[early]);
+    edit(&mut client, "daily");
+    draft(&mut client).title = "Read the logs".into();
+    client.steps(2);
+    client.click("Save task");
+    let texts = client.texts();
+    let sent = client.sent();
+    let [Sent::Request(SAVE, _, input)] = &sent[..] else {
+        panic!("not saved: {sent:?} {texts:?}");
+    };
+    assert_eq!(input["schedule"]["timeOfDay"], "09:30");
+}

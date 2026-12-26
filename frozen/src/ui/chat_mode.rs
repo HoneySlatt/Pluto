@@ -452,10 +452,24 @@ impl App {
         true
     }
 
+    /// The connection is gone: a chat space being created is asked for again
+    /// by the next New chat. It opens if the server made it all the same.
+    pub(crate) fn chat_spaces_lost(&mut self) {
+        for state in &mut self.chat_mode.spaces {
+            state.creating = None;
+        }
+    }
+
+    /// Another server has chat spaces of its own.
+    pub(crate) fn forget_chat_spaces(&mut self) {
+        self.chat_mode.spaces = Default::default();
+    }
+
     /// Opens the new chat once a created chat project reaches the shell, and
     /// deletes the temporary chats the user left.
     pub(crate) fn poll_chat_mode(&mut self) {
         self.poll_chat_versions();
+        self.poll_shared_instructions();
         self.poll_chat_projects();
         self.poll_chat_export();
         for space in Space::ALL {

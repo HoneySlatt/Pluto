@@ -421,6 +421,14 @@ impl App {
         let mut command = crate::model::command("runtime-request.respond", thread_id);
         command["requestId"] = json!(input.request_id);
         command["answers"] = Value::Object(answers);
+        let picked = self.picked_model(false);
+        if let Some(thread) = self.current_thread()
+            && input
+                .answer_model(&thread.model_selection, picked)
+                .is_some()
+        {
+            command["modelSelection"] = self.composer_model_json(false);
+        }
         self.send_answers(command, input);
     }
 
