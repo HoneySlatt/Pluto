@@ -650,11 +650,12 @@ fn work_through(shared: &Mutex<Work>, ctx: &egui::Context) {
             work.laid.push((key, laid));
         } else {
             work.news = true;
+            // Before it says that it is done: no frame is asked for after that.
+            ctx.request_repaint();
             work.running = false;
-            break;
+            return;
         }
     }
-    ctx.request_repaint();
 }
 
 impl egui::Plugin for Store {

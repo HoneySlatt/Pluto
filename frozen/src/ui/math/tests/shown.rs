@@ -138,7 +138,8 @@ fn typeset(page: &mut Page) {
     for _ in 0..2_000 {
         page.run_steps(1);
         let store = page.ctx.plugin_opt::<Store>();
-        if store.is_none_or(|store| store.lock().waiting() == 0) {
+        let done = |store: &Store| store.waiting() == 0 && !store.at_work();
+        if store.is_none_or(|store| done(&store.lock())) {
             page.run_steps(1);
             return;
         }
