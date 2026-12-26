@@ -40,7 +40,9 @@ nix develop --command cargo run --release --manifest-path frozen/Cargo.toml -- -
 
 The connection screen asks for the server address and an access token. Issue a
 token on the server machine with `pluto-server auth session issue`. `--token-file PATH`
-reads it from a file at startup instead; it is kept in memory only.
+reads it from a file at startup instead; it is kept in memory only. `--settings-file PATH`
+keeps the settings in that file, and the drafts, the stash and the window's size beside it:
+another version is tried without touching the files of the one used every day.
 
 ## What is ported
 

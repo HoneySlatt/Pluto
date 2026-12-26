@@ -1,8 +1,10 @@
 use zeroize::Zeroizing;
 
-/// usage: pluto [--server URL] [--token-file PATH] [pluto://…]
+/// usage: pluto [--server URL] [--token-file PATH] [--settings-file PATH] [pluto://…]
 /// The token file is read once at startup and kept in memory only. A
-/// prompt link goes to the Pluto already running, if any.
+/// prompt link goes to the Pluto already running, if any. With a settings file of
+/// its own, and the drafts beside it, another version is tried without touching
+/// the files of the one used every day.
 fn main() -> eframe::Result<()> {
     let mut args = std::env::args().skip(1);
     let mut links = Vec::new();
@@ -29,6 +31,10 @@ fn main() -> eframe::Result<()> {
                     Err(error) => eprintln!("could not read token file: {error}"),
                 }
             }
+            "--settings-file" => match args.next() {
+                Some(path) => options.client_settings_path = Some(path.into()),
+                None => eprintln!("--settings-file needs a path"),
+            },
             link if link.starts_with("pluto:") => links.push(link.to_owned()),
             _ => eprintln!("unknown argument: {arg}"),
         }

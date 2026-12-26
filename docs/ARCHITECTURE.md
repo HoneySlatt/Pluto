@@ -114,8 +114,8 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 
 ## The desktop client
 
-- **Start.** `frozen/src/main.rs` reads the arguments (`--server`, `--token-file`, `pluto://`
-  links), hands a link to an instance already running over a Unix socket
+- **Start.** `frozen/src/main.rs` reads the arguments (`--server`, `--token-file`,
+  `--settings-file`, `pluto://` links), hands a link to an instance already running over a Unix socket
   (`frozen/src/ui/prompt_links.rs`), and starts eframe on wgpu.
 - **State.** One `App` struct (`frozen/src/app.rs`) holds the server's state as
   `pluto_core::model::State` and every screen's own state. Each file of `frozen/src/ui/` adds an
