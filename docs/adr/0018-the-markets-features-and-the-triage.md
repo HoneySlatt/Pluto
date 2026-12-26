@@ -7,7 +7,10 @@
   Tailscale as one more path) and [0009](0009-secrets-privacy-and-the-sandbox.md) (computer use in
   an isolated session; triggers run locked); amended by [0022](0022-the-triage-row-by-row.md)
   (the terminal kept; family 1's direction); superseded in part by [0047](0047-stage-numbers-in-adrs-before-the-reordering.md) (its stage numbers) and [0072](0072-privacy-secrets-and-the-sandbox.md) (computer use in an isolated
-  session; triggers run locked)
+  session; triggers run locked) and [0118](0118-the-phones-notifications-are-pushed.md) (the kept
+  connection as a fallback, the fingerprint for an approval); amended by
+  [0117](0117-how-the-phone-reaches-the-computer.md) (the relays) and
+  [0119](0119-what-the-phone-gains-before-uwui.md) (what waits for uwui)
 - Date: 2026-11-08
 
 ## Context

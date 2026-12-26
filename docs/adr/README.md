@@ -29,7 +29,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0004](0004-plutos-own-server-in-rust.md) | Pluto's own server, in Rust, in front of the frozen fork | Superseded by 0038 |
 | [0005](0005-plutos-own-typed-protocol.md) | Pluto's own typed protocol | Superseded by 0067; amended by 0033 |
 | [0006](0006-agents-drivers.md) | Agents' drivers | Superseded by 0062; amended by 0011, 0021 and 0031 |
-| [0007](0007-several-servers-and-a-relay.md) | Several servers in one view, and a relay of Pluto's own | Accepted; amended by 0018 |
+| [0007](0007-several-servers-and-a-relay.md) | Several servers in one view, and a relay of Pluto's own | Accepted; amended by 0018 and 0117 |
 | [0008](0008-storage-and-the-history-moved.md) | The server's storage, and the history moved from the fork | Accepted; amended by 0033 |
 | [0009](0009-secrets-privacy-and-the-sandbox.md) | Secrets, privacy and the agents' sandbox | Superseded by 0072; amended by 0016, 0018, 0019, 0022, 0035 and 0040 |
 | [0010](0010-todays-features-triaged.md) | Today's features triaged, and the egui client frozen | Accepted; superseded in part by 0084 and 0087; amended by 0021 and 0038 |
@@ -40,7 +40,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0015](0015-the-budgets-set-from-todays-figures.md) | The budgets set from today's figures | Accepted; superseded in part by 0047; amended by 0017 and 0026 |
 | [0016](0016-uwuis-decisions-of-2026-11-07-taken-by-pluto.md) | uwui's decisions of 2026-11-07, taken by Pluto | Accepted; superseded in part by 0072 and 0073; amends 0001, 0003 and 0009; amended by 0017 and 0098 |
 | [0017](0017-pluto-measured-against-the-market.md) | Pluto measured against the market | Accepted; amends 0015 and 0016; amended by 0022, 0026, 0027, 0037 and 0039 |
-| [0018](0018-the-markets-features-and-the-triage.md) | The market's features, and the triage by family | Accepted; superseded in part by 0047 and 0072; amends 0002, 0003, 0007 and 0009; amended by 0022 |
+| [0018](0018-the-markets-features-and-the-triage.md) | The market's features, and the triage by family | Accepted; superseded in part by 0047, 0072 and 0118; amends 0002, 0003, 0007 and 0009; amended by 0022, 0117 and 0119 |
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; superseded in part by 0072; amends 0003 and 0009; amended by 0040 |
 | [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052, 0062, 0115 and 0116; amends 0003; amended by 0040 |
 | [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Superseded by 0112; amends 0006 and 0010 |
@@ -116,7 +116,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0091](0091-workflows-issues-and-webhooks-wait-for-uwui.md) | Workflows, issues and webhook tasks wait for uwui; no 1Password | Superseded by 0092 |
 | [0092](0092-workflows-issues-and-webhooks-before-uwui.md) | Everything but 1Password before uwui | Accepted; supersedes 0091; amends 0087; amended by 0093 |
 | [0093](0093-no-guest-links.md) | No guest links | Accepted; amends 0092 |
-| [0094](0094-the-android-app-moves-to-uwui-too.md) | The Android app moves to uwui too | Accepted; amends 0090; amended by 0098 |
+| [0094](0094-the-android-app-moves-to-uwui-too.md) | The Android app moves to uwui too | Accepted; amends 0090; amended by 0098 and 0119 |
 | [0095](0095-dictation-follows-the-languages-spoken.md) | Dictation follows the languages spoken, and says where the sound goes | Accepted |
 | [0096](0096-the-images-of-a-pull-request.md) | The images of a pull request: its forge's load, the others wait | Accepted |
 | [0097](0097-the-interface-stays-in-english.md) | The interface stays in English | Accepted; amends 0087 |
@@ -135,6 +135,9 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0110](0110-several-servers-wait-for-uwui.md) | Several servers on screen wait for uwui; the core is ready for them | Accepted |
 | [0111](0111-agents-may-look-at-the-owners-tabs.md) | Agents may look at the owner's browser tabs, and act only in one handed over | Accepted; amends 0108 |
 | [0112](0112-deepseek-mistral-and-local-models-through-opencode.md) | DeepSeek, Mistral and local models go through OpenCode; T3's releases are taken monthly | Accepted; supersedes 0021 and 0086; supersedes in part 0100; superseded in part by 0115 |
-| [0114](0114-the-chats-foundations-before-uwui.md) | The chat's foundations are built before uwui | Accepted; supersedes in part 0107 |
+| [0114](0114-the-chats-foundations-before-uwui.md) | The chat's foundations are built before uwui | Accepted; supersedes in part 0107; amended by 0119 |
 | [0115](0115-one-memory-its-traces-and-who-receives-it.md) | One memory: the server writes it, shows it, and says who receives it | Accepted; supersedes in part 0020 and 0112 |
 | [0116](0116-what-a-chats-agent-is-given.md) | What a chat's agent is given | Accepted; supersedes in part 0020 |
+| [0117](0117-how-the-phone-reaches-the-computer.md) | How the phone reaches the computer from outside | Accepted; amends 0007 and 0018 |
+| [0118](0118-the-phones-notifications-are-pushed.md) | The phone's notifications are pushed by the server, without a kept connection | Accepted; supersedes in part 0018 |
+| [0119](0119-what-the-phone-gains-before-uwui.md) | What the phone gains before uwui, and in which order | Accepted; amends 0018, 0094 and 0114 |

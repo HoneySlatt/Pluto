@@ -1,7 +1,8 @@
 # 0007. Several servers in one view, and a relay of Pluto's own
 
 - Status: Accepted; amended by [0018](0018-the-markets-features-and-the-triage.md) (the phone's
-  notifications decided; Tailscale as one more path)
+  notifications decided; Tailscale as one more path) and [0117](0117-how-the-phone-reaches-the-computer.md)
+  (public relays first)
 - Date: 2026-11-06
 
 ## Context

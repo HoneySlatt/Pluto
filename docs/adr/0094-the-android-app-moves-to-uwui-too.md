@@ -2,7 +2,8 @@
 
 - Status: Accepted; amends [0090](0090-the-android-app-stays-plutos-own.md) (what the app is
   written on in the end, and when it catches up); amended by [0098](0098-the-heavy-components-are-plutos-own-on-uwui.md) (what is
-  measured before it moves)
+  measured before it moves) and [0119](0119-what-the-phone-gains-before-uwui.md) (what is built before
+  the move)
 - Date: 2026-12-24
 
 ## Context

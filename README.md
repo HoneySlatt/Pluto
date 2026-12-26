@@ -178,7 +178,8 @@ Thread notifications (Settings → Notifications) tell when a thread
 finishes, fails, or needs an answer while Pluto is in the background; a
 foreground service keeps the connection open meanwhile (the phone may have
 no push service), and a row asks Android to lift the battery limits that
-would close it. Tapping one opens its thread.
+would close it. The service starts again with the phone, and tells what happened while Pluto was
+stopped. Tapping one opens its thread.
 
 Not wired yet: chat projects' own memories, creating the chat space from the phone, the "ask" line of Needs
 you, snoozed threads, published pages and MCP apps in the
