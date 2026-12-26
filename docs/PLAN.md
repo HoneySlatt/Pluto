@@ -20,7 +20,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   server's `PLUTO.md`).
 - The egui client is worked on again: repairs first (A2). T3's missing features, Stage B of the
   [roadmap](ROADMAP.md), are already being added alongside, by several agents at once. That stage
-  ends when no row of the inventory waits, CH1 to CH5 and DW1 to DW4 are done, and PH1 to PH5 are done or given to uwui, then its audit.
+  ends when no row of the inventory waits, BT1, CH1 to CH5 and DW1 to DW4 are done, and PH1 to PH5 are done or given to uwui, then its audit.
 - **Design and Web are planned**, by a design session of 2026-12-25: their essentials are built in
   this client before uwui, beside Stage B's lots
   ([ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)). The milestones DW1 to DW4
@@ -29,10 +29,13 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **The chat's foundations are planned**, by a design session of 2026-12-26: built before uwui
   ([ADR-0114](adr/0114-the-chats-foundations-before-uwui.md)), in the milestones CH1 to CH5 of
   [The chat](chat.md).
-- **The order, decided by the owner**: CH1 and PH1, done; the end of A1 and A2; A3. Then two agents at once: CH2, CH3,
+- **The order, decided by the owner**: CH1 and PH1, done; the end of A1 and A2; A3; BT1. Then two agents at once: CH2, CH3,
   CH4, DW3, CH5, DW4 for one, PH2, PH3, PH4 for the other, PH4 never beside CH4. PH5 last.
-- **Design sessions**, which build nothing: the desktop's interface, then the phone's, both made with
-  Pluto's design tool. An agent that drives the owner's computer is decided and waits for Yuna and
+- **The desktop's interface is designed**, by a session of 2026-12-26, for the client on uwui
+  ([The desktop](desktop.md), [ADR-0123](adr/0123-a-profile-is-a-server-of-its-own.md) to
+  [ADR-0127](adr/0127-images-are-drawn-by-the-agents-plans.md)). Before uwui, today's client takes from it
+  only BT1, the first step of [the Bot](bot.md)
+  ([ADR-0126](adr/0126-the-bot-in-two-steps.md)). The phone's interface session comes next. An agent that drives the owner's computer is decided and waits for Yuna and
   Hollow: it is Stage D ([On the screen](on-screen.md)).
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and moves to uwui after the desktop client
@@ -62,6 +65,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | [DW1](design-and-web.md#dw1--the-browser-and-the-pages-in-the-client-2-sessions) | The browser and agents' pages, repaired and safe, in the client | Done. Agents' pages and MCP apps are held to their hosts ([ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)), and open no tab, window or mail program; the browser's keys, shortcuts, dialogs, lists, files, downloads, search and tabs after a restart are repaired; pages show at full height, wide ones fitted in the studio. Lists, file choosers and downloads show once A3 has switched the server |
 | [DW2](design-and-web.md#dw2--the-browser-and-the-pages-on-the-server-1-to-2-sessions) | The same on the server's next version: speed, definition, checks for agents | Built; the server's branch waits for A3, and the owner has none of it until then. How to bring it in: Design and Web, DW2 |
 | [CH1](chat.md#ch1--small-repairs-1-session-client) | The chat's small faults in the client gone | Done |
+| [BT1](bot.md#bt1-watches-without-a-model-2-to-3-sessions-server-and-a-small-screen) | The Bot follows threads, watches and reminds, without a model | Planned, right after A3 |
 | [CH2](chat.md#ch2--a-chat-of-its-own-2-to-3-sessions-server) | A chat with its own instructions and tools, live search, a ready agent | Planned, after A3 |
 | [CH3](chat.md#ch3--one-memory-that-knows-the-owner-2-sessions-server-then-both-clients) | One memory that knows the owner | Planned, after CH2 |
 | [CH4](chat.md#ch4--an-answer-that-shows-what-it-did-2-sessions-both-clients) | An answer that shows what it used and kept | Planned, after CH3 |

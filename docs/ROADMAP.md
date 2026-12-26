@@ -154,15 +154,17 @@ out, and Pluto keeps what T3 lacks.
   11. what makes the phone work everywhere
      ([ADR-0119](adr/0119-what-the-phone-gains-before-uwui.md)): the computer reached from outside,
      alerts pushed, reading and preparing without it, then its screens ([milestones](mobile.md)).
-     After A3 its agent works beside the chat's.
+     After A3 its agent works beside the chat's;
+  12. the Bot's first step ([ADR-0126](adr/0126-the-bot-in-two-steps.md)), right after A3: threads
+     followed, watches, reminders, without a model ([BT1](bot.md)).
 - The rows the owner cut since are in the inventory's group 5 with their ADRs: 1Password, guest
   links, the interface's language, the issues of Linear and Jira. No other waits for uwui, but several servers on screen
   ([ADR-0092](adr/0092-workflows-issues-and-webhooks-before-uwui.md)).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
-**Exit.** No row of the inventory waits: each is done, or cut by the owner; CH1 to CH5 and DW1 to DW4 are done, and PH1 to PH5 are done or given to uwui.
+**Exit.** No row of the inventory waits: each is done, or cut by the owner; BT1, CH1 to CH5 and DW1 to DW4 are done, and PH1 to PH5 are done or given to uwui.
 Then the stage audit ([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-empty.md),
-[ADR-0114](adr/0114-the-chats-foundations-before-uwui.md)).
+[ADR-0126](adr/0126-the-bot-in-two-steps.md)).
 
 ### Stage C — The client on uwui
 
@@ -175,6 +177,10 @@ Then the stage audit ([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-emp
   conversations, the composer, web pages, PDF
   ([ADR-0098](adr/0098-the-heavy-components-are-plutos-own-on-uwui.md)). A trial chooses the web engine:
   CEF, or WPE on Linux with WebView2 on Windows.
+- Its interface is designed: [The desktop](desktop.md)
+  ([ADR-0124](adr/0124-the-desktops-interface-on-uwui.md)). With it come profiles, each a server of its own
+  ([ADR-0123](adr/0123-a-profile-is-a-server-of-its-own.md)), and what Pluto's layer on the server must
+  send for it ([the list](desktop.md#what-the-server-does-not-send-yet)).
 - What the client asks of uwui is in [`uwui-needs.md`](uwui-needs.md).
 
 **Exit.** The client holds no egui and is at least as good as the egui one on each figure; a
@@ -201,7 +207,9 @@ beside them, and acts in the applications they entrusted to it.
 
 ### After
 
-Not planned, kept in [`ideas.md`](ideas.md): the personal assistant, going public.
+The Bot itself ([BT2](bot.md)), once the client is on uwui.
+
+Not planned, kept in [`ideas.md`](ideas.md): going public.
 
 The server is updated during every stage, about once a month; a release that repairs a security
 fault, or an agent the owner uses, is taken at once
