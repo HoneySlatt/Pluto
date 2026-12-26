@@ -31,9 +31,12 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the
   additions the owner asks for; the switch (A3) waits until it works with the new server
   ([what is left](parity/phone-apps.md#what-the-switch-waited-for)).
-- **The owner's steps**, which no agent can take: switch the NixOS configuration at A3; a real DeepSeek Harness turn
-  ([ADR-0086](adr/0086-probe-deepseek-harness-compatibility.md)); turn on GitHub's private
-  vulnerability reporting.
+- **On 2026-12-26 the owner decided that DeepSeek's, Mistral's and the local models go through
+  OpenCode**, and that Pluto's three drivers leave the server ([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)):
+  part of A1. T3 is updated about once a month from then on.
+- **The owner's steps**, which no agent can take: before A3, enter the keys for DeepSeek and
+  Mistral in OpenCode, and set the Ollama service's context length in the NixOS configuration; switch
+  that configuration at A3; turn on GitHub's private vulnerability reporting.
 
 ## Status
 
@@ -54,9 +57,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 
 - **Goal.** The additions the owner uses run on T3's v0.1.17, as a layer thin enough to move again.
 - **Delivers.**
-  - DeepSeek Harness, Mistral Vibe and Ollama, without Kimi Code and Z Code
-    ([ADR-0100](adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md)); the chat space and its memory;
-    the design projects; `code_run`; the files the client writes and deletes; a delegated task's
+  - No driver of Pluto's own: Kimi Code and Z Code are gone
+    ([ADR-0100](adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md)); DeepSeek Harness, Mistral
+    Vibe and Ollama leave once OpenCode is shown to take their place
+    ([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)), their threads still read.
+  - The chat space and its memory; the design projects; `code_run`; the files the client writes and deletes; a delegated task's
     limits, tokens and cost.
   - Pluto's tests in files of their own; `PLUTO.md` lists what differs and why.
   - The Nix package.

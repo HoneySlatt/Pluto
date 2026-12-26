@@ -1,7 +1,6 @@
 # 0086. Probe DeepSeek Harness compatibility rather than pin its version
 
-- Status: Accepted; supersedes in part [0021](0021-deepseek-harness-in-todays-pluto.md) (CLI
-  compatibility)
+- Status: Superseded by [0112](0112-deepseek-mistral-and-local-models-through-opencode.md)
 - Date: 2026-11-25, recorded on 2026-12-18
 
 ## Context

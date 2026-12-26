@@ -22,7 +22,8 @@ nothing in use depends on. Both build into the root's `target/`. The root never 
 clients' code: `cargo deny` refuses its crates there, and `scripts/dependency-direction.py` checks
 the direction between the root's crates by the layers of `dependency-direction.toml`.
 
-DeepSeek Harness is a provider of the fork ([ADR-0021](adr/0021-deepseek-harness-in-todays-pluto.md)):
+DeepSeek Harness is a provider of the fork until OpenCode takes its place
+([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)):
 the server launches the official `dsh` local Web server and drives its protocol. The clients
 receive its models and options through the existing provider snapshots; they never connect to
 the Harness process themselves.

@@ -181,8 +181,9 @@ ends. The Kotlin app's start, frames, memory and power are measured before its p
 
 Not planned, kept in [`ideas.md`](ideas.md): the personal assistant, going public.
 
-The server is updated during every stage: each stable release of T3 is weighed when it comes out,
-and taken unless it brings nothing the owner wants.
+The server is updated during every stage, about once a month; a release that repairs a security
+fault, or an agent the owner uses, is taken at once
+([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)).
 
 ## Open
 

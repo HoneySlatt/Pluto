@@ -1,6 +1,7 @@
 # 0100. Kimi Code and Z Code leave the server; Mistral Vibe stays
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0112](0112-deepseek-mistral-and-local-models-through-opencode.md)
+  (Mistral Vibe, DeepSeek Harness and Ollama stay)
 - Date: 2026-12-25
 
 ## Context

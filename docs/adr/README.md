@@ -43,7 +43,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0018](0018-the-markets-features-and-the-triage.md) | The market's features, and the triage by family | Accepted; superseded in part by 0047 and 0072; amends 0002, 0003, 0007 and 0009; amended by 0022 |
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; superseded in part by 0072; amends 0003 and 0009; amended by 0040 |
 | [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052 and 0062; amends 0003; amended by 0040 |
-| [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Accepted; superseded in part by 0086; amends 0006 and 0010 |
+| [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Superseded by 0112; amends 0006 and 0010 |
 | [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072, 0088, 0089 and 0108; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
 | [0024](0024-cuts-kept-in-the-egui-client-until-uwui.md) | Cuts kept in the egui client until uwui | Accepted; amends 0022 |
@@ -108,7 +108,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0083](0083-the-order-of-the-stages-from-stage-2.md) | The order of the stages from Stage 2: the vendors' agents before Pluto's loop | Superseded by 0087; supersedes in part 0038, 0039, 0057 and 0075 |
 | [0084](0084-carbonfox-and-the-amber-logo-in-the-frozen-apps.md) | Carbonfox and the amber logo in the frozen apps | Accepted; supersedes in part 0010 and 0013 |
 | [0085](0085-a-torn-tail-is-a-last-line-never-finished.md) | A torn tail is a last line never finished; any other bad line is damage | Accepted; supersedes in part 0076 |
-| [0086](0086-probe-deepseek-harness-compatibility.md) | Probe DeepSeek Harness compatibility rather than pin its version | Accepted; supersedes in part 0021 |
+| [0086](0086-probe-deepseek-harness-compatibility.md) | Probe DeepSeek Harness compatibility rather than pin its version | Superseded by 0112 |
 | [0087](0087-pluto-follows-t3-code-with-its-own-client.md) | Pluto follows T3 Code's server, with a client of its own | Accepted; supersedes 0030, 0038, 0079, 0082 and 0083; supersedes in part 0003 and 0010; amended by 0090, 0092 and 0097 |
 | [0088](0088-grok-through-t3s-grok-build.md) | Grok runs through T3's Grok Build | Accepted; supersedes in part 0003, 0022 and 0025 |
 | [0089](0089-the-pull-request-in-the-right-panel.md) | The pull request comes back to the right panel | Accepted; supersedes in part 0022 |
@@ -122,7 +122,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0097](0097-the-interface-stays-in-english.md) | The interface stays in English | Accepted; amends 0087 |
 | [0098](0098-the-heavy-components-are-plutos-own-on-uwui.md) | The heavy components are Pluto's own, on uwui | Accepted; amends 0001, 0016 and 0094 |
 | [0099](0099-the-servers-keys-live-in-the-keyring.md) | The servers' keys live in the system's keyring | Accepted |
-| [0100](0100-of-the-agents-t3-lacks-mistral-vibe-stays.md) | Kimi Code and Z Code leave the server; Mistral Vibe stays | Accepted |
+| [0100](0100-of-the-agents-t3-lacks-mistral-vibe-stays.md) | Kimi Code and Z Code leave the server; Mistral Vibe stays | Accepted; superseded in part by 0112 |
 | [0101](0101-ctrl-tab-goes-to-the-thread-used-last.md) | Ctrl+Tab goes to the thread used last | Accepted |
 | [0102](0102-stage-b-ends-when-the-inventory-is-empty.md) | Stage B ends when the inventory is empty | Accepted; superseded in part by 0107 |
 | [0103](0103-issues-come-from-the-git-hosts-alone.md) | Issues come from the git hosts alone | Accepted |
@@ -134,3 +134,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0109](0109-one-chromium-a-closed-proxy-for-pages.md) | One Chromium for pages and tabs, a closed proxy for the pages | Accepted |
 | [0110](0110-several-servers-wait-for-uwui.md) | Several servers on screen wait for uwui; the core is ready for them | Accepted |
 | [0111](0111-agents-may-look-at-the-owners-tabs.md) | Agents may look at the owner's browser tabs, and act only in one handed over | Accepted; amends 0108 |
+| [0112](0112-deepseek-mistral-and-local-models-through-opencode.md) | DeepSeek, Mistral and local models go through OpenCode; T3's releases are taken monthly | Accepted; supersedes 0021 and 0086; supersedes in part 0100 |

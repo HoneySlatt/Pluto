@@ -1,7 +1,6 @@
 # 0021. DeepSeek Harness in today's Pluto
 
-- Status: Accepted; superseded in part by [0086](0086-probe-deepseek-harness-compatibility.md)
-  (CLI compatibility)
+- Status: Superseded by [0112](0112-deepseek-mistral-and-local-models-through-opencode.md)
 - Date: 2026-11-08
 - Amends: [0006](0006-agents-drivers.md), the deferred DeepSeek interface decision;
   [0010](0010-todays-features-triaged.md), a targeted exception to the frozen client.
