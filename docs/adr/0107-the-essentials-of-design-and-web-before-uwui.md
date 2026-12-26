@@ -1,7 +1,9 @@
 # 0107. The essentials of Design and Web are built before uwui
 
 - Status: Accepted; supersedes in part [0102](0102-stage-b-ends-when-the-inventory-is-empty.md)
-  (the inventory alone ends Stage B)
+  (the inventory alone ends Stage B); superseded in part by
+  [0114](0114-the-chats-foundations-before-uwui.md) (what ends Stage B, and the order of its last
+  milestones)
 - Date: 2026-12-25
 
 ## Context

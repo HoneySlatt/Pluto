@@ -3,7 +3,9 @@
 - Status: Accepted; supersedes [0021](0021-deepseek-harness-in-todays-pluto.md) and
   [0086](0086-probe-deepseek-harness-compatibility.md); supersedes in part
   [0100](0100-of-the-agents-t3-lacks-mistral-vibe-stays.md) (Mistral Vibe, DeepSeek Harness and
-  Ollama stay)
+  Ollama stay); superseded in part by
+  [0115](0115-one-memory-its-traces-and-who-receives-it.md) (the chats' memory and Python leave T3's
+  files for an outside program)
 - Date: 2026-12-26
 
 ## Context

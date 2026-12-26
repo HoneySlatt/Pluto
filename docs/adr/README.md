@@ -42,7 +42,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0017](0017-pluto-measured-against-the-market.md) | Pluto measured against the market | Accepted; amends 0015 and 0016; amended by 0022, 0026, 0027, 0037 and 0039 |
 | [0018](0018-the-markets-features-and-the-triage.md) | The market's features, and the triage by family | Accepted; superseded in part by 0047 and 0072; amends 0002, 0003, 0007 and 0009; amended by 0022 |
 | [0019](0019-a-code-editor-in-pluto.md) | A code editor in Pluto | Accepted; superseded in part by 0072; amends 0003 and 0009; amended by 0040 |
-| [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052 and 0062; amends 0003; amended by 0040 |
+| [0020](0020-the-chat.md) | The chat | Accepted; superseded in part by 0047, 0052, 0062, 0115 and 0116; amends 0003; amended by 0040 |
 | [0021](0021-deepseek-harness-in-todays-pluto.md) | DeepSeek Harness in today's Pluto | Superseded by 0112; amends 0006 and 0010 |
 | [0022](0022-the-triage-row-by-row.md) | The triage, row by row | Accepted; superseded in part by 0072, 0088, 0089 and 0108; amends 0003, 0009, 0017 and 0018; amended by 0024 and 0040 |
 | [0023](0023-the-specification-accepted.md) | The specification accepted | Accepted |
@@ -129,9 +129,12 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0104](0104-mathematics-are-drawn-through-ratex.md) | Mathematics are drawn through RaTeX | Accepted |
 | [0105](0105-the-phone-scans-the-pairing-code-itself.md) | The phone scans the pairing code itself | Accepted |
 | [0106](0106-agents-pages-reach-a-short-list-of-hosts.md) | Agents' pages reach a short list of hosts | Accepted; supersedes in part 0051 |
-| [0107](0107-the-essentials-of-design-and-web-before-uwui.md) | The essentials of Design and Web are built before uwui | Accepted; supersedes in part 0102 |
+| [0107](0107-the-essentials-of-design-and-web-before-uwui.md) | The essentials of Design and Web are built before uwui | Accepted; supersedes in part 0102; superseded in part by 0114 |
 | [0108](0108-one-browser-profile-for-the-owner.md) | One browser profile for the owner | Accepted; supersedes in part 0022; amended by 0111 |
 | [0109](0109-one-chromium-a-closed-proxy-for-pages.md) | One Chromium for pages and tabs, a closed proxy for the pages | Accepted |
 | [0110](0110-several-servers-wait-for-uwui.md) | Several servers on screen wait for uwui; the core is ready for them | Accepted |
 | [0111](0111-agents-may-look-at-the-owners-tabs.md) | Agents may look at the owner's browser tabs, and act only in one handed over | Accepted; amends 0108 |
-| [0112](0112-deepseek-mistral-and-local-models-through-opencode.md) | DeepSeek, Mistral and local models go through OpenCode; T3's releases are taken monthly | Accepted; supersedes 0021 and 0086; supersedes in part 0100 |
+| [0112](0112-deepseek-mistral-and-local-models-through-opencode.md) | DeepSeek, Mistral and local models go through OpenCode; T3's releases are taken monthly | Accepted; supersedes 0021 and 0086; supersedes in part 0100; superseded in part by 0115 |
+| [0114](0114-the-chats-foundations-before-uwui.md) | The chat's foundations are built before uwui | Accepted; supersedes in part 0107 |
+| [0115](0115-one-memory-its-traces-and-who-receives-it.md) | One memory: the server writes it, shows it, and says who receives it | Accepted; supersedes in part 0020 and 0112 |
+| [0116](0116-what-a-chats-agent-is-given.md) | What a chat's agent is given | Accepted; supersedes in part 0020 |
