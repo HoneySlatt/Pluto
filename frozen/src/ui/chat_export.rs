@@ -1,7 +1,8 @@
 //! Export a chat as Markdown (Pluto, not upstream), after LibreChat's
 //! conversation export: the messages in order under "You" and "Assistant",
 //! with the files given to the chat and the pages it published named
-//! where they appeared. Tool calls and other work are left out. The file is
+//! where they appeared. What the agent sent with a tool is among its messages;
+//! tool calls and other work are left out. The file is
 //! saved through the desktop's save dialog (`media::save_text_file`).
 
 use crate::app::App;
@@ -41,6 +42,8 @@ fn markdown(thread: &Thread, detail: &Detail, exported: &str) -> String {
             _ => {
                 if let Some(page) = crate::html_render::from_tool_item(item) {
                     push("Assistant", &format!("_Page: {}_", page.title));
+                } else if let Some(text) = crate::timeline::notices::sent_to_user(item) {
+                    push("Assistant", text);
                 }
             }
         }
@@ -172,6 +175,32 @@ mod tests {
              \n---\n\n**You**\n\nUne recette ?\n\n_Attached: frigo.png_\n\
              \n---\n\n**Assistant**\n\n250 g de farine.\n"
         );
+    }
+
+    /// The agent does not repeat it: it is nowhere else in the conversation.
+    #[test]
+    fn exports_what_the_agent_sent() {
+        let call = |status: &str| {
+            row(
+                "dynamic_tool",
+                json!({"toolName": "mcp__t3-code__send_to_user", "status": status,
+                    "output": {"sentMessage": "250 g de farine.\n"}}),
+            )
+        };
+        let thread = Thread::default();
+        let export = |status: &str| {
+            let detail = Detail {
+                visible: vec![call(status)],
+                ..Default::default()
+            };
+            markdown(&thread, &detail, "")
+        };
+        let sent = export("completed");
+        assert!(
+            sent.ends_with("**Assistant**\n\n250 g de farine.\n"),
+            "{sent}"
+        );
+        assert!(!export("failed").contains("farine"));
     }
 
     #[test]

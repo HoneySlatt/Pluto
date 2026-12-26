@@ -280,3 +280,100 @@ fn malformed_events_are_refused_and_change_nothing() {
     assert_eq!(held(&state, "b").as_deref(), Some("B"));
     assert_eq!(title(&state), Some("a1"));
 }
+
+/// An item of the thread `t`, and its row in a list of what shows.
+fn sent(id: &str, kind: &str, ordinal: u64, fields: Value) -> Value {
+    let mut item = json!({"id": id, "threadId": "t", "runId": "r1", "nodeId": null,
+        "ordinal": ordinal, "status": "completed", "title": null, "startedAt": AT,
+        "completedAt": AT, "updatedAt": AT, "type": kind, "messageId": id, "text": id});
+    for (key, value) in fields.as_object().expect("the item's fields") {
+        item[key] = value.clone();
+    }
+    item
+}
+
+/// What `t` shows once the page before its last answer came: the snapshot held `held` too, outside
+/// the rows it listed, and its first turn stood at `status`.
+fn after_its_page(held: &[Value], status: &str, page: &[Value]) -> Vec<(String, String)> {
+    let row = |item: &Value| {
+        json!({"position": 0, "visibility": "local", "sourceThreadId": "t",
+            "sourceItemId": item["id"], "item": item})
+    };
+    let run = |id: &str, status: &str| {
+        json!({"id": id, "threadId": "t", "ordinal": 1, "status": status, "requestedAt": AT,
+            "startedAt": AT, "completedAt": AT})
+    };
+    let last = sent("last", "assistant_message", 9, json!({"runId": "r2"}));
+    let mut items = held.to_vec();
+    items.push(last.clone());
+    let snapshot = json!({"kind": "snapshot", "snapshotSequence": 1, "projection": {
+            "thread": {"id": "t", "projectId": "p", "title": "T"},
+            "runs": [run("r1", status), run("r2", "completed")],
+            "turnItems": items, "visibleTurnItems": [row(&last)], "updatedAt": AT},
+        "historyCursor": "older", "hasMoreHistory": true, "latestLocalTurnOrdinal": 9});
+    let mut state = State::default();
+    state.switch_detail(Some("t"));
+    state.thread("t", &snapshot).expect("a snapshot");
+    assert_eq!(state.begin_history_load("t").as_deref(), Some("older"));
+    let mut rows: Vec<Value> = page.iter().map(row).collect();
+    rows.push(row(&last));
+    let page = json!({"snapshotSequence": 1, "nextCursor": null, "hasMoreHistory": false,
+        "items": rows});
+    state
+        .history_page("t", "older", &page, true)
+        .expect("a page");
+    let detail = state.detail.as_ref().expect("the thread");
+    let shown = detail.visible.iter();
+    shown
+        .map(|row| (row.item.id.clone(), row.item.status.clone()))
+        .collect()
+}
+
+fn ids(shown: &[(String, String)]) -> Vec<&str> {
+    shown.iter().map(|(id, _)| id.as_str()).collect()
+}
+
+/// A snapshot also holds what waits for an answer outside the rows it lists: their page shows it,
+/// as the snapshot had it.
+#[test]
+fn a_request_older_than_the_window_comes_with_its_page() {
+    let prompt = sent("prompt", "user_message", 1, json!({}));
+    for kind in [
+        "user_input_request",
+        "approval_request",
+        "run_interrupt_request",
+    ] {
+        let request = |status: &str| {
+            let fields = json!({"requestId": "q", "status": status, "completedAt": null});
+            sent("q", kind, 2, fields)
+        };
+        let page = [prompt.clone(), request("pending")];
+        let shown = after_its_page(&[request("waiting")], "completed", &page);
+        assert_eq!(ids(&shown), ["prompt", "q", "last"], "{kind}");
+        assert_eq!(shown[1].1, "waiting", "{kind}: the newer one");
+    }
+    // Anything else the thread holds and does not show stays hidden.
+    let hidden = sent("w", "command_execution", 2, json!({"input": "ls"}));
+    let page = [prompt.clone(), hidden.clone()];
+    let shown = after_its_page(&[hidden], "completed", &page);
+    assert_eq!(ids(&shown), ["prompt", "last"]);
+}
+
+/// The turn was taken back before the page that holds it came.
+#[test]
+fn a_page_brings_back_no_turn_that_was_taken_back() {
+    let page = [
+        sent("prompt", "user_message", 1, json!({})),
+        sent("answer", "assistant_message", 2, json!({})),
+        sent("imported", "assistant_message", 3, json!({"runId": null})),
+    ];
+    let shown = after_its_page(&[], "rolled_back", &page);
+    assert_eq!(ids(&shown), ["imported", "last"]);
+    // Nor what the snapshot held of it.
+    let request = json!({"requestId": "q", "status": "waiting"});
+    let waits = [sent("q", "approval_request", 2, request)];
+    let shown = after_its_page(&waits, "rolled_back", &waits);
+    assert_eq!(ids(&shown), ["last"]);
+    let kept = after_its_page(&[], "completed", &page);
+    assert_eq!(ids(&kept), ["prompt", "answer", "imported", "last"]);
+}

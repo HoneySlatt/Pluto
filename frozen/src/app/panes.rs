@@ -872,6 +872,7 @@ impl App {
             restoring_branch: _,
             notice_busy: _,
             run_stops: _,
+            context_readings: _,
             dismissed_thread_errors: _,
             favorite_models: _,
             panels: _,

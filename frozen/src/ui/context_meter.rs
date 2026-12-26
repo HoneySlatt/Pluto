@@ -1,8 +1,8 @@
 //! Context window meter (`chat/ContextWindowMeter.tsx`, `lib/contextWindow.ts`).
 //!
-//! The ring and the snapshot follow upstream: the newest live provider-turn
-//! usage, else the active provider thread's `contextUsage`, else the last
-//! compaction item. Pluto replaces upstream's popover with Claude Code's
+//! The ring and the snapshot follow upstream: what the active provider thread
+//! last reported, live in its turns or as its `contextUsage`, unless a
+//! compaction came after it. Pluto replaces upstream's popover with Claude Code's
 //! layout: a hover card with the context and the most used quota window, and
 //! on click a panel with the context bar, the auto-compact budget, "Compact
 //! session" (`/compact`, like upstream's `onCompact`) and the plan usage
@@ -13,12 +13,16 @@
 //!
 //! Not ported: the slot reserved while the thread's detail loads, the cost
 //! and total processed rows, and upstream's disabled-compaction reasons.
+use std::collections::HashSet;
+
+use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use serde_json::Value;
 
 use crate::app::App;
-use crate::model::Detail;
+use crate::model::{Detail, TurnItem};
 use crate::theme::{self, Weight};
+use crate::timeline::parse_time;
 use crate::ui::widgets;
 
 const MENU: &str = "context-meter";
@@ -53,62 +57,107 @@ fn number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite())
 }
 
+/// What the context holds, and when the server last knew it.
+#[derive(Clone)]
+pub(crate) struct Reading {
+    snapshot: Snapshot,
+    at: Option<DateTime<Utc>>,
+    /// How long the agent's cache keeps it, in milliseconds, when the report says.
+    cache_ttl: Option<f64>,
+}
+
 /// `deriveLatestContextWindowSnapshot` over the open thread.
-pub(crate) fn snapshot(detail: &Detail) -> Option<Snapshot> {
-    // `latestProviderTurnTokenUsage`: newest by `updatedAt`, ties to the later entry.
-    let live = detail
-        .provider_turns
-        .iter()
-        .map(|turn| &turn["tokenUsage"])
-        .filter(|usage| usage.is_object())
-        .fold(None::<&Value>, |latest, usage| match latest {
-            Some(latest)
-                if crate::timeline::parse_time(usage["updatedAt"].as_str().unwrap_or(""))
-                    < crate::timeline::parse_time(latest["updatedAt"].as_str().unwrap_or("")) =>
-            {
-                Some(latest)
-            }
-            _ => Some(usage),
-        });
-    if let Some(usage) = live
-        && let Some(used) = number(&usage["usedTokens"])
-    {
-        return Some(Snapshot {
-            used: used.max(0.0),
-            max: number(&usage["maxTokens"]),
-            auto_compact_threshold: None,
-            compacts_automatically: true,
-        });
-    }
+fn reading(detail: &Detail) -> Option<Reading> {
+    let time = |value: &Value| value.as_str().and_then(parse_time);
     let active = &detail.thread["activeProviderThreadId"];
-    if let Some(usage) = detail
-        .provider_threads
-        .iter()
-        .find(|t| !active.is_null() && t["id"] == *active)
-        .map(|t| &t["contextUsage"])
-        .filter(|u| u.is_object())
-        && let Some(used) = number(&usage["usedTokens"])
-    {
-        return Some(Snapshot {
-            used,
-            max: number(&usage["maxTokens"]),
-            auto_compact_threshold: number(&usage["autoCompactThreshold"]),
-            compacts_automatically: usage["compactsAutomatically"] == true,
-        });
-    }
-    detail.visible.iter().rev().find_map(|row| {
-        let item = &row.item;
-        let used = number(item.get("afterTokenCount")).filter(|n| *n >= 0.0);
-        (item.kind == "compaction")
-            .then_some(used)
-            .flatten()
-            .map(|used| Snapshot {
+    let mut threads = detail.provider_threads.iter();
+    let thread = threads.find(|thread| !active.is_null() && thread["id"] == *active);
+    let live = latest_usage(detail, thread);
+    let own = thread.map(|thread| (thread, &thread["contextUsage"]));
+    let own = own.filter(|(_, usage)| number(&usage["usedTokens"]).is_some());
+    let reported = match (live, own) {
+        (Some(usage), _) => Some(Reading {
+            snapshot: Snapshot {
+                used: number(&usage["usedTokens"])?.max(0.0),
+                max: number(&usage["maxTokens"]),
+                auto_compact_threshold: number(&usage["autoCompactThreshold"]),
+                compacts_automatically: true,
+            },
+            at: time(&usage["updatedAt"]),
+            cache_ttl: number(&usage["promptCacheTtlMs"]),
+        }),
+        (None, Some((thread, usage))) => Some(Reading {
+            snapshot: Snapshot {
+                used: number(&usage["usedTokens"])?,
+                max: number(&usage["maxTokens"]),
+                auto_compact_threshold: number(&usage["autoCompactThreshold"]),
+                compacts_automatically: usage["compactsAutomatically"] == true,
+            },
+            at: time(&thread["updatedAt"]),
+            cache_ttl: None,
+        }),
+        (None, None) => None,
+    };
+    // `compactionSnapshot`. Nobody knows what the context holds after one that does not say.
+    let after = |item: &TurnItem, max: Option<f64>| {
+        let used = number(item.get("afterTokenCount")).filter(|used| *used >= 0.0)?;
+        Some(Reading {
+            snapshot: Snapshot {
                 used,
-                max: None,
+                max,
                 auto_compact_threshold: None,
                 compacts_automatically: true,
-            })
-    })
+            },
+            at: parse_time(item.completed_at.as_deref().unwrap_or(&item.updated_at)),
+            cache_ttl: None,
+        })
+    };
+    // One of a provider thread that the conversation left says nothing of this one.
+    let of_this_thread = |item: &&TurnItem| {
+        let its = item.provider_thread_id.as_deref();
+        item.kind == "compaction"
+            && (its.is_none() || thread.is_none_or(|thread| thread["id"].as_str() == its))
+    };
+    let items = detail.visible.iter().rev().map(|row| &*row.item);
+    let mut compactions = items.filter(of_this_thread);
+    // A report from before a compaction speaks of what the compaction threw away; one of the same
+    // instant is the agent's own count after it.
+    let discards = |item: &&TurnItem| {
+        let at = parse_time(item.completed_at.as_deref().unwrap_or(&item.updated_at));
+        let told = reported.as_ref().map(|reported| reported.at);
+        told.is_none_or(|told| at.is_some() && told.is_some() && at > told)
+    };
+    let latest = compactions.clone().find(|item| item.status == "completed");
+    if let Some(item) = latest.filter(discards) {
+        let max = [live, own.map(|(_, usage)| usage)].into_iter().flatten();
+        return after(
+            item,
+            max.filter_map(|usage| number(&usage["maxTokens"])).next(),
+        );
+    }
+    reported.or_else(|| compactions.find_map(|item| after(item, None)))
+}
+
+/// `latestProviderTurnTokenUsage` over `keptProviderTurns`: the newest report of the turns of
+/// `thread`, or of all of them when none is active. The agent that the conversation left counted
+/// another context, and so did a turn that was taken back.
+fn latest_usage<'a>(detail: &'a Detail, thread: Option<&Value>) -> Option<&'a Value> {
+    let runs = detail.runs.iter().filter(|run| run.status == "rolled_back");
+    let taken_back: HashSet<&str> = runs.map(|run| run.id.as_str()).collect();
+    let attempts = detail.attempts.iter();
+    let attempts = attempts.filter(|attempt| taken_back.contains(attempt.run_id.as_str()));
+    let discarded: HashSet<&str> = attempts.map(|attempt| attempt.id.as_str()).collect();
+    let turns = detail.provider_turns.iter().filter(|turn| {
+        let its = &turn["providerThreadId"];
+        let attempt = turn["runAttemptId"].as_str();
+        number(&turn["tokenUsage"]["usedTokens"]).is_some()
+            && (its.is_null() || thread.is_none_or(|thread| thread["id"] == *its))
+            && attempt.is_none_or(|attempt| !discarded.contains(attempt))
+    });
+    // Ties go to the later one.
+    turns
+        .map(|turn| &turn["tokenUsage"])
+        .max_by_key(|usage| usage["updatedAt"].as_str().and_then(parse_time))
 }
 
 /// Claude Code's token counts: "850", "712.5k", "1M", "1.2M".
@@ -316,47 +365,16 @@ fn ring(ui: &Ui, center: Pos2, percent: f64) {
 const RESUME_COMPACTION_TOKENS: f64 = 100_000.0;
 const RESUME_COMPACTION_FALLBACK_MS: f64 = 70.0 * 60_000.0;
 
-/// `shouldOfferResumeCompaction` over the context's source: true once a
-/// large Claude context's prompt cache has expired, so the next turn would
-/// re-read all of it uncached. Returns the tokens.
-fn stale_context(detail: &Detail, now: chrono::DateTime<chrono::Utc>) -> Option<f64> {
-    let live = detail
-        .provider_turns
-        .iter()
-        .map(|turn| &turn["tokenUsage"])
-        .filter(|usage| usage.is_object())
-        .fold(None::<&Value>, |latest, usage| match latest {
-            Some(latest)
-                if crate::timeline::parse_time(usage["updatedAt"].as_str().unwrap_or(""))
-                    < crate::timeline::parse_time(latest["updatedAt"].as_str().unwrap_or("")) =>
-            {
-                Some(latest)
-            }
-            _ => Some(usage),
-        });
-    let (used, updated_at, ttl) = match live.filter(|u| number(&u["usedTokens"]).is_some()) {
-        Some(usage) => (
-            number(&usage["usedTokens"])?,
-            usage["updatedAt"].as_str()?,
-            number(&usage["promptCacheTtlMs"]),
-        ),
-        None => {
-            let active = &detail.thread["activeProviderThreadId"];
-            let thread = detail
-                .provider_threads
-                .iter()
-                .find(|t| !active.is_null() && t["id"] == *active)?;
-            (
-                number(&thread["contextUsage"]["usedTokens"])?,
-                thread["updatedAt"].as_str()?,
-                None,
-            )
-        }
-    };
-    let updated = chrono::DateTime::parse_from_rfc3339(updated_at).ok()?;
-    let age = (now - updated.with_timezone(&chrono::Utc)).num_milliseconds() as f64;
-    (used >= RESUME_COMPACTION_TOKENS && age >= ttl.unwrap_or(RESUME_COMPACTION_FALLBACK_MS))
-        .then_some(used)
+impl Reading {
+    /// `shouldOfferResumeCompaction` over the context's source: true once a
+    /// large Claude context's prompt cache has expired, so the next turn would
+    /// re-read all of it uncached. Returns the tokens.
+    fn stale(&self, now: DateTime<Utc>) -> Option<f64> {
+        let used = self.snapshot.used;
+        let age = (now - self.at?).num_milliseconds() as f64;
+        let kept = self.cache_ttl.unwrap_or(RESUME_COMPACTION_FALLBACK_MS);
+        (used >= RESUME_COMPACTION_TOKENS && age >= kept).then_some(used)
+    }
 }
 
 /// `hasDismissedResumeCompaction`: the session's own compaction question
@@ -391,11 +409,18 @@ impl App {
         {
             return None;
         }
-        stale_context(&detail, chrono::Utc::now())
+        self.context_reading()?.stale(Utc::now())
+    }
+
+    /// `reading` of the open thread, once for each change of it.
+    fn context_reading(&self) -> Option<Reading> {
+        let detail = self.current_detail()?;
+        let (id, readings) = (detail.id(), &self.context_readings);
+        readings.get(id, self.detail_revision(id), || reading(&detail))
     }
 
     fn meter_snapshot(&self) -> Option<Snapshot> {
-        self.current_detail().as_deref().and_then(snapshot)
+        Some(self.context_reading()?.snapshot)
     }
 
     /// Paints the meter in `rect` (28px) when there is something to show.
@@ -738,6 +763,14 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+    fn snapshot(detail: &Detail) -> Option<Snapshot> {
+        Some(reading(detail)?.snapshot)
+    }
+
+    fn stale_context(detail: &Detail, now: DateTime<Utc>) -> Option<f64> {
+        reading(detail)?.stale(now)
+    }
+
     #[test]
     fn the_retired_agent_does_not_compact() {
         let mut client = crate::ui::providers::testing::Client::on_retired_agent();
@@ -820,10 +853,159 @@ mod tests {
         let d = detail(json!({
             "visibleTurnItems": [{"item": {"type": "compaction", "afterTokenCount": 40_000}}],
         }));
-        let snapshot = super::snapshot(&d).unwrap();
+        let snapshot = reading(&d).unwrap().snapshot;
         assert_eq!(snapshot.used, 40_000.0);
         assert_eq!(snapshot.max, None);
-        assert!(super::snapshot(&Detail::default()).is_none());
+        assert!(reading(&Detail::default()).is_none());
+    }
+
+    /// A thread whose agent `codex` is active, after `claude`, with the reports of `turns`.
+    fn reported(turns: Value, more: Value) -> Detail {
+        let mut value = json!({
+            "thread": {"id": "t", "activeProviderThreadId": "codex"},
+            "providerThreads": [{"id": "claude"}, {"id": "codex"}],
+            "providerTurns": turns});
+        for (key, field) in more.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        detail(value)
+    }
+
+    fn compaction(status: &str, at: &str, fields: Value) -> Value {
+        let mut item = json!({"id": "c", "type": "compaction", "status": status,
+            "startedAt": "2026-12-20T09:00:00Z", "completedAt": at, "updatedAt": at});
+        for (key, field) in fields.as_object().unwrap() {
+            item[key] = field.clone();
+        }
+        json!([{"visibility": "local", "sourceItemId": "c", "item": item}])
+    }
+
+    #[test]
+    fn a_compacted_context_reads_compacted() {
+        let turn = json!([{"providerThreadId": "codex", "tokenUsage": {"usedTokens": 712_000,
+            "maxTokens": 1_000_000, "autoCompactThreshold": 900_000,
+            "updatedAt": "2026-12-20T10:00:00Z"}}]);
+        let read = |status: &str, at: &str, fields: Value| {
+            let rows = json!({"visibleTurnItems": compaction(status, at, fields)});
+            let detail = reported(turn.clone(), rows);
+            let now = crate::timeline::parse_time("2026-12-21T10:00:00Z").unwrap();
+            let offered = stale_context(&detail, now);
+            let used = snapshot(&detail).map(|snapshot| usage_text(&snapshot));
+            (used.unwrap_or_default(), offered)
+        };
+        let counted = json!({"beforeTokenCount": 712_000, "afterTokenCount": 48_000});
+        let after = ("48k / 1M (5%)".to_owned(), None);
+        let before = ("712k / 1M (71%)".to_owned(), Some(712_000.0));
+        assert_eq!(
+            read("completed", "2026-12-20T10:05:00Z", counted.clone()),
+            after
+        );
+        // Its own count came with it, or later.
+        assert_eq!(
+            read("completed", "2026-12-20T10:00:00Z", counted.clone()),
+            before
+        );
+        assert_eq!(
+            read("completed", "2026-12-20T09:59:59Z", counted.clone()),
+            before
+        );
+        // It did not end, or belongs to the agent that the conversation left.
+        assert_eq!(
+            read("failed", "2026-12-20T10:05:00Z", counted.clone()),
+            before
+        );
+        let mut left = counted;
+        left["providerThreadId"] = json!("claude");
+        assert_eq!(read("completed", "2026-12-20T10:05:00Z", left), before);
+        // Nobody knows what is left: neither count is right.
+        for unknown in [json!({}), json!({"afterTokenCount": -1})] {
+            let read = read("completed", "2026-12-20T10:05:00Z", unknown);
+            assert_eq!(read, (String::new(), None));
+        }
+    }
+
+    #[test]
+    fn the_count_is_that_of_the_agent_in_charge() {
+        let turn = |thread: Value, used: u64, at: &str| {
+            json!({"providerThreadId": thread, "tokenUsage": {"usedTokens": used,
+                "maxTokens": 1_000_000, "updatedAt": at}})
+        };
+        let left = turn(json!("claude"), 712_000, "2026-12-20T10:00:00Z");
+        let threads = json!({"providerThreads": [{"id": "claude"}, {"id": "codex",
+            "updatedAt": "2026-12-20T08:00:00Z",
+            "contextUsage": {"usedTokens": 9_000, "maxTokens": 400_000}}]});
+        let switched = reported(json!([left]), threads);
+        assert_eq!(usage_text(&snapshot(&switched).unwrap()), "9k / 400k (2%)");
+        let now = crate::timeline::parse_time("2026-12-21T10:00:00Z").unwrap();
+        assert_eq!(stale_context(&switched, now), None);
+        // Before its first report nothing is known of it.
+        assert_eq!(snapshot(&reported(json!([left]), json!({}))), None);
+        let own = turn(json!("codex"), 20_000, "2026-12-20T09:00:00Z");
+        let both = reported(json!([own, left]), json!({}));
+        assert_eq!(snapshot(&both).unwrap().used, 20_000.0);
+        // A turn that names no agent counts, as every turn does while none is active.
+        let unnamed = turn(Value::Null, 30_000, "2026-12-20T09:30:00Z");
+        let unnamed = reported(json!([own, unnamed, left]), json!({}));
+        assert_eq!(snapshot(&unnamed).unwrap().used, 30_000.0);
+        let none = json!({"thread": {"id": "t", "activeProviderThreadId": null}});
+        let none = reported(json!([own, left]), none);
+        assert_eq!(snapshot(&none).unwrap().used, 712_000.0);
+    }
+
+    #[test]
+    fn a_turn_taken_back_counts_for_nothing() {
+        let turn = |attempt: &str, used: u64, at: &str| {
+            json!({"providerThreadId": "codex", "runAttemptId": attempt,
+                "tokenUsage": {"usedTokens": used, "updatedAt": at}})
+        };
+        let turns = json!([
+            turn("a1", 20_000, "2026-12-20T09:00:00Z"),
+            turn("a2", 90_000, "2026-12-20T10:00:00Z")
+        ]);
+        let used = |status: &str| {
+            let runs = json!({
+                "runs": [{"id": "r1", "status": "completed"}, {"id": "r2", "status": status}],
+                "attempts": [{"id": "a1", "runId": "r1"}, {"id": "a2", "runId": "r2"}]});
+            snapshot(&reported(turns.clone(), runs)).unwrap().used
+        };
+        assert_eq!(used("completed"), 90_000.0);
+        assert_eq!(used("rolled_back"), 20_000.0);
+    }
+
+    #[test]
+    fn a_running_turn_tells_when_it_compacts() {
+        let turn = |threshold: Value| {
+            let usage = json!({"usedTokens": 700_000, "maxTokens": 1_000_000,
+                "autoCompactThreshold": threshold, "updatedAt": "2026-12-20T10:00:00Z"});
+            let turns = json!([{"providerThreadId": "codex", "tokenUsage": usage}]);
+            budget_text(&snapshot(&reported(turns, json!({}))).unwrap()).unwrap()
+        };
+        assert_eq!(turn(json!(900_000)), "200k until auto-compact");
+        assert_eq!(turn(Value::Null), "300k left");
+    }
+
+    /// A long thread has thousands of turns and items: they are not read at each frame.
+    #[test]
+    fn a_thread_is_read_once_for_each_change() {
+        let usage = |used: u64| {
+            json!({"id": "pt", "tokenUsage": {"usedTokens": used,
+                "updatedAt": "2026-12-20T10:00:00Z"}})
+        };
+        let mut harness =
+            crate::ui::changed_files::tests::open_thread(json!({"providerTurns": [usage(20_000)]}));
+        let app = harness.state_mut();
+        let used = |app: &App| app.meter_snapshot().map(|snapshot| snapshot.used);
+        assert_eq!(used(app), Some(20_000.0));
+        // Behind its back: nothing says that the thread changed.
+        let mut other = app.state.detail.as_deref().unwrap().clone();
+        other.provider_turns = vec![usage(30_000)];
+        app.state.detail = Some(std::sync::Arc::new(other));
+        assert_eq!(used(app), Some(20_000.0));
+        let told = json!({"kind": "event", "sequence": 3, "event": {
+            "type": "provider-turn.updated", "threadId": "a",
+            "occurredAt": "2026-12-20T10:00:00Z", "payload": usage(40_000)}});
+        app.load_offline_thread(&told).unwrap();
+        assert_eq!(used(app), Some(40_000.0));
     }
 
     /// The meter, painted alone at the bottom of a window, with the pointer's moves and clicks.

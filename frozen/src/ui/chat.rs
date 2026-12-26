@@ -2680,7 +2680,9 @@ impl App {
             }
             None => widgets::text_in(ui, label_rect, label, label_font, label_color),
         };
-        if let Some(answer) = entry.question.as_ref().filter(|q| !q.answers.is_empty()) {
+        let asked = entry.question.iter().flatten();
+        let answers: Vec<&str> = asked.filter_map(|asked| asked.answer.as_deref()).collect();
+        if !answers.is_empty() {
             let x = line.left() + 30.0 + label_width + 6.0;
             if x < text_right {
                 widgets::text_in(
@@ -2689,7 +2691,7 @@ impl App {
                         Pos2::new(x, line.top()),
                         Pos2::new(text_right, line.bottom()),
                     ),
-                    &answer.answers.join(" · "),
+                    &answers.join(" · "),
                     font(14.0, Weight::Regular),
                     theme::foreground(),
                 );
@@ -3467,11 +3469,9 @@ fn expanded_body(entry: &WorkEntry, label: &str) -> Option<String> {
     let mut seen = vec![label.trim().to_owned()];
     let mut blocks: Vec<String> = Vec::new();
     if let Some(question) = &entry.question {
-        for (index, text) in question.questions.iter().enumerate() {
-            blocks.push(text.clone());
-            if let Some(answer) = question.answers.get(index) {
-                blocks.push(format!("→ {answer}"));
-            }
+        for asked in question {
+            blocks.extend((!asked.question.is_empty()).then(|| asked.question.clone()));
+            blocks.extend(asked.answer.as_ref().map(|answer| format!("→ {answer}")));
         }
         return (!blocks.is_empty()).then(|| blocks.join("\n"));
     }

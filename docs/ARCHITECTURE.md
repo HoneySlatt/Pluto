@@ -328,7 +328,7 @@ The screens of `frozen/src/ui/`, by group:
 | `http.rs` | A small blocking HTTP/1.1 client over rustls, for the calls outside the socket; `http/stream.rs` takes a body as it is made |
 | `read_aloud.rs` | What is said of an answer, the services and their requests, and which word is heard at which second |
 | `model.rs` (and `model/`) | `State`: the shell (projects, threads) and the open thread's detail, updated by events; `waits.rs`: what a thread waits for, the user, an agent below it or work in the background |
-| `timeline.rs` (and `timeline/visibility.rs`) | The rows of a conversation, built from its turns: folds, tool groups, the tool calls that a setting hides |
+| `timeline.rs` (and `timeline/`) | The rows of a conversation, built from its turns: folds and the replies that no fold hides (`kept_replies.rs`), tool groups, the texts an agent sends with a tool (`notices.rs`), the tool calls that a setting hides (`visibility.rs`) |
 | `command_output.rs`, `terminal_output.rs` | A running command's output as it comes, bounded, and its terminal's colours and line edits as text |
 | `tool_presentation.rs` | How a tool call is named and classed |
 | `diff.rs` | A unified diff parser, with word-level emphasis |

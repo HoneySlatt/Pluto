@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use super::{
-    Entry, WorkEntry, entry_attempts, indicates_failure, last_boundary, live_thought_line,
-    subagent, terminal_assistant_ids,
+    Attempts, Entry, WorkEntry, finished_replies, indicates_failure, last_boundary,
+    live_thought_line, subagent, terminal_assistant_ids,
 };
 use crate::model::{Detail, RunSummary, TurnItem};
 
@@ -73,16 +73,19 @@ impl Showing {
         self.calls == ToolCalls::Zen
     }
 
-    /// The entries that show.
+    /// The entries that show. Zen needs the attempts, whose finished answers show, and the replies
+    /// that a folded turn keeps in sight.
     pub(super) fn filter(
         &self,
         entries: Vec<Entry>,
         detail: &Detail,
         answering: &Answering,
+        attempts: &Attempts,
+        kept: &HashSet<String>,
     ) -> Vec<Entry> {
         match self.calls {
             ToolCalls::ShowAll => entries,
-            ToolCalls::Zen => self.answers_only(entries, detail, answering),
+            ToolCalls::Zen => self.answers_only(entries, detail, answering, attempts, kept),
             calls => {
                 let shown = |entry: &Entry| !matches!(entry, Entry::Work(w) if calls.hides(w));
                 entries.into_iter().filter(shown).collect()
@@ -96,6 +99,8 @@ impl Showing {
         entries: Vec<Entry>,
         detail: &Detail,
         answering: &Answering,
+        attempts: &Attempts,
+        kept: &HashSet<String>,
     ) -> Vec<Entry> {
         let from = if answering.working {
             last_boundary(&entries).map_or(0, |index| index + 1)
@@ -105,16 +110,15 @@ impl Showing {
         let unfinished = answering.unsettled.filter(|_| answering.working);
         let terminal = terminal_assistant_ids(&entries);
         let steered = steer_answers(&entries);
-        let complete = super::complete_superseded_replies(&entries, &entry_attempts(detail));
-        let final_answers = final_answers(detail);
+        let finished = finished_replies(&entries, attempts);
         let approvals = pending_requests(detail);
         let shown = |index: usize, entry: &Entry| match entry {
             Entry::Message(m) if m.role == "assistant" => {
-                self.revealed.as_ref() == Some(&m.id)
+                m.notes.sent
+                    || self.revealed.as_ref() == Some(&m.id)
                     || steered.contains(&m.id)
-                    || complete.contains(&m.id)
-                    || final_answers.contains(m.id.as_str())
-                    || ((terminal.contains(&m.id) || m.notes.mid_turn)
+                    || finished.contains(&m.id)
+                    || ((terminal.contains(&m.id) || kept.contains(&m.id))
                         && index < from
                         && (unfinished.is_none() || m.run_id.as_deref() != unfinished))
             }
@@ -160,17 +164,6 @@ pub(super) fn pending_requests(detail: &Detail) -> HashSet<&str> {
         .collect()
 }
 
-/// The answers that the agent itself said were its last.
-fn final_answers(detail: &Detail) -> HashSet<&str> {
-    let items = detail.visible.iter().map(|row| &row.item);
-    items
-        .filter(|item| {
-            item.kind == "assistant_message" && item.str("phase") == Some("final_answer")
-        })
-        .filter_map(|item| item.str("messageId"))
-        .collect()
-}
-
 /// `deriveInFlightSteerAnswerIds`: what the agent answered to a steer, once it wrote again.
 fn steer_answers(entries: &[Entry]) -> HashSet<String> {
     let mut answers = HashSet::new();
@@ -180,10 +173,7 @@ fn steer_answers(entries: &[Entry]) -> HashSet<String> {
         if matches!(entry, Entry::Work(w) if w.item_type.as_deref() == Some("reasoning")) {
             continue;
         }
-        let reply = match entry {
-            Entry::Message(m) if m.role == "assistant" => Some(m.id.as_str()),
-            _ => None,
-        };
+        let reply = entry.reply().map(|message| message.id.as_str());
         if let Some(answer) = candidate.take().filter(|_| reply.is_some()) {
             answers.insert(answer.to_owned());
         }

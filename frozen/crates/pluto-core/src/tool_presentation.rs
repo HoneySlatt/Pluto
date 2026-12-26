@@ -7,6 +7,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::model::TurnItem;
+
 /// `T3McpToolDefinition`: `labels` are action, running, completed, detail.
 #[derive(Debug, PartialEq)]
 pub struct T3Tool {
@@ -32,7 +34,7 @@ pub const TOOLS: &[T3Tool] = &[
     T3Tool { name: "delegate_task", labels: ["Delegate", "Delegating", "Delegated", "a child task"], summary: "delegate", icon: "t3-code" },
     T3Tool { name: "task_status", labels: ["Get", "Getting", "Got", "delegated task status"], summary: "task-status", icon: "t3-code" },
     T3Tool { name: "task_cancel", labels: ["Cancel", "Canceling", "Requested cancellation of", "delegated task"], summary: "task-cancel", icon: "t3-code" },
-    T3Tool { name: "schedule_task", labels: ["Schedule", "Scheduling", "Scheduled", "a recurring task"], summary: "schedule-create", icon: "t3-code" },
+    T3Tool { name: "schedule_task", labels: ["Schedule", "Scheduling", "Scheduled", "a task"], summary: "schedule-create", icon: "t3-code" },
     T3Tool { name: "list_scheduled_tasks", labels: ["List", "Listing", "Listed", "scheduled tasks"], summary: "schedule-list", icon: "t3-code" },
     T3Tool { name: "update_scheduled_task", labels: ["Update", "Updating", "Updated", "a scheduled task"], summary: "schedule-update", icon: "t3-code" },
     T3Tool { name: "delete_scheduled_task", labels: ["Delete", "Deleting", "Requested deletion of", "a scheduled task"], summary: "schedule-delete", icon: "t3-code" },
@@ -110,9 +112,67 @@ pub const TOOLS: &[T3Tool] = &[
     T3Tool { name: "memory_update", labels: ["Update", "Updating", "Updated", "a memory"], summary: "memory-update", icon: "t3-code" },
     T3Tool { name: "memory_delete", labels: ["Delete", "Deleting", "Deleted", "a memory"], summary: "memory-delete", icon: "t3-code" },
     T3Tool { name: "code_run", labels: ["Run", "Running", "Ran", "Python"], summary: "code-run", icon: "t3-code" },
+    T3Tool { name: "link_pull_requests", labels: ["Link", "Linking", "Linked", "pull requests"], summary: "link-pr", icon: "pull-request" },
+    T3Tool { name: "unlink_pull_requests", labels: ["Unlink", "Unlinking", "Unlinked", "pull requests by state"], summary: "unlink-pr", icon: "pull-request" },
+    T3Tool { name: "list_issues", labels: ["List", "Listing", "Listed", "issues"], summary: "list-issues", icon: "t3-code" },
+    T3Tool { name: "read_issue", labels: ["Read", "Reading", "Read", "an issue"], summary: "read-issue", icon: "t3-code" },
+    T3Tool { name: "create_issue", labels: ["File", "Filing", "Filed", "an issue"], summary: "create-issue", icon: "t3-code" },
+    T3Tool { name: "comment_on_issue", labels: ["Comment on", "Commenting on", "Commented on", "an issue"], summary: "comment-issue", icon: "t3-code" },
+    T3Tool { name: "set_issue_state", labels: ["Change", "Changing", "Changed", "an issue's state"], summary: "set-issue-state", icon: "t3-code" },
+    T3Tool { name: "link_issue", labels: ["Link", "Linking", "Linked", "an issue"], summary: "link-issue", icon: "t3-code" },
+    T3Tool { name: "unlink_issue", labels: ["Unlink", "Unlinking", "Unlinked", "an issue"], summary: "unlink-issue", icon: "t3-code" },
+    T3Tool { name: "list_thread_issues", labels: ["Check", "Checking", "Checked", "linked issues"], summary: "list-thread-issues", icon: "t3-code" },
+    T3Tool { name: "pull_request_read", labels: ["Read", "Reading", "Read", "a pull request"], summary: "read-pr", icon: "pull-request" },
+    T3Tool { name: "pull_request_list", labels: ["List", "Listing", "Listed", "pull requests"], summary: "list-repo-prs", icon: "pull-request" },
+    T3Tool { name: "pull_request_create", labels: ["Open", "Opening", "Opened", "a pull request"], summary: "create-pr", icon: "pull-request" },
+    T3Tool { name: "pull_request_update", labels: ["Update", "Updating", "Updated", "a pull request"], summary: "update-pr", icon: "pull-request" },
+    T3Tool { name: "pull_request_respond", labels: ["Respond", "Responding", "Responded", "on a pull request"], summary: "respond-pr", icon: "pull-request" },
+    T3Tool { name: "pull_request_review", labels: ["Review", "Reviewing", "Reviewed", "a pull request"], summary: "review-pr", icon: "pull-request" },
+    T3Tool { name: "ci_logs", labels: ["Read", "Reading", "Read", "CI logs"], summary: "ci-logs", icon: "pull-request" },
+    T3Tool { name: "ci_rerun", labels: ["Re-run", "Re-running", "Re-ran", "CI"], summary: "ci-rerun", icon: "pull-request" },
+    T3Tool { name: "pull_request_merge", labels: ["Merge", "Merging", "Merged", "a pull request"], summary: "merge-pr", icon: "pull-request" },
+    T3Tool { name: "t3_background_wait", labels: ["Update", "Updating", "Updated", "background waits"], summary: "background-wait", icon: "t3-code" },
+    T3Tool { name: "t3_thread_force_stop", labels: ["Interrupt", "Interrupting", "Requested an interrupt of", "a T3 thread"], summary: "thread-interrupt", icon: "t3-code" },
+    T3Tool { name: "preview_act", labels: ["Use", "Using", "Used", "the preview browser"], summary: "browser", icon: "browser" },
+    T3Tool { name: "t3_queue", labels: ["Manage", "Managing", "Managed", "queued messages"], summary: "queue-edit", icon: "t3-code" },
+    T3Tool { name: "t3_pending_request", labels: ["Handle", "Handling", "Handled", "pending questions"], summary: "question-respond", icon: "t3-code" },
+    T3Tool { name: "t3_workflow", labels: ["Use", "Using", "Used", "workflow runs"], summary: "thread-send", icon: "t3-code" },
+    T3Tool { name: "t3_submit_output", labels: ["Submit", "Submitting", "Submitted", "the result"], summary: "thread-send", icon: "t3-code" },
+    T3Tool { name: "t3_thread_transfer", labels: ["Use", "Using", "Used", "thread transfers"], summary: "thread-fork", icon: "t3-code" },
+    T3Tool { name: "t3_thread_group", labels: ["Organize", "Organizing", "Organized", "a thread"], summary: "thread-organize", icon: "t3-code" },
+    T3Tool { name: "t3_thread_handoff", labels: ["Ask", "Asking", "Asked", "to move this thread to another environment"], summary: "thread-update", icon: "t3-code" },
+    T3Tool { name: "t3_environment_links", labels: ["List", "Listing", "Listed", "linked environments"], summary: "environment-links", icon: "t3-code" },
+    T3Tool { name: "t3_environment_link", labels: ["Ask to link", "Asking to link", "Asked to link", "an environment"], summary: "environment-link", icon: "t3-code" },
+    T3Tool { name: "t3_environment_unlink", labels: ["Forget", "Forgetting", "Forgot", "a linked environment"], summary: "environment-unlink", icon: "t3-code" },
+    T3Tool { name: "t3_theme_read", labels: ["Read", "Reading", "Read", "themes"], summary: "theme-read", icon: "t3-code" },
+    T3Tool { name: "t3_theme_set", labels: ["Set", "Setting", "Set", "the theme"], summary: "theme-set", icon: "t3-code" },
+    T3Tool { name: "t3_widget_set", labels: ["Set", "Setting", "Set", "a Home Screen widget"], summary: "widget-set", icon: "t3-code" },
+    T3Tool { name: "t3_widget_list", labels: ["List", "Listing", "Listed", "Home Screen widgets"], summary: "widget-list", icon: "t3-code" },
+    T3Tool { name: "t3_widget_delete", labels: ["Delete", "Deleting", "Deleted", "a Home Screen widget"], summary: "widget-delete", icon: "t3-code" },
+    T3Tool { name: "t3_mcp_servers_read", labels: ["List", "Listing", "Listed", "MCP servers"], summary: "mcp-server-list", icon: "t3-code" },
+    T3Tool { name: "t3_mcp_server_update", labels: ["Set up", "Setting up", "Set up", "an MCP server"], summary: "mcp-server-update", icon: "t3-code" },
+    T3Tool { name: "t3_thread_import", labels: ["Import", "Importing", "Imported", "a thread from another environment"], summary: "thread-create", icon: "t3-code" },
+    T3Tool { name: "send_to_user", labels: ["Send", "Sending", "Sent", "a message"], summary: "send-to-user", icon: "t3-code" },
+    T3Tool { name: "t3_feedback", labels: ["Write", "Writing", "Wrote", "T3 feedback"], summary: "feedback", icon: "t3-code" },
+    T3Tool { name: "tool_search", labels: ["Search", "Searching", "Searched", "T3 tools"], summary: "tool-search", icon: "t3-code" },
 ];
 
-const SERVERS: [&str; 3] = ["t3-code", "t3_code", "t3code"];
+/// `pull_request_list` given words to look for, and `t3_mcp_server_update` given no server: T3 names
+/// these calls apart.
+#[rustfmt::skip]
+static PULL_REQUEST_SEARCH: T3Tool = T3Tool { name: "pull_request_list", labels: ["Search", "Searching", "Searched", "pull requests"], summary: "search-repo-prs", icon: "pull-request" };
+#[rustfmt::skip]
+static MCP_SERVER_REMOVE: T3Tool = T3Tool { name: "t3_mcp_server_update", labels: ["Remove", "Removing", "Removed", "an MCP server"], summary: "mcp-server-remove", icon: "t3-code" };
+
+/// `T3_MCP_SERVER_ALIASES`. Codex reads the tools that it calls outside its scripts from a server of
+/// their own, "direct".
+const SERVERS: [&str; 5] = [
+    "t3-code",
+    "t3_code",
+    "t3code",
+    "t3-code-direct",
+    "t3_code_direct",
+];
 
 fn known(name: &str) -> Option<&'static T3Tool> {
     TOOLS.iter().find(|tool| tool.name == name)
@@ -178,6 +238,64 @@ pub fn t3_tool(value: &str) -> Option<&'static T3Tool> {
         .iter()
         .filter(|tool| label.ends_with(&format!("_{}", tool.name)))
         .max_by_key(|tool| tool.name.len())
+}
+
+/// `resolveT3McpToolDefinition` of one call: a tool that does several things takes the name of the
+/// one that `input` asks for.
+pub fn t3_call(name: &str, input: &Value) -> Option<&'static T3Tool> {
+    let tool = t3_tool(name)?;
+    if !matches!(
+        tool.name,
+        "preview_act"
+            | "t3_queue"
+            | "t3_pending_request"
+            | "t3_thread_transfer"
+            | "t3_thread_configure"
+            | "schedule_task"
+            | "t3_mcp_server_update"
+            | "pull_request_list"
+    ) {
+        return Some(tool);
+    }
+    let Some(input) = read_input(input) else {
+        return Some(tool);
+    };
+    let action = input.get("action").and_then(Value::as_str);
+    let does = match (tool.name, action) {
+        ("preview_act", Some(action)) => known(&format!("preview_{action}")),
+        ("t3_queue" | "t3_pending_request", Some(action)) => {
+            known(&format!("{}_{action}", tool.name))
+        }
+        ("t3_thread_transfer", Some("fork")) => known("t3_thread_fork"),
+        ("t3_thread_transfer", Some("merge_back")) => known("t3_thread_merge_back"),
+        ("t3_thread_transfer", Some("status")) => known("t3_thread_transfers"),
+        ("t3_thread_configure", _) if !input.contains_key("modelSelection") => {
+            known("t3_thread_configuration")
+        }
+        ("schedule_task", _) if input.contains_key("scheduledTaskId") => {
+            known("update_scheduled_task")
+        }
+        ("t3_mcp_server_update", _) if input.get("server") == Some(&Value::Null) => {
+            Some(&MCP_SERVER_REMOVE)
+        }
+        ("pull_request_list", _) if id(input.get("query")).is_some() => Some(&PULL_REQUEST_SEARCH),
+        _ => None,
+    };
+    Some(does.unwrap_or(tool))
+}
+
+/// What T3's tool `tool` hands back under `key` for the chat to show, once the call completed: from
+/// the call itself, or from a script of OpenCode's that made it (`extractHtmlRenderRef`,
+/// `sentMessageFromToolItem`).
+pub fn published<'a>(item: &'a TurnItem, tool: &str, key: &str) -> Option<&'a Value> {
+    let output = item.get("output");
+    let shown = &output[key];
+    if shown.is_null() || item.kind != "dynamic_tool" || item.status != "completed" {
+        return None;
+    }
+    let name = item.str("toolName")?;
+    let called = name == "execute" || t3_tool(name).is_some_and(|t3| t3.name == tool);
+    (called && output["isError"] != true).then_some(shown)
 }
 
 fn prefixed_tool(label: &str) -> Option<&str> {
@@ -330,6 +448,43 @@ pub fn t3_label(tool: &T3Tool, status: &str, input: &Value) -> String {
     match number.filter(|_| pr_action) {
         Some(number) => format!("{verb} PR #{number}"),
         None => format!("{verb} {detail}"),
+    }
+}
+
+/// `t3ToolOutcomeLabel`: what a completed call did instead of what its name says, such as a pull
+/// request that waits to merge.
+pub fn t3_outcome(tool: &T3Tool, input: &Value, output: &Value) -> Option<String> {
+    let of_a_list = matches!(tool.summary, "write-pr-guides" | "ci-rerun");
+    if !of_a_list && !matches!(tool.summary, "create-pr" | "merge-pr") {
+        return None;
+    }
+    let result = read_result(output).0.unwrap_or_default();
+    let list = |key: &str| result.get(key).and_then(Value::as_array);
+    let otherwise = match tool.summary {
+        "create-pr" => result.get("created") == Some(&Value::Bool(false)),
+        "merge-pr" => waits_to_merge(&read_input(input).unwrap_or_default(), &result),
+        "write-pr-guides" => {
+            list("guides").is_some_and(|guides| guides.iter().any(|g| g["outcome"] == "failed"))
+        }
+        _ => list("checks").is_some_and(|checks| {
+            checks.is_empty() || checks.iter().any(|check| check["rerun"] != true)
+        }),
+    };
+    otherwise.then(|| {
+        let call = SummaryCall {
+            input: input.clone(),
+            output: output.clone(),
+            outcome: "completed",
+        };
+        summarize_t3_calls(tool.summary, &[call]).0
+    })
+}
+
+/// Whether a call of `pull_request_merge` left its pull request waiting for its checks.
+fn waits_to_merge(input: &Map<String, Value>, output: &Map<String, Value>) -> bool {
+    match output.get("state") {
+        Some(state) => state != "merged",
+        None => input.get("auto") == Some(&Value::Bool(true)),
     }
 }
 
@@ -683,6 +838,43 @@ pub fn summarize_t3_calls(action: &str, calls: &[SummaryCall]) -> (String, usize
         .collect::<std::collections::HashSet<_>>()
         .len();
     let threads = |ids: &[Option<String>]| quantity(count_entities(ids), "thread", None);
+    let each = |past: &str, infinitive: &str, noun: &str| {
+        phrase(past, infinitive, &quantity(selected.len(), noun, None))
+    };
+    let again = |past: &str, infinitive: &str, object: &str| {
+        phrase(past, infinitive, &format!("{object} {times}"))
+    };
+    // `pullRequestCount`: a call names one pull request, or says how many it found; a result too
+    // long to keep lost its count.
+    let pull_requests = |past: &str, infinitive: &str, key: &str| {
+        let named =
+            |call: &Call| call.input.contains_key("url") || call.input.contains_key("number");
+        let count = selected.iter().map(|call| match call.output.get(key) {
+            Some(Value::Number(count)) => count.as_u64(),
+            _ => named(call).then_some(1),
+        });
+        let count: Option<u64> = count.sum();
+        let object = count.map_or("pull requests".to_owned(), |count| {
+            quantity(
+                usize::try_from(count).unwrap_or(usize::MAX),
+                "pull request",
+                None,
+            )
+        });
+        phrase(past, infinitive, &object)
+    };
+    // One server per environment and project: the same name elsewhere is another.
+    let mcp_servers = || {
+        let ids: Vec<Option<String>> = selected
+            .iter()
+            .map(|call| {
+                let part = |key: &str| id(call.input.get(key)).unwrap_or_default();
+                id(call.input.get("name"))
+                    .map(|name| format!("{}\n{}\n{name}", part("environmentId"), part("projectId")))
+            })
+            .collect();
+        quantity(count_entities(&ids), "MCP server", None)
+    };
     let label = match action {
         "thread-send" => {
             let messages = count_entities(
@@ -934,16 +1126,73 @@ pub fn summarize_t3_calls(action: &str, calls: &[SummaryCall]) -> (String, usize
                 },
             )
         }
-        "link-pr" => phrase(
-            "Linked",
-            "link",
-            &quantity(selected.len(), "pull request", None),
-        ),
-        "unlink-pr" => phrase(
-            "Unlinked",
-            "unlink",
-            &quantity(selected.len(), "pull request", None),
-        ),
+        "link-pr" => pull_requests("Linked", "link", "linkedCount"),
+        "unlink-pr" => pull_requests("Unlinked", "unlink", "unlinkedCount"),
+        "read-pr" => each("Read", "read", "pull request"),
+        "list-repo-prs" => again("Listed", "list", "pull requests"),
+        "search-repo-prs" => again("Searched", "search", "pull requests"),
+        "update-pr" => each("Updated", "update", "pull request"),
+        "respond-pr" => again("Responded", "respond", "on pull requests"),
+        "review-pr" => each("Reviewed", "review", "pull request"),
+        "create-pr" => {
+            let found = |c: &&&Call| c.output.get("created") == Some(&Value::Bool(false));
+            let found = completed.iter().filter(found).count();
+            let opened = selected.len() - found;
+            match (opened, found) {
+                (_, 0) => each("Opened", "open", "pull request"),
+                (0, _) => format!("Found {}", quantity(found, "open pull request", None)),
+                _ => format!(
+                    "Opened {}, found {found} open",
+                    quantity(opened, "pull request", None)
+                ),
+            }
+        }
+        "merge-pr" => {
+            let waits = |c: &&&Call| waits_to_merge(&c.input, &c.output);
+            let queued = completed.iter().filter(waits).count();
+            let merged = selected.len() - queued;
+            match (merged, queued) {
+                (_, 0) => each("Merged", "merge", "pull request"),
+                (0, _) => format!("Queued {} to merge", quantity(queued, "pull request", None)),
+                _ => format!(
+                    "Merged {}, queued {queued}",
+                    quantity(merged, "pull request", None)
+                ),
+            }
+        }
+        "ci-logs" => again("Read", "read", "CI logs"),
+        "ci-rerun" => {
+            // A host can refuse a check, such as one outside its CI.
+            let checks = |c: &&&Call| c.output.get("checks").and_then(Value::as_array).cloned();
+            let lists: Vec<Vec<Value>> = completed.iter().filter_map(|c| checks(&c)).collect();
+            let all = lists.iter().map(Vec::len).sum::<usize>();
+            let rerun = lists
+                .iter()
+                .flatten()
+                .filter(|c| c["rerun"] == true)
+                .count();
+            let refused = all - rerun;
+            failed_count += refused;
+            match (rerun, refused) {
+                (0, 0) if lists.is_empty() => again("Re-ran", "re-run", "CI"),
+                (0, 0) => "Found no failed checks to re-run".to_owned(),
+                (0, _) => format!("Could not re-run {}", quantity(refused, "check", None)),
+                (_, 0) => format!("Re-ran {}", quantity(rerun, "check", None)),
+                _ => format!(
+                    "Re-ran {}, {refused} refused",
+                    quantity(rerun, "check", None)
+                ),
+            }
+        }
+        "list-issues" => again("Listed", "list", "issues"),
+        "read-issue" => each("Read", "read", "issue"),
+        "create-issue" => each("Filed", "file", "issue"),
+        "comment-issue" => each("Commented on", "comment on", "issue"),
+        "set-issue-state" => each("Changed the state of", "change the state of", "issue"),
+        "link-issue" => each("Linked", "link", "issue"),
+        "unlink-issue" => each("Unlinked", "unlink", "issue"),
+        "list-thread-issues" if selected.len() == 1 => phrase("Checked", "check", "linked issues"),
+        "list-thread-issues" => again("Checked", "check", "linked issues"),
         "watch-pr" => phrase(
             "Watching",
             "watch",
@@ -1036,6 +1285,33 @@ pub fn summarize_t3_calls(action: &str, calls: &[SummaryCall]) -> (String, usize
             &quantity(selected.len(), "memory", Some("memories")),
         ),
         "code-run" => phrase("Ran", "run", &format!("Python {times}")),
+        "send-to-user" => each("Sent", "send", "message"),
+        "feedback" => each("Wrote", "write", "T3 feedback report"),
+        "tool-search" => again("Searched", "search", "T3 tools"),
+        "background-wait" => again("Updated", "update", "background waits"),
+        "theme-read" => again("Checked", "check", "themes"),
+        "theme-set" => again("Set", "set", "the theme"),
+        "widget-list" => again("Listed", "list", "Home Screen widgets"),
+        "widget-set" | "widget-delete" => {
+            let widgets = match selected.len() {
+                1 => "a Home Screen widget",
+                _ => "Home Screen widgets",
+            };
+            match action {
+                "widget-set" => again("Set", "set", widgets),
+                _ => again("Deleted", "delete", widgets),
+            }
+        }
+        "mcp-server-list" => again("Checked", "check", "MCP servers"),
+        "mcp-server-update" => phrase("Set up", "set up", &mcp_servers()),
+        "mcp-server-remove" => phrase("Removed", "remove", &mcp_servers()),
+        "environment-links" => again("Listed", "list", "linked environments"),
+        "environment-link" => each("Asked to link", "ask to link", "environment"),
+        "environment-unlink" => phrase(
+            "Forgot",
+            "forget",
+            &counted("environmentId", "linked environment", None),
+        ),
         _ => phrase("Used", "use", &format!("tools {times}")),
     };
     (label, failed_count)
@@ -1067,7 +1343,7 @@ mod tests {
         }
         assert!(t3_tool("mcp__github__delegate_task").is_none());
         assert!(t3_tool("read_file").is_none());
-        assert_eq!(TOOLS.len(), 89);
+        assert_eq!(TOOLS.len(), 132);
     }
 
     #[test]
@@ -1094,6 +1370,83 @@ mod tests {
         assert!(!t3_result_failed(
             &json!({"content": [{"type": "text", "text": "ok"}]})
         ));
+    }
+
+    /// Every tool that T3 v0.1.17 gives its agents (`T3_MCP_TOOL_DEFINITIONS`), beside those of the
+    /// servers before it: none shows as `mcp__t3-code__ci_logs`.
+    #[test]
+    fn every_tool_of_the_server_has_a_name() {
+        let nameless: Vec<&str> = [
+            "ci_logs",
+            "ci_rerun",
+            "comment_on_issue",
+            "create_issue",
+            "link_issue",
+            "link_pull_requests",
+            "list_issues",
+            "list_thread_issues",
+            "preview_act",
+            "pull_request_create",
+            "pull_request_list",
+            "pull_request_merge",
+            "pull_request_read",
+            "pull_request_respond",
+            "pull_request_review",
+            "pull_request_update",
+            "read_issue",
+            "send_to_user",
+            "set_issue_state",
+            "t3_background_wait",
+            "t3_environment_link",
+            "t3_environment_links",
+            "t3_environment_unlink",
+            "t3_feedback",
+            "t3_mcp_server_update",
+            "t3_mcp_servers_read",
+            "t3_pending_request",
+            "t3_queue",
+            "t3_submit_output",
+            "t3_theme_read",
+            "t3_theme_set",
+            "t3_thread_force_stop",
+            "t3_thread_group",
+            "t3_thread_handoff",
+            "t3_thread_import",
+            "t3_thread_transfer",
+            "t3_widget_delete",
+            "t3_widget_list",
+            "t3_widget_set",
+            "t3_workflow",
+            "tool_search",
+            "unlink_issue",
+            "unlink_pull_requests",
+        ]
+        .into_iter()
+        .filter(|name| t3_tool(&format!("mcp__t3-code__{name}")).is_none())
+        .collect();
+        assert!(
+            nameless.is_empty(),
+            "{} without a name: {nameless:?}",
+            nameless.len()
+        );
+    }
+
+    /// A group of any of them says what they did, not "Used tools 2 times".
+    #[test]
+    fn every_tool_has_words_for_a_group() {
+        let calls = [(); 2].map(|()| SummaryCall {
+            input: json!({}),
+            output: json!({}),
+            outcome: "completed",
+        });
+        let wordless =
+            |tool: &&T3Tool| summarize_t3_calls(tool.summary, &calls).0 == "Used tools 2 times";
+        let wordless: Vec<&str> = TOOLS
+            .iter()
+            .filter(wordless)
+            .map(|tool| tool.name)
+            .collect();
+        assert!(wordless.is_empty(), "{wordless:?}");
     }
 
     #[test]

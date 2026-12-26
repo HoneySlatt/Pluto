@@ -317,6 +317,8 @@ pub struct App {
     pub(crate) notice_busy: std::collections::HashSet<String>,
     /// The Stops that the threads on screen have not finished.
     pub(crate) run_stops: panes::PerThread<Option<crate::ui::force_stop::RunStop>>,
+    /// What the context of the threads on screen holds.
+    pub(crate) context_readings: panes::PerThread<Option<crate::ui::context_meter::Reading>>,
     /// Thread errors dismissed for the run, by thread and message.
     pub(crate) dismissed_thread_errors: std::collections::HashSet<String>,
     pub(crate) favorite_models: std::collections::BTreeSet<String>,
@@ -996,6 +998,7 @@ impl App {
             restoring_branch: None,
             notice_busy: Default::default(),
             run_stops: Default::default(),
+            context_readings: Default::default(),
             dismissed_thread_errors: Default::default(),
             favorite_models: Default::default(),
             panels: panels_from_json(
@@ -2255,6 +2258,7 @@ impl App {
         self.recent = Default::default();
         self.subagents = Default::default();
         self.run_stops = Default::default();
+        self.context_readings = Default::default();
         self.announcer.forget_server();
         self.thread_retry.clear();
         self.streams.clear();

@@ -3,10 +3,14 @@
 //! `projectedWorkEntry`); rows fold settled runs and group tool calls like
 //! `MessagesTimeline.logic.ts` (`deriveTurnFolds`, `deriveMessagesTimelineRows`).
 //! Pages published with `html_render` show where the call happened and stay
-//! out of folds (`kind: "html-render"`).
+//! out of folds (`kind: "html-render"`). What an agent sent with `send_to_user`
+//! is a message of its own (`MessageNotes::sent`), whole, that nothing hides.
+//! The replies that say something beside the last one stay out of folds too
+//! (`kept_replies`).
 //! Lifecycle items (`V2LifecycleRow.tsx`) are event rows, drawn by
 //! `ui/lifecycle.rs`; adjacent subagents of a provider turn share one, and
-//! subagents fold with their turn once none of the batch works.
+//! subagents fold with their turn once none of the batch works, but for one
+//! that failed.
 //! A working turn's trailing calls become one live row (`work-live`, drawn
 //! by `ui/live_activity.rs`), or "Thinking" (`thinking`).
 //! Compactions are dividers (`context-compaction`), and the output of an
@@ -20,11 +24,15 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::model::{Detail, RunAttempt, RunSummary, Thread, TurnItem};
+use crate::tool_presentation::{t3_result_failed, t3_tool};
 
+mod kept_replies;
 pub mod notices;
 mod run_changes;
 mod visibility;
 
+use kept_replies::kept_replies;
+use notices::Phase;
 use visibility::{Answering, turn_ended};
 
 pub(crate) use run_changes::relative_folder;
@@ -59,6 +67,13 @@ pub struct Message {
     /// The turn item's status (`failed`, `interrupted`, `completed`…).
     pub status: String,
     pub notes: notices::MessageNotes,
+}
+
+impl Message {
+    /// `isBlankSettledReply`: it ended without a word or a file.
+    fn is_blank(&self) -> bool {
+        !self.streaming && self.attachments.is_empty() && self.text.trim().is_empty()
+    }
 }
 
 /// `resolveUserMessagePresentation`: the sender of a user message, and its
@@ -140,7 +155,8 @@ pub struct WorkEntry {
     /// `sourceActivityKind` (`runtime.warning`, `runtime.error`,
     /// `context-compaction`), or `event` for a lifecycle item shown as work.
     pub source_kind: String,
-    pub question: Option<QuestionAnswer>,
+    /// The questions that the user answered.
+    pub question: Option<Vec<QuestionAnswer>>,
     pub item: Option<Arc<TurnItem>>,
 }
 
@@ -207,17 +223,35 @@ impl Entry {
         }
     }
 
+    /// What the agent wrote in its turn: not a prompt, nor what it sent with a tool.
+    fn reply(&self) -> Option<&Message> {
+        match self {
+            Entry::Message(m) if m.role == "assistant" && !m.notes.sent => Some(m),
+            _ => None,
+        }
+    }
+
+    /// `timelineEntryIsSteer`.
+    fn is_steer(&self) -> bool {
+        matches!(self, Entry::Message(m) if m.role == "user"
+            && matches!(m.input_intent.as_deref(), Some("steer" | "promoted_queued_to_steer")))
+    }
+
+    /// Whether it shows where it happened rather than among the calls and the replies of its turn:
+    /// a card, a page, a plan, or what the agent sent.
+    fn stands_alone(&self) -> bool {
+        match self {
+            Entry::Message(m) => m.notes.sent,
+            Entry::Work(w) => w.source_kind == "event",
+            Entry::Plan(_) | Entry::HtmlRender(_) | Entry::McpApp(_) => true,
+        }
+    }
+
     /// `timelineEntryStartsResponse`: a prompt or a wake starts a response;
     /// a steer continues the current one.
     fn starts_response(&self) -> bool {
         match self {
-            Entry::Message(m) => {
-                m.role == "user"
-                    && !matches!(
-                        m.input_intent.as_deref(),
-                        Some("steer" | "promoted_queued_to_steer")
-                    )
-            }
+            Entry::Message(m) => m.role == "user" && !self.is_steer(),
             Entry::Work(w) => w.item_type.as_deref() == Some("notification"),
             Entry::Plan(_) | Entry::HtmlRender(_) | Entry::McpApp(_) => false,
         }
@@ -240,11 +274,11 @@ impl Entry {
             Entry::Work(w) if w.source_kind == "event" && !persistent_card(w) && !subagent(w) => {
                 None
             }
-            Entry::Message(m) if m.role == "assistant" => {
-                m.run_id.as_deref().or(runless).map(str::to_owned)
-            }
             Entry::Work(w) => w.run_id.as_deref().or(runless).map(str::to_owned),
-            _ => None,
+            _ => {
+                let run = self.reply()?.run_id.as_deref();
+                run.or(runless).map(str::to_owned)
+            }
         }
     }
 
@@ -366,75 +400,82 @@ fn text(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Question/answer summary of an answered user-input request.
+/// A question that the user answered with others, as `questionAnswerEntries` lists them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuestionAnswer {
-    pub questions: Vec<String>,
-    pub answers: Vec<String>,
+    /// Empty when the server no longer has it.
+    pub question: String,
+    /// None when the user left this one without an answer.
+    pub answer: Option<String>,
 }
 
-fn answer_text(value: &Value) -> String {
+/// `getQuestionAnswerText`: an option that has a value of its own was sent as that value.
+fn answer_text(value: &Value, options: &Value) -> String {
     match value {
-        Value::String(s) => s.clone(),
-        Value::Array(list) => list
-            .iter()
-            .map(answer_text)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(map) => map.get("answers").map(answer_text).unwrap_or_default(),
+        Value::String(text) => {
+            let mut options = options.as_array().into_iter().flatten();
+            let option = options.find(|option| option["value"] == *value);
+            let label = option.and_then(|option| option["label"].as_str());
+            label.unwrap_or(text).to_owned()
+        }
+        Value::Array(list) => {
+            let texts = list.iter().map(|one| answer_text(one, options));
+            let texts: Vec<String> = texts.filter(|text| !text.is_empty()).collect();
+            texts.join(", ")
+        }
+        Value::Object(map) => map
+            .get("answers")
+            .map(|answers| answer_text(answers, options))
+            .unwrap_or_default(),
         _ => String::new(),
     }
 }
 
-/// A `user_input_request` item's `questionAnswer`, with option values shown
-/// by their labels.
-fn question_answer(item: &TurnItem) -> Option<QuestionAnswer> {
-    let answer = item.get("questionAnswer");
-    if !answer.is_object() {
+/// A `user_input_request` item's questions in the order they were asked, each with its own answer:
+/// the server keeps the answers by the questions' ids. None while nobody answered.
+fn question_answers(item: &TurnItem) -> Option<Vec<QuestionAnswer>> {
+    let given = item.get("questionAnswer");
+    if !given.is_object() {
         return None;
     }
-    let questions = item
-        .get("questions")
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let label = |qid: &str, text: String| {
-        questions
-            .iter()
-            .find(|q| q["id"] == qid)
-            .and_then(|q| q["options"].as_array())
-            .and_then(|options| {
-                options
-                    .iter()
-                    .find(|o| o["value"].as_str() == Some(text.as_str()))
-            })
-            .and_then(|o| o["label"].as_str().map(str::to_owned))
-            .unwrap_or(text)
-    };
-    let answers = answer["answers"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(qid, value)| label(qid, answer_text(value)))
-        .filter(|s| !s.is_empty())
-        .collect();
-    let mut texts: Vec<String> = questions
+    let questions = item.get("questions").as_array();
+    let questions = questions.map(Vec::as_slice).unwrap_or_default();
+    let mut ids: Vec<&str> = Vec::new();
+    // What was answered shows even when the server lost its question.
+    let known = ["questionTextById", "answers", "attachmentsByQuestionId"];
+    let known = known.iter().filter_map(|key| given[*key].as_object());
+    let asked = questions
         .iter()
-        .filter_map(|q| q["question"].as_str().map(str::to_owned))
-        .collect();
-    if texts.is_empty()
-        && let Some(by_id) = answer["questionTextById"].as_object()
-    {
-        texts = by_id
-            .values()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect();
+        .filter_map(|question| question["id"].as_str());
+    for id in asked.chain(known.flat_map(|by_id| by_id.keys().map(String::as_str))) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
     }
-    Some(QuestionAnswer {
-        questions: texts,
-        answers,
-    })
+    let answers = ids.into_iter().map(|id| {
+        let question = questions.iter().find(|question| question["id"] == id);
+        let question = question.unwrap_or(&Value::Null);
+        let asked = text(&given["questionTextById"][id]).or_else(|| text(&question["question"]));
+        let value = &given["answers"][id];
+        let none_selected = question["multiSelect"] == true
+            && question["required"] != true
+            && value.as_array().is_some_and(Vec::is_empty);
+        let said = if none_selected {
+            "None selected".to_owned()
+        } else {
+            answer_text(value, &question["options"])
+        };
+        let files = given["attachmentsByQuestionId"][id].as_array();
+        let files = files.into_iter().flatten();
+        let files = files.filter_map(|file| file["name"].as_str());
+        let parts = std::iter::once(said.as_str()).chain(files);
+        let parts: Vec<&str> = parts.filter(|part| !part.trim().is_empty()).collect();
+        QuestionAnswer {
+            question: asked.unwrap_or_default(),
+            answer: (!parts.is_empty()).then(|| parts.join(", ")),
+        }
+    });
+    Some(answers.collect())
 }
 
 /// `projectedWorkEntryStatus`.
@@ -444,6 +485,7 @@ fn lifecycle_status(item: &TurnItem) -> &'static str {
         "completed" => "completed",
         "idle" => "idle",
         "failed" => "failed",
+        _ if item.str("toolNonExecutionKind") == Some("declined") => "declined",
         _ => "stopped",
     }
 }
@@ -744,7 +786,7 @@ fn work_entry(item: &Arc<TurnItem>, created_at: &str) -> WorkEntry {
                 .map(str::to_owned);
         }
         "user_input_request" => {
-            entry.question = question_answer(item);
+            entry.question = question_answers(item);
             entry.label = or(if entry.question.is_some() {
                 "Answered questions".into()
             } else {
@@ -885,6 +927,50 @@ fn program_within(command: &str, depth: usize) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// `workEntryCommandDescription`: what the agent says its command is for, after how it goes.
+fn described_command(entry: &WorkEntry) -> Option<String> {
+    let item = entry.item.as_ref();
+    let item = item.filter(|item| item.kind == "command_execution")?;
+    let description = text(item.get("description"))?;
+    let state = match entry.status.as_deref() {
+        Some("declined") => "Declined",
+        Some("stopped") => "Stopped",
+        Some("inProgress") => "Running",
+        _ if indicates_failure(entry) => "Failed",
+        _ => return Some(description),
+    };
+    Some(format!("{state} · {description}"))
+}
+
+/// `workEntryFileLabel`: what was done to the one file of a change. None for a move or a deletion,
+/// nor when the server does not say.
+pub fn changed_file(entry: &WorkEntry) -> Option<String> {
+    let item = entry.item.as_ref().filter(|i| i.kind == "file_change")?;
+    let [path] = entry.changed_files.as_slice() else {
+        return None;
+    };
+    // `fileChangeOperation`: the change listed, before what the item says of itself.
+    let change = &item.get("changes")[0];
+    let moved = change["oldPath"].as_str().is_some_and(|old| old != path);
+    let creates = match change["operation"].as_str().or(item.str("operation"))? {
+        "create" | "add" => true,
+        "edit" | "modify" | "update" if !moved => false,
+        _ => return None,
+    };
+    let verb = match (entry.status.as_deref()?, creates) {
+        ("declined", _) => "Declined ·",
+        ("stopped", _) => "Stopped ·",
+        ("failed", true) => "Failed to create",
+        ("failed", false) => "Failed to edit",
+        ("inProgress", true) => "Creating",
+        ("inProgress", false) => "Editing",
+        ("completed", true) => "Created",
+        ("completed", false) => "Edited",
+        _ => return None,
+    };
+    Some(format!("{verb} {path}"))
+}
+
 /// `liveWorkEntryLabel`: what the live row says the call does or did.
 pub fn live_label(entry: &WorkEntry, active: bool) -> String {
     let status = live_status(entry, active);
@@ -903,6 +989,9 @@ pub fn live_label(entry: &WorkEntry, active: bool) -> String {
         });
     }
     if let Some((label, _)) = t3_presentation(entry, Some(status)) {
+        return label;
+    }
+    if let Some(label) = described_command(entry) {
         return label;
     }
     if let Some(command) = entry
@@ -1056,29 +1145,36 @@ fn superseded<'a>(attempts: &Attempts<'a>, entry: &Entry) -> Option<&'a RunAttem
         .filter(|a| a.status == "superseded")
 }
 
-/// `completeSupersededReplyEntryIds`: a superseded attempt's last output,
-/// when it is an answer that completed before the steer replaced it.
-fn complete_superseded_replies(entries: &[Entry], attempts: &Attempts) -> HashSet<String> {
+/// `retainedAssistantReplyEntryIds`: the replies that their agent said were its last word, and
+/// from one that says nothing of its replies, a superseded attempt's last output, when it is an
+/// answer that completed before the steer replaced it.
+fn finished_replies(entries: &[Entry], attempts: &Attempts) -> HashSet<String> {
     let mut last: HashMap<&str, &Entry> = HashMap::new();
+    let mut finished = HashSet::new();
     for entry in entries {
+        if let Some(reply) = entry.reply()
+            && reply.notes.phase == Some(Phase::FinalAnswer)
+        {
+            finished.insert(reply.id.clone());
+        }
         let Some(attempt) = superseded(attempts, entry) else {
             continue;
         };
         let output = match entry {
-            Entry::Message(m) => m.role != "user",
             Entry::Work(w) => !matches!(
                 w.item_type.as_deref(),
                 Some("system_notice" | "notification")
             ),
-            _ => false,
+            _ => entry.reply().is_some(),
         };
         if output {
             last.insert(attempt.id.as_str(), entry);
         }
     }
-    last.into_values()
+    let completed = last
+        .into_values()
         .filter(|entry| {
-            let Entry::Message(message) = entry else {
+            let Some(message) = entry.reply().filter(|m| m.notes.phase.is_none()) else {
                 return false;
             };
             let Some((attempt, item)) = attempts.get(entry.id()) else {
@@ -1091,8 +1187,9 @@ fn complete_superseded_replies(entries: &[Entry], attempts: &Attempts) -> HashSe
                 && item.status == "completed"
                 && matches!((completed, superseded_at), (Some(done), Some(cut)) if done < cut)
         })
-        .map(|entry| entry.id().to_owned())
-        .collect()
+        .map(|entry| entry.id().to_owned());
+    finished.extend(completed);
+    finished
 }
 
 /// `SupersededAttemptFold`.
@@ -1103,15 +1200,15 @@ struct AttemptFold {
 
 /// `deriveSupersededAttemptFolds`: the output of an attempt a steer cut off,
 /// anchored at its first entry. Prompts, published pages, linked resources,
-/// working children and finished answers stay out.
+/// what the agent sent, the children in sight and finished answers stay out.
 fn attempt_folds(
     entries: &[Entry],
     attempts: &Attempts,
     failed: &HashSet<String>,
-    complete: &HashSet<String>,
+    finished: &HashSet<String>,
 ) -> BTreeMap<String, AttemptFold> {
-    let live = live_subagent_ids(entries);
-    let complete_attempts: HashSet<&str> = complete
+    let in_sight = subagents_in_sight(entries);
+    let finished_attempts: HashSet<&str> = finished
         .iter()
         .filter_map(|id| attempts.get(id).map(|(a, _)| a.id.as_str()))
         .collect();
@@ -1121,13 +1218,13 @@ fn attempt_folds(
         let Some(attempt) = superseded(attempts, entry) else {
             continue;
         };
-        let kept = complete_attempts.contains(attempt.id.as_str())
+        let kept = finished_attempts.contains(attempt.id.as_str())
             || failed.contains(&attempt.run_id)
-            || matches!(entry, Entry::Message(m) if m.role == "user")
+            || matches!(entry, Entry::Message(m) if m.role == "user" || m.notes.sent)
             || matches!(entry, Entry::HtmlRender(_) | Entry::McpApp(_))
             || matches!(entry, Entry::Work(w) if persistent_card(w)
                 || w.item_type.as_deref() == Some("system_notice"))
-            || live.contains(entry.id());
+            || in_sight.contains(entry.id());
         if kept {
             continue;
         }
@@ -1198,22 +1295,20 @@ fn provider_turn(entry: &WorkEntry) -> Option<&str> {
     entry.item.as_ref()?.provider_turn_id.as_deref()
 }
 
-/// `liveSubagentCardEntryIds`: a batch of adjacent subagent cards from one
-/// provider turn stays out of its fold while any of them still works.
-fn live_subagent_ids(entries: &[Entry]) -> HashSet<String> {
+/// The subagents that no fold hides: one that failed, and `liveSubagentCardEntryIds`, a batch of
+/// adjacent cards from one provider turn while any of them still works.
+fn subagents_in_sight(entries: &[Entry]) -> HashSet<String> {
     let mut visible = HashSet::new();
     let mut batch: Vec<&WorkEntry> = Vec::new();
     let mut flush = |batch: &mut Vec<&WorkEntry>| {
+        let status = |w: &WorkEntry| w.item.as_ref().map(|item| item.status.clone());
         let live = batch.iter().any(|w| {
-            matches!(
-                w.item.as_ref().map(|i| i.status.as_str()),
-                Some("pending" | "running" | "waiting")
-            )
+            let status = status(w);
+            matches!(status.as_deref(), Some("pending" | "running" | "waiting"))
         });
-        if live {
-            visible.extend(batch.iter().map(|w| w.id.clone()));
-        }
-        batch.clear();
+        let shown = batch.drain(..);
+        let shown = shown.filter(|w| live || status(w).as_deref() == Some("failed"));
+        visible.extend(shown.map(|w| w.id.clone()));
     };
     for entry in entries {
         let Entry::Work(w) = entry else {
@@ -1239,12 +1334,18 @@ fn live_subagent_ids(entries: &[Entry]) -> HashSet<String> {
 /// `deriveTimelineEntriesFromVisibleTurnItems`, in the order the server
 /// committed. A run's interrupt request is bookkeeping its result repeats.
 fn entries(detail: &Detail) -> Vec<Entry> {
-    let folded_answers: HashSet<String> = detail
+    // The answers that their question shows, with the run that asked it.
+    let folded_answers: HashMap<String, Option<&str>> = detail
         .visible
         .iter()
         .filter(|row| row.item.kind == "user_input_request")
-        .filter_map(|row| row.item.get("questionAnswer")["requestId"].as_str())
-        .map(|id| format!("async-answer:{id}"))
+        .filter_map(|row| {
+            let request = row.item.get("questionAnswer")["requestId"].as_str()?;
+            Some((
+                format!("async-answer:{request}"),
+                row.item.run_id.as_deref(),
+            ))
+        })
         .collect();
     let plans: HashMap<&str, &str> = detail
         .plans
@@ -1263,7 +1364,10 @@ fn entries(detail: &Detail) -> Vec<Entry> {
             continue;
         }
         let message_id = item.str("messageId").unwrap_or_default();
-        if item.kind == "user_message" && folded_answers.contains(message_id) {
+        // One that started a later run is that run's prompt.
+        if item.kind == "user_message"
+            && folded_answers.get(message_id) == Some(&item.run_id.as_deref())
+        {
             continue;
         }
         let created_at = item
@@ -1276,6 +1380,23 @@ fn entries(detail: &Detail) -> Vec<Entry> {
                 run_id: item.run_id.clone(),
                 created_at,
                 render,
+            }));
+            continue;
+        }
+        if let Some(text) = notices::sent_to_user(item) {
+            out.push(Entry::Message(Message {
+                id: item.id.clone(),
+                role: "assistant".into(),
+                text: text.to_owned(),
+                run_id: item.run_id.clone(),
+                created_at,
+                updated_at: item.updated_at.clone(),
+                status: item.status.clone(),
+                notes: notices::MessageNotes {
+                    sent: true,
+                    ..Default::default()
+                },
+                ..Default::default()
             }));
             continue;
         }
@@ -1375,7 +1496,36 @@ fn entries(detail: &Detail) -> Vec<Entry> {
             _ => out.push(Entry::Work(work_entry(item, &created_at))),
         }
     }
-    out
+    without_blank_replies(out)
+}
+
+/// `turnItemIsWithdrawnReply` and `withoutSupersededBlankReplies`: drops the replies that have
+/// nothing to show, one that the provider withdrew, and any other once its run said something.
+fn without_blank_replies(mut entries: Vec<Entry>) -> Vec<Entry> {
+    let blank = |entry: &Entry| entry.reply().is_some_and(Message::is_blank);
+    if !entries.iter().any(blank) {
+        return entries;
+    }
+    // Unlike T3, what the agent sent with a tool counts: "(empty response)" under it is false.
+    let answered: HashSet<String> = entries
+        .iter()
+        .filter(|entry| !blank(entry))
+        .filter_map(|entry| match entry {
+            Entry::Message(message) if message.role == "assistant" => message.run_id.clone(),
+            _ => None,
+        })
+        .collect();
+    entries.retain(|entry| match entry.reply() {
+        Some(reply) if reply.is_blank() => {
+            let answered = reply
+                .run_id
+                .as_ref()
+                .is_some_and(|run| answered.contains(run));
+            reply.status != "cancelled" && !answered
+        }
+        _ => true,
+    });
+    entries
 }
 
 /// `planItemTime`: when the plan's latest item changed.
@@ -1463,39 +1613,26 @@ fn output_indicates_failure(text: &str) -> bool {
     })
 }
 
-/// `workEntryDisplayIndicatesToolFailure`: the rendered output, not the
-/// user's command, says the call failed. T3 MCP tool results are not read.
+/// `workEntryDisplayIndicatesToolFailure`: the server says that it failed, or the call's result
+/// does. What it was asked (a pattern, a command to approve) and what an agent says (a thought, a
+/// subagent's report) may name an error that nobody met: neither is read, where T3 reads some.
 pub fn indicates_failure(entry: &WorkEntry) -> bool {
     if entry.tone == "error" || matches!(entry.status.as_deref(), Some("failed" | "declined")) {
         return true;
     }
-    if !is_tool_like(entry) {
-        return false;
-    }
-    if let Some(item) = entry
-        .item
-        .as_ref()
-        .filter(|i| i.kind == "command_execution")
-    {
-        if item.flag("outputIndicatesFailure")
-            || item.get("exitCode").as_i64().is_some_and(|code| code != 0)
-        {
-            return true;
+    let command = |item: &&Arc<TurnItem>| item.kind == "command_execution";
+    if let Some(item) = entry.item.as_ref().filter(command) {
+        // What a command prints may speak of an error that it only read.
+        if let Some(code) = item.get("exitCode").as_i64() {
+            return code != 0;
         }
-        if let Some(output) = item.str("output") {
-            let end = output
-                .char_indices()
-                .nth(32_768)
-                .map_or(output.len(), |(i, _)| i);
-            if output_indicates_failure(&output[..end]) {
-                return true;
-            }
-        }
+        let output = item.str("output").unwrap_or_default();
+        let end = output.char_indices().nth(32_768);
+        let start = &output[..end.map_or(output.len(), |(at, _)| at)];
+        return item.flag("outputIndicatesFailure") || output_indicates_failure(start);
     }
-    entry
-        .detail
-        .as_deref()
-        .is_some_and(|d| !d.is_empty() && output_indicates_failure(d))
+    tool_name(entry).is_some_and(|name| t3_tool(&name).is_some())
+        && t3_result_failed(&tool_output(entry))
 }
 
 /// `workEntryToolName`: structured identity first.
@@ -1573,9 +1710,12 @@ pub fn t3_presentation(
     entry: &WorkEntry,
     fallback_status: Option<&str>,
 ) -> Option<(String, &'static crate::tool_presentation::T3Tool)> {
-    use crate::tool_presentation::{t3_label, t3_result_failed, t3_tool};
-    let tool = t3_tool(&tool_name(entry)?)?;
-    let status = if t3_result_failed(&tool_output(entry)) {
+    use crate::tool_presentation::{t3_call, t3_label, t3_outcome};
+    let name = tool_name(entry)?;
+    // Most calls are not T3's: their data is not copied.
+    t3_tool(&name)?;
+    let output = tool_output(entry);
+    let status = if t3_result_failed(&output) {
         "failed"
     } else {
         fallback_status
@@ -1589,7 +1729,12 @@ pub fn t3_presentation(
         .map(|key| &data[*key])
         .find(|v| !v.is_null())
         .unwrap_or(&Value::Null);
-    Some((t3_label(tool, status, input), tool))
+    let tool = t3_call(&name, input)?;
+    let outcome = (status == "completed").then(|| t3_outcome(tool, input, &output));
+    let label = outcome
+        .flatten()
+        .unwrap_or_else(|| t3_label(tool, status, input));
+    Some((label, tool))
 }
 
 /// `workLogEntryIsLocalCodeSearch`.
@@ -1746,8 +1891,9 @@ fn summary_priority(action: &str) -> u8 {
         | "queue-reorder" | "queue-steer" | "question-respond" | "worktree-handoff"
         | "project-create" | "project-update" | "project-delete" | "project-clone"
         | "environment-update" | "attachment-prepare" | "attachment-discard"
-        | "attachment-send" => 0,
-        "other" | "update" => 2,
+        | "attachment-send" | "background-wait" | "theme-set" | "widget-set" | "widget-delete"
+        | "mcp-server-update" | "mcp-server-remove" => 0,
+        "other" | "update" | "tool-search" => 2,
         _ => 1,
     }
 }
@@ -2067,9 +2213,9 @@ fn compact_tool_label(value: &str) -> &str {
 pub fn display_label(entry: &WorkEntry) -> String {
     if let Some(question) = &entry.question {
         let preview: Vec<String> = question
-            .questions
             .iter()
-            .map(|q| q.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|asked| asked.question.split_whitespace())
+            .map(|words| words.collect::<Vec<_>>().join(" "))
             .filter(|q| !q.is_empty())
             .collect();
         if !preview.is_empty() {
@@ -2091,8 +2237,15 @@ pub fn display_label(entry: &WorkEntry) -> String {
     if let Some((label, _)) = t3_presentation(entry, None) {
         return label;
     }
+    if let Some(label) = described_command(entry) {
+        return label;
+    }
     if let Some(command) = entry.command.as_deref().filter(|c| !c.trim().is_empty()) {
-        return command.to_owned();
+        // T3 only tints it, as it does a command that failed.
+        return match entry.status.as_deref() {
+            Some("declined") => format!("Declined · {command}"),
+            _ => command.to_owned(),
+        };
     }
     let action = group_action(entry);
     if matches!(action, "code-search" | "search") {
@@ -2140,7 +2293,7 @@ pub fn display_label(entry: &WorkEntry) -> String {
     }
     match entry.changed_files.as_slice() {
         [] => {}
-        [one] => return one.clone(),
+        [one] => return changed_file(entry).unwrap_or_else(|| one.clone()),
         [first, rest @ ..] => return format!("{first} +{} more", rest.len()),
     }
     if action == "read" && item.is_none_or(|i| i.str("viewedImagePath").is_none()) {
@@ -2322,16 +2475,12 @@ fn terminal_assistant_ids(entries: &[Entry]) -> HashSet<String> {
     let mut last: BTreeMap<String, String> = BTreeMap::new();
     let mut unkeyed = 0;
     for entry in entries {
-        let Entry::Message(message) = entry else {
+        if matches!(entry, Entry::Message(m) if m.role == "user") {
+            unkeyed += 1;
+        }
+        let Some(message) = entry.reply().filter(|m| !m.notes.mid_turn) else {
             continue;
         };
-        if message.role == "user" {
-            unkeyed += 1;
-            continue;
-        }
-        if message.notes.mid_turn {
-            continue;
-        }
         let key = match &message.run_id {
             Some(run) => format!("turn:{run}"),
             None => format!("unkeyed:{unkeyed}"),
@@ -2389,44 +2538,52 @@ struct Fold {
     label: String,
 }
 
-/// `deriveTurnFolds`: settled runs fold their work behind "Worked for ...".
-/// A response without a run (one imported from protocol 1) folds under a key
-/// of its own prompt.
-fn turn_folds(
+/// What one turn did (`groupTimelineEntriesByTurn`), without its prompt and its steers.
+struct TurnGroup<'a> {
+    /// The turn's run, or a key of the prompt's own for a response without one, imported from
+    /// protocol 1.
+    run: String,
+    entries: Vec<&'a Entry>,
+    /// When the prompt that started it was sent.
+    start: Option<String>,
+    /// The entry that follows that prompt, above which the turn's fold stands.
+    anchor: String,
+    /// Where in `entries` the steers came.
+    steers: Vec<usize>,
+}
+
+impl TurnGroup<'_> {
+    fn streaming(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Message(m) if m.streaming))
+    }
+
+    /// Whether it has no run and something in it failed.
+    fn runless_failure(&self) -> bool {
+        self.run.starts_with(RUNLESS) && self.entries.iter().any(|e| e.failed_run().is_some())
+    }
+}
+
+/// How the key of a response without a run starts.
+const RUNLESS: &str = "runless:";
+
+/// The turns, in the order they started. `run_of` says which one an entry belongs to, given the key
+/// of a response without a run and the turn it stands in; none leaves it out.
+fn turns(
     entries: &[Entry],
-    terminal: &HashSet<String>,
-    latest: Option<&RunSummary>,
-    unfolded: &HashSet<String>,
-    complete_replies: &HashSet<String>,
-) -> BTreeMap<String, Fold> {
-    let live_subagents = live_subagent_ids(entries);
-    let mut interrupted: HashSet<String> = HashSet::new();
-    let mut prompt_index: HashMap<String, usize> = HashMap::new();
+    run_of: impl Fn(&Entry, Option<&str>, Option<&str>) -> Option<String>,
+) -> Vec<TurnGroup<'_>> {
+    let mut prompt_index: HashMap<&str, usize> = HashMap::new();
     for (index, entry) in entries.iter().enumerate() {
         if entry.starts_response()
             && let Some(run) = entry.boundary_run_id()
         {
-            prompt_index.entry(run.to_owned()).or_insert(index);
-        }
-        if let Entry::Work(w) = entry
-            && w.item
-                .as_ref()
-                .is_some_and(|i| i.kind == "run_interrupt_result")
-            && let Some(run) = &w.run_id
-        {
-            interrupted.insert(run.clone());
+            prompt_index.entry(run).or_insert(index);
         }
     }
-    struct Group<'a> {
-        entries: Vec<&'a Entry>,
-        terminal: Option<&'a Message>,
-        streaming: bool,
-        start: Option<String>,
-        anchor: String,
-    }
-    let mut order: Vec<String> = Vec::new();
-    let mut groups: HashMap<String, Group> = HashMap::new();
-    let mut runless_failed: HashSet<String> = HashSet::new();
+    let mut groups: Vec<TurnGroup> = Vec::new();
+    let mut place: HashMap<String, usize> = HashMap::new();
     let mut runless: Option<String> = None;
     let mut response: Option<String> = None;
     let mut pending: Option<(String, String)> = None;
@@ -2438,69 +2595,91 @@ fn turn_folds(
             let boundary = entry.boundary_run_id();
             runless = boundary
                 .is_none()
-                .then(|| format!("runless:{}", entry.id()));
+                .then(|| format!("{RUNLESS}{}", entry.id()));
             response = boundary.map(str::to_owned).or_else(|| runless.clone());
             continue;
         }
-        let Some(own) = entry.fold_run_id(runless.as_deref()) else {
+        if entry.is_steer() {
+            let run = entry.run_id().or(response.as_deref());
+            if let Some(&at) = run.and_then(|run| place.get(run)) {
+                let group = &mut groups[at];
+                // Several in a row part the turn once.
+                if group.steers.last() != Some(&group.entries.len()) {
+                    group.steers.push(group.entries.len());
+                }
+            }
+            continue;
+        }
+        let Some(own) = run_of(entry, runless.as_deref(), response.as_deref()) else {
             continue;
         };
         // A resumed subagent's item keeps the place of the turn that started it.
         let run = match &response {
-            Some(response) if prompt_index.get(&own).is_some_and(|&i| i > index) => {
+            Some(response) if prompt_index.get(own.as_str()).is_some_and(|&i| i > index) => {
                 response.clone()
             }
             _ => own,
         };
-        if Some(&run) == runless.as_ref() && entry.failed_run().is_some() {
-            runless_failed.insert(run.clone());
-        }
-        let group = groups.entry(run.clone()).or_insert_with(|| {
-            order.push(run.clone());
+        let at = *place.entry(run).or_insert_with_key(|run| {
             let (start, anchor) = match pending.take() {
                 Some((start, anchor)) => (Some(start), anchor),
                 None => (None, entry.id().to_owned()),
             };
-            Group {
+            groups.push(TurnGroup {
+                run: run.clone(),
                 entries: Vec::new(),
-                terminal: None,
-                streaming: false,
                 start,
                 anchor,
-            }
+                steers: Vec::new(),
+            });
+            groups.len() - 1
         });
-        group.entries.push(entry);
-        if let Entry::Message(m) = entry {
-            if terminal.contains(&m.id) {
-                group.terminal = Some(m);
-            }
-            if m.streaming {
-                group.streaming = true;
-            }
-        }
+        groups[at].entries.push(entry);
     }
+    groups
+}
+
+/// `deriveTurnFolds`: settled runs fold their work behind "Worked for ...".
+/// A response without a run folds under a key of its own prompt. `kept` holds
+/// the replies that stay in sight.
+fn turn_folds(
+    entries: &[Entry],
+    terminal: &HashSet<String>,
+    latest: Option<&RunSummary>,
+    unfolded: &HashSet<String>,
+    kept: &HashSet<String>,
+) -> BTreeMap<String, Fold> {
+    let subagents = subagents_in_sight(entries);
+    let interrupted: HashSet<&str> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Work(w) if w.item_type.as_deref() == Some("run_interrupt_result") => {
+                w.run_id.as_deref()
+            }
+            _ => None,
+        })
+        .collect();
     let mut folds = BTreeMap::new();
-    for run in order {
-        let group = &groups[&run];
-        if unfolded.contains(&run)
-            || interrupted.contains(&run)
-            || runless_failed.contains(&run)
-            || group.streaming
+    for group in turns(entries, |entry, runless, _| entry.fold_run_id(runless)) {
+        let run = &group.run;
+        if unfolded.contains(run)
+            || interrupted.contains(run.as_str())
+            || group.runless_failure()
+            || group.streaming()
         {
             continue;
         }
-        let terminal_index = group
-            .terminal
-            .and_then(|t| group.entries.iter().position(|e| e.id() == t.id))
-            .unwrap_or(group.entries.len());
+        let answer = group.entries.iter().enumerate().rev();
+        let answer = answer
+            .filter_map(|(index, entry)| Some((index, entry.reply()?)))
+            .find(|(_, message)| terminal.contains(&message.id));
+        let terminal_index = answer.map_or(group.entries.len(), |(index, _)| index);
         let is_compaction = |entry: &Entry| matches!(entry, Entry::Work(w) if w.source_kind == "context-compaction");
         // Folded dividers lose their place in the turn, so only the latest stays visible.
         let last_compaction = group.entries.iter().rposition(|e| is_compaction(e));
         let mut hidden = HashSet::new();
         for (index, entry) in group.entries.iter().enumerate() {
-            if Some(entry.id()) == group.terminal.map(|t| t.id.as_str())
-                || Some(index) == last_compaction
-            {
+            if index == terminal_index || Some(index) == last_compaction {
                 continue;
             }
             let compaction = is_compaction(entry);
@@ -2510,12 +2689,11 @@ fn turn_folds(
             if !compaction && index > terminal_index && !foldable_trailing {
                 continue;
             }
-            // Linked resources, still-working children and what the agent sent during its turn
-            // (`selectRetainedTurnFoldAssistantIds`) outlive the fold.
-            if matches!(entry, Entry::Work(w) if persistent_card(w))
-                || matches!(entry, Entry::Message(m) if m.notes.mid_turn)
-                || live_subagents.contains(entry.id())
-                || complete_replies.contains(entry.id())
+            // Linked resources, answered questions, the subagents that still work or failed, and
+            // the replies that say something of their own outlive the fold.
+            if matches!(entry, Entry::Work(w) if persistent_card(w) || w.question.is_some())
+                || subagents.contains(entry.id())
+                || kept.contains(entry.id())
             {
                 continue;
             }
@@ -2539,7 +2717,7 @@ fn turn_folds(
             Entry::Message(m) => m.updated_at.clone(),
             other => other.created_at().to_owned(),
         };
-        let latest_for_run = latest.filter(|l| l.run_id == run);
+        let latest_for_run = latest.filter(|l| l.run_id == *run);
         let elapsed = match latest_for_run {
             Some(RunSummary {
                 started_at: Some(start),
@@ -2547,9 +2725,8 @@ fn turn_folds(
                 ..
             }) => elapsed_ms(start, end),
             _ => {
-                let end = group
-                    .terminal
-                    .map(|t| t.updated_at.clone())
+                let end = answer
+                    .map(|(_, message)| message.updated_at.clone())
                     .filter(|t| *t > last_end)
                     .unwrap_or(last_end);
                 elapsed_ms(group.start.as_deref().unwrap_or(first.created_at()), &end)
@@ -2564,13 +2741,10 @@ fn turn_folds(
             (false, None) => "Worked".into(),
         };
         folds.insert(
-            group.anchor.clone(),
+            group.anchor,
             Fold {
-                run_id: run.clone(),
-                created_at: group
-                    .start
-                    .clone()
-                    .unwrap_or_else(|| first.created_at().to_owned()),
+                run_id: group.run,
+                created_at: group.start.unwrap_or_else(|| first.created_at().to_owned()),
                 hidden,
                 label,
             },
@@ -2579,17 +2753,45 @@ fn turn_folds(
     folds
 }
 
-/// `deriveThreadCheckpointSummaries` keyed by the run's last answer: the
-/// files a run changed, shown under that answer.
-fn changes_by_message(detail: &Detail) -> HashMap<String, RunChanges> {
+/// What each turn without a reply sent last with a tool, by run: it stands for the turn's answer.
+fn sent_answers(entries: &[Entry]) -> HashMap<&str, &str> {
+    let mut sent = HashMap::new();
+    let mut replied = HashSet::new();
+    for entry in entries {
+        let Entry::Message(message) = entry else {
+            continue;
+        };
+        let Some(run) = message.run_id.as_deref() else {
+            continue;
+        };
+        if message.notes.sent {
+            sent.insert(run, message.id.as_str());
+        } else if message.role == "assistant" {
+            replied.insert(run);
+        }
+    }
+    sent.retain(|run, _| !replied.contains(run));
+    sent
+}
+
+/// `deriveThreadCheckpointSummaries` keyed by the last answer that `entries` show of the run: the
+/// files a run changed, shown under that answer. An empty one may follow it, which has no row.
+fn changes_by_message(detail: &Detail, entries: &[Entry]) -> HashMap<String, RunChanges> {
+    let shown: HashSet<&str> = entries
+        .iter()
+        .filter_map(|entry| Some(entry.reply()?.id.as_str()))
+        .collect();
+    let sent = sent_answers(entries);
     let mut out = HashMap::new();
     for changes in run_changes::changes_by_run(detail) {
         let answer = detail
             .messages
             .iter()
             .rev()
-            .find(|m| m["runId"] == changes.run_id.as_str() && m["role"] == "assistant")
-            .and_then(|m| m["id"].as_str());
+            .filter(|m| m["runId"] == changes.run_id.as_str() && m["role"] == "assistant")
+            .filter_map(|m| m["id"].as_str())
+            .find(|id| shown.contains(id));
+        let answer = answer.or_else(|| sent.get(changes.run_id.as_str()).copied());
         if let Some(answer) = answer {
             out.insert(answer.to_owned(), changes);
         }
@@ -2597,7 +2799,8 @@ fn changes_by_message(detail: &Detail) -> HashMap<String, RunChanges> {
     out
 }
 
-/// The role of the timeline message `message_id`, when it is loaded.
+/// The role of the timeline message `message_id`, when it is loaded. What an agent sent with a tool
+/// has its call's id.
 pub fn message_role(detail: &Detail, message_id: &str) -> Option<String> {
     entries(detail).into_iter().find_map(|entry| match entry {
         Entry::Message(message) if message.id == message_id => Some(message.role),
@@ -2626,18 +2829,20 @@ pub fn fold_containing(
         working,
         unsettled: unsettled.as_deref(),
     };
-    let entries = showing.filter(entries(detail), detail, &answering);
+    let (entries, attempts) = (entries(detail), entry_attempts(detail));
+    let kept = kept_replies(&entries);
+    let entries = showing.filter(entries, detail, &answering, &attempts, &kept);
+    let kept = &kept | &finished_replies(&entries, &attempts);
     let unfolded: HashSet<String> = active_response_runs(&entries, unsettled.as_deref(), working)
         .union(&failed_run_ids(&entries, latest))
         .cloned()
         .collect();
-    let complete = complete_superseded_replies(&entries, &entry_attempts(detail));
     let folds = turn_folds(
         &entries,
         &terminal_assistant_ids(&entries),
         latest,
         &unfolded,
-        &complete,
+        &kept,
     );
     folds
         .into_values()
@@ -2670,18 +2875,22 @@ pub fn rows_showing(
         working: is_working && !ended,
         unsettled: unsettled.as_deref(),
     };
-    let entries = showing.filter(entries(detail), detail, &answering);
+    let (entries, attempts) = (entries(detail), entry_attempts(detail));
+    // A call that the reader hid is still work between two replies, but no word after the answer
+    // that a steer cut off.
+    let kept = kept_replies(&entries);
+    let entries = showing.filter(entries, detail, &answering, &attempts, &kept);
+    let finished = finished_replies(&entries, &attempts);
+    let kept = &kept | &finished;
     let terminal = terminal_assistant_ids(&entries);
     let failed = failed_run_ids(&entries, latest);
     let active_runs = active_response_runs(&entries, unsettled.as_deref(), is_working);
     let unfolded: HashSet<String> = active_runs.union(&failed).cloned().collect();
-    let attempts = entry_attempts(detail);
-    let complete = complete_superseded_replies(&entries, &attempts);
-    let attempt_folds = attempt_folds(&entries, &attempts, &failed, &complete);
+    let attempt_folds = attempt_folds(&entries, &attempts, &failed, &finished);
     let folds = if showing.zen() {
         BTreeMap::new()
     } else {
-        turn_folds(&entries, &terminal, latest, &unfolded, &complete)
+        turn_folds(&entries, &terminal, latest, &unfolded, &kept)
     };
     let mut collapsed: HashSet<String> = HashSet::new();
     for fold in folds.values() {
@@ -2710,7 +2919,7 @@ pub fn rows_showing(
             }
         }
     }
-    let changes = changes_by_message(detail);
+    let changes = changes_by_message(detail, &entries);
     // A steer continues the current turn: the working header stays under
     // the prompt that started it.
     let working_index = if is_working {
@@ -2930,7 +3139,7 @@ pub fn rows_showing(
                 let group_id = format!("work-group:{}", first.id);
                 if group.len() == 1 && is_tool_like(&group[0]) {
                     let label = if group_action(&group[0]) == "edit" {
-                        summarize_tool_group(&group)
+                        changed_file(&group[0]).unwrap_or_else(|| summarize_tool_group(&group))
                     } else {
                         single_tool_call_label(&group[0])
                     };
@@ -2988,7 +3197,8 @@ pub fn rows_showing(
                     .is_some_and(|r| active_runs.contains(r));
                 out.push(Row::Assistant {
                     message: message.clone(),
-                    show_meta: terminal.contains(&message.id) && !in_progress,
+                    // What the agent sent is whole at once.
+                    show_meta: message.notes.sent || terminal.contains(&message.id) && !in_progress,
                     run_changes: changes.get(&message.id).cloned(),
                 });
             }
@@ -3019,13 +3229,24 @@ pub fn rows_showing(
             });
         }
     }
-    attach_created_thread_summaries(out, &entries)
+    let mut sent = sent_answers(&entries);
+    sent.retain(|run, _| !active_runs.contains(*run));
+    attach_created_thread_summaries(out, &entries, &sent)
 }
 
 /// `attachCreatedThreadSummaries`: the threads a run created show again
 /// as cards (`source_kind` `summary`) under its final answer; their own
-/// rows go when the run folds or sit after that answer.
-fn attach_created_thread_summaries(rows: Vec<Row>, entries: &[Entry]) -> Vec<Row> {
+/// rows go when the run folds or sit after that answer. `sent` holds what
+/// stands for the answer of the runs that have none.
+fn attach_created_thread_summaries(
+    rows: Vec<Row>,
+    entries: &[Entry],
+    sent: &HashMap<&str, &str>,
+) -> Vec<Row> {
+    let answers = |message: &Message| {
+        let run = message.run_id.as_deref().and_then(|run| sent.get(run));
+        !message.notes.sent || run == Some(&message.id.as_str())
+    };
     let mut terminal: HashMap<&str, usize> = HashMap::new();
     let mut collapsed: HashSet<&str> = HashSet::new();
     for (index, row) in rows.iter().enumerate() {
@@ -3034,7 +3255,7 @@ fn attach_created_thread_summaries(rows: Vec<Row>, entries: &[Entry]) -> Vec<Row
                 message,
                 show_meta: true,
                 ..
-            } => {
+            } if answers(message) => {
                 if let Some(run) = message.run_id.as_deref() {
                     terminal.insert(run, index);
                 }
@@ -3077,6 +3298,7 @@ fn attach_created_thread_summaries(rows: Vec<Row>, entries: &[Entry]) -> Vec<Row
             show_meta: true,
             ..
         } = row
+            && answers(message)
             && let Some(list) = message.run_id.as_ref().and_then(|run| created.get(run))
         {
             for entry in list {
@@ -3204,6 +3426,38 @@ mod tests {
             Some("Reading thread")
         );
         assert_eq!(group_summary_kind(&[link.clone(), link]), "pull-request");
+    }
+
+    /// The server keeps the answers by their questions' ids, which sort in an order of their own.
+    #[test]
+    fn each_question_has_its_own_answer() {
+        let fields = json!({
+            "questions": [
+                {"id": "z", "question": "Which color?",
+                    "options": [{"label": "Light blue", "value": "sky"}]},
+                {"id": "m", "question": "Any note?"},
+                {"id": "a", "question": "How many?"}],
+            "questionAnswer": {"requestId": "x",
+                "questionTextById": {"b": "Where?", "z": "Which color, then?"},
+                "answers": {"a": "Three", "b": "Here", "z": ["sky", "Mauve"]}}});
+        let kind = "user_input_request";
+        let row = item("q", kind, "2026-12-20T10:00:00.000Z", None, fields);
+        let answers = question_answers(&row.item).unwrap();
+        let said: Vec<_> = answers
+            .iter()
+            .map(|said| (said.question.as_str(), said.answer.as_deref()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Which color, then?", Some("Light blue, Mauve")),
+                ("Any note?", None),
+                ("How many?", Some("Three")),
+                ("Where?", Some("Here")),
+            ]
+        );
+        let waits = item("q", kind, "2026-12-20T10:00:00.000Z", None, json!({}));
+        assert!(question_answers(&waits.item).is_none());
     }
 
     #[test]
@@ -3681,6 +3935,452 @@ mod tests {
         let rows = with_agents("completed");
         assert!(rows.iter().any(|r| matches!(r, Row::TurnFold { .. })));
         assert_eq!(event(&rows), None);
+    }
+
+    /// The label of a call that ended as `extra` says: grouped with others, then as the live row.
+    fn labels(kind: &str, extra: Value) -> (String, String) {
+        let at = "2026-12-20T10:00:00.000Z";
+        let entry = work_entry(&item("c", kind, at, None, extra).item, at);
+        (display_label(&entry), live_label(&entry, false))
+    }
+
+    #[test]
+    fn a_refused_call_says_it_was_declined() {
+        let refused = json!({"status": "cancelled", "toolNonExecutionKind": "declined",
+            "input": "rm -rf target"});
+        let (label, live) = labels("command_execution", refused);
+        assert_eq!(label, "Declined · rm -rf target");
+        assert_eq!(live, "Declined rm");
+        // One that was stopped, refused by nobody, or for a reason this client does not know.
+        for kind in [Value::Null, json!("interrupted"), json!(true)] {
+            for status in ["cancelled", "interrupted"] {
+                let stopped = json!({"status": status, "toolNonExecutionKind": kind,
+                    "input": "rm -rf target"});
+                let stopped = labels("command_execution", stopped);
+                assert_eq!(stopped, ("rm -rf target".into(), "Stopped rm".into()));
+            }
+        }
+        // It ran: the mark is no refusal.
+        let ran = json!({"toolNonExecutionKind": "declined", "input": "ls"});
+        assert_eq!(labels("command_execution", ran).1, "Ran ls");
+        let tool = json!({"status": "cancelled", "toolNonExecutionKind": "declined",
+            "toolName": "mcp__t3-code__delegate_task", "input": {}});
+        assert_eq!(
+            labels("dynamic_tool", tool).0,
+            "Declined to delegate a child task"
+        );
+    }
+
+    /// The agent's own words for its command name it in place of the command
+    /// (`workEntryCommandDescription`), which the opened row still holds.
+    #[test]
+    fn a_command_says_what_it_is_for() {
+        let label = |extra: Value| {
+            let mut fields = json!({"input": "cargo test", "description": " Run the tests "});
+            for (key, value) in extra.as_object().unwrap() {
+                fields[key] = value.clone();
+            }
+            labels("command_execution", fields)
+        };
+        let both = |label: &str| (label.to_owned(), label.to_owned());
+        assert_eq!(label(json!({})), both("Run the tests"));
+        assert_eq!(
+            label(json!({"status": "running"})),
+            both("Running · Run the tests")
+        );
+        assert_eq!(
+            label(json!({"status": "interrupted"})),
+            both("Stopped · Run the tests")
+        );
+        assert_eq!(
+            label(json!({"status": "cancelled", "toolNonExecutionKind": "declined"})),
+            both("Declined · Run the tests")
+        );
+        assert_eq!(
+            label(json!({"exitCode": 2})),
+            both("Failed · Run the tests")
+        );
+        // A server that says none, or nothing in it.
+        for none in [Value::Null, json!("  "), json!(3)] {
+            let plain = label(json!({"description": none}));
+            assert_eq!(plain, ("cargo test".into(), "Ran cargo".into()));
+        }
+    }
+
+    /// Whether a file was created or edited (`workEntryFileLabel`), which the count of a group and
+    /// a bare path both hide.
+    #[test]
+    fn a_change_says_what_was_done_to_its_file() {
+        let label = |extra: Value| {
+            let mut fields = json!({"fileName": "src/app.rs"});
+            for (key, value) in extra.as_object().unwrap() {
+                fields[key] = value.clone();
+            }
+            labels("file_change", fields).0
+        };
+        assert_eq!(label(json!({"operation": "create"})), "Created src/app.rs");
+        assert_eq!(label(json!({"operation": "edit"})), "Edited src/app.rs");
+        let of = |status: &str| json!({"operation": "create", "status": status});
+        assert_eq!(label(of("running")), "Creating src/app.rs");
+        assert_eq!(label(of("failed")), "Failed to create src/app.rs");
+        assert_eq!(label(of("cancelled")), "Stopped · src/app.rs");
+        let refused = json!({"operation": "edit", "status": "cancelled",
+            "toolNonExecutionKind": "declined"});
+        assert_eq!(label(refused), "Declined · src/app.rs");
+        // The one change listed says it itself; T3 has no words for a move or a deletion.
+        let change = |operation: &str, old: Value| {
+            label(json!({"operation": "create", "changes":
+                [{"operation": operation, "path": "src/app.rs", "oldPath": old}]}))
+        };
+        assert_eq!(change("add", Value::Null), "Created src/app.rs");
+        assert_eq!(change("update", Value::Null), "Edited src/app.rs");
+        assert_eq!(change("update", json!("src/old.rs")), "src/app.rs");
+        // Nothing said, or something this client does not know.
+        for unknown in [
+            json!({}),
+            json!({"operation": "delete"}),
+            json!({"operation": 4}),
+        ] {
+            assert_eq!(label(unknown), "src/app.rs");
+        }
+        let two = json!({"operation": "edit", "changes": [{"operation": "add", "path": "a.rs"},
+            {"operation": "add", "path": "b.rs"}]});
+        assert_eq!(label(two), "a.rs +1 more");
+        // Alone in its turn, outside any group.
+        let (thread, mut detail) = settled();
+        detail
+            .visible
+            .retain(|row| !matches!(row.source_item_id.as_str(), "c1" | "c2"));
+        Arc::make_mut(&mut detail.visible[1].item)
+            .data
+            .insert("operation".into(), json!("create"));
+        let mut expansion = Expansion::default();
+        expansion.turns.insert("run".into());
+        let rows = rows(&thread, &detail, &expansion);
+        assert!(
+            matches!(&rows[2], Row::Work { label, .. } if label == "Created src/app.rs"),
+            "{:?}",
+            rows[2]
+        );
+    }
+
+    /// The command's own exit code comes before any error its output speaks of.
+    #[test]
+    fn a_command_that_ended_well_did_not_fail() {
+        let at = "2026-12-20T10:00:00.000Z";
+        let failed = |extra: Value| {
+            let row = item("c", "command_execution", at, None, extra);
+            indicates_failure(&work_entry(&row.item, at))
+        };
+        let output = "grep: file not found, the previous run ended with exit code 2";
+        assert!(!failed(
+            json!({"input": "cat log", "output": output, "exitCode": 0})
+        ));
+        assert!(failed(
+            json!({"input": "cat log", "output": "ok", "exitCode": 1})
+        ));
+        // No code: only the output can tell.
+        assert!(failed(json!({"input": "cat log", "output": output})));
+        assert!(!failed(json!({"input": "cat log", "output": "ok"})));
+    }
+
+    /// T3's own tools say in their result that they could not, though the call ended well.
+    #[test]
+    fn a_tool_of_the_server_that_refused_failed() {
+        let at = "2026-12-20T10:00:00.000Z";
+        let failed = |name: &str, output: Value| {
+            let call = json!({"toolName": name, "input": {}, "output": output});
+            let entry = work_entry(&item("c", "dynamic_tool", at, None, call).item, at);
+            (display_label(&entry), indicates_failure(&entry))
+        };
+        let refused = json!({"error": "no such thread"});
+        assert_eq!(
+            failed("mcp__t3-code__t3_thread_send", refused.clone()),
+            ("Failed to send to a T3 thread".into(), true)
+        );
+        assert!(!failed("mcp__t3-code__t3_thread_send", json!({"messageId": "m"})).1);
+        // Another server's result is its own.
+        assert!(!failed("mcp__github__get_issue", refused).1);
+    }
+
+    /// T3's tools that do several things, and those whose result is not what their name says.
+    #[test]
+    fn a_tool_of_the_server_says_what_it_did() {
+        let label = |tool: &str, input: Value, output: Value| {
+            let call = json!({"toolName": format!("mcp__t3-code__{tool}"), "input": input,
+                "output": output});
+            labels("dynamic_tool", call).0
+        };
+        let did = |tool: &str, input: Value| label(tool, input, Value::Null);
+        for (tool, input, said) in [
+            (
+                "preview_act",
+                json!({"action": "click"}),
+                "Clicked in the preview browser",
+            ),
+            (
+                "preview_act",
+                json!({"action": "teleport"}),
+                "Used the preview browser",
+            ),
+            (
+                "preview_act",
+                json!({"action": 3}),
+                "Used the preview browser",
+            ),
+            ("preview_act", Value::Null, "Used the preview browser"),
+            (
+                "t3_queue",
+                json!({"action": "reorder"}),
+                "Reordered a queued run",
+            ),
+            (
+                "t3_pending_request",
+                json!({"action": "respond"}),
+                "Answered pending questions",
+            ),
+            (
+                "t3_thread_transfer",
+                json!({"action": "merge_back"}),
+                "Requested a merge of thread context",
+            ),
+            (
+                "t3_thread_transfer",
+                json!({"action": "status"}),
+                "Read thread transfers",
+            ),
+            ("schedule_task", json!({"title": "x"}), "Scheduled a task"),
+            (
+                "schedule_task",
+                json!({"scheduledTaskId": "s"}),
+                "Updated a scheduled task",
+            ),
+            (
+                "t3_thread_configure",
+                json!({}),
+                "Read thread configuration",
+            ),
+            (
+                "t3_thread_configure",
+                json!({"modelSelection": {}}),
+                "Set thread model",
+            ),
+            (
+                "t3_mcp_server_update",
+                json!({"server": null}),
+                "Removed an MCP server",
+            ),
+            (
+                "t3_mcp_server_update",
+                json!({"server": {}}),
+                "Set up an MCP server",
+            ),
+            (
+                "pull_request_list",
+                json!({"query": "fix"}),
+                "Searched pull requests",
+            ),
+            (
+                "pull_request_list",
+                json!({"query": " "}),
+                "Listed pull requests",
+            ),
+        ] {
+            assert_eq!(did(tool, input.clone()), said, "{tool} {input}");
+        }
+        let merge = |input: Value, output: Value| label("pull_request_merge", input, output);
+        assert_eq!(
+            merge(json!({"auto": true}), Value::Null),
+            "Queued 1 pull request to merge"
+        );
+        assert_eq!(
+            merge(json!({}), json!({"state": "queued"})),
+            "Queued 1 pull request to merge"
+        );
+        assert_eq!(
+            merge(json!({"auto": true}), json!({"state": "merged"})),
+            "Merged a pull request"
+        );
+        assert_eq!(
+            label("pull_request_create", json!({}), json!({"created": false})),
+            "Found 1 open pull request"
+        );
+        let rerun = |checks: Value| label("ci_rerun", json!({}), json!({"checks": checks}));
+        assert_eq!(rerun(json!([])), "Found no failed checks to re-run");
+        assert_eq!(rerun(json!([{"rerun": false}])), "Could not re-run 1 check");
+        assert_eq!(
+            rerun(json!([{"rerun": true}, {"rerun": false}])),
+            "Re-ran 1 check, 1 refused"
+        );
+        assert_eq!(rerun(json!([{"rerun": true}])), "Re-ran CI");
+    }
+
+    /// The same tools, several at once.
+    #[test]
+    fn a_group_counts_what_the_servers_tools_did() {
+        let at = "2026-12-20T10:00:00.000Z";
+        let group = |calls: &[(&str, Value, Value)]| {
+            let entry = |(tool, input, output): &(&str, Value, Value)| {
+                let call = json!({"toolName": format!("mcp__t3-code__{tool}"), "input": input,
+                    "output": output});
+                work_entry(&item("c", "dynamic_tool", at, None, call).item, at)
+            };
+            summarize_tool_group(&calls.iter().map(entry).collect::<Vec<_>>())
+        };
+        let twice = |tool: &str| {
+            let call = (tool, json!({}), json!({}));
+            group(&[call.clone(), call])
+        };
+        assert_eq!(twice("read_issue"), "Read 2 issues");
+        assert_eq!(twice("list_thread_issues"), "Checked linked issues 2 times");
+        assert_eq!(
+            twice("pull_request_respond"),
+            "Responded on pull requests 2 times"
+        );
+        assert_eq!(twice("t3_widget_set"), "Set Home Screen widgets 2 times");
+        assert_eq!(twice("ci_rerun"), "Re-ran CI 2 times");
+        let linked = (
+            "link_pull_requests",
+            json!({"state": "open"}),
+            json!({"linkedCount": 4}),
+        );
+        let one = ("link_pull_request", json!({"number": 3}), json!({}));
+        assert_eq!(group(&[linked, one]), "Linked 5 pull requests");
+        assert_eq!(twice("unlink_pull_requests"), "Unlinked pull requests");
+        let created = |created: bool| {
+            (
+                "pull_request_create",
+                json!({}),
+                json!({"created": created}),
+            )
+        };
+        assert_eq!(
+            group(&[created(true), created(false)]),
+            "Opened 1 pull request, found 1 open"
+        );
+        let merged = |state: &str| ("pull_request_merge", json!({}), json!({"state": state}));
+        assert_eq!(
+            group(&[merged("merged"), merged("queued")]),
+            "Merged 1 pull request, queued 1"
+        );
+        let server = |name: &str, project: &str| {
+            let input = json!({"server": {}, "name": name, "projectId": project});
+            ("t3_mcp_server_update", input, json!({}))
+        };
+        assert_eq!(
+            group(&[server("a", "p"), server("a", "p"), server("a", "q")]),
+            "Set up 2 MCP servers"
+        );
+    }
+
+    /// A thought is the model's prose, not the output of a tool.
+    #[test]
+    fn a_thought_about_an_error_did_not_fail() {
+        let at = "2026-12-20T10:00:00.000Z";
+        let failed = |extra: Value| {
+            let mut fields = json!({"text": "That exit code 2 is expected: no such file."});
+            for (key, value) in extra.as_object().unwrap() {
+                fields[key] = value.clone();
+            }
+            indicates_failure(&work_entry(
+                &item("r", "reasoning", at, None, fields).item,
+                at,
+            ))
+        };
+        assert!(!failed(json!({})));
+        assert!(failed(json!({"status": "failed"})));
+    }
+
+    /// What a call was asked, or what an agent reports, may name an error that nobody met.
+    #[test]
+    fn work_that_speaks_of_an_error_did_not_fail() {
+        let at = "2026-12-20T10:00:00.000Z";
+        let failed = |kind: &str, status: &str| {
+            let error = "The crash came from exit code 2: no such file or directory.";
+            let fields = json!({"status": status, "pattern": error, "patterns": [error],
+                "prompt": error, "result": error, "subagentId": "s", "origin": "app",
+                "text": error, "failure": {"message": error}, "retry": {"attempt": 1}});
+            let mut detail = Detail::default();
+            detail.visible.push(item("x", kind, at, None, fields));
+            let entries = entries(&detail);
+            let Some(Entry::Work(entry)) = entries.first() else {
+                panic!("{kind} is no work: {entries:?}");
+            };
+            indicates_failure(entry)
+        };
+        for kind in [
+            "subagent",
+            "file_search",
+            "web_search",
+            "approval_request",
+            "reasoning",
+            "error",
+        ] {
+            assert!(!failed(kind, "completed"), "{kind}");
+            assert!(failed(kind, "failed"), "{kind}");
+        }
+    }
+
+    /// The provider took a reply back after a retry replaced it, or sent one without a word before
+    /// its answer: neither leaves a "Worked for" over nothing.
+    #[test]
+    fn a_reply_without_a_word_leaves_nothing() {
+        let shown = |blank: Value, answered: bool| {
+            let (thread, mut detail) = settled();
+            let mut fields = json!({"messageId": "b", "text": "", "streaming": false});
+            for (key, value) in blank.as_object().unwrap() {
+                fields[key] = value.clone();
+            }
+            let at = "2026-01-01T00:01:00.000Z";
+            detail
+                .visible
+                .retain(|row| row.source_item_id == "u" || (answered && row.source_item_id == "a"));
+            let blank = item("b", "assistant_message", at, Some("run"), fields);
+            detail.visible.insert(1, blank);
+            rows(&thread, &detail, &Expansion::default())
+                .into_iter()
+                .map(|row| match row {
+                    Row::User(message) | Row::Assistant { message, .. } => message.id,
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(json!({"status": "cancelled"}), true), ["u", "a"]);
+        assert_eq!(shown(json!({"status": "cancelled"}), false), ["u"]);
+        assert_eq!(shown(json!({"text": " \n"}), true), ["u", "a"]);
+        // The only reply of its turn says that it is empty; a file is something to show.
+        assert_eq!(shown(json!({}), false), ["u", "b"]);
+        let file = json!({"attachments": [{"type": "image", "id": "i", "name": "a.png"}]});
+        assert!(shown(file, true)[1].contains("TurnFold"));
+    }
+
+    /// The files that the run changed stay under its real answer.
+    #[test]
+    fn an_empty_last_reply_leaves_the_changes_under_the_answer() {
+        let (thread, mut detail) = settled();
+        let at = "2026-01-01T00:09:00.000Z";
+        let blank = json!({"messageId": "b", "text": "", "status": "cancelled"});
+        detail
+            .visible
+            .push(item("b", "assistant_message", at, Some("run"), blank));
+        let message = |id: &str| json!({"id": id, "runId": "run", "role": "assistant"});
+        detail.messages = vec![message("a"), message("b")];
+        detail.checkpoints = vec![
+            serde_json::from_value(json!({"id": "c", "scopeId": "root", "runId": "run",
+                "appRunOrdinal": 1, "status": "ready", "files": [{"path": "src/app.rs",
+                    "kind": "modified", "additions": 1, "deletions": 0}]}))
+            .unwrap(),
+        ];
+        let rows = rows(&thread, &detail, &Expansion::default());
+        let answers = rows.iter().filter_map(|row| match row {
+            Row::Assistant {
+                message,
+                run_changes,
+                ..
+            } => Some((message.id.as_str(), run_changes.is_some())),
+            _ => None,
+        });
+        assert_eq!(answers.collect::<Vec<_>>(), [("a", true)]);
     }
 
     #[test]

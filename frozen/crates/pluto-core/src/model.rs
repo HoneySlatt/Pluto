@@ -1288,13 +1288,21 @@ impl Detail {
             let local = row.visibility == "local" || row.source_thread_id == thread_id;
             if !current.contains_key(&row_key) && local {
                 let known = self.turn_items.iter().find(|i| i.id == row.source_item_id);
-                // Cold snapshots retain interrupt requests outside the
-                // window; paging may reveal those requests.
+                // Cold snapshots retain the requests of the user and to the
+                // user outside the window; paging reveals those requests.
                 if let Some(known) = known {
-                    if known.kind != "run_interrupt_request" || !self.item_visible(known) {
+                    let request = matches!(
+                        known.kind.as_str(),
+                        "run_interrupt_request" | "approval_request" | "user_input_request"
+                    );
+                    if !request {
                         continue;
                     }
                     row.item = known.clone();
+                }
+                // The user can take a turn back before its page comes.
+                if !self.item_visible(&row.item) {
+                    continue;
                 }
             }
             if local && !self.turn_items.iter().any(|i| i.id == row.source_item_id) {

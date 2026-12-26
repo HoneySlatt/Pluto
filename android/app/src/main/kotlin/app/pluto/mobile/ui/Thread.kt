@@ -377,7 +377,7 @@ private fun TimelineItem(thread: String, item: Item, now: Long) {
         ) {
             Box(Modifier.width(1.dp).fillMaxHeight().background(P.input))
             Column(Modifier.padding(start = 14.dp)) {
-                item.thought?.let { WorkLine(Work("thought", it, "brain", null, false, false)) }
+                item.thought?.let { WorkLine(Work("thought", it, "brain", null, false, false, false)) }
                 for (entry in item.entries) WorkLine(entry)
             }
         }
@@ -405,13 +405,15 @@ private fun WorkLine(work: Work) {
         work.live -> P.text
         else -> P.muted
     }
+    // The icon of a text of several lines stands beside the first.
+    val aside = if (work.whole) Modifier.padding(top = 3.dp) else Modifier
     Row(
-        Modifier.heightIn(min = 34.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        Modifier.heightIn(min = 34.dp).padding(vertical = if (work.whole) 6.dp else 0.dp),
+        verticalAlignment = if (work.whole) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (work.live) Spinner(P.accent, 16.dp) else Icon(work.icon, if (work.failed) P.error else P.icon, size = 16.dp)
-        T(work.label, 14f, color, lines = 1)
+        if (work.live) Spinner(P.accent, 16.dp) else Icon(work.icon, if (work.failed) P.error else P.icon, aside, size = 16.dp)
+        T(work.label, 14f, color, lines = if (work.whole) Int.MAX_VALUE else 1)
         work.code?.let { T(it, 13f, if (work.failed) P.error else P.muted2, mono = true, lines = 1) }
     }
 }

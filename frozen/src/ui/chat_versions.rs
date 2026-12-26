@@ -17,13 +17,23 @@ use eframe::egui::{self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKin
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::model::{Detail, Thread};
+use crate::model::{Detail, Thread, TurnItem};
 use crate::theme::{self, Weight, font};
 use crate::timeline::Message;
+use crate::timeline::notices::sent_to_user;
 use crate::ui::composer::{TurnSend, launch_input, message_dispatch};
 use crate::ui::widgets;
 
 const VERSIONS_PATH: &str = ".pluto/versions.json";
+
+/// The id of the message that `item` shows as the agent's own words: its reply, or what it sent
+/// with a tool.
+fn said_as(item: &TurnItem) -> Option<&str> {
+    match item.kind.as_str() {
+        "assistant_message" => item.str("messageId"),
+        _ => sent_to_user(item).map(|_| item.id.as_str()),
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ChatVersions {
@@ -349,15 +359,22 @@ impl App {
     /// answer is `message_id`.
     pub(crate) fn regenerable_prompt(&self, message_id: &str) -> Option<(String, String)> {
         let detail = self.current_detail()?;
-        let last = detail
-            .visible
-            .iter()
-            .rev()
-            .find(|row| row.item.kind == "assistant_message")?;
-        if last.item.str("messageId") != Some(message_id) {
+        let rows = detail.visible.iter().rev().map(|row| &row.item);
+        let said = rows.filter(|item| said_as(item).is_some());
+        let answer = said
+            .clone()
+            .find(|item| said_as(item) == Some(message_id))?;
+        // A reply that ended without a word is not drawn below what its run said.
+        let unseen = |item: &Arc<TurnItem>| {
+            item.kind == "assistant_message"
+                && item.run_id == answer.run_id
+                && item.text().trim().is_empty()
+        };
+        let mut after = said.take_while(|item| said_as(item) != Some(message_id));
+        if !after.all(unseen) {
             return None;
         }
-        let run = last.item.run_id.as_deref()?;
+        let run = answer.run_id.as_deref()?;
         detail
             .visible
             .iter()
@@ -719,7 +736,7 @@ fn parse_roots(file: &Value) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{TurnItem, VisibleItem};
+    use crate::model::VisibleItem;
     use crate::ui::chat_mode::fixture::{chat, chats, fork, side};
 
     fn row(kind: &str, message: &str, run: &str, source: &str) -> VisibleItem {
@@ -758,6 +775,81 @@ mod tests {
         assert_eq!(owner(&detail, 2), "fork");
         assert_eq!(user_message_index(&detail, "u2"), Some(2));
         assert_eq!(user_message_index(&detail, "a2"), None);
+    }
+
+    #[test]
+    fn an_empty_reply_leaves_the_answer_before_it_to_regenerate() {
+        let shown = |last: Value| {
+            let mut rows = vec![
+                json!({"id": "i1", "type": "user_message", "messageId": "u", "text": "Go on"}),
+                json!({"id": "i2", "type": "assistant_message", "messageId": "a", "text": "Yes"}),
+                json!({"id": "i3", "type": "assistant_message", "messageId": "b"}),
+            ];
+            for (key, value) in last.as_object().unwrap() {
+                rows[2][key] = value.clone();
+            }
+            let rows = rows.into_iter().map(|mut item| {
+                item["threadId"] = json!("a");
+                item["runId"] = json!("r");
+                json!({"visibility": "local", "sourceThreadId": "a", "sourceItemId": item["id"],
+                    "item": item})
+            });
+            let rows: Vec<Value> = rows.collect();
+            crate::ui::changed_files::tests::open_thread(json!({"visibleTurnItems": rows}))
+        };
+        let prompt = Some(("u".to_owned(), "Go on".to_owned()));
+        for status in ["cancelled", "completed"] {
+            let harness = shown(json!({"status": status, "text": ""}));
+            let offered = harness.state().regenerable_prompt("a");
+            assert_eq!(offered, prompt, "{status}");
+        }
+        let harness = shown(json!({"status": "completed", "text": "No"}));
+        assert_eq!(harness.state().regenerable_prompt("a"), None);
+        assert_eq!(harness.state().regenerable_prompt("b"), prompt);
+    }
+
+    /// Only the last thing said in the chat, an answer or a text sent with a tool.
+    #[test]
+    fn only_the_last_turn_is_offered_again() {
+        let said = |rows: &[Value]| {
+            let mut all = vec![
+                json!({"id": "i1", "runId": "r1", "type": "user_message", "messageId": "u1",
+                    "text": "First"}),
+                json!({"id": "a1", "runId": "r1", "type": "assistant_message",
+                    "messageId": "a1", "text": "Yes"}),
+                json!({"id": "i3", "runId": "r2", "type": "user_message", "messageId": "u2",
+                    "text": "Second"}),
+            ];
+            all.extend_from_slice(rows);
+            let rows = all.into_iter().map(|mut item| {
+                item["threadId"] = json!("a");
+                json!({"visibility": "local", "sourceThreadId": "a", "sourceItemId": item["id"],
+                    "item": item})
+            });
+            let rows: Vec<Value> = rows.collect();
+            let harness =
+                crate::ui::changed_files::tests::open_thread(json!({"visibleTurnItems": rows}));
+            ["a1", "s", "b"].map(|id| {
+                let prompt = harness.state().regenerable_prompt(id);
+                prompt.map(|(id, _)| id)
+            })
+        };
+        let sent = json!({"id": "s", "runId": "r2", "type": "dynamic_tool", "status": "completed",
+            "toolName": "mcp__t3-code__send_to_user", "output": {"sentMessage": "Here"}});
+        let reply = |status: &str, text: &str| {
+            json!({"id": "b", "runId": "r2", "type": "assistant_message", "messageId": "b",
+                "status": status, "text": text})
+        };
+        let second = || Some("u2".to_owned());
+        for status in ["completed", "cancelled"] {
+            // The later turn has no answer: that of the turn before is not the last word.
+            assert_eq!(said(&[reply(status, "")])[0], None, "{status}");
+            let offered = said(&[sent.clone(), reply(status, "")]);
+            assert_eq!(offered[..2], [None, second()], "{status}");
+        }
+        assert_eq!(said(std::slice::from_ref(&sent)), [None, second(), None]);
+        let then = said(&[sent, reply("completed", "Done")]);
+        assert_eq!(then, [None, None, second()]);
     }
 
     /// The chats the sidebar lists, in name order.

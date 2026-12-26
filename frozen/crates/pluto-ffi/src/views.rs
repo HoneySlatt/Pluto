@@ -179,6 +179,8 @@ pub struct Work {
     pub code: Option<String>,
     pub failed: bool,
     pub live: bool,
+    /// Its label is a text to read: as many lines as it takes, where another row has one.
+    pub whole: bool,
 }
 
 /// A timeline row, with its stable key.
@@ -434,9 +436,19 @@ fn work(entry: &WorkEntry, live: bool, thread: &str) -> Work {
             code: None,
             failed: false,
             live: false,
+            whole: false,
         };
     }
-    // Its command, else its first changed file or detail line.
+    // The core's words where they say more than the call's title: what the command was for, that it
+    // was refused, which tool of the server it was.
+    let label = timeline::changed_file(entry).unwrap_or_else(|| {
+        if entry.command.is_some() || timeline::t3_presentation(entry, None).is_some() {
+            timeline::live_label(entry, live)
+        } else {
+            entry.label.clone()
+        }
+    });
+    // Its command, else its first changed file or detail line, which the label may end with.
     let code = entry
         .command
         .clone()
@@ -447,15 +459,53 @@ fn work(entry: &WorkEntry, live: bool, thread: &str) -> Work {
                 .as_ref()
                 .and_then(|d| d.lines().next().map(str::to_owned))
         })
-        .filter(|s| !s.trim().is_empty());
+        .filter(|code| {
+            let before = label.strip_suffix(code.as_str());
+            let repeated = before.is_some_and(|b| b.is_empty() || b.ends_with(' '));
+            !repeated && !code.trim().is_empty()
+        });
     Work {
         id: entry.id.clone(),
-        label: entry.label.clone(),
+        label,
         icon: work_icon(entry).into(),
         code,
-        failed: entry.tone == "error" || entry.status.as_deref() == Some("failed"),
+        failed: timeline::indicates_failure(entry),
         live,
+        whole: false,
     }
+}
+
+/// The rows of `entries`: one each, but for the questions that the user answered. Each of those has
+/// one, and so has its answer: on the same line a long question would push it off the screen.
+fn works<'a>(
+    entries: impl IntoIterator<Item = &'a WorkEntry>,
+    live: bool,
+    thread: &str,
+) -> Vec<Work> {
+    let mut rows = Vec::new();
+    for entry in entries {
+        let row = work(entry, live, thread);
+        let asked = entry.question.as_deref().unwrap_or_default();
+        if asked.iter().all(|asked| asked.question.is_empty()) {
+            rows.push(row.clone());
+        }
+        for (index, asked) in asked.iter().enumerate() {
+            let text = |part: &str, text: &str| Work {
+                id: format!("{}:{index}{part}", entry.id),
+                label: text.to_owned(),
+                whole: true,
+                ..row.clone()
+            };
+            if !asked.question.is_empty() {
+                rows.push(text("", &asked.question));
+            }
+            rows.extend(asked.answer.as_deref().map(|answer| Work {
+                icon: "check".into(),
+                ..text(":answer", answer)
+            }));
+        }
+    }
+    rows
 }
 
 /// A row's key: its own id, so loading earlier turns keeps the rows below.
@@ -809,13 +859,13 @@ fn items(rows: Vec<Row>, thread: &str) -> Vec<Item> {
             Row::WorkDetails { entries, .. } | Row::Event { entries, .. } => Item::Works {
                 key,
                 thought: None,
-                entries: entries.iter().map(|e| work(e, false, thread)).collect(),
+                entries: works(&entries, false, thread),
                 live: false,
             },
             Row::Work { entry, .. } => Item::Works {
                 key,
                 thought: None,
-                entries: vec![work(&entry, false, thread)],
+                entries: works([&*entry], false, thread),
                 live: false,
             },
             Row::LiveWork {
@@ -826,7 +876,7 @@ fn items(rows: Vec<Row>, thread: &str) -> Vec<Item> {
             } => Item::Works {
                 key,
                 thought,
-                entries: vec![work(&entry, active, thread)],
+                entries: works([&*entry], active, thread),
                 live: true,
             },
             Row::Working { started_at } => Item::Working {
@@ -2021,6 +2071,206 @@ mod tests {
 
     fn pair(key: &str, text: &str) -> (String, String) {
         (key.into(), text.into())
+    }
+
+    /// The open thread's screen once its only turn did `item`, before a last answer.
+    fn after(kind: &str, fields: serde_json::Value) -> Vec<Item> {
+        let mut did = json!({"id": "i", "threadId": "t", "runId": "r1", "ordinal": 2,
+            "status": "completed", "updatedAt": AT, "type": kind});
+        for (key, value) in fields.as_object().unwrap() {
+            did[key] = value.clone();
+        }
+        let asked = user_message("r1", 1, "turn_start");
+        let answer = json!({"id": "a", "threadId": "t", "runId": "r1", "ordinal": 3,
+            "status": "completed", "updatedAt": AT, "type": "assistant_message",
+            "messageId": "a", "text": "Done."});
+        let core = open_thread(json!({"runs": [a_run("r1", 1, "running")],
+            "turnItems": [asked, did, answer],
+            "visibleTurnItems": [shown_row(&asked), shown_row(&did), shown_row(&answer)]}));
+        core.thread("t".into()).items
+    }
+
+    /// What the phone writes of `item`, a line each: its words, the text beside them, and whether it
+    /// failed.
+    fn lines(kind: &str, fields: serde_json::Value) -> Vec<(String, Option<String>, bool)> {
+        let line = |work: Work| (work.label, work.code, work.failed);
+        let items = after(kind, fields).into_iter();
+        let works = items.filter_map(|item| match item {
+            Item::Works { entries, .. } => Some(entries),
+            _ => None,
+        });
+        works.flatten().map(line).collect()
+    }
+
+    /// The same, of a call, which has one line.
+    fn written(kind: &str, fields: serde_json::Value) -> (String, Option<String>, bool) {
+        let mut lines = lines(kind, fields);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        lines.remove(0)
+    }
+
+    #[test]
+    fn what_an_agent_sent_is_an_answer() {
+        let sent = |output: serde_json::Value| {
+            after(
+                "dynamic_tool",
+                json!({"toolName": "mcp__t3-code__send_to_user", "output": output,
+                    "input": {"message": "The build is **green**."}}),
+            )
+        };
+        let shown = sent(json!({"sentMessage": "The build is **green**."}));
+        let answers = shown.iter().filter_map(|item| match item {
+            Item::Answer { key, .. } => Some(key.as_str()),
+            _ => None,
+        });
+        assert_eq!(answers.collect::<Vec<_>>(), ["a:i", "a:a"]);
+        assert!(!shown.iter().any(|item| matches!(item, Item::Works { .. })));
+        // It was not shown to the user: the call says so.
+        let refused = json!({"toolName": "mcp__t3-code__send_to_user",
+            "output": {"isError": true}});
+        assert_eq!(
+            written("dynamic_tool", refused),
+            ("Failed to send a message".into(), None, true)
+        );
+    }
+
+    #[test]
+    fn a_call_reads_as_on_the_desktop() {
+        let command = |fields: serde_json::Value| {
+            let mut all = json!({"input": "rm -rf target"});
+            for (key, value) in fields.as_object().unwrap() {
+                all[key] = value.clone();
+            }
+            written("command_execution", all)
+        };
+        let code = Some("rm -rf target".to_owned());
+        assert_eq!(command(json!({})), ("Ran rm".into(), code.clone(), false));
+        let refused = json!({"status": "cancelled", "toolNonExecutionKind": "declined"});
+        assert_eq!(command(refused), ("Declined rm".into(), code.clone(), true));
+        let told = json!({"description": "Clean the build", "exitCode": 1});
+        assert_eq!(
+            command(told),
+            ("Failed · Clean the build".into(), code, true)
+        );
+        let tool = json!({"toolName": "mcp__t3-code__ci_logs", "input": {}});
+        assert_eq!(
+            written("dynamic_tool", tool),
+            ("Read CI logs".into(), None, false)
+        );
+        // A file, with what was done to it when the server says.
+        let file = |operation: serde_json::Value| {
+            let fields = json!({"fileName": "src/app.rs", "operation": operation});
+            written("file_change", fields)
+        };
+        assert_eq!(
+            file(json!("create")),
+            ("Created src/app.rs".into(), None, false)
+        );
+        assert_eq!(
+            file(serde_json::Value::Null),
+            ("Changed src/app.rs".into(), None, false)
+        );
+        // What says no more than its title keeps it.
+        let search = json!({"patterns": ["egui", "wgpu"]});
+        assert_eq!(
+            written("web_search", search),
+            ("Searched the web".into(), Some("egui, wgpu".into()), false)
+        );
+    }
+
+    /// The server keeps the answers by their questions' ids, whatever the order they were asked in.
+    #[test]
+    fn an_answer_stands_under_its_own_question() {
+        let asks = |id: &str, more: serde_json::Value| {
+            let mut asked = json!({"id": id, "question": format!("{id}?"), "options": [
+                {"label": "Light blue", "value": "sky"}, {"label": "Green", "value": "leaf"}]});
+            for (key, value) in more.as_object().unwrap() {
+                asked[key] = value.clone();
+            }
+            asked
+        };
+        let one = || json!({});
+        let asked = json!({
+            "questions": [asks("Which", one()), asks("Any note", one()), asks("Colors", one()),
+                asks("Files", one()), asks("Extras", json!({"multiSelect": true})),
+                asks("How many", one())],
+            "questionAnswer": {"requestId": "x", "answers": {
+                "How many": "Three", "Colors": ["sky", "leaf", "Mauve"], "Any note": "",
+                "Extras": [], "Which": {"answers": ["leaf"]}},
+                "attachmentsByQuestionId": {"Files": [{"name": "a.png"}, {"name": "b.pdf"}]}}});
+        let said: Vec<String> = lines("user_input_request", asked)
+            .into_iter()
+            .map(|(label, ..)| label)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Which?",
+                "Green",
+                "Any note?",
+                "Colors?",
+                "Light blue, Green, Mauve",
+                "Files?",
+                "a.png, b.pdf",
+                "Extras?",
+                "None selected",
+                "How many?",
+                "Three"
+            ]
+        );
+    }
+
+    /// Both can be long, and nothing opens a line.
+    #[test]
+    fn a_question_and_its_answer_are_shown_whole() {
+        let whole = |kind: &str, fields: serde_json::Value| {
+            let mut whole = Vec::new();
+            for item in after(kind, fields) {
+                if let Item::Works { entries, .. } = item {
+                    whole.extend(entries.iter().map(|work| work.whole));
+                }
+            }
+            whole
+        };
+        let asked = json!({"questions": [{"id": "q", "question": "Which color?"}],
+            "questionAnswer": {"requestId": "x", "answers": {"q": "Blue"}}});
+        assert_eq!(whole("user_input_request", asked), [true, true]);
+        assert_eq!(whole("command_execution", json!({"input": "ls"})), [false]);
+    }
+
+    #[test]
+    fn work_that_speaks_of_an_error_is_not_marked_as_failed() {
+        let marked = |kind: &str, status: &str| {
+            let error = "It came from this: no such file or directory.";
+            let fields = json!({"status": status, "pattern": error, "patterns": [error],
+                "title": "Read the log", "prompt": "Read it", "result": error,
+                "subagentId": "s", "childThreadId": null, "origin": "app",
+                "driver": "claudeAgent", "providerInstanceId": "claudeAgent"});
+            written(kind, fields).2
+        };
+        for kind in ["subagent", "file_search", "web_search"] {
+            assert!(!marked(kind, "completed"), "{kind}");
+            assert!(marked(kind, "failed"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_answered_question_shows_its_answer() {
+        let question = |id: &str, text: &str| json!({"id": id, "question": text, "options": [{"label": "Blue", "value": "b"}]});
+        let asked = json!({
+            "questions": [question("q", "Which color?"), question("r", "How many?")],
+            "questionAnswer": {"requestId": "x", "answers": {"q": "b", "r": "Three"}}});
+        let line = |text: &str| (text.to_owned(), None, false);
+        assert_eq!(
+            lines("user_input_request", asked),
+            ["Which color?", "Blue", "How many?", "Three"].map(line)
+        );
+        // An answer whose question is lost.
+        let lost = json!({"questionAnswer": {"requestId": "x", "answers": {}}});
+        assert_eq!(
+            lines("user_input_request", lost),
+            [line("Answered questions")]
+        );
     }
 
     #[test]

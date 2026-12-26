@@ -267,6 +267,13 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   `pw-play`. What an output may hold and not have played yet (0.15 s for `pw-play`, 0.6 s for
   PulseAudio, `read_aloud/player.rs`) is reasoned, not measured: were it wrong, the marked word
   would run ahead of the voice or trail it. To do: a listen by the owner, then a measure of both.
+- Find in thread counts and steps through what the server's search reads (messages, plans,
+  questions): a word that is only in a text the agent sent with `send_to_user` is highlighted but not
+  counted. The repair is the server's (`ThreadFind.ts`).
+- The folds do not follow T3 v0.1.17 on "Continued for…" after a steer, nor on stopped and failed
+  turns, which stay open; a cancelled interrupt request still shows; a subagent's wake run stands as
+  a turn of its own, where T3 folds it into the turn that launched the subagent.
+- "Fork from this response" is not offered under a turn that only sent a text; `/fork` works.
 - A turn's diff over 10 MB comes cut from the server, and neither app says so; T3's web app does.
 - The phone's lists do not show a failed thread or a usage limit, and it cannot ask for a new title.
 - The alarm that wakes the phone for a finished thread has never run on a phone. After a restart the

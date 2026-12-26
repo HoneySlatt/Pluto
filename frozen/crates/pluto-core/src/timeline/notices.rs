@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::{Entry, Message, WorkEntry, format_tokens, text};
 use crate::model::{ModelSelection, TurnItem};
+use crate::tool_presentation::published;
 
 /// What a message marks besides its text. A server that sends none of it marks nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,6 +23,38 @@ pub struct MessageNotes {
     pub idle_compaction: Option<IdleCompaction>,
     /// `delivery` is `async`: the agent sent this during its turn, apart from the answer.
     pub mid_turn: bool,
+    /// The agent sent this with `send_to_user` ([`sent_to_user`]): no reply of its turn, and the
+    /// message's id is its call's.
+    pub sent: bool,
+    pub phase: Option<Phase>,
+}
+
+/// `AssistantMessagePhase`: what the agent itself says that a reply is. Some agents never say, nor
+/// did T3's servers before v0.1.17.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// A word on its way.
+    Commentary,
+    FinalAnswer,
+    /// A part of an answer, or something this client does not know.
+    Other,
+}
+
+impl Phase {
+    fn of(item: &TurnItem) -> Option<Self> {
+        Some(match item.str("phase")? {
+            "commentary" => Self::Commentary,
+            "final_answer" => Self::FinalAnswer,
+            _ => Self::Other,
+        })
+    }
+}
+
+/// `sentMessageFromToolItem`: the text that a finished call of `send_to_user` showed the user. The
+/// agent is told not to repeat it, so it is read nowhere else.
+pub fn sent_to_user(item: &TurnItem) -> Option<&str> {
+    let sent = published(item, "send_to_user", "sentMessage")?.as_str()?;
+    (!sent.trim().is_empty()).then_some(sent)
 }
 
 impl MessageNotes {
@@ -32,6 +65,8 @@ impl MessageNotes {
             workflow_script: item.flag("workflowScript"),
             idle_compaction: IdleCompaction::of(item),
             mid_turn: item.str("delivery") == Some("async"),
+            sent: false,
+            phase: Phase::of(item),
         }
     }
 }

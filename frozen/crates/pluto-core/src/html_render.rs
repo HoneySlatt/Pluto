@@ -107,10 +107,6 @@ pub fn clamp_height(height: f32) -> f32 {
     height.round().clamp(MIN_HEIGHT, MAX_HEIGHT)
 }
 
-fn is_html_render_tool(name: &str) -> bool {
-    is_t3_tool(name, "html_render")
-}
-
 /// `resolveT3McpToolId`: whether `name` is T3's `tool` under any of the
 /// prefixes providers give T3's server (`mcp__t3-code__`, `t3-code.`, …).
 pub fn is_t3_tool(name: &str, tool: &str) -> bool {
@@ -156,17 +152,11 @@ fn read_reference(value: &Value) -> Option<HtmlRender> {
 /// `htmlRenderFromToolItem` on a completed `dynamic_tool` item, whose wire
 /// output the server already compacted (`compactDynamicToolOutput`).
 pub fn from_tool_item(item: &TurnItem) -> Option<HtmlRender> {
-    if item.kind != "dynamic_tool" || item.status != "completed" {
-        return None;
-    }
-    if !item.str("toolName").is_some_and(is_html_render_tool) {
-        return None;
-    }
-    let output = item.get("output");
-    if output["isError"] == true {
-        return None;
-    }
-    read_reference(&output["htmlRender"])
+    read_reference(crate::tool_presentation::published(
+        item,
+        "html_render",
+        "htmlRender",
+    )?)
 }
 
 /// `measuredHeight`: the taller of the heights at the nearest widths on
@@ -366,6 +356,21 @@ mod tests {
         assert!(from_tool_item(&item("mcp__t3-code__html_render", "inProgress", output)).is_none());
         let failed = json!({"isError": true, "htmlRender": {"attachmentId": "a", "title": "x", "height": 100}});
         assert!(from_tool_item(&item("mcp__t3-code__html_render", "completed", failed)).is_none());
+    }
+
+    /// OpenCode reports a script's calls as one, with what the script returned.
+    #[test]
+    fn a_page_that_a_script_returned_is_shown() {
+        let page = json!({"attachmentId": "a-html", "title": "Sales", "height": 300});
+        let output = json!({"htmlRender": page});
+        let render = from_tool_item(&item("execute", "completed", output.clone()));
+        assert_eq!(render.map(|page| page.title).as_deref(), Some("Sales"));
+        assert!(from_tool_item(&item("execute", "failed", output.clone())).is_none());
+        assert!(from_tool_item(&item("execute", "completed", json!({"rows": 2}))).is_none());
+        let failed = json!({"isError": true, "htmlRender": page});
+        assert!(from_tool_item(&item("execute", "completed", failed)).is_none());
+        // Another server's tool that ends in the same word.
+        assert!(from_tool_item(&item("mcp__db__execute", "completed", output)).is_none());
     }
 
     #[test]

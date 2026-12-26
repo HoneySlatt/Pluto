@@ -1,0 +1,7 @@
+- What an agent sends you during its turn shows as its own words. A folded turn keeps its real answer in sight when a short closing word follows, with your answers to its questions and the subagents that failed.
+- A command you refused reads "Declined". Thoughts, searches, commands and subagents that only mention an error are no longer marked as failed.
+- The context meter is right after a compaction, a change of agent or a rewind, and says how much is left before the next automatic compaction.
+- Loading earlier turns brings their questions and approvals back, but no turn you took back.
+- Pages made by an OpenCode script show in the conversation. An empty reply no longer leaves a blank line.
+- Every tool of the server has a readable name; commands and file changes say what they do.
+- Android shows an agent's questions and your answers in full, each answer under its own question.

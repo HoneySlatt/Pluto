@@ -73,7 +73,7 @@ Chat view shell
 | Timestamps | `TimelineRowTimestamp`, `formatDayAwareTimestamp`, `formatChatTimestampTooltip` | done | Full-date tooltips, hover times on work rows and folds | widgets.rs | - |
 | Work rows: thread actions | `WorkEntryLogRow`, V2LifecycleRow `thread_created` | done | Open chat, Open subagent, created-thread cards under the answer, subagent notifications as cards, thread-read labels | chat.rs, lifecycle.rs | - |
 | Work rows: icons | `ToolActivityIconView`, `workEntryIconName`, `resolveWorkEntryToolPresentation` | done | `workEntryIconName`, T3 tool labels and summaries, group icons done (`tool_presentation.rs`). Image icons (favicon, themed logo, native app) done (`tool_icons.rs`). "Used X integration" summaries and workspace-relative read paths done | core tool_presentation.rs, timeline.rs | - |
-| Work rows: reasoning, answers | `ReasoningTraceContent`, `QuestionAnswerHistory` | partial | Expanded thought is plain mono text clipped at 256 px (upstream: streaming ChatMarkdown); answered questions lose attachments/thumbnails | chat.rs ~2011 | S/M |
+| Work rows: reasoning, answers | `ReasoningTraceContent`, `QuestionAnswerHistory` | partial | Expanded thought is plain mono text clipped at 256 px (upstream: streaming ChatMarkdown); answered questions name their attachments, without thumbnails | chat.rs ~2011 | S/M |
 | Inspector coverage | V2ItemInspector.tsx | partial | No panels for reasoning, file_change, file/web search, approval/input requests, notifications, todo, checkpoints, fork, handoff, subagent; no ShellCommandBlock or JSON token colours | inspector.rs | M |
 | Markdown: raw HTML | shared markdownPipeline (rehype-raw + sanitize), `MarkdownDetails` | partial | The GitHub-sanitized subset renders (`<br>`, `<b>`, `<i>`, `<s>`, `<code>`, `<kbd>`, `<a href>`, `<img>`, `<details>`, `<summary>`); other tags keep their text | md_html.rs | M |
 | Markdown: GFM extras | remark-gfm, markdownGithubAlerts | done | Autolinks (URLs and e-mail), footnotes with their section and back-references, GitHub alerts | markdown.rs | - |
@@ -151,7 +151,5 @@ Chat view shell
 - Settings that do nothing: "Collapse composer on scroll" (`composerCollapseOnScroll`), proactive panels (`proactivePanelsEnabled`), "Rich text composer", "Send shortcut" are all editable in Settings but read only by settings.rs.
 - Keybindings: composer.*, modelPicker.toggle, thread.copyReference, thread.stop, rightPanel.toggleMaximized and `script.*.run` show on the Keybindings page but are not dispatched. The shortcuts.rs doc mentions the composer controls only.
 - Stale module docs, not README:
-  - frozen/crates/pluto-core/src/timeline.rs:14-15 says MCP apps are not ported, but they are
-    (`Row::McpApp`, mcp_apps.rs).
   - frozen/src/ui/terminal_surface.rs:176-177 says "Add to chat is not ported", but it is.
   - frozen/src/ui/surfaces.rs says only the Diff surface is rendered there.
