@@ -611,11 +611,9 @@ fn driver_step(app: &App, ui: &mut Ui, dialog: &mut AddInstance, left: f32, righ
             Vec2::new(column, 44.0),
         )
     };
-    let own = DRIVERS
-        .iter()
-        .map(|(driver, label, _, badge)| (*driver, *label, *badge));
-    let drivers = own.chain([(ACP, driver_label(ACP), None)]);
-    for (index, (driver, label, badge)) in drivers.enumerate() {
+    let own = DRIVERS.iter().map(|(driver, label, _)| (*driver, *label));
+    let drivers = own.chain([(ACP, driver_label(ACP))]);
+    for (index, (driver, label)) in drivers.enumerate() {
         let rect = cell(index);
         let checked = dialog.driver == driver;
         let response = ui.interact(rect, ui.id().with(("add-driver", driver)), Sense::click());
@@ -659,19 +657,14 @@ fn driver_step(app: &App, ui: &mut Ui, dialog: &mut AddInstance, left: f32, righ
             theme::foreground(),
             20.0,
         );
-        let mut x = rect.right() - 12.0;
         if checked {
             let indicator = Rect::from_min_size(
-                Pos2::new(x - 20.0, rect.center().y - 10.0),
+                Pos2::new(rect.right() - 32.0, rect.center().y - 10.0),
                 Vec2::splat(20.0),
             );
             ui.painter()
                 .circle_filled(indicator.center(), 10.0, theme::primary());
             theme::paint_icon(ui, "check", indicator, 14.0, theme::primary_foreground());
-            x = indicator.left() - 12.0;
-        }
-        if let Some(badge) = badge {
-            warning_badge(ui, x, rect.center().y, badge, 1.0);
         }
         if response.clicked() {
             dialog.driver = driver;

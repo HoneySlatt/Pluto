@@ -1604,9 +1604,16 @@ pub fn command(kind: &str, thread_id: &str) -> Value {
 }
 
 /// The drivers a server no longer has: the one T3 retired for Grok Build, whose own driver is
-/// `cursor` (ADR-0088), and the two Pluto dropped (ADR-0100). Their default instances have the
-/// same names.
-pub const RETIRED_DRIVERS: [&str; 3] = ["grok", "kimiCode", "zcode"];
+/// `cursor` (ADR-0088), and those Pluto dropped (ADR-0100, ADR-0112). Their default instances have
+/// the same names.
+pub const RETIRED_DRIVERS: [&str; 6] = [
+    "grok",
+    "kimiCode",
+    "zcode",
+    "deepseekHarness",
+    "mistralVibe",
+    "ollama",
+];
 
 /// Whether a provider instance is of a retired driver, and the server does
 /// not run it (`reportedLegacyGrokStillRuns`): the clients then offer it for
@@ -1672,8 +1679,14 @@ mod tests {
         assert!(!is_retired(
             &json!({"driver": "grok", "enabled": "no", "installed": null, "auth": []})
         ));
-        // The two Pluto dropped, by the same rule.
-        for driver in ["kimiCode", "zcode"] {
+        // Those Pluto dropped, by the same rule.
+        for driver in [
+            "kimiCode",
+            "zcode",
+            "deepseekHarness",
+            "mistralVibe",
+            "ollama",
+        ] {
             let mut provider = json!({"driver": driver, "enabled": true, "installed": true});
             assert!(!is_retired(&provider), "{driver} on a server that has it");
             provider["availability"] = json!("unavailable");

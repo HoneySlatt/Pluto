@@ -1,7 +1,9 @@
 //! The agents a server no longer drives: Grok's first one, which T3 retired for Grok Build
-//! (docs/adr/0088-grok-through-t3s-grok-build.md), Kimi Code and Z Code, which Pluto dropped
-//! (docs/adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md). A thread on one can still be read,
-//! its composer says why it cannot go on, and no turn starts on it from anywhere else.
+//! (docs/adr/0088-grok-through-t3s-grok-build.md), and those Pluto dropped: Kimi Code and Z Code
+//! (docs/adr/0100-of-the-agents-t3-lacks-mistral-vibe-stays.md), then DeepSeek Harness, Mistral Vibe
+//! and Ollama (docs/adr/0112-deepseek-mistral-and-local-models-through-opencode.md). A thread on one
+//! can still be read, its composer says why it cannot go on, and no turn starts on it from anywhere
+//! else.
 use crate::app::App;
 use crate::model::is_retired;
 
@@ -16,6 +18,13 @@ fn not_listed(id: &str) -> Option<&'static str> {
             Some("Pluto no longer drives Kimi Code. Choose another provider to continue.")
         }
         "zcode" => Some("Pluto no longer drives Z Code. Choose another provider to continue."),
+        "deepseekHarness" => {
+            Some("Pluto no longer drives DeepSeek Harness. Choose another provider to continue.")
+        }
+        "mistralVibe" => {
+            Some("Pluto no longer drives Mistral Vibe. Choose another provider to continue.")
+        }
+        "ollama" => Some("Pluto no longer drives Ollama. Choose another provider to continue."),
         _ => None,
     }
 }
@@ -78,6 +87,13 @@ mod tests {
 
     const NOT_THERE: &str =
         "The legacy Grok Build ACP integration was retired. Choose another provider to continue.";
+    const DROPPED: [(&str, &str); 5] = [
+        ("kimiCode", "Kimi Code"),
+        ("zcode", "Z Code"),
+        ("deepseekHarness", "DeepSeek Harness"),
+        ("mistralVibe", "Mistral Vibe"),
+        ("ollama", "Ollama"),
+    ];
     const ASK: &str = "Ask anything, @tag files/folders, $use skills, or / for commands";
 
     fn ready(driver: &str, slug: &str, name: &str) -> Value {
@@ -145,11 +161,11 @@ mod tests {
         assert_eq!(titles, [RETIRED], "the message left, or nothing was said");
     }
 
-    /// The two agents Pluto dropped: a server without them lists a saved instance as unavailable,
-    /// and nothing for one that was never set up.
+    /// The agents Pluto dropped: a server without them lists a saved instance as unavailable, and
+    /// nothing for one that was never set up.
     #[test]
     fn a_thread_on_an_agent_pluto_dropped_is_read_and_says_why_it_cannot_go_on() {
-        for (driver, name) in [("kimiCode", "Kimi Code"), ("zcode", "Z Code")] {
+        for (driver, name) in DROPPED {
             let reason = format!("Pluto no longer drives {name}. Its threads can still be read.");
             let listed = json!({"instanceId": driver, "driver": driver, "displayName": name,
                 "enabled": false, "installed": false, "status": "disabled", "models": [],
@@ -189,7 +205,7 @@ mod tests {
             .find(|row| row.id == "kimiCode")
             .expect("its row");
         assert!(!row.enabled(Some(&gone)));
-        for driver in ["kimiCode", "zcode"] {
+        for (driver, _) in DROPPED {
             assert!(
                 super::super::driver_meta(driver).is_none(),
                 "{driver} is offered"

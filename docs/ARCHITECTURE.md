@@ -22,19 +22,18 @@ nothing in use depends on. Both build into the root's `target/`. The root never 
 clients' code: `cargo deny` refuses its crates there, and `scripts/dependency-direction.py` checks
 the direction between the root's crates by the layers of `dependency-direction.toml`.
 
-DeepSeek Harness is a provider of the fork until OpenCode takes its place
-([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)):
-the server launches the official `dsh` local Web server and drives its protocol. The clients
-receive its models and options through the existing provider snapshots; they never connect to
-the Harness process themselves.
+DeepSeek's, Mistral's and the local models are reached through OpenCode, by T3's own driver
+([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)). The agents that Pluto
+no longer drives are named in one list, `RETIRED_DRIVERS` in `pluto-core`: their threads are read,
+and say why they cannot go on.
 
 | Part | Where | What it is | Size |
 |---|---|---|---|
-| Desktop client | `frozen/src/` | The native client, on egui and eframe, for Linux | 109,000 lines of Rust |
-| Shared core | `frozen/crates/pluto-core` | The connection to the server, the model of its state, and the timeline built from it. No UI | 11,300 lines |
-| Android bindings | `frozen/crates/pluto-ffi` | The core wrapped for Kotlin with UniFFI, and the phone's screen data | 9,200 lines |
+| Desktop client | `frozen/src/` | The native client, on egui and eframe, for Linux | 297,000 lines of Rust |
+| Shared core | `frozen/crates/pluto-core` | The connection to the server, the model of its state, and the timeline built from it. No UI | 71,000 lines |
+| Android bindings | `frozen/crates/pluto-ffi` | The core wrapped for Kotlin with UniFFI, and the phone's screen data | 14,600 lines |
 | Bindings generator | `frozen/crates/uniffi-bindgen` | UniFFI's command line, which Gradle runs to write the Kotlin bindings | 3 lines |
-| Android app | `android/` | Kotlin and Compose over `pluto-ffi` ([ADR-0002](adr/0002-the-android-app-until-uwui.md)) | 8,100 lines of Kotlin |
+| Android app | `android/` | Kotlin and Compose over `pluto-ffi` ([ADR-0002](adr/0002-the-android-app-until-uwui.md)) | 10,500 lines of Kotlin |
 | Fake model | `crates/pluto-fake-model` | A scripted model service over Anthropic's Messages, OpenAI's Responses and Chat Completions, and Ollama's APIs, for the rivals' bench ([ADR-0026](adr/0026-the-rivals-measured-how.md)), with a chat mode for chat applications ([ADR-0028](adr/0028-the-open-rivals-and-the-web-chats-measured.md)). Used by no client | 3,000 lines |
 | Input tool | `crates/pluto-input` | The rivals' bench's one virtual keyboard and pointer for a whole run, on Wayland's virtual input protocols, driven through a pipe ([ADR-0028](adr/0028-the-open-rivals-and-the-web-chats-measured.md)). Used by no client | 600 lines |
 | Measuring from outside | `crates/pluto-measure` | Samples a cgroup's processes and threads: memory, processor, wake-ups, for the rivals' bench. Used by no client | 1,100 lines |
@@ -351,7 +350,7 @@ The desktop client re-exports most of these modules under its own name (`frozen/
 
 ## The Android app
 
-- **The bindings.** `pluto-ffi` exports one object, `Core`, and about 74 records and enums, with
+- **The bindings.** `pluto-ffi` exports one object, `Core`, and about 90 records and enums, with
   UniFFI's macros (no UDL file). It is built as `libpluto_ffi.so` for each ABI by `cargo ndk`;
   Gradle then runs `uniffi-bindgen` on the library to write the Kotlin bindings
   (`android/app/build.gradle.kts`).
@@ -469,7 +468,7 @@ replay:     fork's adapter ──stdio──> pluto-replay-agent <── the rec
   Chromium, held as *Preview* above says.
 - The desktop and `pluto-ffi` each draw their own presentation from the core: the desktop in
   `frozen/src/ui/`, the phone in `frozen/crates/pluto-ffi/src/views.rs` and Compose. Reconnecting is
-  also written twice, with different policies.
+  the core's (`ServerLink`); each client only waits in its own way.
 
 ## The new foundation's target
 

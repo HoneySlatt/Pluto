@@ -145,29 +145,14 @@ fn driver_secrets(driver: &str) -> &'static [Field] {
     }
 }
 
-/// `PROVIDER_CLIENT_DEFINITIONS`: driver, label, mark, early-access badge.
-const DRIVERS: [(&str, &str, &str, Option<&str>); 8] = [
-    ("codex", "Codex", "openai", None),
-    ("claudeAgent", "Claude", "claude", None),
+/// `PROVIDER_CLIENT_DEFINITIONS`: driver, label, mark.
+const DRIVERS: [(&str, &str, &str); 5] = [
+    ("codex", "Codex", "openai"),
+    ("claudeAgent", "Claude", "claude"),
     // T3's own name for its `cursor` driver, which runs Grok (ADR-0088).
-    ("cursor", "Grok Build", "provider-cursor", None),
-    ("opencode", "OpenCode", "opencode", None),
-    ("antigravity", "Antigravity", "provider-antigravity", None),
-    // Pluto's own drivers.
-    (
-        "deepseekHarness",
-        "DeepSeek Harness",
-        "provider-deepseek",
-        Some("Preview"),
-    ),
-    (
-        "mistralVibe",
-        "Mistral Vibe",
-        "provider-mistral-vibe",
-        Some("Beta"),
-    ),
-    // packages/provider-ollama: local models, chats only for now.
-    ("ollama", "Ollama", "provider-ollama", Some("Beta")),
+    ("cursor", "Grok Build", "provider-cursor"),
+    ("opencode", "OpenCode", "opencode"),
+    ("antigravity", "Antigravity", "provider-antigravity"),
 ];
 
 /// One runtime field of a driver's settings schema: key, title,
@@ -292,14 +277,7 @@ fn driver_fields(driver: &str) -> &'static [Field] {
     }
 }
 
-fn driver_meta(
-    driver: &str,
-) -> Option<&'static (
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-)> {
+fn driver_meta(driver: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
     DRIVERS.iter().find(|d| d.0 == driver)
 }
 
@@ -1279,25 +1257,6 @@ impl App {
                 16.0,
             );
             x -= w + 6.0;
-        }
-        if let Some(badge) = driver_meta(&row.driver).and_then(|d| d.3) {
-            let badge_font = font(10.0, Weight::Medium);
-            let w = widgets::text_width(ui, badge, badge_font.clone()) + 8.0;
-            let rect = Rect::from_min_size(Pos2::new(x - w, top + 6.0), Vec2::new(w, 16.0));
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::same(4),
-                theme::alpha(theme::warning(), 0.16),
-            );
-            widgets::text(
-                ui,
-                Pos2::new(rect.left() + 4.0, rect.top() + 3.0),
-                badge,
-                badge_font,
-                theme::warning_foreground(),
-                10.0,
-            );
-            x = rect.left() - 6.0;
         }
         let title = Pos2::new(left + 44.0, top);
         section_title_in(ui, title, (x - title.x).min(600.0), &name);
@@ -2456,13 +2415,11 @@ mod tests {
         };
         let on = |instance: Value| row(instance).enabled(None);
         assert!(on(json!({"driver": "codex"})));
-        assert!(!on(json!({"driver": "mistralVibe"})));
+        assert!(!on(json!({"driver": "opencode"})));
         // Without the server's word that it still runs it, a retired one is off.
         assert!(!on(json!({"driver": "kimiCode", "enabled": true})));
-        assert!(!on(json!({"driver": "deepseekHarness"})));
-        assert!(on(json!({"driver": "deepseekHarness", "enabled": true})));
         assert!(on(
-            json!({"driver": "mistralVibe", "config": {"enabled": true}})
+            json!({"driver": "opencode", "config": {"enabled": true}})
         ));
         assert!(!on(
             json!({"driver": "codex", "enabled": true, "config": {"enabled": false}})

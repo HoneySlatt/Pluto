@@ -278,6 +278,9 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - The phone's lists do not show a failed thread or a usage limit, and it cannot ask for a new title.
 - The alarm that wakes the phone for a finished thread has never run on a phone. After a restart the
   phone remembers only the last request told per thread: an earlier one that comes back is told again.
+- The desktop's settings still hold the forms of the agents that left (Ollama's addresses and Brave
+  key, two paths), and both clients Ollama's OpenCode companion: the older server runs them. They go
+  once the switch (A3) is made.
 
 ## The server
 

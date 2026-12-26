@@ -125,8 +125,8 @@ design session.
     text for code; none of the owner's coding rules, tool servers or connectors but those they tick;
     mathematics asked for in the form the clients draw; the answer kept in the owner's language.
   - Live search with Codex; Brave's search and the reading of pages for agents that have none. They
-    are written already, in the Ollama driver
-    (`packages/provider-ollama/src/server/webTools.ts`): moved **before** that driver leaves.
+    are written already, taken from the Ollama driver before it left
+    (`apps/server/src/mcp/toolkits/web/`); no tool offers them yet.
   - The agent kept ready while the chat is used.
   - PDF, Office and spreadsheet files tried with each agent; what fails is written down.
 - **Touches.** `McpHttpServer.ts`, `ClaudeAdapter.ts`, `CodexAdapter.ts`, all three already changed by

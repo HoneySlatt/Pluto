@@ -11,7 +11,8 @@ Read from the sources on 2026-12-24: Pluto's `android/` and `frozen/crates/pluto
 | A thread | Messages, tools, plans, images | The same, pages and MCP apps, mathematics, video, read aloud |
 | Composer | Photos, files, models, modes | The same, sharing from another app, dictation |
 | Queue | Shown | Steered, removed, reordered |
-| Requests | All of them; a link or a move can only be declined | All of them |
+| Requests | All of them; a link or a move can only be declined, and a refusal takes no words | All of them |
+| Files in an answer to a question, a tool server's sign-in | None | Both |
 | Stop, fork | Yes | Yes |
 | Side chats, subagents | A subagent's request only | Both |
 | Diff | Read only | Commented line by line |
@@ -35,5 +36,7 @@ approval's reason and hooks, usage access, an expired token said. Left:
   longer.
 - Reopening the app while its service runs replaces a live connection: an answer on its way is then
   said to be lost, though the server may have taken it.
+- What is typed, a message or an answer, is lost when Android ends the app; T3's keeps it.
+- A scheduled task that a rule of the server blocks does not say it.
 - The network, the alarms and Doze were never tried on a phone
   ([PLAN](../PLAN.md)).

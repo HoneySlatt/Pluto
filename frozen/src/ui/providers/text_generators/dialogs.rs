@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::{Change, Job, KEY, LIST_MODELS, mark, unknown_words};
 use crate::app::App;
-use crate::model::ModelSelection;
+use crate::model::{ModelSelection, RETIRED_DRIVERS};
 use crate::theme::{self, Weight, font};
 use crate::ui::action_editor;
 use crate::ui::chat::mcp_sign_in::LOST;
@@ -194,6 +194,7 @@ impl App {
                 || wire::generator(settings, id).is_some()
                 || self.providers().iter().any(|p| p["instanceId"] == id)
                 || DRIVERS.iter().any(|driver| driver.0 == id)
+                || RETIRED_DRIVERS.contains(&id)
         })
     }
 

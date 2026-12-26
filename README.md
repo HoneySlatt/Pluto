@@ -6,9 +6,8 @@
 
 Pluto is a native client for coding agents, on [T3 Code](https://t3.codes)'s server: one place for
 code, chat, design and orchestration, with Claude Code, Codex, Antigravity, OpenCode and every
-other agent T3 Code drives, and a few it does not (DeepSeek Harness, Mistral Vibe, and local models
-through Ollama). It is native, frugal and private, in Rust, for Linux
-first.
+other agent T3 Code drives. DeepSeek's, Mistral's and local models are used through OpenCode. It is
+native, frugal and private, in Rust, for Linux first.
 
 T3 Code follows the agents week after week; Pluto follows T3 Code's stable releases, with a thin
 layer of additions, and puts its effort into the client

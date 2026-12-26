@@ -6,7 +6,7 @@ Rules for AI agents working in this repository. Read this file fully at the star
 
 Pluto is a native client for coding agents, on T3 Code's server
 ([ADR-0087](docs/adr/0087-pluto-follows-t3-code-with-its-own-client.md)): code, chat, design and
-orchestration, with every agent T3 drives and a few it does not. It is native, frugal and private,
+orchestration, with every agent T3 drives. It is native, frugal and private,
 in Rust, for Linux first, under MIT.
 
 - **Desktop client**: on egui (`frozen/src/`), its core in `frozen/crates/pluto-core`. It is worked
