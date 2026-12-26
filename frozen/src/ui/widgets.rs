@@ -1458,12 +1458,27 @@ pub fn open_external(url: &str) {
     {
         return;
     }
+    #[cfg(test)]
+    OPENED.with_borrow_mut(|opened| opened.push(url.to_owned()));
+    #[cfg(not(test))]
     let _ = std::process::Command::new("xdg-open")
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The addresses a test would have opened: it must not reach the browser of whoever runs it.
+    static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The addresses that this test sent to the system browser since it last asked.
+#[cfg(test)]
+pub(crate) fn opened_outside() -> Vec<String> {
+    OPENED.take()
 }
 
 /// The pace of a small thing that keeps moving, a spinner or a loading bar: its steps are under a

@@ -139,6 +139,8 @@ fn a_second_click_does_not_open_a_pages_link() {
     wait(&mut desk);
     desk.click_at(open);
     assert!(!desk.app().preview.links.contains_key(&1), "not opened");
+    // Once, by the last click alone.
+    assert_eq!(crate::ui::widgets::opened_outside(), ["https://a.example/"]);
 }
 
 /// A page of the former server is not shown in the browser context of the next one's.
