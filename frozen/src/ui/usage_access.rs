@@ -12,7 +12,8 @@ use serde_json::json;
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
-use crate::ui::widgets;
+use crate::ui::settings::switch_response;
+use crate::ui::{request_wait, widgets};
 
 const WIDTH: f32 = 384.0; // max-w-sm
 const ROW: f32 = 60.0;
@@ -107,6 +108,9 @@ impl App {
         body: Rect,
         requests: &[Request],
     ) -> f32 {
+        // Another agent may take the place of the one just answered.
+        let asked: Vec<_> = requests.iter().map(|r| (&r.instance, &r.driver)).collect();
+        let ready = request_wait::takes_presses(ui.ctx(), "usage-access", asked);
         let height = 28.0 + 44.0 + 20.0 + requests.len() as f32 * ROW + 20.0 + 32.0;
         let left = body.center().x - WIDTH / 2.0;
         let mut y = (body.center().y - height / 2.0).max(body.top() + 24.0);
@@ -166,7 +170,10 @@ impl App {
             );
             let on = !self.usage.declined.contains(&request.instance);
             let id = format!("usage-access:{}", request.instance);
-            if crate::ui::settings::switch(ui, row.right(), row.center().y, on, &id, &name) {
+            let switched = request_wait::button(ui, ready, |ui| {
+                switch_response(ui, row.right(), row.center().y, on, &id, &name)
+            });
+            if switched {
                 if on {
                     self.usage.declined.insert(request.instance.clone());
                 } else {
@@ -187,17 +194,13 @@ impl App {
             Pos2::new(allow.left() - 8.0 - width, y),
             Vec2::new(width, 28.0),
         );
-        let refused = widgets::outline_button(
-            ui,
-            refuse,
-            "usage-access-refuse",
-            None,
-            label,
-            widgets::radius(theme::CONTROL_RADIUS as f32),
-        )
-        .clicked();
-        let allowed =
-            widgets::primary_button(ui, allow, "usage-access-allow", "Allow", any).clicked();
+        let refused = request_wait::button(ui, ready, |ui| {
+            let corners = widgets::radius(theme::CONTROL_RADIUS as f32);
+            widgets::outline_button(ui, refuse, "usage-access-refuse", None, label, corners)
+        });
+        let allowed = request_wait::button(ui, ready, |ui| {
+            widgets::primary_button(ui, allow, "usage-access-allow", "Allow", any)
+        });
         if refused || allowed {
             let answers: Vec<(Request, bool)> = requests
                 .iter()
@@ -227,9 +230,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use egui_kittest::kittest::NodeT;
     use serde_json::Value;
 
     use super::*;
+    use crate::ui::settings_parts::testing::{Client, Sent};
 
     fn agent(id: &str, driver: &str, needs: bool) -> Value {
         let mut agent = json!({"instanceId": id, "driver": driver, "enabled": true,
@@ -298,5 +303,55 @@ mod tests {
         app.usage_access_saved("claudeAgent", Some("offline".into()));
         assert!(app.usage.requested.is_empty());
         assert_eq!(ids(&waiting(app)), ["claudeAgent"]);
+    }
+
+    /// Another agent may ask as soon as the first was answered, in the same place.
+    #[test]
+    fn the_next_agent_s_usage_is_not_allowed_unread() {
+        let mut client = Client::new("", Vec2::new(1440.0, 900.0), None);
+        let app = client.app();
+        app.state.config["settings"]["providerInstances"] = json!({});
+        app.page = Some(crate::app::Page::Usage);
+        app.usage.metric = 2;
+        let saved = |client: &mut Client| {
+            let sent = client.sent().into_iter().filter_map(|sent| match sent {
+                Sent::Request("server.updateSettings", _, asked) => Some(asked),
+                _ => None,
+            });
+            let saved = sent.map(|asked| {
+                let saved = &asked["providerInstanceMutation"];
+                json!([saved["instanceId"], saved["instance"]["usageAccess"]])
+            });
+            saved.collect::<Vec<_>>()
+        };
+        let ask = |client: &mut Client, id: &str| {
+            client.app().state.config["providers"] = json!([agent(id, id, true)]);
+            client.steps(1);
+        };
+        ask(&mut client, "codex");
+        client.click("Allow");
+        assert_eq!(saved(&mut client), [] as [Value; 0], "nobody read it");
+        for name in ["Allow", "Don't allow", "Codex"] {
+            assert!(client.named(name).accesskit_node().is_disabled(), "{name}");
+        }
+        client.read();
+        for name in ["Allow", "Don't allow", "Codex"] {
+            assert!(!client.named(name).accesskit_node().is_disabled(), "{name}");
+        }
+        client.click("Allow");
+        assert_eq!(saved(&mut client), [json!(["codex", "allowed"])]);
+
+        ask(&mut client, "claudeAgent");
+        client.click("Allow");
+        assert_eq!(
+            saved(&mut client),
+            [] as [Value; 0],
+            "nobody read of Claude"
+        );
+        client.click_named("Claude");
+        assert!(client.app().usage.declined.is_empty(), "its switch waits");
+        client.read();
+        client.click("Don't allow");
+        assert_eq!(saved(&mut client), [json!(["claudeAgent", "denied"])]);
     }
 }

@@ -54,11 +54,12 @@ pub fn list_thread(client: &mut Client, fields: Value) {
     client.steps(3);
 }
 
-/// Opens the thread `t`, whose turns hold `items`.
+/// Opens the thread `t`, whose turns hold `items`, and reads it.
 pub fn open_thread(client: &mut Client, fields: Value, items: &[Value]) {
     list_thread(client, fields);
     client.app().select_thread(Some("t".into()));
     fill_thread(client, items);
+    client.read();
 }
 
 /// The open thread `t` as the server now sends it.

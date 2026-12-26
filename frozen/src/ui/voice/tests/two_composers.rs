@@ -571,6 +571,7 @@ fn the_setup_starts_it_where_it_was_asked() {
         desk.models(PARAKEET, &[PARAKEET]);
         desk.app().setup_selected();
         desk.client.steps(2);
+        desk.client.read();
         desk.client.click("Start dictating");
         desk.client.wait(heard);
         assert_eq!(desk.spoken_in().as_deref(), Some(thread));

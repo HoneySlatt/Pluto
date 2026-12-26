@@ -303,6 +303,22 @@ fn a_message_goes_on_once_in_a_thread_that_opens_in_place_of_its_own() {
     }
 }
 
+/// The button comes by itself, where "Cancel" was a moment before.
+#[test]
+fn a_message_does_not_go_on_by_a_press_meant_for_what_was_there() {
+    let mut server = Server::default();
+    let mut desk = Desk::by_steps_of(0.05);
+    stopped(&mut desk, "a", "failed");
+    press(&mut desk, LABEL);
+    server.serve(&mut desk);
+    assert_eq!(server.launches, [] as [Value; 0]);
+    assert_eq!(buttons(&desk, LABEL), (1, 0), "it is said to wait");
+    desk.read();
+    press(&mut desk, LABEL);
+    server.serve(&mut desk);
+    assert_eq!(server.launches.len(), 1);
+}
+
 /// Beside the main thread, it opens there. Each of two such threads sends its own.
 #[test]
 fn a_message_of_the_panels_goes_on_in_the_panel() {
@@ -325,6 +341,7 @@ fn a_message_of_the_panels_goes_on_in_the_panel() {
     desk.steps(3);
     content(&mut desk, "s", left("s", "cancelled"));
     stopped(&mut desk, "a", "failed");
+    desk.read();
     assert_eq!(buttons(&desk, LABEL), (1, 1), "of the main one");
     press(&mut desk, LABEL);
     server.serve_then_list(&mut desk);
@@ -566,6 +583,7 @@ fn a_message_goes_on_only_when_its_setup_is_over() {
     setup(&mut desk, "a", "failed");
     assert_eq!(buttons(&desk, LABEL), (0, 0));
     content(&mut desk, "a", left("a", "failed"));
+    desk.read();
     assert_eq!(buttons(&desk, LABEL), (1, 1));
     setup(&mut desk, "a", "done");
     assert_eq!(buttons(&desk, LABEL), (0, 0));

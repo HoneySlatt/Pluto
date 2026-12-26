@@ -140,6 +140,7 @@ fn the_keys_are_for_the_thread_in_sight() {
             assert!(desk.app().main_composer_covered(), "{way}");
             assert_eq!(desk.commands(), [] as [Value; 0], "{way}");
             if mine {
+                desk.read();
                 desk.type_digit(1);
                 desk.wait_for_a_pick();
                 let answers = desk.commands_of("runtime-request.respond");
@@ -179,7 +180,7 @@ fn nothing_is_typed_under_another_tab() {
         desk.wait_for_a_pick();
         assert_eq!(desk.commands(), [] as [Value; 0], "{maximized}");
         panel(&mut desk).open = false;
-        desk.steps(3);
+        desk.read();
         // The first is still down.
         desk.type_digit(2);
         desk.wait_for_a_pick();

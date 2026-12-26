@@ -14,7 +14,7 @@ use crate::requests::{PendingApproval, PendingUserInput, Question, approval_answ
 use crate::theme::{self, Weight, font};
 use crate::ui::composer_fold::LINE;
 use crate::ui::requests_panel::OVERLAP;
-use crate::ui::{cite, widgets};
+use crate::ui::{cite, request_wait, widgets};
 
 mod commands;
 pub(crate) mod fresh_session;
@@ -1535,7 +1535,13 @@ impl App {
                 Sense::hover()
             },
         );
-        let opacity = if can_send { 1.0 } else { 0.64 };
+        let approvals = if draft || editing {
+            Vec::new()
+        } else {
+            self.shown_approvals()
+        };
+        let seen = approvals.is_empty() || self.requests_ready.message;
+        let opacity = if can_send && seen { 1.0 } else { 0.64 };
         // A circle; Pluto stock fills it with its gradient, and the arrow takes
         // the accent's text color (white on the stock palette, dark on a
         // white accent).
@@ -1543,7 +1549,7 @@ impl App {
             ui,
             Rect::from_center_size(send.center(), Vec2::splat(32.0)),
             CornerRadius::same(16),
-            response.hovered() && can_send,
+            response.hovered() && can_send && seen,
             opacity,
         );
         // `resolveComposerDispatchMode`: Ctrl flips the follow-up behavior.
@@ -1552,11 +1558,6 @@ impl App {
             "steer"
         } else {
             "queue"
-        };
-        let approvals = if draft || editing {
-            Vec::new()
-        } else {
-            self.shown_approvals()
         };
         let redirects = Self::redirect_words(&approvals);
         let queuing = running
@@ -1605,6 +1606,8 @@ impl App {
             if response.clicked() {
                 self.resume_thread();
             }
+        } else if (response.clicked() || submit) && can_send && !seen {
+            // The press is dropped, and the message stays.
         } else if (response.clicked() || submit || dictated.is_some()) && can_send {
             // The keys that were held when it was sent, not those of this frame.
             let alternate = match dictated {
@@ -1656,6 +1659,7 @@ impl App {
             "Next"
         };
         let enabled = !responding && self.question_can_advance(input);
+        let ready = self.requests_ready.composer;
         let label_font = font(14.0, Weight::Medium);
         let width = (widgets::text_width(ui, label, label_font.clone()) + 24.0).ceil();
         let pill = Rect::from_min_size(Pos2::new(right - width, bar_top), Vec2::new(width, 28.0));
@@ -1668,12 +1672,12 @@ impl App {
                 Sense::hover()
             },
         );
-        let fill = if response.hovered() && enabled {
+        let fill = if response.hovered() && enabled && ready {
             message_action_hover()
         } else {
             theme::primary()
         };
-        let opacity = if enabled { 1.0 } else { 0.64 };
+        let opacity = if enabled && ready { 1.0 } else { 0.64 };
         ui.painter()
             .rect_filled(pill, CornerRadius::same(14), theme::alpha(fill, opacity));
         widgets::text_in(
@@ -1683,8 +1687,12 @@ impl App {
             label_font,
             theme::alpha(theme::primary_foreground(), opacity),
         );
+        widgets::name_button(&response, label);
+        request_wait::tell_ready(&response, enabled && ready);
         if (response.clicked() || submit) && enabled {
-            self.advance_question(input, thread_id);
+            if ready {
+                self.advance_question(input, thread_id);
+            }
         } else if let Some(reason) = self.answer_keys_block(input).filter(|_| !responding) {
             if submit {
                 self.notify(crate::ui::toasts::Kind::Warning, reason);

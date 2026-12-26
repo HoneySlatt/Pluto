@@ -20,12 +20,13 @@ fn train() -> Value {
     list
 }
 
-/// Every run, with the train's question on the screen.
+/// Every run, with the train's question on the screen and read.
 fn on_the_train() -> Client {
     let mut client = opened(WIDE, ALL);
     client.answer(LIVE, Ok(train()));
     client.click("Release train");
     assert!(client.shows("Publish?"));
+    client.read();
     client.sent();
     client
 }
@@ -71,6 +72,41 @@ fn a_question_that_comes_takes_nothing_meant_for_the_one_on_the_screen() {
     let sent = json!({"runId": "late", "name": "approve", "choice": "Merge",
         "reason": "Because it is ready"});
     assert_eq!(payload, sent);
+}
+
+/// The next question shows where the one just answered was: what was pressed twice is not for it.
+#[test]
+fn the_question_that_follows_takes_no_press_meant_for_the_last() {
+    for clicked in [false, true] {
+        let pick = |client: &mut Client| {
+            if clicked {
+                client.click("Merge");
+            } else {
+                client.press(Key::Num1);
+            }
+        };
+        let mut client = needs_you(WIDE);
+        pick(&mut client);
+        client.press(Key::Enter);
+        let (answer, payload) = asked(&mut client, "workflows.answer");
+        assert_eq!(payload["runId"], "ship");
+        client.answer(&answer, Ok(Value::Null));
+        assert_eq!(picked(&mut client).as_deref(), Some("Write the guide"));
+        client.sent();
+
+        pick(&mut client);
+        client.press(Key::Enter);
+        assert_eq!(changes(&mut client), [], "clicked: {clicked}");
+        // Nor was it picked, for a later Enter to send.
+        client.read();
+        client.press(Key::Enter);
+        assert_eq!(changes(&mut client), [], "clicked: {clicked}");
+
+        pick(&mut client);
+        client.press(Key::Enter);
+        let (_, payload) = asked(&mut client, "workflows.answer");
+        assert_eq!(payload["runId"], "docs");
+    }
 }
 
 #[test]
@@ -128,6 +164,7 @@ fn a_reason_goes_with_no_other_question_of_the_same_name() {
     assert_eq!(client.toasts().len(), 1, "it is said once");
     client.press(Key::J);
     assert!(client.shows("Publish it as it is?"));
+    client.read();
     client.press(Key::Num1);
     client.press(Key::Enter);
     let (_, payload) = asked(&mut client, "workflows.answer");
@@ -159,6 +196,7 @@ fn an_answer_is_told_as_its_run_tells_it() {
         client.app().workflows.session = Some("mine".into());
         client.answer(LIVE, Ok(listing()));
         client.click("Ship the parser");
+        client.read();
         client.press(Key::R);
         client.type_text("The corpus is green");
         client.press(Key::Escape);
@@ -265,6 +303,7 @@ fn nothing_is_answered_from_a_list_read_before_a_reconnection() {
     client.press(Key::Num1);
     client.lose_connection();
     client.reconnect();
+    client.read();
     client.press(Key::Enter);
     client.press(Key::Num1);
     client.press(Key::Enter);

@@ -851,6 +851,8 @@ impl App {
         submit: bool,
     ) -> f32 {
         let enabled = self.connected();
+        let ready = self.requests_ready.composer;
+        let answers = enabled && ready;
         let label_font = font(14.0, Weight::Medium);
         let top = bar_top - 2.0;
         let pill = |ui: &mut Ui, rect: Rect, id: &str, corners: CornerRadius| {
@@ -863,8 +865,8 @@ impl App {
                     Sense::hover()
                 },
             );
-            let opacity = if enabled { 1.0 } else { 0.64 };
-            let hovered = response.hovered() && enabled;
+            let opacity = if answers { 1.0 } else { 0.64 };
+            let hovered = response.hovered() && answers;
             let text = crate::ui::backdrop::fill_action(ui, rect, corners, hovered, opacity);
             (response, text)
         };
@@ -879,7 +881,7 @@ impl App {
                 label_font,
                 text,
             );
-            if (response.clicked() || submit) && enabled {
+            if (response.clicked() || submit) && answers {
                 self.submit_plan_follow_up(plan);
             }
             return rect.left();
@@ -908,7 +910,7 @@ impl App {
             label_font,
             text,
         );
-        if (response.clicked() || submit) && enabled {
+        if (response.clicked() || submit) && answers {
             self.submit_plan_follow_up(plan);
         }
         let (menu_response, text) = pill(
@@ -937,7 +939,7 @@ impl App {
         if menu_response
             .on_hover_text("Implementation actions")
             .clicked()
-            && enabled
+            && answers
         {
             // `MenuPopup align="end" side="top"`: opened above the button.
             self.plans.implement_menu = match self.plans.implement_menu.take() {
@@ -952,7 +954,9 @@ impl App {
             };
         }
         if self.plans.implement_menu.is_some() {
-            let items = [Item::new("new-thread", "Implement in a new thread")];
+            let mut items = [Item::new("new-thread", "Implement in a new thread")];
+            // It stays open over the plan that takes the place of its own.
+            items[0].disabled = !ready;
             let clicked = context_menu::show(ui, &mut self.plans.implement_menu, &items);
             if clicked.as_deref() == Some("new-thread") {
                 self.implement_plan_in_new_thread(plan);

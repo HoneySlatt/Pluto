@@ -95,8 +95,10 @@ fn an_option_picked_after_a_drop_stands() {
                     assert_eq!(answer(&mut desk, thread).selected, ["Unit"]);
                     assert_eq!(answer(&mut desk, thread).custom, "");
                     assert_eq!(held(&mut desk, thread), (0, 0));
+                    desk.read();
                     desk.click("Next");
                 }
+                desk.read();
                 desk.sent();
                 desk.click("Submit");
                 let sent = command(&mut desk);

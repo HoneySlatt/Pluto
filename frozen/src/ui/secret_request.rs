@@ -19,7 +19,7 @@ use crate::theme::{self, Weight, font};
 use crate::ui::request_card::{self, Stack};
 use crate::ui::requests_panel::ANSWER_LOST;
 use crate::ui::secret_field::forget_typing;
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 /// What was typed in a card, and the thread that asks for it.
 struct Typed {
@@ -93,6 +93,7 @@ impl App {
         let small = font(12.0, Weight::Regular);
         let body = font(14.0, Weight::Regular);
         let busy = self.secrets.busy.contains(&item.id);
+        let read = self.requests_ready.cards;
         // Without fields it can read, the card can only refuse.
         let inputs = requests::inputs(item);
         let several = inputs.as_ref().is_some_and(|inputs| inputs.len() > 1);
@@ -170,10 +171,13 @@ impl App {
             muted,
         );
         if let Some((page, top)) = &page {
-            page_link(ui, item, page, content.min + Vec2::new(0.0, *top));
+            let pos = content.min + Vec2::new(0.0, *top);
+            if request_wait::button(ui, read, |ui| page_link(ui, item, page, pos)) {
+                widgets::open_external(&page.href);
+            }
         }
 
-        let mut submitted = false;
+        let mut submitted = None;
         let mut ready = false;
         if let Some(inputs) = &inputs {
             let typed = self.secrets.values.entry(item.id.clone());
@@ -187,7 +191,9 @@ impl App {
             for (index, (input, rect)) in inputs.iter().zip(&fields).enumerate() {
                 let id = field_id(&item.id, index);
                 let value = values.entry(input.key.clone()).or_default();
-                submitted |= secret_field(ui, id, at(*rect), input, value, !busy);
+                if secret_field(ui, id, at(*rect), input, value, !busy) {
+                    submitted = Some(id);
+                }
             }
             ready = !busy && requests::is_ready(inputs, values);
         }
@@ -198,7 +204,7 @@ impl App {
             Pos2::new(content.right() - decline_width / 2.0, middle),
             Vec2::new(decline_width, 24.0),
         );
-        if decline_button(ui, item, decline, !busy) {
+        if request_wait::button(ui, read, |ui| decline_button(ui, item, decline, !busy)) {
             clicked = Some(Click::Decline);
         }
         if inputs.is_some() {
@@ -213,8 +219,14 @@ impl App {
                 ),
             };
             let id = ("secret-save", &item.id);
-            if widgets::primary_button(ui, save, id, SAVE, ready).clicked() || submitted && ready {
+            let saved = request_wait::button(ui, read, |ui| {
+                widgets::primary_button(ui, save, id, SAVE, ready)
+            });
+            if saved || submitted.is_some() && ready && read {
                 clicked = Some(Click::Save);
+            } else if let Some(field) = submitted.filter(|_| !read) {
+                // Enter left the field: what is typed next still goes there.
+                ui.memory_mut(|memory| memory.request_focus(field));
             }
         }
         clicked
@@ -326,7 +338,7 @@ fn secret_outcome(ui: &mut Ui, item: &TurnItem, width: f32) {
 
 /// The request's page (`HostLink`): the host it leads to, and the whole
 /// address on hover. Only a click opens it.
-fn page_link(ui: &mut Ui, item: &TurnItem, page: &Page, pos: Pos2) {
+fn page_link(ui: &mut Ui, item: &TurnItem, page: &Page, pos: Pos2) -> egui::Response {
     let color = ui.visuals().hyperlink_color;
     let host = widgets::text(
         ui,
@@ -351,9 +363,7 @@ fn page_link(ui: &mut Ui, item: &TurnItem, page: &Page, pos: Pos2) {
             Stroke::new(1.0, color),
         );
     }
-    if response.clicked() {
-        widgets::open_external(&page.href);
-    }
+    response
 }
 
 /// One value's field; true when Enter submits the card.
@@ -390,7 +400,7 @@ fn secret_field(
     edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
-fn decline_button(ui: &mut Ui, item: &TurnItem, rect: Rect, enabled: bool) -> bool {
+fn decline_button(ui: &mut Ui, item: &TurnItem, rect: Rect, enabled: bool) -> egui::Response {
     let response = ui.interact(
         rect,
         ui.id().with(("secret-decline", &item.id)),
@@ -413,7 +423,7 @@ fn decline_button(ui: &mut Ui, item: &TurnItem, rect: Rect, enabled: bool) -> bo
         font(12.0, Weight::Medium),
         theme::muted_foreground(),
     );
-    response.clicked()
+    response
 }
 
 #[cfg(test)]

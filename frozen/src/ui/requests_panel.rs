@@ -11,7 +11,7 @@ use crate::requests::{self, ApprovalOption, PendingApproval, PendingUserInput, Q
 use crate::theme::{self, Weight, font};
 use crate::ui::request_card::Stack;
 use crate::ui::toasts::Kind;
-use crate::ui::{in_view, question_previews, widgets};
+use crate::ui::{in_view, question_previews, request_wait, widgets};
 use pluto_core::server_link::REQUEST_ENDED;
 
 pub(crate) use crate::requests::ANSWER_LOST;
@@ -433,6 +433,7 @@ impl App {
         let content_left = rect.left() + 12.0 + 24.0 + 8.0;
 
         // Actions: primary decline/accept, the rest behind "…".
+        let ready = self.requests_ready.composer;
         let responding = self.responding.contains(&approval.request_id);
         // A provider process that is gone cannot take the answer: the
         // primary buttons wait, the menu (Cancel…) stays.
@@ -449,17 +450,15 @@ impl App {
         let mut decision = None;
         if !more.is_empty() {
             let button = Rect::from_min_size(Pos2::new(x - 24.0, button_top), Vec2::splat(24.0));
-            let response = widgets::outline_button(
-                ui,
-                button,
-                "approval-more",
-                None,
-                "",
-                CornerRadius::same(8),
-            );
-            widgets::name_button(&response, "More options");
-            theme::paint_icon(ui, "ellipsis", button, 14.0, theme::foreground());
-            if response.clicked() && !responding {
+            let clicked = request_wait::button(ui, ready, |ui| {
+                let corners = CornerRadius::same(8);
+                let response =
+                    widgets::outline_button(ui, button, "approval-more", None, "", corners);
+                widgets::name_button(&response, "More options");
+                theme::paint_icon(ui, "ellipsis", button, 14.0, theme::foreground());
+                response
+            });
+            if clicked && !responding {
                 self.open_menu = Some("approval-more".into());
             }
             // An option's warning: its icon, and the text on hover.
@@ -467,6 +466,8 @@ impl App {
                 .iter()
                 .map(|o| {
                     let mut item = widgets::MenuItem::new(&o.label);
+                    // It stays open over the approval that takes the place of its own.
+                    item.disabled = !ready;
                     if let Some(warning) = &o.warning {
                         item.icon = Some("triangle-alert");
                         item.tooltip = Some(warning);
@@ -494,26 +495,14 @@ impl App {
                 Pos2::new(x - button_width, button_top),
                 Vec2::new(button_width, 24.0),
             );
-            let clicked = if option.decision == "accept" {
-                widgets::primary_button(
-                    ui,
-                    button,
-                    ("approval", &option.decision),
-                    &option.label,
-                    !responding && can_respond,
-                )
-                .clicked()
-            } else {
-                widgets::outline_button(
-                    ui,
-                    button,
-                    ("approval", &option.decision),
-                    None,
-                    &option.label,
-                    CornerRadius::same(8),
-                )
-                .clicked()
-            };
+            let clicked = request_wait::button(ui, ready, |ui| {
+                let (id, label) = (("approval", &option.decision), &option.label);
+                if option.decision == "accept" {
+                    widgets::primary_button(ui, button, id, label, !responding && can_respond)
+                } else {
+                    widgets::outline_button(ui, button, id, None, label, CornerRadius::same(8))
+                }
+            });
             if clicked && !responding && can_respond {
                 decision = Some(option.decision.clone());
             }
@@ -602,6 +591,7 @@ impl App {
             Pos2::new(surface.right() - INSET, surface.top() + OVERLAP),
         );
         banner_surface(ui, rect, neutral_surface(), neutral_outline());
+        let ready = self.requests_ready.composer;
         // A question the provider can no longer take reads as answered.
         let responding = self.responding.contains(&input.request_id) || !input.resumable;
 
@@ -616,19 +606,11 @@ impl App {
         if input.dismissible {
             let dismiss =
                 Rect::from_min_size(Pos2::new(right - 24.0, header.top()), Vec2::splat(24.0));
-            if widgets::icon_button(
-                ui,
-                dismiss,
-                "question-dismiss",
-                "x",
-                14.0,
-                theme::muted_foreground(),
-                "Dismiss question without answering",
-            )
-            .clicked()
-            {
-                dismissed = true;
-            }
+            dismissed = request_wait::button(ui, ready, |ui| {
+                let tint = theme::muted_foreground();
+                let name = "Dismiss question without answering";
+                widgets::icon_button(ui, dismiss, "question-dismiss", "x", 14.0, tint, name)
+            });
             right = dismiss.left() - 4.0;
         }
         if dismissed && !responding {
@@ -791,65 +773,70 @@ impl App {
                                 },
                             );
                             let selected = !custom_active && draft.selected.contains(&option.value);
-                            if selected {
-                                ui.painter().rect_filled(
-                                    row,
-                                    CornerRadius::same(6),
-                                    theme::overlay(0.0165),
-                                );
-                            } else if response.hovered() {
-                                ui.painter().rect_filled(
-                                    row,
-                                    CornerRadius::same(6),
-                                    theme::overlay(0.009),
-                                );
-                            }
-                            let color = if selected {
-                                theme::foreground()
-                            } else {
-                                theme::alpha(theme::foreground(), 0.85)
-                            };
-                            let label_height = layout.label.size().y;
-                            ui.painter().galley(
-                                Pos2::new(row.left() + 10.0, row.top() + 8.0),
-                                layout.label,
-                                color,
-                            );
-                            if let Some(description) = layout.description {
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        row.left() + 10.0,
-                                        row.top() + 8.0 + label_height + 2.0,
-                                    ),
-                                    description,
-                                    theme::secondary_label(),
-                                );
-                            }
-                            let slot = Rect::from_min_size(
-                                Pos2::new(row.right() - 10.0 - 20.0, row.center().y - 10.0),
-                                Vec2::splat(20.0),
-                            );
-                            if selected {
-                                theme::paint_icon(ui, "check", slot, 14.0, theme::primary());
-                            } else if index < 9 {
-                                let shortcut = match keys {
-                                    Some(OptionKeys::AltDigit) => format!("Alt+{}", index + 1),
-                                    _ => (index + 1).to_string(),
+                            let picked = request_wait::button(ui, ready, |ui| {
+                                if selected {
+                                    ui.painter().rect_filled(
+                                        row,
+                                        CornerRadius::same(6),
+                                        theme::overlay(0.0165),
+                                    );
+                                } else if response.hovered() {
+                                    ui.painter().rect_filled(
+                                        row,
+                                        CornerRadius::same(6),
+                                        theme::overlay(0.009),
+                                    );
+                                }
+                                let color = if selected {
+                                    theme::foreground()
+                                } else {
+                                    theme::alpha(theme::foreground(), 0.85)
                                 };
-                                let width = widgets::text_width(ui, &shortcut, theme::mono(10.0));
-                                let left = slot.center().x - width / 2.0;
-                                widgets::text_in(
-                                    ui,
-                                    Rect::from_min_max(
-                                        Pos2::new(left.min(slot.right() - width), slot.top()),
-                                        slot.max,
-                                    ),
-                                    &shortcut,
-                                    theme::mono(10.0),
-                                    theme::muted_foreground(),
+                                let label_height = layout.label.size().y;
+                                ui.painter().galley(
+                                    Pos2::new(row.left() + 10.0, row.top() + 8.0),
+                                    layout.label,
+                                    color,
                                 );
-                            }
-                            if response.clicked() {
+                                if let Some(description) = layout.description {
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            row.left() + 10.0,
+                                            row.top() + 8.0 + label_height + 2.0,
+                                        ),
+                                        description,
+                                        theme::secondary_label(),
+                                    );
+                                }
+                                let slot = Rect::from_min_size(
+                                    Pos2::new(row.right() - 10.0 - 20.0, row.center().y - 10.0),
+                                    Vec2::splat(20.0),
+                                );
+                                if selected {
+                                    theme::paint_icon(ui, "check", slot, 14.0, theme::primary());
+                                } else if index < 9 {
+                                    let shortcut = match keys {
+                                        Some(OptionKeys::AltDigit) => format!("Alt+{}", index + 1),
+                                        _ => (index + 1).to_string(),
+                                    };
+                                    let width =
+                                        widgets::text_width(ui, &shortcut, theme::mono(10.0));
+                                    let left = slot.center().x - width / 2.0;
+                                    widgets::text_in(
+                                        ui,
+                                        Rect::from_min_max(
+                                            Pos2::new(left.min(slot.right() - width), slot.top()),
+                                            slot.max,
+                                        ),
+                                        &shortcut,
+                                        theme::mono(10.0),
+                                        theme::muted_foreground(),
+                                    );
+                                }
+                                widgets::name_switch(&response, selected, &option.label);
+                                response
+                            });
+                            if picked {
                                 selected_value = Some(option.value.clone());
                             }
                             y = row.bottom();
@@ -868,7 +855,10 @@ impl App {
                 });
             in_view::keep_in_place(ui.ctx(), shown.id);
             let picked = keys.and_then(|keys| take_option_key(ui, question.options.len(), keys));
-            if let Some(option) = picked.and_then(|index| question.options.get(index)) {
+            // A number typed too early is dropped, not written in the prompt.
+            if let Some(option) = picked.and_then(|index| question.options.get(index))
+                && ready
+            {
                 selected_value = Some(option.value.clone());
             }
         }

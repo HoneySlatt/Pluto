@@ -314,6 +314,7 @@ fn the_word_of_a_push_opens_the_tab() {
     toast.action = Some(("View pull request".into(), toasts::Action::OpenUrl(url)));
     forge.app().toasts.add(toast);
     forge.client.steps(20);
+    forge.client.read();
     forge.client.click("View pull request");
     forge.serve();
     assert_eq!(forge.tabs(), (vec![13], Some(13)));

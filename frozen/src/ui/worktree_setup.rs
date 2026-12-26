@@ -30,7 +30,7 @@ use crate::ui::attachments::{ComposerFile, FileSource, sent_file};
 use crate::ui::composer::TurnSend;
 use crate::ui::settings_parts::show_focus;
 use crate::ui::toasts::Kind;
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 use crate::worktree_setup::{WorktreeSetup, local_thread, stage_label, unsent, visible};
 
 const STAGE: f32 = 28.0;
@@ -902,7 +902,10 @@ impl App {
                 }
             }
             Some(left) => {
-                let ready = left == Stranded::Free && self.connected();
+                // It comes by itself, where "Cancel" was.
+                let place = ("work-locally", &setup.thread_id);
+                let read = request_wait::takes_presses(ui.ctx(), place, ());
+                let ready = read && left == Stranded::Free && self.connected();
                 if button(ui, "local", "laptop", "Work locally", ready) {
                     self.work_locally(&setup.thread_id);
                 }

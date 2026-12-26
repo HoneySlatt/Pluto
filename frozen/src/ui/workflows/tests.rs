@@ -148,12 +148,12 @@ fn opened(size: Vec2, permissions: &[&str]) -> Client {
     client
 }
 
-/// With what the server lists, in the list of what waits.
+/// With what the server lists, in the list of what waits. The first question was read.
 fn needs_you(size: Vec2) -> Client {
     let mut client = opened(size, ALL);
     client.answer(LIVE, Ok(listing()));
     client.app().workflows.needs_you = true;
-    client.steps(3);
+    client.read();
     client.sent();
     client
 }
@@ -375,6 +375,7 @@ fn an_answer_takes_two_gestures_and_moves_on_to_the_next_question() {
     client.answer(LIVE, Ok(change(closed)));
     assert!(client.shows("Ship the parser") && client.shows("1 waiting \u{b7} 1 answered"));
 
+    client.read();
     client.press(Key::Num2);
     assert_eq!(client.focused().as_deref(), Some("Reason for Publish it?"));
     client.press(Key::Escape);
@@ -404,6 +405,7 @@ fn a_run_of_tests_never_sends_what_starts_agents() {
     let mut client = guarded(WIDE, ALL);
     client.answer(LIVE, Ok(listing()));
     client.click("Needs you");
+    client.read();
     client.sent();
     client.press(Key::Num1);
     client.press(Key::Enter);
@@ -517,6 +519,7 @@ fn a_question_closed_elsewhere_stays_in_view_and_takes_no_answer() {
     client.press(Key::Enter);
     client.press(Key::J);
     assert!(client.shows("Publish it as it is?") && !client.shows("Closed elsewhere"));
+    client.read();
     client.press(Key::Enter);
     assert_eq!(changes(&mut client), []);
 }
@@ -532,6 +535,7 @@ fn a_late_answer_moves_nothing_that_the_user_picked_since() {
     let (answer, _) = asked(&mut client, "workflows.answer");
     client.press(Key::J);
     client.press(Key::J);
+    client.read();
     client.press(Key::Num2);
     client.press(Key::Escape);
     let armed = client.app().workflows.armed.clone();
@@ -680,6 +684,7 @@ fn the_keys_of_the_list_are_t3s() {
     // It stays at either end.
     key(&mut client, Key::K, Modifiers::NONE, 3);
     assert_eq!(picked(&mut client).as_deref(), Some("Ship the parser"));
+    client.read();
     // The button of a choice pressed with Enter arms it; the key held on does not confirm it.
     to(&mut client, "Merge");
     key(&mut client, Key::Enter, Modifiers::NONE, 3);
@@ -694,11 +699,13 @@ fn the_keys_of_the_list_are_t3s() {
     client.press(Key::Slash);
     assert_eq!(client.focused().as_deref(), Some("Filter questions"));
     client.type_text("guide");
+    client.read();
     client.press(Key::Num1);
     assert_eq!(client.app().workflows.armed, None, "a field keeps its keys");
     assert!(!client.shows("Ship the parser"));
     client.press(Key::ArrowDown);
     assert_eq!(client.focused(), None);
+    client.read();
     client.press(Key::Num1);
     let armed = client.app().workflows.armed.clone();
     assert_eq!(armed.map(|(key, _)| key.run).as_deref(), Some("docs"));

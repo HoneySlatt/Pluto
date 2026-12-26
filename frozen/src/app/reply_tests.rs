@@ -39,6 +39,7 @@ mod remote_tasks;
 mod rewinds;
 mod rewound_files;
 mod said_in_a_turn;
+mod second_presses;
 mod sent_and_next;
 mod side_by_side;
 mod side_chats;
@@ -198,6 +199,17 @@ impl Desk {
 
     fn steps(&mut self, count: usize) {
         self.harness.run_steps(count);
+    }
+
+    /// The time to read what just came: what asks something takes no press before
+    /// (`request_wait.rs`).
+    fn read(&mut self) {
+        // The frame that shows it.
+        self.steps(1);
+        let came = self.harness.ctx.input(|i| i.time);
+        while self.harness.ctx.input(|i| i.time) <= came + crate::ui::request_wait::WAIT {
+            self.steps(1);
+        }
     }
 
     fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
@@ -590,6 +602,7 @@ fn a_digit_answers_the_question_in_front() {
     let mut several = choice();
     several["multiSelect"] = json!(true);
     desk.ask(several);
+    desk.read();
     for repeat in [false, true, true, true] {
         desk.harness.event(egui::Event::Key {
             key: egui::Key::Num1,

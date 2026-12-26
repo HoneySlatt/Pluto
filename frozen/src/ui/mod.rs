@@ -117,6 +117,7 @@ pub mod regenerated_titles;
 pub mod request_card;
 #[cfg(test)]
 mod request_tests;
+pub(crate) mod request_wait;
 pub mod requests_panel;
 pub mod rewind;
 pub mod scheduled_tasks;

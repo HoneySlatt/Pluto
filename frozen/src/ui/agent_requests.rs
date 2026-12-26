@@ -18,7 +18,8 @@ use crate::theme::{self, Weight, font};
 use crate::ui::links_settings::Acceptance;
 use crate::ui::request_card::Stack;
 use crate::ui::requests_panel::ANSWER_LOST;
-use crate::ui::widgets;
+use crate::ui::settings::switch_response;
+use crate::ui::{request_wait, widgets};
 
 const KEY: &str = "agent-request:";
 /// Under each card, as under the timeline's rows.
@@ -122,6 +123,7 @@ impl App {
         };
         let state = &self.agent_requests;
         let busy = self.is_answered(item);
+        let ready = self.requests_ready.cards;
         let with_conversation = state.with_conversation.contains(&item.id);
         let conversation = requests::conversation(item);
         let outline = requests::outline(item, with_conversation);
@@ -198,9 +200,10 @@ impl App {
             let id = format!("feedback-conversation:{}", item.id);
             let center = content.top() + y;
             let right = content.right();
-            if crate::ui::settings::switch(ui, right, center, with_conversation, &id, INCLUDE)
-                && !busy
-            {
+            let switched = request_wait::button(ui, ready, |ui| {
+                switch_response(ui, right, center, with_conversation, &id, INCLUDE)
+            });
+            if switched && !busy {
                 clicked = Some(Click::Conversation);
             }
         }
@@ -231,21 +234,19 @@ impl App {
             Rect::from_min_size(Pos2::new(right, content.bottom()) - size, size)
         };
         let decline = button(ui, content.right(), words.decline);
-        let declined = widgets::outline_button(
-            ui,
-            decline,
-            ("agent-request-decline", &item.id),
-            None,
-            words.decline,
-            CornerRadius::same(8),
-        );
-        if declined.clicked() && !busy {
+        let declined = request_wait::button(ui, ready, |ui| {
+            let id = ("agent-request-decline", &item.id);
+            widgets::outline_button(ui, decline, id, None, words.decline, CornerRadius::same(8))
+        });
+        if declined && !busy {
             clicked = Some(Click::Answer(Reply::Decline));
         }
         if requests::can_send(item) {
             let send = button(ui, decline.left() - 6.0, "Send");
             let id = ("agent-request-send", &item.id);
-            if widgets::primary_button(ui, send, id, "Send", !busy).clicked() {
+            if request_wait::button(ui, ready, |ui| {
+                widgets::primary_button(ui, send, id, "Send", !busy)
+            }) {
                 clicked = Some(Click::Answer(Reply::Send {
                     include_conversation: with_conversation,
                 }));
@@ -255,7 +256,9 @@ impl App {
             let review = button(ui, decline.left() - 6.0, label);
             let id = ("agent-request-review", &item.id);
             let free = !busy && self.connected();
-            if widgets::primary_button(ui, review, id, label, free).clicked() {
+            if request_wait::button(ui, ready, |ui| {
+                widgets::primary_button(ui, review, id, label, free)
+            }) {
                 clicked = Some(Click::Review);
             }
         }

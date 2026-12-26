@@ -23,6 +23,7 @@ fn asked_about(size: Vec2, commands: Value) -> Client {
     let (key, _) = request(&mut client, LAYOUT);
     client.answer(&key, Ok(json!({"commands": commands})));
     assert!(client.shows(QUESTION), "{:?}", client.texts());
+    client.read();
     client
 }
 
@@ -194,6 +195,7 @@ fn a_command_that_changed_is_read_again_from_its_start() {
         Ok(json!({"commands": [command("create", &other, false)]})),
     );
     assert_eq!(below(&client), [at_first[0] + 1]);
+    client.read();
     assert_eq!(approved(&mut client), Vec::<Value>::new());
 }
 
@@ -211,6 +213,7 @@ fn the_settings_approve_nothing_unread_either() {
     let now = json!({"commands": [command("create", &long("two"), false)]});
     client.answer(&key, Ok(now));
     assert_eq!(below(&client).len(), 1);
+    client.read();
     client.click("Approve");
     assert_eq!(requests(&client.sent(), APPROVE), []);
 }

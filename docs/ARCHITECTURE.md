@@ -142,6 +142,14 @@ silent server. Two short-lived threads make the HTTP calls: `t3-auth-session` an
 - **One deciding key for each frame.** A slow frame receives several presses at once. What follows a
   shortcut, Enter, Escape or Tab waits for the next frame (`ui/key_order.rs`), where the keyboard is
   where that press put it: words typed after Ctrl+K never reach the composer.
+- **A request that has just come.** What asks the owner something takes no press for its first 0.6
+  seconds, nor before the press under way is let go (`ui/request_wait.rs`): the second click of a
+  double click, or a key held, would answer what nobody read. Every card whose answer leaves the
+  client asks `takes_presses`, with its place on screen and what there is to read in it. So does
+  whatever else comes or changes by itself and sends, gives an access or writes a setting: the
+  question on agents' usage, a notice, a toast, the voice dialog, the button that takes a page or
+  hands it over. A screen reader is told that their buttons are disabled meanwhile. The requests of
+  a thread are settled once a frame, before they are drawn (`App::settle_requests`).
 - **Two threads on screen.** A tab of the right panel may show a subagent, a side chat or another
   thread beside the main one (`frozen/src/app/panes.rs`), each with its own composer. `App` has one set of fields for the thread it draws; the
   panel's wait aside and are exchanged with them for the time it is drawn, so both threads share the
@@ -317,7 +325,7 @@ The screens of `frozen/src/ui/`, by group:
 
 | Group | Files |
 |---|---|
-| Connection | `connect` (the connection screen), `requests_panel` (approvals and questions above the composer), `secret_request`, `agent_requests`, `thread_handoff` (a thread that goes to another machine), `prompt_links` (`pluto://` links), `quit_hold`, `mod` (the modules and shared helpers) |
+| Connection | `connect` (the connection screen), `requests_panel` (approvals and questions above the composer), `request_wait` (a request takes no press before it can be read), `secret_request`, `agent_requests`, `thread_handoff` (a thread that goes to another machine), `prompt_links` (`pluto://` links), `quit_hold`, `mod` (the modules and shared helpers) |
 | The conversation | `chat`, `chat_export`, `composer*` (and `composer/`: its commands, the fresh session, the suggested prompt, the message that declines an approval, the keys pasted in it), `composer_fold` (the composer folded to a line while the conversation is scrolled), `fallback_model`, `drafts`, `attachments` (and `attachments/`: `incoming` reads the files off the interface's thread, within bounds; `reduce` makes large images smaller), `mentions`, `pickers`, `prompt_editor`, `prompt_history`, `typing_guard`, `tasks`, `context_meter`, `timeline_view`, `live_activity`, `minimap`, `markdown`, `md_*`, `math` (and `math/`: finds the formulas of a text, has RaTeX typeset them behind limits, draws them and keeps the last ones), `cite*`, `citations`, `plan_card`, `side_chat` (a side chat's start, its tab and what becomes of it), `queue`, `rewind` (and `rewind/`: its dialog, the repositories that go back), `question_answers` (with their files), `question_previews`, `inspector`, `command_output` (and `command_output/`: a running command's output, live), `tool_images`, `tool_icons`, `proactive_panels`, `deleted_threads` (what is left of a thread deleted elsewhere: its words are kept, its panel goes), `thread_*` |
 | Navigation | `sidebar*`, `palette`, `command_menu` (the composer's `/`, `@`, `$` and `:`; `command_menu/workspace_catalog` asks the server for a folder's skills and commands, which it looks for only when asked), `content_search`, `recent_threads` (the switcher of the threads used last), `keybindings`, `shortcuts`, `toasts`, `lifecycle`, `park`, `undo`, `session_restart` (an agent's session taken out, to start again with the next message), `organize*` (groups, tags, order), `group_*`, `tags_dialog`, `snooze_*`, `context_menu`, `text_menu` |
 | Projects | `projects_page`, `project_folders` (a project's repositories, in its settings), `new_worktree` (what a new thread's worktree is made of), `worktree_layout` (a project's own commands for them, and their approval), `project_requests`, `project_removal` (its threads counted, and counted again when one joined), `project_move`, `project_missing`, `project_actions`, `project_grouping`, `project_icon`, `project_scope`, `favicon`, `scratch`, `open_in` |
@@ -373,6 +381,9 @@ The desktop client re-exports most of these modules under its own name (`frozen/
 - **The Kotlin side holds no state.** `Model.kt` coalesces `changed()` onto the main thread and bumps
   a revision; Compose screens read it and ask `Core` for their data again. Screens are in
   `android/app/src/main/kotlin/app/pluto/mobile/ui/`.
+- **A request that has just come** takes no tap, as on the desktop. `ui/RequestWait.kt` holds one
+  wait for all the cards of a thread, which move together, and each card is given its result. The
+  question on agents' usage has its own.
 - **In the background.** `ConnectionService` is a foreground service that keeps the connection, and
   so notifications, alive when the setting asks it (`Notifications.kt`). Android may stop the app:
   what was notified (`notices.json`) and the composers' texts (`drafts.json`) are in the app's

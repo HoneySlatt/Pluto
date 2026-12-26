@@ -525,7 +525,9 @@ fn each_question_has_its_files() {
             }),
             "{asked:?}"
         );
+        desk.read();
         desk.click("Next");
+        desk.read();
         desk.click("Submit");
         let (key, _) = storing(&mut desk);
         store(&mut desk, &key, &["one.png"]);

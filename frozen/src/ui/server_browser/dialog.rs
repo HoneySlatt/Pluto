@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::secret_field::forget_typing;
 use crate::ui::settings::text_input;
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 const WIDTH: f32 = 400.0;
 const PADDING: f32 = 16.0;
@@ -68,6 +68,8 @@ impl App {
                 ..Default::default()
             };
         }
+        let place = ("page-dialog", tab);
+        let ready = request_wait::takes_presses(ui.ctx(), place, &written.id);
         let fields: &[(&str, bool)] = match dialog["type"].as_str() {
             _ if !mine => &[],
             Some("prompt") => &[("Response", false)],
@@ -133,7 +135,12 @@ impl App {
                         response.request_focus();
                     }
                     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        accept = Some(true);
+                        if ready {
+                            accept = Some(true);
+                        } else {
+                            // What is typed next still goes there.
+                            response.request_focus();
+                        }
                     }
                     y += FIELD + 8.0;
                 }
@@ -152,11 +159,15 @@ impl App {
                 let no = widgets::outline_button_width(ui, false, "Dismiss");
                 let no = button(yes.left() - 8.0, no);
                 let id = ("page-dialog-accept", tab);
-                if widgets::primary_button(ui, yes, id, "Accept", true).clicked() {
+                if request_wait::button(ui, ready, |ui| {
+                    widgets::primary_button(ui, yes, id, "Accept", true)
+                }) {
                     accept = Some(true);
                 }
                 let (id, corners) = (("page-dialog-dismiss", tab), CornerRadius::same(8));
-                if widgets::outline_button(ui, no, id, None, "Dismiss", corners).clicked() {
+                if request_wait::button(ui, ready, |ui| {
+                    widgets::outline_button(ui, no, id, None, "Dismiss", corners)
+                }) {
                     accept = Some(false);
                 }
             });
@@ -177,6 +188,7 @@ impl App {
 mod tests {
     use super::super::asks::testing::{hear, on_a_page, told};
     use super::*;
+    use crate::ui::settings_parts::testing::Client;
 
     fn asking(dialog: Value) -> Value {
         json!({"type": "control", "canOperate": true, "controller": "you", "generation": 1,
@@ -190,11 +202,38 @@ mod tests {
             "defaultValue": "nobody"});
         hear(&mut client, id, &asking(dialog));
         assert!(client.shows("Who are you?"));
+        client.read();
         client.type_text(" at all");
         client.press(Key::Enter);
         let answer = json!({"type": "dialog", "accept": true, "promptText": "nobody at all"});
         assert_eq!(told(&sent, "dialog"), [answer]);
         assert_eq!(client.app().preview.dialog.text, "");
+    }
+
+    /// A page opens another dialog as soon as one is answered, in the same place.
+    #[test]
+    fn the_next_dialog_of_a_page_is_not_answered_unread() {
+        type Press = fn(&mut Client);
+        let presses: [(&str, Press); 3] = [
+            ("Accept", |client| _ = client.click("Accept")),
+            ("Dismiss", |client| _ = client.click("Dismiss")),
+            ("Enter", |client| client.press(Key::Enter)),
+        ];
+        for (about, press) in presses {
+            let (mut client, id, sent) = on_a_page();
+            for name in ["first", "second"] {
+                let dialog = json!({"type": "prompt", "dialogId": name, "message": name,
+                    "defaultValue": "yes"});
+                hear(&mut client, id, &asking(dialog));
+                assert!(client.shows(name));
+                press(&mut client);
+                assert_eq!(told(&sent, "dialog"), [] as [Value; 0], "{about}, {name}");
+                client.read();
+                assert_eq!(told(&sent, "dialog"), [] as [Value; 0], "{about}, {name}");
+                press(&mut client);
+                assert_eq!(told(&sent, "dialog").len(), 1, "{about}, {name}");
+            }
+        }
     }
 
     #[test]
@@ -203,6 +242,7 @@ mod tests {
         let dialog = json!({"type": "auth", "dialogId": "d", "authChallengeId": "c",
             "message": "http://localhost asks you to sign in.", "defaultValue": ""});
         hear(&mut client, id, &asking(dialog.clone()));
+        client.read();
         client.type_text("ada");
         client.press(Key::Tab);
         client.type_text("secret");
@@ -216,6 +256,7 @@ mod tests {
         let mut again = dialog;
         (again["dialogId"], again["authChallengeId"]) = (json!("e"), json!("f"));
         hear(&mut client, id, &asking(again));
+        client.read();
         client.click("Dismiss");
         let answer = json!({"type": "dialog", "accept": false, "authChallengeId": "f"});
         assert_eq!(told(&sent, "dialog"), [answer]);

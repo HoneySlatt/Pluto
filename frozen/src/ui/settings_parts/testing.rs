@@ -160,6 +160,12 @@ impl Client {
         self.steps(3);
     }
 
+    /// The time to read what just came: what asks something takes no press before
+    /// (`request_wait.rs`).
+    pub fn read(&mut self) {
+        self.pass(crate::ui::request_wait::WAIT);
+    }
+
     /// Draws `count` frames, at 60 a second.
     pub fn steps(&mut self, count: usize) {
         for _ in 0..count {

@@ -11,7 +11,7 @@
 use std::sync::LazyLock;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Color32, CornerRadius, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use pluto_core::snooze_presets::{self, SnoozePreset};
 use serde_json::{Value, json};
@@ -4509,6 +4509,18 @@ impl App {
 
 /// A settings `Switch` ending at `right`, called `name`; returns whether it was clicked.
 pub(crate) fn switch(ui: &Ui, right: f32, center_y: f32, on: bool, id: &str, name: &str) -> bool {
+    switch_response(ui, right, center_y, on, id, name).clicked()
+}
+
+/// The same switch, for who asks more of it than its click.
+pub(crate) fn switch_response(
+    ui: &Ui,
+    right: f32,
+    center_y: f32,
+    on: bool,
+    id: &str,
+    name: &str,
+) -> Response {
     let track = Rect::from_min_size(
         Pos2::new(right - 30.0, center_y - 9.0),
         Vec2::new(30.0, 18.0),
@@ -4534,7 +4546,7 @@ pub(crate) fn switch(ui: &Ui, right: f32, center_y: f32, on: bool, id: &str, nam
         CornerRadius::same(7),
         theme::background(),
     );
-    response.clicked()
+    response
 }
 
 /// The `NumberField size="sm"` group of `RetentionControl`: decrement

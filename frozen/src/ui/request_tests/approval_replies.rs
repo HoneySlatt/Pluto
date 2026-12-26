@@ -159,6 +159,7 @@ fn a_message_is_the_feedback_of_an_agent_that_takes_one() {
     scene.ends("one");
     assert_eq!(scene.app().composer, "And run the tests");
     assert!(scene.shows("Command approval"));
+    scene.read();
     scene.enter();
     let sent = scene.command();
     assert_eq!(sent["requestId"], "two");
@@ -330,6 +331,7 @@ fn an_approval_answered_already_is_not_declined() {
     scene.receipt(&accepted);
     scene.ends("one");
     // In another client, while the first is declined.
+    scene.read();
     scene.enter();
     let only = scene.command();
     assert_eq!(payload(&only), declined("two"));

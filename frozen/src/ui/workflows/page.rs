@@ -11,7 +11,7 @@ use pluto_core::workflows::{Call, Item, Node, Row, RowKey, SLOTS, Status, Tone};
 use super::definitions::Place;
 use super::keys::{View, filter_field};
 use super::parts::{ago, button_before, empty, item_icon, key_cap, lines, tone_colour};
-use super::{Detour, Dialog, Offer, Shown, Standing};
+use super::{Detour, Dialog, Offer, Shown, Standing, Workflows};
 use crate::app::App;
 use crate::theme::{self, Weight, font};
 use crate::ui::content_search::paint_spinner;
@@ -176,6 +176,10 @@ impl App {
         let rows = self.workflows.rows();
         let selected = self.workflows.selected(&rows);
         let shown = self.workflows.shown(selected.as_ref());
+        // Beside the list, or in its place.
+        let is_on_screen = |state: &Workflows| !narrow || state.reading;
+        let on_screen = shown.as_ref().filter(|_| is_on_screen(&self.workflows));
+        self.workflows.settle_question(ui.ctx(), on_screen);
         let view = View {
             rows: &rows,
             selected: selected.as_ref(),
@@ -188,6 +192,8 @@ impl App {
         let selected = self.workflows.selected(&rows);
         self.workflows.keep_place(selected.as_ref());
         let shown = self.workflows.shown(selected.as_ref());
+        let on_screen = shown.as_ref().filter(|_| is_on_screen(&self.workflows));
+        self.workflows.settle_question(ui.ctx(), on_screen);
 
         if !narrow {
             let top = area.bottom() - 30.0;

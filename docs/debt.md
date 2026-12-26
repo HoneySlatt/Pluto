@@ -107,6 +107,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - Two long answers growing at once, one in each thread on screen, while scrolling: the frame bench
   gave 5.5 ms at p99 for a budget of 4.17. The two threads now take turns, which halves the most
   that one frame lays out; the bench has not run again on a quiet machine.
+- A request waits before it takes a press (`frozen/src/ui/request_wait.rs`) when it comes or when
+  another request moves it, not when the rows of an answer that grows push its card under a pointer
+  at rest. Once the last question is submitted, the composer's Stop may come under a second click:
+  it stops the turn, but answers nothing. The phone's wait ran on an emulator, never on a phone.
 - Context menus (`frozen/src/ui/context_menu.rs`) open from the keyboard but take no arrow keys: an
   entry is chosen with the pointer.
 - The client does not warn when an MCP app declares external origins, which the MCP Apps
@@ -305,6 +309,8 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   without `sideChats`; one launched just before the client is killed shows as a separate chat, one
   killed between its fork and its message stays, cut short, and the text of one that waits is lost
   with the client, as that of any message being edited.
+- A search in the titles of threads tells accents apart: "theme" does not find "Thème sombre". Seen on
+  the phone; the desktop's lists compare in the same way, in lower case only.
 
 ## The server
 

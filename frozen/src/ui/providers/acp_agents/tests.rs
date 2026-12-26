@@ -106,6 +106,24 @@ fn a_request_that_is_over_or_refused_opens_nothing_and_says_why() {
     assert!(opened(&client).is_empty());
 }
 
+/// The second click of a double click would accept the address that took the place of the first.
+#[test]
+fn an_address_that_just_came_is_not_accepted_unread() {
+    let mut client = page(address("e1", PAGE));
+    client.harness.run_steps(4);
+    // The clock stands still, whatever is drawn.
+    let now = client.harness.ctx.input(|i| i.time);
+    client.harness.input_mut().time = Some(now);
+    goes(&mut client, "e1");
+    let other = address("e2", "https://elsewhere.example/");
+    client.providers(json!([agent(other)]));
+    client.click("Continue authentication");
+    assert_eq!(asked(&mut client), []);
+    client.harness.input_mut().time = Some(now + 1.0);
+    client.harness.run_steps(1);
+    goes(&mut client, "e2");
+}
+
 #[test]
 fn an_address_that_changed_or_was_left_is_not_opened_by_a_late_answer() {
     // Another address took its place: the words of the first are not said of it.

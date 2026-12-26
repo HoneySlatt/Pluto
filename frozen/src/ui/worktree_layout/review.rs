@@ -18,7 +18,7 @@ use crate::ui::composer::SendIntent;
 use crate::ui::project_folders::FILES_READ;
 use crate::ui::settings_parts::{Go, Heading, Said, dialog, paint_text, wrapped};
 use crate::ui::toasts::{Action, Kind, Toast};
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 pub(super) struct Review {
     project: String,
@@ -281,6 +281,7 @@ impl App {
             self.worktree_layout.review = None;
             return;
         };
+        let ready = request_wait::takes_presses(ui.ctx(), "worktree-commands", question.number);
         let title = named(&project.title);
         let mut about = format!(
             "{title} sets up worktree threads with its own commands from t3.json. They run on \
@@ -301,7 +302,7 @@ impl App {
                 (false, Some(_)) => "Approve and continue",
                 (false, None) => "Approve",
             },
-            enabled: !approving && self.connected() && question.read == Some(true),
+            enabled: ready && !approving && self.connected() && question.read == Some(true),
             danger: false,
         };
         let mut read = None;

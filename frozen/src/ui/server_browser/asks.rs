@@ -720,6 +720,7 @@ mod tests {
             client.app().toasts.titles(),
             ["Downloaded one.csv", "Downloaded two.csv"]
         );
+        client.read();
         client.click("Dismiss all");
         assert_eq!(client.app().toasts.titles(), [""; 0]);
     }
@@ -786,6 +787,7 @@ mod tests {
         client.steps(2);
         client.click_at(notice);
         assert!(pointer(&sent).contains(&"down left 1".to_owned()));
+        client.read();
         client.click("Hand to agents");
         let all: Vec<String> = sent.try_iter().collect();
         let release = json!({"type": "releaseControl"}).to_string();
@@ -806,6 +808,7 @@ mod tests {
     fn a_tab_handed_to_the_agents_says_so() {
         let (mut client, id, sent) = on_a_page();
         assert!(client.shows("You have control"));
+        client.read();
         sent.try_iter().count();
         client.click("Hand to agents");
         let all: Vec<String> = sent.try_iter().collect();
@@ -820,6 +823,23 @@ mod tests {
         // Another client had it, and went away.
         hear(&mut client, id, &left(json!(false)));
         assert!(client.shows("Watching"));
+    }
+
+    /// The button changes by itself, under the second click of a double click.
+    #[test]
+    fn a_page_is_not_handed_over_by_the_click_that_took_it() {
+        let (mut client, id, sent) = on_a_page();
+        let control = |by: &str| json!({"type": "control", "canOperate": true, "controller": by});
+        hear(&mut client, id, &control("agent"));
+        client.read();
+        client.click("Take control");
+        sent.try_iter().count();
+        hear(&mut client, id, &control("you"));
+        client.click("Hand to agents");
+        assert_eq!(told(&sent, "releaseControl"), [] as [Value; 0]);
+        client.read();
+        client.click("Hand to agents");
+        assert_eq!(told(&sent, "releaseControl").len(), 1);
     }
 
     /// A page that one only watches hears no key: Pluto keeps its shortcuts.

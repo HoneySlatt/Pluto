@@ -540,6 +540,7 @@ fn a_client_without_the_right_changes_nothing_on_the_server() {
     desk.settle();
     desk.server.paths();
     // What its connection may do changed, says a notice over the page.
+    desk.client.read();
     desk.client.click("Dismiss");
     assert!(desk.client.mentions("Needs an admin."));
     desk.client.click("Download 705 MB from Hugging Face");

@@ -989,6 +989,7 @@ impl App {
             question_advance,
             question_collapsed,
             request_scroll,
+            requests_ready: _,
             responding: _,
             reply_commands: _,
             search: _,

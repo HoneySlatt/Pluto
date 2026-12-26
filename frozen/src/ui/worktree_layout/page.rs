@@ -11,6 +11,7 @@ use crate::model::Project;
 use crate::theme::{self, Weight, font};
 use crate::ui::forge::{badge, badge_width};
 use crate::ui::project_folders::FILES_READ;
+use crate::ui::request_wait;
 use crate::ui::settings_parts::{BUTTON, Button, Look, PAD, Sheet, Tone, told, wrapped};
 
 /// The room from which a command's button stands at the end of its title (`sm`).
@@ -163,9 +164,14 @@ fn row(
     let at = Pos2::new(left, sheet.y);
     let text = command_text(ui, (project, &kind), at, width, &command.text);
     sheet.y += text.height + 12.0;
+    // Another text may take its place, and "Revoke" takes that of "Approve".
+    let place = ("worktree-command", project, &kind);
+    let shown = (&command.text, command.approved);
+    let ready = request_wait::takes_presses(ui.ctx(), place, shown);
     let unread = !command.approved && text.read != Some(true);
     let allowed = command.approved || limits.denied.is_none();
-    let button = button?.enabled(limits.may_approve && limits.free && allowed && !unread);
+    let allowed = allowed && limits.may_approve && limits.free;
+    let button = button?.enabled(allowed && !unread && ready);
     let at = if wide {
         Pos2::new(left + width - button.width(ui), top + 10.0)
     } else {

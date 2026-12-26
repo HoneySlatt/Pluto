@@ -35,7 +35,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([The desktop](desktop.md), [ADR-0123](adr/0123-a-profile-is-a-server-of-its-own.md) to
   [ADR-0127](adr/0127-images-are-drawn-by-the-agents-plans.md)). Before uwui, today's client takes from it
   only BT1, the first step of [the Bot](bot.md)
-  ([ADR-0126](adr/0126-the-bot-in-two-steps.md)). The phone's interface session comes next. An agent that drives the owner's computer is decided and waits for Yuna and
+  ([ADR-0126](adr/0126-the-bot-in-two-steps.md)). The phone's interface session is under way. An agent that drives the owner's computer is decided and waits for Yuna and
   Hollow: it is Stage D ([On the screen](on-screen.md)).
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and moves to uwui after the desktop client
@@ -58,8 +58,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 
 | Milestone | Goal | Status |
 |---|---|---|
-| [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress: built, with the three lots of its closing review. Left: the server's memory at rest, on a quiet machine |
-| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: built, with the three lots of its closing review, and tried on the fixture. Left: the Android app on a phone and the measurements |
+| [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress: built, with the three lots of its closing review. Its memory at rest is [measured](measurements.md#the-server-on-t3-v0117), over its budget, which this architecture does not reach. Left: nothing before A3 |
+| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: built, with the three lots of its closing review, tried on the fixture and [measured](measurements.md#the-client-at-rest). Left: the owner's trial of the Android app on their phone |
 | [A3](#a3--the-switch) | The owner's daily server is the new one | Planned |
 | [A4](#a4--the-next-update) | An update is a written procedure, used once more | Planned |
 | [DW1](design-and-web.md#dw1--the-browser-and-the-pages-in-the-client-2-sessions) | The browser and agents' pages, repaired and safe, in the client | Done. Agents' pages and MCP apps are held to their hosts ([ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)), and open no tab, window or mail program; the browser's keys, shortcuts, dialogs, lists, files, downloads, search and tabs after a restart are repaired; pages show at full height, wide ones fitted in the studio. Lists, file choosers and downloads show once A3 has switched the server |

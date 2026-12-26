@@ -19,6 +19,7 @@ use super::sign_in::{PAD, paragraph};
 use crate::app::App;
 use crate::protocol::{UNKNOWN_REQUEST, UNNAMED_ERROR};
 use crate::theme;
+use crate::ui::request_wait;
 use crate::ui::thread_menu::Confirm;
 use crate::ui::toasts::{Kind as ToastKind, Toast};
 
@@ -74,7 +75,10 @@ impl App {
         };
         let going = self.acp_agents.going.as_ref();
         let going = going.filter(|g| g.instance == row.id && g.request == address.id);
-        let ready = going.is_none_or(|going| going.key.is_none());
+        let place = ("acp-address", &row.id);
+        let asked = (&address.id, &address.url, &address.message);
+        let read = request_wait::takes_presses(ui.ctx(), place, asked);
+        let ready = read && going.is_none_or(|going| going.key.is_none());
         let failure = going.and_then(|going| going.failure.clone());
         let text = if address.message.is_empty() {
             "This agent asks to open an address to sign in."

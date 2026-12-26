@@ -64,6 +64,7 @@ import app.pluto.core.UsageShare
 import app.pluto.core.UsageSummary
 import app.pluto.mobile.LocalModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 private const val LIMITS = 2
@@ -139,37 +140,44 @@ fun UsagePage() {
 private fun UsageAccess(requests: List<UsageRequest>) {
     val core = LocalModel.current.core
     var declined by remember { mutableStateOf(emptySet<String>()) }
-    val answer = { allow: Boolean ->
-        core.answerUsageAccess(requests.map { UsageAnswer(it.instance, allow && it.instance !in declined) })
+    val answers = { allow: Boolean ->
+        requests.map { UsageAnswer(it.instance, allow && it.instance !in declined) }
     }
-    Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp)) {
-        T("Show agent usage?", 20f, weight = FontWeight.SemiBold)
-        T("Pluto’s server reads these from each agent, system-wide. Pick which agents to allow.", 14f, P.muted)
-    }
-    Group {
-        for (request in requests) Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            request.mark?.let { Mark(it, size = 22.dp) }
-            Column(Modifier.weight(1f)) {
-                T(request.name, 16f, weight = FontWeight.Medium)
-                T(request.reads, 13f, P.muted)
-            }
-            Toggle(request.instance !in declined, "Allow ${request.name}") { allowed ->
-                declined = if (allowed) declined - request.instance else declined + request.instance
+    val touched = remember { MutableStateFlow(false) }
+    // Another agent may take the place of the one just answered.
+    val ready = requestsReady(requests, touched)
+    Column(Modifier.follows(touched)) {
+        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp)) {
+            T("Show agent usage?", 20f, weight = FontWeight.SemiBold)
+            T("Pluto’s server reads these from each agent, system-wide. Pick which agents to allow.", 14f, P.muted)
+        }
+        Group {
+            for (request in requests) Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                request.mark?.let { Mark(it, size = 22.dp) }
+                Column(Modifier.weight(1f)) {
+                    T(request.name, 16f, weight = FontWeight.Medium)
+                    T(request.reads, 13f, P.muted)
+                }
+                Box(Modifier.waiting(ready)) {
+                    Toggle(request.instance !in declined, "Allow ${request.name}", enabled = ready) { allowed ->
+                        declined = if (allowed) declined - request.instance else declined + request.instance
+                    }
+                }
             }
         }
-    }
-    Row(Modifier.padding(top = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Btn("Don’t allow", Modifier.weight(1f)) { answer(false) }
-        Btn(
-            "Allow",
-            Modifier.weight(1f),
-            tone = Tone.Primary,
-            enabled = requests.any { it.instance !in declined },
-        ) { answer(true) }
+        Row(Modifier.padding(top = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Don’t allow", Modifier.weight(1f), enabled = ready) { core.answerUsageAccess(answers(false)) }
+            Btn(
+                "Allow",
+                Modifier.weight(1f),
+                tone = Tone.Primary,
+                enabled = ready && requests.any { it.instance !in declined },
+            ) { core.answerUsageAccess(answers(true)) }
+        }
     }
 }
 

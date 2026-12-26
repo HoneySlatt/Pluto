@@ -18,14 +18,14 @@ pub const PROVIDER_GONE: &str =
 
 /// Its label and its warning are only shown: what would not show in them is
 /// named already (`undrawn`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct ApprovalOption {
     pub decision: String,
     pub label: String,
     pub warning: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct PendingApproval {
     pub request_id: String,
     /// The provider can still take the answer (`responseCapability` live);
@@ -49,7 +49,7 @@ pub struct PendingApproval {
 }
 
 /// One thing an approval names (`ApprovalDetailRow`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct ApprovalRow {
     /// What would not show in it is named already.
     pub label: String,
@@ -137,7 +137,7 @@ pub fn approval_answer(
     command
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct QuestionOption {
     pub label: String,
     pub value: String,
@@ -146,7 +146,7 @@ pub struct QuestionOption {
     pub preview: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Question {
     pub id: String,
     pub header: String,

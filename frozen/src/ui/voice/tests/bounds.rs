@@ -630,8 +630,10 @@ fn a_model_of_few_languages_says_which_before_the_first_recording() {
     assert!(desk.client.shows("Download 705 MB from Hugging Face"));
     assert_eq!(recorded.load(Ordering::Relaxed), 0);
     // Whoever speaks one of them keeps it, and is not asked again.
+    desk.client.read();
     desk.client.click("Keep SenseVoice");
     assert!(desk.client.shows("Voice input is ready"));
+    desk.client.read();
     desk.client.click("Start dictating");
     desk.client.wait(heard);
     desk.client.press(Key::Escape);

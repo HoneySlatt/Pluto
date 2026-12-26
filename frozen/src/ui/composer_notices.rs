@@ -32,7 +32,7 @@ use crate::ui::composer::fresh_session;
 use crate::ui::settings_parts::show_focus;
 use crate::ui::thread_handoff::Act;
 use crate::ui::thread_pane::{OpenIntent, open_intent};
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 /// `--chat-composer-drawer-inset`.
 const INSET: f32 = 22.0;
@@ -555,8 +555,24 @@ impl App {
             Stroke::new(1.0, outline),
             StrokeKind::Inside,
         );
-        self.notice_row(ui, &notice, rect);
+        let ready = self.notices_read(ui.ctx(), std::slice::from_ref(&notice));
+        self.notice_row(ui, &notice, rect, ready);
         true
+    }
+
+    /// Whether the buttons of `notices` take a press: they come, move and change what they offer by
+    /// themselves.
+    fn notices_read(&self, ctx: &egui::Context, notices: &[Notice]) -> bool {
+        let offers = notices.iter().map(|notice| {
+            let labels: Vec<_> = notice.actions.iter().map(|(label, _)| label).collect();
+            (&notice.id, labels)
+        });
+        let offers: Vec<_> = offers.collect();
+        let thread = self.current_thread().map(|thread| thread.id.clone());
+        let place = ("composer-notices", self.in_panel());
+        // They stand over the request that has the composer, and come down as it ends.
+        let shown = (thread, self.requests_ready.request, offers);
+        request_wait::takes_presses(ctx, place, shown)
     }
 
     /// The notices of the open composer, front first.
@@ -827,6 +843,7 @@ impl App {
         let Some(front) = notices.first() else {
             return;
         };
+        let ready = self.notices_read(ui.ctx(), notices);
         let left = surface.left() + INSET;
         let right = surface.right() - INSET;
         let height = |notice: &Notice| row_height(ui, right - left, notice);
@@ -881,7 +898,7 @@ impl App {
                         Stroke::new(1.0, outline),
                         StrokeKind::Inside,
                     );
-                    self.notice_row(ui, notice, rect);
+                    self.notice_row(ui, notice, rect, ready);
                     top = rect.bottom() + 8.0;
                 }
             }
@@ -901,11 +918,12 @@ impl App {
         );
         let row = Rect::from_min_size(front_rect.min, Vec2::new(front_rect.width(), front_height));
         let _ = expanded;
-        self.notice_row(ui, front, row);
+        self.notice_row(ui, front, row, ready);
     }
 
-    /// One notice's row: icon, title, description, actions, dismiss.
-    fn notice_row(&mut self, ui: &mut Ui, notice: &Notice, rect: Rect) {
+    /// One notice's row: icon, title, description, actions, dismiss. The actions wait until they
+    /// are `ready`.
+    fn notice_row(&mut self, ui: &mut Ui, notice: &Notice, rect: Rect, ready: bool) {
         let painter = ui.painter().clone();
         let row = title_row(rect);
         // Icons are muted (`[&>svg]:size-3`); running work is a dot,
@@ -980,22 +998,26 @@ impl App {
                 Some(about) => response.on_hover_text(about),
                 None => response,
             };
-            if response.hovered() {
-                painter.rect_filled(button, CornerRadius::same(6), theme::accent());
-            }
-            let galley = widgets::galley_truncated(
-                ui,
-                label,
-                label_font.clone(),
-                theme::foreground(),
-                16.0,
-                button.width() - 15.0,
-            );
-            painter.galley(
-                Pos2::new(button.left() + 8.0, button.top() + 4.0),
-                galley,
-                theme::foreground(),
-            );
+            request_wait::tell_ready(&response, ready);
+            request_wait::faded(ui, ready, |ui| {
+                if response.hovered() {
+                    let corners = CornerRadius::same(6);
+                    ui.painter().rect_filled(button, corners, theme::accent());
+                }
+                let galley = widgets::galley_truncated(
+                    ui,
+                    label,
+                    label_font.clone(),
+                    theme::foreground(),
+                    16.0,
+                    button.width() - 15.0,
+                );
+                ui.painter().galley(
+                    Pos2::new(button.left() + 8.0, button.top() + 4.0),
+                    galley,
+                    theme::foreground(),
+                );
+            });
             // On its own line, it takes nothing from the title.
             if button.top() < row.bottom() {
                 right = right.min(button.left() - 2.0);
@@ -1004,6 +1026,7 @@ impl App {
             let opens = matches!(action, NoticeAction::OpenThread(_));
             if let Some(intent) = open_intent(ui, &response)
                 && (opens || response.clicked())
+                && ready
             {
                 clicked = Some((action.clone(), intent));
             }

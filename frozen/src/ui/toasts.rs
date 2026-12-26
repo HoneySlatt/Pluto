@@ -15,7 +15,7 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, V
 
 use crate::theme::{self, Weight, font};
 use crate::ui::git_actions::Run;
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 const WIDTH: f32 = 360.0; // max-w-90
 const INSET: f32 = 32.0; // sm:--toast-inset
@@ -314,6 +314,15 @@ impl Toasts {
             return None;
         }
         let front_height = shown.last().map_or(0.0, |(_, h)| *h);
+        // They come over each other, and change, by themselves. What a progress says goes on.
+        let offers = shown.iter().rev().take(3).map(|&(index, _)| {
+            let (id, toast) = &self.list[index];
+            let title = (toast.kind != Kind::Loading).then_some(&toast.title);
+            let labels: Vec<_> = toast.buttons().map(|(label, ..)| label).collect();
+            (id, title, labels)
+        });
+        let offers: Vec<_> = offers.collect();
+        let ready = request_wait::takes_presses(ui.ctx(), "toasts", offers);
 
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -367,7 +376,7 @@ impl Toasts {
                     .layer_id(painter.layer_id())
                     .max_rect(rect),
             );
-            if let Some(action) = paint_card(&mut child, rect, toast, *id) {
+            if let Some(action) = paint_card(&mut child, rect, toast, *id, ready) {
                 clicked = Some((*id, action));
             }
             // The corner dismiss orb (`-top-1.5 -right-1.5`).
@@ -523,7 +532,7 @@ fn card_height(ui: &Ui, toast: &Toast, id: u64) -> f32 {
 
 /// The card's icon, title, description, details and buttons; returns a
 /// button's action.
-fn paint_card(ui: &mut Ui, rect: Rect, toast: &Toast, id: u64) -> Option<Action> {
+fn paint_card(ui: &mut Ui, rect: Rect, toast: &Toast, id: u64, ready: bool) -> Option<Action> {
     let width = column_width(ui, toast);
     let left = rect.left() + 14.0;
     let top = rect.top() + if toast.stacked() { 10.0 } else { 12.0 };
@@ -633,42 +642,46 @@ fn paint_card(ui: &mut Ui, rect: Rect, toast: &Toast, id: u64) -> Option<Action>
             Pos2::new(right - button_width, row_top),
             Vec2::new(button_width, 24.0),
         );
-        let response = ui.interact(
-            button,
-            egui::Id::new(("toast-action", id, label.as_str())),
-            Sense::click(),
-        );
-        if primary {
-            ui.painter().rect_filled(
+        let pressed = request_wait::button(ui, ready, |ui| {
+            let response = ui.interact(
                 button,
-                CornerRadius::same(6),
-                if response.hovered() {
-                    theme::primary_hover()
+                egui::Id::new(("toast-action", id, label.as_str())),
+                Sense::click(),
+            );
+            widgets::name_button(&response, label);
+            if primary {
+                ui.painter().rect_filled(
+                    button,
+                    CornerRadius::same(6),
+                    if response.hovered() {
+                        theme::primary_hover()
+                    } else {
+                        theme::primary()
+                    },
+                );
+            } else {
+                ui.painter().rect(
+                    button,
+                    CornerRadius::same(6),
+                    theme::alpha(theme::input(), if response.hovered() { 0.64 } else { 0.32 }),
+                    Stroke::new(1.0, theme::input()),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            widgets::text_in(
+                ui,
+                Rect::from_center_size(button.center(), Vec2::new(button_width - 13.0, 24.0)),
+                label,
+                font(12.0, Weight::Medium),
+                if primary {
+                    theme::primary_foreground()
                 } else {
-                    theme::primary()
+                    theme::foreground()
                 },
             );
-        } else {
-            ui.painter().rect(
-                button,
-                CornerRadius::same(6),
-                theme::alpha(theme::input(), if response.hovered() { 0.64 } else { 0.32 }),
-                Stroke::new(1.0, theme::input()),
-                egui::StrokeKind::Inside,
-            );
-        }
-        widgets::text_in(
-            ui,
-            Rect::from_center_size(button.center(), Vec2::new(button_width - 13.0, 24.0)),
-            label,
-            font(12.0, Weight::Medium),
-            if primary {
-                theme::primary_foreground()
-            } else {
-                theme::foreground()
-            },
-        );
-        if response.clicked() {
+            response
+        });
+        if pressed {
             clicked = Some(action.clone());
         }
         right = button.left() - 6.0;

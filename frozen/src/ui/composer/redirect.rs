@@ -37,7 +37,7 @@ pub(super) enum Step {
 impl App {
     /// The approvals waiting in the thread being drawn, but those that wait for the end of the
     /// typing (`typing_guard.rs`), which nobody has seen.
-    pub(super) fn shown_approvals(&self) -> Vec<PendingApproval> {
+    pub(in crate::ui) fn shown_approvals(&self) -> Vec<PendingApproval> {
         let Some(detail) = self.current_detail() else {
             return Vec::new();
         };

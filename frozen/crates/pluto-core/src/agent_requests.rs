@@ -18,7 +18,7 @@ use crate::model::{Detail, TurnItem};
 use crate::peer_links::{access_label, origin};
 
 /// The words of a card.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Hash, PartialEq)]
 pub struct Card {
     pub title: String,
     /// The agent's reason, or what accepting does.
@@ -31,7 +31,7 @@ pub struct Card {
     pub decline: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Hash, PartialEq)]
 pub struct Row {
     pub label: String,
     pub text: String,

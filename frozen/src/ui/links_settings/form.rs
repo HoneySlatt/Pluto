@@ -20,7 +20,7 @@ use crate::theme::{self, Weight, font};
 use crate::ui::dialog_parts::{Row, radio_rows, say};
 use crate::ui::secret_field::{forget_typing, forget_undo, take_pasted};
 use crate::ui::settings_parts::{Go, Heading, Said, confirm, dialog, show_focus};
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 const ADDRESS: &str = "peer-link-address";
 const CODE: &str = "peer-link-code";
@@ -318,13 +318,18 @@ impl App {
             about: &about,
             closes: !busy,
         };
+        // The click that opened it for an agent's request may be the first of two.
+        let read = form.request().is_none_or(|item| {
+            let shown = (&item.id, list.is_some());
+            request_wait::takes_presses(ui.ctx(), "link-request-dialog", shown)
+        });
         let go = Go {
             label: match (&goal, busy) {
                 (_, true) => "Linking\u{2026}",
                 (Goal::Existing(..), false) => "Use this link",
                 _ => "Link",
             },
-            enabled: !busy && stopped.is_none() && form.is_ready(&goal),
+            enabled: read && !busy && stopped.is_none() && form.is_ready(&goal),
             danger: false,
         };
         let mut entered = false;

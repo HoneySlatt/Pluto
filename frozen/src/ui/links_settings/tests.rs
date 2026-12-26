@@ -135,7 +135,8 @@ fn address(client: &Client) -> String {
     field.accesskit_node().value().unwrap_or_default()
 }
 
-/// A thread whose agent asks for a link, with the dialog that accepts it open on what is listed.
+/// A thread whose agent asks for a link, with the dialog that accepts it open on what is listed,
+/// and read.
 fn asked_with(fields: Value, button: &str, answer: Value) -> Client {
     let mut client = testing::client(KEY, SIZE, ALL);
     open_thread(&mut client, json!({}), &[link_request(fields)]);
@@ -143,6 +144,7 @@ fn asked_with(fields: Value, button: &str, answer: Value) -> Client {
     client.click(button);
     let key = list_asked(&mut client);
     client.answer(&key, Ok(answer));
+    client.read();
     client
 }
 
@@ -977,6 +979,25 @@ fn an_agent_that_names_no_machine_leaves_the_choice() {
         json!({"type": "link", "urls": ["https://attic.example"], "pairingCode": CODE,
             "access": "read-only"})
     );
+}
+
+/// The dialog opens on a click, and its button may be where that click was.
+#[test]
+fn a_link_is_not_given_by_the_click_that_opened_its_dialog() {
+    let mut client = testing::client(KEY, SIZE, ALL);
+    let asks = link_request(json!({"hint": "my hetzner box"}));
+    open_thread(&mut client, json!({}), &[asks]);
+    client.click("Choose machine\u{2026}");
+    let key = list_asked(&mut client);
+    // The machine is named once the list came, however long that took.
+    client.read();
+    client.answer(&key, Ok(two()));
+    client.click("Use this link");
+    assert_eq!(client.sent(), []);
+    client.read();
+    client.click("Use this link");
+    let (_, method, _) = sent(&mut client);
+    assert_eq!(method, "peerLinks.answerRequest");
 }
 
 #[test]

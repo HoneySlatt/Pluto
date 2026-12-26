@@ -167,6 +167,7 @@ fn a_try_goes_at_once_when_asked_and_when_the_window_is_back() {
     for keyboard in [false, true] {
         let mut desk = long_lost();
         age(&mut desk, LOST_SHOWS);
+        desk.read();
         let before = desk.app().link.generation();
         if keyboard {
             tab_to(&mut desk, "Retry now");

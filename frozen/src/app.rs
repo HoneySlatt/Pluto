@@ -519,6 +519,8 @@ pub struct App {
     pub(crate) question_collapsed: Option<String>,
     /// Where a question or an approval scrolls, over the timeline.
     pub(crate) request_scroll: Option<Rect>,
+    /// Of the thread being drawn, told before it is.
+    pub(crate) requests_ready: crate::ui::request_wait::Ready,
     pub(crate) responding: std::collections::HashSet<String>,
     pub(crate) reply_commands: std::collections::HashMap<String, String>,
     pub(crate) search: String,
@@ -1123,6 +1125,7 @@ impl App {
             question_index: 0,
             question_collapsed: None,
             request_scroll: None,
+            requests_ready: Default::default(),
             responding: Default::default(),
             settings_page: None,
             settings_picker: None,

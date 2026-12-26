@@ -464,6 +464,7 @@ fn nothing_is_downloaded_before_a_button_that_says_how_much() {
     // The progress is looked at each second of the clock, from another thread: on a loaded machine
     // that look would reach the server before the press does.
     desk.app().voice.asked_models = Some(Instant::now() + Duration::from_secs(3_600));
+    desk.client.read();
     desk.client.click("Download 705 MB from Hugging Face");
     let asked = desk.asked("models/download");
     assert_eq!(asked.json(), json!({"modelId": PARAKEET}));
@@ -482,6 +483,7 @@ fn nothing_is_downloaded_before_a_button_that_says_how_much() {
     assert!(desk.server.paths().contains(&"models/select".to_owned()));
     assert!(desk.client.shows("Voice input is ready"));
     desk.models(PARAKEET, &[PARAKEET]);
+    desk.client.read();
     desk.client.click("Start dictating");
     desk.client.wait(heard);
     assert!(desk.app().voice.setup.is_none());
@@ -498,9 +500,11 @@ fn an_english_model_that_is_there_is_not_enough_for_two_languages() {
             .shows("Parakeet Unified understands only English.")
     );
     // Whoever speaks English alone says so, and downloads nothing.
+    desk.client.read();
     desk.client.click("I dictate only in English");
     assert_eq!(desk.app().client_settings["speechLanguage"], "en");
     assert!(desk.client.shows("Voice input is ready"));
+    desk.client.read();
     desk.client.click("Start dictating");
     desk.client.wait(heard);
     assert!(
@@ -512,6 +516,23 @@ fn an_english_model_that_is_there_is_not_enough_for_two_languages() {
     );
 }
 
+/// The dialog comes by itself, and changes what it offers as the models come and go.
+#[test]
+fn a_model_that_was_just_offered_is_not_taken_unread() {
+    let mut desk = desk();
+    desk.models(ENGLISH_ONLY, &[ENGLISH_ONLY, TURBO]);
+    desk.client.click_named("Start voice input");
+    desk.client.wait(|app| app.voice.setup.is_some());
+    desk.server.paths();
+    desk.client.click("Use Whisper Turbo");
+    desk.client.click("I dictate only in English");
+    assert!(desk.asked_nothing());
+    assert_ne!(desk.app().client_settings["speechLanguage"], "en");
+    desk.client.read();
+    desk.client.click("Use Whisper Turbo");
+    assert_eq!(desk.server.next().path, "models/select");
+}
+
 #[test]
 fn a_model_that_is_there_is_used_rather_than_another_downloaded() {
     let mut desk = desk();
@@ -520,6 +541,7 @@ fn a_model_that_is_there_is_used_rather_than_another_downloaded() {
     desk.client.wait(|app| app.voice.setup.is_some());
     assert!(desk.client.shows("Whisper Turbo is already on Workshop."));
     desk.server.paths();
+    desk.client.read();
     desk.client.click("Use Whisper Turbo");
     let asked = desk.server.next();
     assert_eq!(asked.path, "models/select");
@@ -537,6 +559,7 @@ fn a_download_that_fails_or_is_given_up_says_so() {
         500,
         &json!({"message": "The disk is full."}),
     );
+    desk.client.read();
     desk.client.click("Download 705 MB from Hugging Face");
     desk.settle();
     assert!(desk.client.mentions("Could not download the model."));
@@ -545,12 +568,14 @@ fn a_download_that_fails_or_is_given_up_says_so() {
     // Given up: no error, and the button is there again.
     desk.server.hold("models/download");
     desk.catalogue(ENGLISH_ONLY, &[], &[(PARAKEET, "downloading", 1000)]);
+    desk.client.read();
     desk.client.click("Download 705 MB from Hugging Face");
     desk.client
         .wait(|app| app.voice.models.iter().flatten().any(Model::arriving));
     let none = json!({"models": super::testing::catalogue(ENGLISH_ONLY, &[], &[])});
     desk.server.say("models/cancel", 200, &none);
     desk.server.say("models", 200, &none);
+    desk.client.read();
     desk.client.click("Cancel download");
     desk.server.say("models/download", 200, &none);
     desk.settle();

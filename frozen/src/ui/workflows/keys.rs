@@ -241,7 +241,7 @@ impl App {
         choice: &pluto_core::workflows::Choice,
     ) {
         let key = ask.key();
-        if !self.can_answer(&key) {
+        if !(self.can_answer(&key) && self.workflows.was_read) {
             return;
         }
         ui.memory_mut(|m| m.stop_text_input());

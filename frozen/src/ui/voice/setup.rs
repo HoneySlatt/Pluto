@@ -12,6 +12,7 @@ use serde_json::json;
 
 use super::{App, Call, VOICE_PAGE};
 use crate::theme;
+use crate::ui::request_wait;
 use crate::ui::settings::Store;
 use crate::ui::settings_parts::{Button, Go, Heading, Look, Said, dialog, wrapped};
 
@@ -188,6 +189,10 @@ impl App {
             },
             closes: true,
         };
+        // What it offers changes by itself, as the models come and go.
+        let offered = (go.label, &lines, &only, keep.map(|model| &model.id));
+        let read = request_wait::takes_presses(ui.ctx(), "voice-setup", offered);
+        go.enabled &= read;
         let mut aside = None;
         let said = dialog(ui, screen, 460.0, &heading, &go, |ui| {
             for line in &lines {
@@ -204,14 +209,14 @@ impl App {
             if let Some(trouble) = &trouble {
                 paragraph(ui, trouble, true);
             }
-            asides(
+            aside = asides(
                 ui,
-                &mut aside,
                 arriving.as_ref(),
                 only,
                 keep,
                 models.is_none(),
                 ready,
+                read,
             );
             None
         });
@@ -292,16 +297,16 @@ pub(in crate::ui) fn why(models: &[Model], wish: &str, proposed: &Model) -> Opti
     })
 }
 
-/// The buttons under the text, each on what is there to change.
+/// The buttons under the text, each on what is there to change, once it was there to be `read`.
 fn asides(
     ui: &mut Ui,
-    aside: &mut Option<Aside>,
     arriving: Option<&Model>,
     only: Option<String>,
     keep: Option<&Model>,
     unlisted: bool,
     ready: bool,
-) {
+    read: bool,
+) -> Option<Aside> {
     let one = only
         .as_ref()
         .map(|only| format!("I dictate only in {}", language_name(only)));
@@ -325,22 +330,22 @@ fn asides(
     let width = ui.available_width();
     let start = ui.cursor().min + Vec2::new(0.0, 14.0);
     let mut at = start;
+    let mut aside = None;
     for (label, asked) in buttons {
         let button = Button::new(label, Look::Outline);
         let wide = button.width(ui);
         if at.x > start.x && at.x + wide > start.x + width {
             at = Pos2::new(start.x, at.y + 32.0);
         }
-        if button
-            .show(ui, at, Id::new(("voice-setup", label)))
-            .clicked()
-        {
-            *aside = Some(asked);
+        let id = Id::new(("voice-setup", label));
+        if request_wait::button(ui, read, |ui| button.show(ui, at, id)) {
+            aside = Some(asked);
         }
         at.x += wide + 8.0;
     }
     let height = at.y - ui.cursor().min.y + 26.0;
     ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    aside
 }
 
 fn paragraph(ui: &mut Ui, text: &str, wrong: bool) {

@@ -130,6 +130,7 @@ impl App {
         let column_left = (body.center().x - column / 2.0).round();
         if thread.is_some() {
             let mode = self.composer_mode(false);
+            self.settle_requests(ui.ctx(), &mode);
             let open = self.open_surface_height(ui, column, &mode);
             self.fold_composer(ui, &mode, open);
             let composer_top = self.composer_layout_top(ui, body, column, &mode);

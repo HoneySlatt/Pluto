@@ -33,6 +33,7 @@ mod text;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use eframe::egui;
 use pluto_core::workflows::{
     Call, Detail, ENABLED, Filter, Focus, GET, Listing, Node, Outcome, Question, QuestionKey, Row,
     RowKey, SUBSCRIBE, StepKind, StepStatus, Tree,
@@ -41,8 +42,8 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Page, Screen};
 use crate::protocol::{Action, NO_RECEIPT, UNKNOWN_REQUEST};
-use crate::ui::context_menu;
 use crate::ui::toasts::{self, Kind, Toast};
+use crate::ui::{context_menu, request_wait};
 
 const PREFIX: &str = "workflows:";
 const LIVE: &str = "workflows:live";
@@ -74,6 +75,8 @@ pub(crate) struct Workflows {
     armed: Option<(QuestionKey, String)>,
     /// The question that the page showed when it was last drawn, answers and reason with it.
     facing: Option<QuestionKey>,
+    /// It was there long enough to take an answer.
+    was_read: bool,
     decisions: HashMap<QuestionKey, Decision>,
     /// The answer whose run is being read to know what came of it, and the request's number.
     checking: Option<(u64, QuestionKey)>,
@@ -406,6 +409,16 @@ impl Workflows {
         });
         let first = || rows.iter().find(|row| self.stops_at(row));
         picked.or_else(first).cloned()
+    }
+
+    /// Tells whether the question on screen takes an answer in this frame.
+    fn settle_question(&mut self, ctx: &egui::Context, shown: Option<&Shown>) {
+        self.was_read = shown
+            .and_then(|shown| shown.ask.as_ref())
+            .is_some_and(|ask| {
+                let what = (ask.key(), &ask.title, &ask.body, &ask.choices);
+                request_wait::takes_presses(ctx, "workflow-question", what)
+            });
     }
 
     fn shown(&self, selected: Option<&Row>) -> Option<Shown> {
@@ -857,7 +870,7 @@ impl App {
         let Some((_, choice)) = armed.filter(|(armed, _)| *armed == key) else {
             return;
         };
-        if !self.can_answer(&key) {
+        if !(self.can_answer(&key) && self.workflows.was_read) {
             return;
         }
         let reason = self.workflows.reason(&key).trim().to_owned();

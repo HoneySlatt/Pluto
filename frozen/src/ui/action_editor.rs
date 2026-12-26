@@ -8,7 +8,8 @@
 //! upserted (or removed) with the keybinding RPCs, as the desktop app does.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Event, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Color32, CornerRadius, Event, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
 };
 use serde_json::{Map, Value, json};
 
@@ -1032,8 +1033,13 @@ pub(crate) enum Kind {
     DestructiveFill,
 }
 
-/// A dialog footer `Button`.
+/// A dialog footer `Button`; returns whether it was clicked.
 pub(crate) fn footer_button(ui: &Ui, rect: Rect, label: &str, kind: Kind) -> bool {
+    footer_response(ui, rect, label, kind).clicked()
+}
+
+/// The same button, for who asks more of it than its click.
+pub(crate) fn footer_response(ui: &Ui, rect: Rect, label: &str, kind: Kind) -> Response {
     let response = ui.interact(rect, ui.id().with(("action-footer", label)), Sense::click());
     let hovered = response.hovered();
     let color = match kind {
@@ -1099,7 +1105,7 @@ pub(crate) fn footer_button(ui: &Ui, rect: Rect, label: &str, kind: Kind) -> boo
         font(14.0, Weight::Medium),
         color,
     );
-    response.clicked()
+    response
 }
 
 #[cfg(test)]

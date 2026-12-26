@@ -73,7 +73,7 @@ fn the_keys_wait_under_what_covers_the_page() {
     client.steps(2);
     quiet(&mut client, "a thread's menu");
     client.app().thread_menu = None;
-    client.steps(2);
+    client.read();
     client.press(Key::Num1);
     assert!(client.app().workflows.armed.is_some());
 
@@ -85,7 +85,7 @@ fn the_keys_wait_under_what_covers_the_page() {
     client.steps(2);
     quiet(&mut client, "the sidebar");
     client.app().toggle_sidebar();
-    client.steps(2);
+    client.read();
     client.press(Key::Num1);
     assert!(client.app().workflows.armed.is_some());
 }
@@ -99,6 +99,7 @@ fn a_choice_is_not_kept_ready_on_a_page_that_was_left() {
     client.app().open_workflows();
     client.steps(3);
     client.answer(LIVE, Ok(listing()));
+    client.read();
     client.press(Key::Enter);
     assert_eq!(changes(&mut client), []);
 }
@@ -108,6 +109,7 @@ fn an_answer_given_among_all_runs_stays_on_its_run() {
     let mut client = opened(WIDE, ALL);
     client.answer(LIVE, Ok(listing()));
     client.click("Ship the parser");
+    client.read();
     client.press(Key::Num1);
     client.press(Key::Enter);
     let (answer, _) = asked(&mut client, "workflows.answer");
@@ -133,6 +135,7 @@ fn a_question_reached_from_its_run_stays_once_it_closes() {
     client.press(Key::O);
     client.click("Go to decision");
     assert!(client.shows("Tag it too?"));
+    client.read();
     client.press(Key::Num1);
     let closed = json!({"closed": [{"runId": "ship", "name": "tag"}]});
     client.answer(LIVE, Ok(change(closed)));

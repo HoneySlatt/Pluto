@@ -33,6 +33,7 @@ use crate::theme;
 use crate::ui::composer_notices::{Notice, NoticeAction, Priority, Variant};
 use crate::ui::dialog_parts::{Row, radio_rows, say};
 use crate::ui::links_settings::{Acceptance, LINKS_TARGET};
+use crate::ui::request_wait;
 use crate::ui::settings::CONNECTIONS_PAGE;
 use crate::ui::settings_parts::{BUTTON, Button, Go, Heading, Look, Said, dialog};
 use crate::ui::toasts::{Kind, Toast};
@@ -289,9 +290,14 @@ impl App {
                     have not pushed and uncommitted changes. This copy becomes read-only.",
             closes: true,
         };
+        // The click that opened it for an agent's request may be the first of two.
+        let read = request.is_none_or(|item| {
+            let shown = (&item.id, places.is_some());
+            request_wait::takes_presses(ui.ctx(), "move-request-dialog", shown)
+        });
         let go = Go {
             label: &label,
-            enabled: ready && self.connected(),
+            enabled: read && ready && self.connected(),
             danger: false,
         };
         let mut asked = None;

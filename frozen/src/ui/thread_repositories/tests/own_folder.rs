@@ -130,6 +130,7 @@ fn the_button_of_a_threads_toast_acts_where_that_thread_works() {
         &id,
         json!({"status": "skipped_not_requested"}),
     );
+    client.read();
     client.click("Push");
     // Nothing follows that folder any more: its branch is the one that the commit was made on.
     assert_eq!(runs(&mut client), []);
@@ -158,6 +159,7 @@ fn a_new_branch_is_given_to_the_thread_whose_folder_it_is_in() {
         (&json!("t"), &json!("next"))
     );
     // It is not the default one: pushing it asks nothing.
+    client.read();
     client.click("Push");
     let (_, _, payload) = run(&mut client);
     let asked = json!({"cwd": WORKTREE, "action": "push", "threadId": "t",
@@ -205,6 +207,7 @@ fn a_thread_that_works_elsewhere_since_is_left_alone() {
     let branch = json!({"status": "created", "name": "next"});
     committed(&mut client, &key, &id, branch);
     assert_eq!(client.commands(), Vec::<Value>::new());
+    client.read();
     client.click("Push");
     assert_eq!(runs(&mut client), []);
     assert!(client.mentions("This thread works in another folder now."));

@@ -207,6 +207,7 @@ impl App {
         let column = max_width.min(body.width() - 2.0 * theme::WORKSPACE_GUTTER);
         let column_left = (body.center().x - column / 2.0).round();
         let mode = self.composer_mode(false);
+        self.settle_requests(ui.ctx(), &mode);
         // The provider owns a native subagent's conversation: a bar takes the composer's place.
         let provider = thread.filter(|t| t.is_provider_native_subagent());
         let (top, overlay) = if provider.is_some() {

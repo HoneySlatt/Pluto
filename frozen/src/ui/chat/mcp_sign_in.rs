@@ -28,7 +28,7 @@ use crate::timeline::{notices::web_url, parse_time};
 use crate::ui::secret_field::forget_typing;
 use crate::ui::toasts::{Kind, Toast};
 use crate::ui::tools_settings::MANAGE;
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 const KEY: &str = "mcp-sign-in:";
 /// The longest address the server takes (`ProviderMcpSignInCompleteInput`).
@@ -339,10 +339,27 @@ impl App {
             ui.disable();
         }
         let id = ("mcp-refuse", &item.id);
-        let response = widgets::outline_button(&mut ui, button, id, None, label, corners);
-        if response.on_hover_text(meaning).clicked() {
+        let refused = request_wait::button(&mut ui, self.requests_ready.cards, |ui| {
+            widgets::outline_button(ui, button, id, None, label, corners).on_hover_text(meaning)
+        });
+        if refused {
             self.refuse_sign_in(server);
         }
+    }
+
+    /// What tells the sign-in of `item` from the others, when it is a notice whose button refuses it
+    /// at once.
+    pub(crate) fn sign_in_refusable(&self, item: &TurnItem) -> Option<egui::Id> {
+        if item.kind != "system_notice" || !self.access.may(MANAGE) {
+            return None;
+        }
+        // A requested one is a card, which only signs in.
+        let wanted = Wanted::of(item).filter(|wanted| !wanted.requested)?;
+        if self.mcp_sign_ins.done(&wanted) || self.signing_in(item) {
+            return None;
+        }
+        let (refusal, _) = self.sign_in_refusal(&wanted.server)?;
+        Some(egui::Id::new((&wanted.server, refusal)))
     }
 
     /// `McpSignInCard`: the sign-in that finishes a server the agent just added, in place of the
@@ -617,6 +634,12 @@ mod tests {
             self.reconnect();
         }
 
+        /// The time to read what just came: what refuses a sign-in takes no press before
+        /// (`request_wait.rs`).
+        fn read(&mut self) {
+            self.harness.run_steps(4);
+        }
+
         fn click(&mut self, label: &str) {
             let (rect, _) = find(&self.harness, label)
                 .unwrap_or_else(|| panic!("no {label}: {:?}", texts(&self.harness)));
@@ -741,6 +764,7 @@ mod tests {
         let mut client = Client::with_settings(settings);
         assert!(!client.shows("Don't ask again"));
         client.patches();
+        client.read();
         client.click("Turn off");
         let mut sent = client.patches();
         assert_eq!(sent.len(), 1, "{sent:?}");
@@ -758,6 +782,7 @@ mod tests {
 
         client.harness.state_mut().state.config["environment"]["capabilities"] =
             json!({"agentMcpServerUpdates": true});
+        client.read();
         client.click("Turn off");
         let (key, payload) = client.patches().remove(0);
         let one = json!({"patch": {"setAgentMcpServerOff": {"name": "files", "off": true}}});
@@ -773,6 +798,7 @@ mod tests {
             "disabledAgentMcpServers": [], "dismissedMcpSignIns": ["old"]});
         let mut client = Client::with_settings(settings);
         assert!(!client.shows("Turn off"));
+        client.read();
         client.patches();
         client.click("Don't ask again");
         let (key, payload) = client.patches().remove(0);
@@ -780,10 +806,12 @@ mod tests {
         assert_eq!(payload, patch);
         // The connection drops before the answer: it can be asked again.
         client.lose_connection();
+        client.read();
         client.click("Don't ask again");
         client.reconnect();
         client.answer(&key, Ok(json!({})));
         assert!(client.shows("Don't ask again"));
+        client.read();
         client.patches();
         client.click("Don't ask again");
         let (key, _) = client.patches().remove(0);

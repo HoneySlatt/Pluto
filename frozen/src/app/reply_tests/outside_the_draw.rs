@@ -171,10 +171,12 @@ fn an_app_gets_its_answers_in_either_thread() {
             "{thread}: {:?}",
             desk.texts()
         );
+        desk.read();
         desk.click("Decline");
         // Its message is for its own thread.
         let said = json!({"role": "user", "content": {"type": "text", "text": "Go on"}});
         app_asks(&mut desk, &browser, 31, "ui/message", said);
+        desk.read();
         desk.click("Allow");
         let sent = desk.commands_of("message.dispatch");
         assert_eq!(sent.len(), 1);

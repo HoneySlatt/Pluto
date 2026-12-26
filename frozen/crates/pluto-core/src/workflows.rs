@@ -371,7 +371,7 @@ pub struct QuestionKey {
     pub asked_at: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Hash, PartialEq)]
 pub struct Choice {
     pub value: String,
     /// What picking it does.

@@ -150,13 +150,14 @@ fn asks_to_move(fields: Value) -> Value {
     )
 }
 
-/// The dialog that the card of an agent's request opens, once the server sent `options`.
+/// The dialog that the card of an agent's request opens, read once the server sent `options`.
 fn card_dialog(fields: Value, options: Value) -> Client {
     let mut client = testing::client(KEY, SIZE, ALL);
     open_thread(&mut client, json!({}), &[asks_to_move(fields)]);
     client.click("Choose machine\u{2026}");
     let (key, ..) = sent(&mut client);
     client.answer(&key, Ok(json!({"options": options})));
+    client.read();
     client
 }
 
@@ -207,6 +208,23 @@ fn the_menu_offers_a_move_where_one_can_start() {
     state.config["scratchWorkspaceRoot"] = json!("/fixture/scratch");
     state.projects[0].workspace_root = "/fixture/chats".into();
     assert!(!shows(&mut client));
+}
+
+/// What an agent asked for is chosen as soon as the machines are known: the button that accepts may
+/// then come under a second click.
+#[test]
+fn a_move_that_an_agent_asks_for_is_not_accepted_unread() {
+    let mut client = testing::client(KEY, SIZE, ALL);
+    let named = json!({"environmentId": "studio", "label": "Studio", "projectId": "s1"});
+    open_thread(&mut client, json!({}), &[asks_to_move(named)]);
+    client.click("Choose machine\u{2026}");
+    let (key, ..) = sent(&mut client);
+    client.read();
+    client.answer(&key, Ok(json!({"options": options()})));
+    client.click("Move to Studio");
+    assert_eq!(client.sent(), []);
+    client.read();
+    started(&mut client, "Move to Studio");
 }
 
 #[test]
@@ -359,6 +377,7 @@ fn the_project_the_thread_goes_on_in_is_named_before_it_moves() {
         "reason": null}]);
     client.answer(&key, Ok(json!({"options": alone, "scratch": true})));
     assert!(client.shows("It continues there without a project, as here."));
+    client.read();
     assert_eq!(
         started(&mut client, "Move to Studio").get("projectId"),
         None
@@ -674,6 +693,7 @@ fn a_thread_that_left_is_read_only_and_says_where_it_is() {
     let mut client = thread(moving("departed"));
     assert!(client.shows("This thread continues on Studio"));
     assert!(client.shows("This copy is read-only."));
+    client.read();
     client.click("Copy address");
     let (key, method, payload) = sent(&mut client);
     assert_eq!((method, payload), ("peerLinks.list", json!({})));
@@ -687,6 +707,7 @@ fn a_thread_that_left_is_read_only_and_says_where_it_is() {
     // What was put on the clipboard is what is said.
     assert!(client.shows("https://studio.example/studio/there%201"));
 
+    client.read();
     client.click("Copy address");
     let (key, ..) = sent(&mut client);
     client.answer(&key, Ok(json!({"links": []})));
@@ -1003,6 +1024,7 @@ fn an_agent_s_request_is_accepted_from_its_card() {
     client.click("Choose machine\u{2026}");
     let (key, ..) = sent(&mut client);
     client.answer(&key, Ok(json!({"options": options()})));
+    client.read();
     // The machine it named, in the project it named there.
     client.click("Move to Boat");
     let (_, method, payload) = sent(&mut client);
@@ -1019,6 +1041,7 @@ fn an_agent_s_request_is_accepted_from_its_card() {
     client.click("Choose machine\u{2026}");
     let (key, ..) = sent(&mut client);
     client.answer(&key, Ok(json!({"options": options()})));
+    client.read();
     client.click("Studio");
     client.click("Move to Studio");
     let (_, _, payload) = sent(&mut client);

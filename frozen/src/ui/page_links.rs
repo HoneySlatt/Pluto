@@ -7,16 +7,13 @@ use eframe::egui::{
 
 use crate::app::App;
 use crate::theme::{self, Weight, font};
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 const WIDTH: f32 = 420.0;
 const PADDING: f32 = 16.0;
 const BUTTON: f32 = 28.0;
 /// The rows of the address that are shown; its host, which decides, is in the title.
 const ROWS: usize = 6;
-/// How long the card is shown before its button opens the address, in seconds: the page chose where
-/// it was clicked, and a second click there is not an answer.
-const ARMED: f64 = 0.5;
 
 /// The host that `url` leads to: what follows an `@`, not the name written before it.
 fn host(url: &str) -> Option<String> {
@@ -73,6 +70,9 @@ impl App {
         let inside = (screen.max - at.size()).max(screen.min);
         let rect = Rect::from_min_size(at.min.clamp(screen.min, inside).round(), at.size());
         self.preview.over.push(rect);
+        // The page chose where it was clicked: a second click there is not an answer.
+        let asked = (&url, since.to_bits());
+        let ready = request_wait::takes_presses(ui.ctx(), ("page-link", tab), asked);
         let mut answer =
             ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape).then_some(false));
         let layer = Id::new(("page-link", tab));
@@ -99,13 +99,10 @@ impl App {
                 let open = button(rect.right() - PADDING, 72.0);
                 let cancel = widgets::outline_button_width(ui, false, "Cancel");
                 let cancel = button(open.left() - 8.0, cancel);
-                let wait = since + ARMED - now;
-                if wait > 0.0 {
-                    let wait = std::time::Duration::from_secs_f64(wait);
-                    ui.ctx().request_repaint_after(wait);
-                }
                 let id = ("page-link-open", tab);
-                if widgets::primary_button(ui, open, id, "Open", wait <= 0.0).clicked() {
+                if request_wait::button(ui, ready, |ui| {
+                    widgets::primary_button(ui, open, id, "Open", true)
+                }) {
                     answer = Some(true);
                 }
                 let corners = CornerRadius::same(8);

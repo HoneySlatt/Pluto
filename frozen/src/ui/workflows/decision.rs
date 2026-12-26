@@ -390,6 +390,7 @@ impl App {
         about: Option<Arc<egui::Galley>>,
     ) -> bool {
         let able = self.can_answer(key);
+        let ready = able && self.workflows.was_read;
         let armed = self.workflows.armed.as_ref();
         let armed = armed.is_some_and(|(of, value)| of == key && *value == choice.value);
         let sending = matches!(self.workflows.standing(key),
@@ -398,11 +399,11 @@ impl App {
         let id = ui.id().with(("choice", key, index));
         let response = ui.interact(place, id, sense);
         response
-            .widget_info(|| WidgetInfo::selected(WidgetType::Button, able, armed, &choice.value));
-        let faded = |colour| theme::alpha(colour, if able || sending { 1.0 } else { 0.6 });
+            .widget_info(|| WidgetInfo::selected(WidgetType::Button, ready, armed, &choice.value));
+        let faded = |colour| theme::alpha(colour, if ready || sending { 1.0 } else { 0.6 });
         let (fill, edge) = if armed {
             (theme::alpha(theme::primary(), 0.08), theme::primary())
-        } else if able && response.hovered() {
+        } else if ready && response.hovered() {
             (theme::overlay(0.05), theme::input())
         } else {
             (theme::control_surface(), theme::border())

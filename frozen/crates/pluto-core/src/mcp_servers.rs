@@ -276,7 +276,7 @@ pub fn agent_server_patch(settings: &Value, one_by_one: bool, name: &str, off: b
 }
 
 /// How the user can refuse the sign-in that a server asks for (`McpSignInAction`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Refusal {
     /// The agent's own server: sessions skip it, and its config stays as it is.
     TurnOff,

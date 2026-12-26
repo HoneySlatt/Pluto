@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::app::{App, PanelTab};
 use crate::preview::TabState;
 use crate::theme::{self, Weight, font};
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 mod asks;
 mod dialog;
@@ -485,7 +485,12 @@ impl App {
             );
             let corners = CornerRadius::same(6);
             let id = ("server-control", tab);
-            if widgets::outline_button(ui, button, id, None, button_label, corners).clicked() {
+            // It takes the page one way and the other, by turns, in the same place.
+            let ready = request_wait::takes_presses(ui.ctx(), id, button_label);
+            let pressed = request_wait::button(ui, ready, |ui| {
+                widgets::outline_button(ui, button, id, None, button_label, corners)
+            });
+            if pressed {
                 self.server_browser.take_control(tab, !mine);
             }
         });

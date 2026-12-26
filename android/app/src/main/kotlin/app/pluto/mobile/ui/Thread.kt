@@ -85,6 +85,7 @@ import app.pluto.mobile.Sheet
 import app.pluto.mobile.inSight
 import app.pluto.mobile.safeBars
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 @Composable
@@ -112,10 +113,15 @@ fun ThreadView(id: String, page: Boolean) {
         core.visit(id)
         core.threadShown(id)
     }
-    Box(Modifier.fillMaxSize().background(P.canvas)) {
+    // Nor does anybody read a request under a sheet or an image, which leave some of it in sight.
+    val open = seen && nav.sheet == null && model.viewer == null
+    val asked = remember(id, view, open) { if (open) asked(id, view) else null }
+    val touched = remember { MutableStateFlow(false) }
+    val ready = requestsReady(asked, touched)
+    Box(Modifier.fillMaxSize().background(P.canvas).follows(touched)) {
         Column(Modifier.fillMaxSize().safeBars().imePadding()) {
             Header(id, view, page)
-            Timeline(id, view, Modifier.weight(1f))
+            Timeline(id, view, ready, Modifier.weight(1f))
             Composer(Target.Thread(id), "Send a follow-up")
             WorkspaceLine(view)
         }
@@ -175,9 +181,10 @@ private fun Threads(id: String) {
 }
 
 // The timeline, newest at the bottom: a reversed list keeps its end in
-// place while it grows, and the rows in view while earlier turns load.
+// place while it grows, and the rows in view while earlier turns load. The
+// cards take a tap once they are `ready` (`RequestWait.kt`).
 @Composable
-private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
+private fun Timeline(id: String, view: ThreadView, ready: Boolean, modifier: Modifier) {
     val model = LocalModel.current
     val core = model.core
     val nav = model.nav
@@ -227,28 +234,28 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
             for (request in view.requests.reversed()) {
                 item(key = "r:${request.id}") {
                     Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
-                        RequestCardView(id, request, view.online)
+                        RequestCardView(id, request, view.online, ready)
                     }
                 }
             }
             for (secret in view.secrets.reversed()) {
                 item(key = "s:${secret.id}") {
                     Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
-                        SecretCardView(id, secret, view.online)
+                        SecretCardView(id, secret, view.online, ready)
                     }
                 }
             }
             for (input in view.questions.reversed()) {
                 item(key = "q:${input.requestId}") {
                     Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
-                        QuestionCardView(id, input, view.online)
+                        QuestionCardView(id, input, view.online, ready)
                     }
                 }
             }
             for (approval in view.approvals.reversed()) {
                 item(key = "p:${approval.requestId}") {
                     Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
-                        ApprovalCardView(id, approval, view.online)
+                        ApprovalCardView(id, approval, view.online, ready)
                     }
                 }
             }
@@ -783,13 +790,13 @@ private fun answerState(key: String?): Pair<Boolean, String?> {
 }
 
 @Composable
-private fun ApprovalCardView(thread: String, approval: ApprovalCard, online: Boolean) {
+private fun ApprovalCardView(thread: String, approval: ApprovalCard, online: Boolean, ready: Boolean) {
     val core = LocalModel.current.core
     val waiting = waitingCheck()
     val haptic = LocalHapticFeedback.current
     var sent by remember { mutableStateOf<String?>(null) }
     val (busy, error) = answerState(sent)
-    val enabled = online && !busy
+    val taps = online && !busy && ready
     AskCard(P.warning, "shield", approval.label) {
         approval.app?.let { T(it, 13f, P.muted, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) }
         approval.gone?.let { CardNote(it, P.warning) }
@@ -832,7 +839,7 @@ private fun ApprovalCardView(thread: String, approval: ApprovalCard, online: Boo
                         choice.label,
                         Modifier.weight(1f),
                         tone = if (choice.decision == "accept") Tone.Primary else Tone.Plain,
-                        enabled = enabled && approval.gone == null,
+                        enabled = taps && approval.gone == null,
                     ) {
                         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                         if (!waiting(sent)) sent = core.respond(thread, approval.requestId, choice.decision)
@@ -846,7 +853,7 @@ private fun ApprovalCardView(thread: String, approval: ApprovalCard, online: Boo
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (choice in approval.rest) {
-                    Btn(choice.label, Modifier.fillMaxWidth(), enabled = enabled) {
+                    Btn(choice.label, Modifier.fillMaxWidth(), enabled = taps) {
                         if (!waiting(sent)) sent = core.respond(thread, approval.requestId, choice.decision)
                     }
                 }
@@ -856,12 +863,13 @@ private fun ApprovalCardView(thread: String, approval: ApprovalCard, online: Boo
 }
 
 @Composable
-private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolean) {
+private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolean, ready: Boolean) {
     val core = LocalModel.current.core
     val waiting = waitingCheck()
     var sent by remember { mutableStateOf<String?>(null) }
     val (busy, error) = answerState(sent)
     val enabled = online && !busy && input.gone == null
+    val taps = enabled && ready
     val dim = if (online) 1f else .45f
     Column {
         input.unreadable?.let { AskCard(P.info, "message-circle-question-mark", it) {} }
@@ -875,9 +883,10 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
                             .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
                             .fillMaxWidth()
                             .alpha(dim)
+                            .waiting(ready)
                             .heightIn(min = 52.dp)
                             .card(P.overlay, shape, if (option.checked) P.info.copy(alpha = .5f) else P.border)
-                            .tap(enabled = enabled) { core.pickAnswer(thread, input.requestId, question.id, option.value) }
+                            .tap(enabled = taps) { core.pickAnswer(thread, input.requestId, question.id, option.value) }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -938,7 +947,7 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (input.dismissible) {
-                Btn("Dismiss", Modifier.weight(1f), enabled = enabled) { if (!waiting(sent)) sent = core.dismissQuestion(thread, input.requestId) }
+                Btn("Dismiss", Modifier.weight(1f), enabled = taps) { if (!waiting(sent)) sent = core.dismissQuestion(thread, input.requestId) }
             }
             // Several questions to answer: the button says how many still wait.
             if (input.unreadable == null) Btn(
@@ -949,7 +958,7 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
                 },
                 Modifier.weight(1f),
                 tone = Tone.Primary,
-                enabled = enabled && input.ready,
+                enabled = taps && input.ready,
             ) { if (!waiting(sent)) core.submitAnswers(thread, input.requestId)?.let { sent = it } }
         }
     }

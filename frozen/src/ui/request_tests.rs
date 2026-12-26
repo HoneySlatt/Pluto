@@ -203,6 +203,12 @@ impl Scene {
         self.click_at(rect.center());
     }
 
+    /// The time to read what just came: what asks something takes no press before
+    /// (`request_wait.rs`).
+    fn read(&mut self) {
+        self.harness.run_steps(4);
+    }
+
     fn click_at(&mut self, pos: egui::Pos2) {
         self.harness.event(egui::Event::PointerMoved(pos));
         self.harness.run_steps(1);
@@ -612,6 +618,7 @@ fn an_answer_lost_with_the_connection_goes_again_while_it_waits() {
     let mut scene = Scene::new(json!([request]), pending("user_input"));
     scene.write("pluto");
     scene.click("Next");
+    scene.read();
     scene.click("Submit");
     let sent = scene.commands();
     assert_eq!(sent[0]["answers"], json!({"name": "pluto"}));
@@ -761,6 +768,7 @@ fn a_question_starts_from_its_initial_answer() {
     assert!(scene.shows("+--+\n|ok|"));
     assert!(scene.field().starts_with("Type your own answer"));
     // The second one is optional: it can be left as it is.
+    scene.read();
     scene.click("Submit");
     let sent = scene.commands();
     assert_eq!(sent.len(), 1);
@@ -860,6 +868,7 @@ fn an_erased_answer_is_not_sent() {
     scene.write("");
     scene.click("Next");
     assert_eq!(scene.field(), "pluto");
+    scene.read();
     scene.click("Submit");
     let sent = scene.commands();
     assert_eq!(sent[0]["answers"], json!({"name": "pluto"}));

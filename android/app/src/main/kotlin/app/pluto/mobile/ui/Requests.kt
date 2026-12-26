@@ -105,12 +105,13 @@ fun HookRows(rows: List<ApprovalRow>) {
 }
 
 @Composable
-fun SecretCardView(thread: String, card: SecretCard, online: Boolean) {
+fun SecretCardView(thread: String, card: SecretCard, online: Boolean, ready: Boolean) {
     val core = LocalModel.current.core
     val enabled = online && !card.busy
+    val taps = enabled && ready
     AskCard(P.info, "lock", card.label) {
         card.reason?.let { T(it, 15f, P.muted2, modifier = CardText) }
-        card.page?.let { PageLink(it) }
+        card.page?.let { PageLink(it, ready) }
         for ((index, field) in card.fields.withIndex()) {
             SecretInput(thread, card, field, enabled, last = index == card.fields.lastIndex)
         }
@@ -121,13 +122,13 @@ fun SecretCardView(thread: String, card: SecretCard, online: Boolean) {
             T(card.privacy, 13f, P.muted)
         }
         CardActions(online) {
-            Btn("Decline", Modifier.weight(1f), enabled = enabled) { core.answerSecret(thread, card.id, false) }
+            Btn("Decline", Modifier.weight(1f), enabled = taps) { core.answerSecret(thread, card.id, false) }
             if (card.fields.isNotEmpty()) {
                 Btn(
                     "Save securely",
                     Modifier.weight(1f),
                     tone = Tone.Primary,
-                    enabled = enabled && card.ready,
+                    enabled = taps && card.ready,
                 ) { core.answerSecret(thread, card.id, true) }
             }
         }
@@ -174,13 +175,14 @@ private fun SecretInput(thread: String, card: SecretCard, field: SecretField, en
 // The page a key is made on: where it leads, then its whole address. Only a
 // tap opens it.
 @Composable
-private fun PageLink(page: SecretPage) {
+private fun PageLink(page: SecretPage, ready: Boolean) {
     val core = LocalModel.current.core
     val links = LocalUriHandler.current
     Column(
         CardText
+            .waiting(ready)
             .heightIn(min = 44.dp)
-            .tap(label = "Open ${page.host}") {
+            .tap(enabled = ready, label = "Open ${page.host}") {
                 runCatching { links.openUri(page.href) }.onFailure { core.toast("No app opens this page") }
             },
         verticalArrangement = Arrangement.Center,
@@ -194,9 +196,9 @@ private fun PageLink(page: SecretPage) {
 }
 
 @Composable
-fun RequestCardView(thread: String, card: RequestCard, online: Boolean) {
+fun RequestCardView(thread: String, card: RequestCard, online: Boolean, ready: Boolean) {
     val core = LocalModel.current.core
-    val enabled = online && !card.busy
+    val taps = online && !card.busy && ready
     AskCard(P.info, "message-circle-question-mark", card.title) {
         CardNote(card.asks)
         if (card.text.isNotEmpty()) T(card.text, 15f, P.muted2, modifier = CardText)
@@ -206,7 +208,9 @@ fun RequestCardView(thread: String, card: RequestCard, online: Boolean) {
                     T("Include the conversation", 15f)
                     T(hint, 13f, P.muted)
                 }
-                Toggle(card.withConversation, "Include the conversation", !card.busy) { core.includeConversation(card.id, it) }
+                Box(Modifier.waiting(ready)) {
+                    Toggle(card.withConversation, "Include the conversation", !card.busy && ready) { core.includeConversation(card.id, it) }
+                }
             }
         }
         for (row in card.rows) Column(CardText) {
@@ -217,9 +221,9 @@ fun RequestCardView(thread: String, card: RequestCard, online: Boolean) {
         card.limit?.let { T(it, 14f, P.muted, modifier = CardText) }
         card.error?.let { T(it, 14f, P.error, modifier = CardText) }
         CardActions(online) {
-            Btn(card.decline, Modifier.weight(1f), enabled = enabled) { core.answerRequest(thread, card.id, false) }
+            Btn(card.decline, Modifier.weight(1f), enabled = taps) { core.answerRequest(thread, card.id, false) }
             if (card.canSend) {
-                Btn("Send", Modifier.weight(1f), tone = Tone.Primary, enabled = enabled) {
+                Btn("Send", Modifier.weight(1f), tone = Tone.Primary, enabled = taps) {
                     core.answerRequest(thread, card.id, true)
                 }
             }

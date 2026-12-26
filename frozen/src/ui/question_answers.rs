@@ -440,6 +440,8 @@ impl App {
     }
 
     fn go_to_question(&mut self, index: usize) {
+        // What is pressed in this frame, or let go, was meant for the question that leaves.
+        self.requests_ready.composer = false;
         self.question_index = index;
         self.drafts.questions.change().index = index;
     }

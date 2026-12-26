@@ -39,7 +39,7 @@ use crate::ui::action_editor::{self, Kind};
 use crate::ui::composer::{TurnSend, message_dispatch};
 use crate::ui::preview::PageInput;
 use crate::ui::tool_images::ToolOutput;
-use crate::ui::widgets;
+use crate::ui::{request_wait, widgets};
 
 /// `MAX_MESSAGE_BYTES`.
 const MAX_MESSAGE_BYTES: usize = 256 * 1024;
@@ -62,6 +62,14 @@ pub(crate) struct McpApps {
 impl McpApps {
     pub(crate) fn tabs(&self) -> impl Iterator<Item = u64> {
         self.apps.values().filter_map(|app| app.tab)
+    }
+
+    /// What tells the question of the app `entry` from its others, while one waits for an answer:
+    /// all of it, since the app chooses the id. Asked again word for word, it is another one still.
+    pub(crate) fn asked(&self, entry: &str) -> Option<egui::Id> {
+        let app = self.apps.get(entry)?;
+        let approval = app.approval.as_ref()?;
+        Some(egui::Id::new((app.questions, approval)))
     }
 }
 
@@ -89,12 +97,14 @@ enum Url {
 }
 
 /// What the user is asked before the app goes on.
+#[derive(Debug, Hash)]
 struct Approval {
     id: Value,
     text: String,
     action: Approve,
 }
 
+#[derive(Debug, Hash)]
 enum Approve {
     Call { name: String, arguments: Value },
     Message(String),
@@ -116,6 +126,8 @@ struct AppState {
     definition: Option<Value>,
     definition_asked: bool,
     approval: Option<Approval>,
+    /// How many questions the app has asked.
+    questions: u64,
 }
 
 impl Default for AppState {
@@ -134,6 +146,7 @@ impl Default for AppState {
             definition: None,
             definition_asked: false,
             approval: None,
+            questions: 0,
         }
     }
 }
@@ -264,10 +277,18 @@ impl App {
             let allow = Rect::from_min_size(allow.min, Vec2::new(allow.width(), 28.0));
             let decline = action_editor::footer_rect(ui, allow.left() - 8.0, top, "Decline");
             let decline = Rect::from_min_size(decline.min, Vec2::new(decline.width(), 28.0));
-            if action_editor::footer_button(ui, allow, "Allow", Kind::Primary) {
-                self.answer_mcp_approval(entry, true);
-            } else if action_editor::footer_button(ui, decline, "Decline", Kind::Outline) {
-                self.answer_mcp_approval(entry, false);
+            let ready = self.requests_ready.cards;
+            let mut button = |rect, label, kind| {
+                request_wait::button(ui, ready, |ui| {
+                    let response = action_editor::footer_response(ui, rect, label, kind);
+                    widgets::name_button(&response, label);
+                    response
+                })
+            };
+            let allowed = button(allow, "Allow", Kind::Primary);
+            let declined = button(decline, "Decline", Kind::Outline);
+            if allowed || declined {
+                self.answer_mcp_approval(entry, allowed);
             }
         }
         let in_panel = self.in_panel();
@@ -705,6 +726,9 @@ impl App {
             return;
         }
         state.approval = Some(Approval { id, text, action });
+        state.questions += 1;
+        // It came while its card is being drawn, after the requests of this frame were told.
+        self.requests_ready.cards = false;
     }
 
     fn answer_mcp_approval(&mut self, entry: &McpAppEntry, allowed: bool) {
@@ -901,7 +925,10 @@ pub(crate) fn fuzz(url: &str, allow: &str) {
 
 #[cfg(test)]
 mod tests {
+    use egui_kittest::kittest::NodeT;
+
     use super::*;
+    use crate::ui::settings_parts::testing::{Client, Sent};
 
     #[test]
     fn an_app_s_message_does_not_go_to_the_retired_agent() {
@@ -932,6 +959,133 @@ mod tests {
         state.approval = Some(approval);
         app.answer_mcp_approval(&entry, true);
         client.assert_no_turn();
+    }
+
+    /// A thread on screen, in which the app of a weather server is drawn.
+    fn weather() -> Client {
+        const AT: &str = "2026-12-01T10:00:00.000Z";
+        let size = egui::vec2(1440.0, 900.0);
+        let mut client = Client::new("mcp-app", size, None);
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2,
+            "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+            "threads": [{"id": "t", "projectId": "p", "title": "Weather", "createdAt": AT,
+                "updatedAt": AT, "modelSelection": {"instanceId": "codex", "model": "gpt"}}]}});
+        let item = json!({"id": "i", "threadId": "t", "runId": "r", "type": "dynamic_tool",
+            "status": "completed", "startedAt": AT, "updatedAt": AT,
+            "toolName": "weather.show", "input": {}, "output": {"t3McpApp": {
+                "attachmentId": "page", "server": "weather", "tool": "show",
+                "resourceUri": "ui://weather"}}});
+        let detail = json!({"kind": "snapshot", "snapshotSequence": 2, "projection": {
+            "thread": {"id": "t", "projectId": "p", "title": "Weather"},
+            "visibleTurnItems": [{"position": 0, "visibility": "local", "sourceThreadId": "t",
+                "sourceItemId": "i", "item": item}],
+            "updatedAt": AT}});
+        let app = client.app();
+        app.state.shell(&shell).expect("the shell loads");
+        app.select_thread(Some("t".into()));
+        app.load_offline_thread(&detail).expect("the thread loads");
+        client.steps(4);
+        client
+    }
+
+    /// The app names its requests itself: two may have one id, or ask for the same.
+    #[test]
+    fn what_an_app_asks_is_told_apart_by_more_than_its_id() {
+        for second in ["wipe", "read"] {
+            let mut client = weather();
+            let detail = client.app().current_detail().expect("the thread is open");
+            let item = detail.visible[0].item.clone();
+            let entry = McpAppEntry {
+                id: "i".into(),
+                run_id: None,
+                created_at: String::new(),
+                source_thread_id: "t".into(),
+                app: mcp_app::from_tool_item(&item).expect("the app"),
+                item,
+            };
+            // The app asked for two calls. What each one does comes one after the other.
+            for (key, name) in [("mcp-app-rpc:91", "read"), ("mcp-app-rpc:92", second)] {
+                let call = Op::CallInfo {
+                    name: name.into(),
+                    arguments: json!({}),
+                };
+                let waits = (entry.clone(), json!(1), call);
+                client.app().mcp_apps.pending.insert(key.into(), waits);
+            }
+            let asks = || Ok(json!({"callable": true, "readOnly": false}));
+            client.answer("mcp-app-rpc:91", asks());
+            client.read();
+            client.sent();
+            let texts = client.texts();
+            let allow = texts.iter().rfind(|(text, _)| text == "Allow");
+            let at = allow.expect("the first question").1.center();
+            client.harness.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                client.steps(1);
+                client.harness.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            client.steps(1);
+            // The other question is there in the very next frame.
+            client.answer("mcp-app-rpc:92", asks());
+            assert!(client.mentions(second), "{:?}", client.texts());
+            let calls = |client: &mut Client| {
+                let sent = client.sent().into_iter().filter_map(|sent| match sent {
+                    Sent::Request("mcpApps.callTool", _, call) => Some(call["name"].clone()),
+                    _ => None,
+                });
+                sent.collect::<Vec<_>>()
+            };
+            assert_eq!(calls(&mut client), ["read"]);
+            client.click("Allow");
+            assert_eq!(calls(&mut client), [] as [Value; 0], "{second}: unread");
+            client.read();
+            client.click("Allow");
+            assert_eq!(calls(&mut client), [second]);
+        }
+    }
+
+    #[test]
+    fn a_screen_reader_is_told_that_an_app_s_question_waits() {
+        let mut client = weather();
+        let mut apps = client.app().mcp_apps.apps.values_mut();
+        apps.next().expect("the app is drawn").approval = Some(Approval {
+            id: json!(1),
+            text: "Open a page?".into(),
+            action: Approve::Link("https://a.example/".into()),
+        });
+        for waits in [true, false] {
+            client.steps(2);
+            for name in ["Allow", "Decline"] {
+                let button = client.named(name).accesskit_node();
+                assert_eq!(button.is_disabled(), waits, "{name}");
+            }
+            client.read();
+        }
+    }
+
+    /// An app may ask again as soon as it was answered, in the same place.
+    #[test]
+    fn what_an_app_asks_next_is_not_allowed_unread() {
+        let mut client = weather();
+        for page in ["https://a.example/", "https://b.example/"] {
+            let mut apps = client.app().mcp_apps.apps.values_mut();
+            apps.next().expect("the app is drawn").approval = Some(Approval {
+                id: json!(page),
+                text: format!("Open {page}?"),
+                action: Approve::Link(page.into()),
+            });
+            client.steps(2);
+            client.click("Allow");
+            assert_eq!(widgets::opened_outside(), [] as [String; 0], "{page}");
+            client.read();
+            client.click("Allow");
+            assert_eq!(widgets::opened_outside(), [page]);
+        }
     }
 
     #[test]
