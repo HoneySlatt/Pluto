@@ -16,6 +16,7 @@ mod agents_pages;
 mod announcements;
 mod command_outputs;
 mod deleted_threads;
+mod effort_choice;
 mod fallback_model;
 mod files_and_connections;
 mod files_being_read;

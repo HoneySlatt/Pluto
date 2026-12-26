@@ -194,7 +194,7 @@ impl App {
         if self.generator_entry(&selection.instance_id).is_some() {
             return None;
         }
-        self.traits_label(selection)
+        self.traits_button_label(selection)
     }
 
     /// Why the server does not use `selection`, and what writes `instead`: its generator is off,

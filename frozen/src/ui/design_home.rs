@@ -439,7 +439,7 @@ impl App {
             theme::primary_foreground(),
         );
         // The model's thinking level (`TraitsPicker`), left of the button.
-        let traits_label = self.traits_label(&selection);
+        let traits_label = self.traits_button_label(&selection);
         let traits_button = traits_label.as_ref().map(|label| {
             let width = widgets::text_width(ui, label, font(13.0, Weight::Medium)) + 34.0;
             Rect::from_min_size(

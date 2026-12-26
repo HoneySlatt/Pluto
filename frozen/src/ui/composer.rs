@@ -1017,7 +1017,7 @@ impl App {
             }
             provider_icon = self.model_label(&models[0]).1;
         }
-        let trait_label = self.traits_label(&selection);
+        let trait_label = self.traits_button_label(&selection);
         let runtime = self.composer_runtime_mode(draft);
         let (runtime_text, runtime_icon) = runtime_label(&runtime);
         let plan_toggle = self.plan_mode_enabled(draft);
@@ -2239,14 +2239,30 @@ impl App {
         (label, icon)
     }
 
-    /// Label of the first select trait (reasoning effort), like `TraitsPicker`.
-    pub(crate) fn traits_label(&self, selection: &ModelSelection) -> Option<String> {
-        let model = self.model_entry(selection)?;
-        let descriptor = model["capabilities"]["optionDescriptors"]
+    /// What the button that opens the traits says: the first select trait's choice, or the
+    /// trait's own name where the server names no default, so that it can still be chosen.
+    pub(crate) fn traits_button_label(&self, selection: &ModelSelection) -> Option<String> {
+        self.traits_label(selection).or_else(|| {
+            let descriptor = self.first_select_trait(selection)?;
+            if descriptor["options"].as_array()?.is_empty() {
+                return None;
+            }
+            let name = descriptor["label"].as_str().or(descriptor["id"].as_str())?;
+            Some(name.to_owned())
+        })
+    }
+
+    fn first_select_trait(&self, selection: &ModelSelection) -> Option<Value> {
+        self.model_entry(selection)?["capabilities"]["optionDescriptors"]
             .as_array()?
             .iter()
-            .find(|d| d["type"] == "select")?
-            .clone();
+            .find(|d| d["type"] == "select")
+            .cloned()
+    }
+
+    /// Label of the first select trait's choice (reasoning effort), like `TraitsPicker`.
+    pub(crate) fn traits_label(&self, selection: &ModelSelection) -> Option<String> {
+        let descriptor = self.first_select_trait(selection)?;
         let id = descriptor["id"].as_str()?;
         // Options arrive as `[{id, value}]` (the contract) or as an id map.
         let chosen = selection

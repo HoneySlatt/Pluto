@@ -624,7 +624,7 @@ impl App {
             control: Control::Model {
                 label,
                 icon,
-                traits: chosen.and_then(|selection| self.traits_label(&selection)),
+                traits: chosen.and_then(|selection| self.traits_button_label(&selection)),
                 switch: None,
             },
         })
@@ -693,7 +693,7 @@ impl App {
                     control: Control::Model {
                         label: model,
                         icon: model_icon,
-                        traits: self.traits_label(&selection),
+                        traits: self.traits_button_label(&selection),
                         switch: None,
                     },
                 },

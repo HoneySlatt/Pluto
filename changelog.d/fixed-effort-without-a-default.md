@@ -1,0 +1,1 @@
+- An agent's effort can be chosen where the server names no default, as for DeepSeek through OpenCode: the button was missing.
