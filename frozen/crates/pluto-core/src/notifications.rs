@@ -2,7 +2,7 @@
 //! a thread finished, failed, hit a usage limit, or needs input or approval.
 //! Shared by the desktop's notifications and the phone's background service.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::model::Thread;
@@ -59,6 +59,17 @@ pub struct Scanner {
     lists_asides: bool,
 }
 
+/// What was told so far, small enough to outlive the program: a client that starts again, or finds
+/// its server again, tells from it what happened meanwhile. A run that ended before the last one
+/// heard of, but was told only once its background work ended, is the one thing it misses.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Heard {
+    /// When the latest completed run ended, in milliseconds.
+    pub completion: Option<i64>,
+    /// The run and status that needed the user, by thread.
+    pub attention: BTreeMap<String, String>,
+}
+
 /// Something a thread did that the user should hear about.
 #[derive(Debug, PartialEq)]
 pub struct Event {
@@ -82,18 +93,45 @@ impl Scanner {
         thread.is_listed() || (self.lists_asides && !thread.is_subagent())
     }
 
+    /// What was told so far, for [`Self::scan_since`].
+    pub fn heard(&self) -> Heard {
+        Heard {
+            completion: self.previous.values().filter_map(|n| n.completion).max(),
+            attention: self
+                .previous
+                .iter()
+                .filter_map(|(id, note)| Some((id.clone(), note.attention.clone()?)))
+                .collect(),
+        }
+    }
+
     /// The events in `threads` since the last scan. A thread seen for the
     /// first time only sets its baseline.
     pub fn scan(&mut self, threads: &[Arc<Thread>]) -> Vec<Event> {
+        self.compare(threads, None)
+    }
+
+    /// As [`Self::scan`], but a thread seen for the first time tells what it did since `heard`.
+    pub fn scan_since(&mut self, threads: &[Arc<Thread>], heard: &Heard) -> Vec<Event> {
+        self.compare(threads, Some(heard))
+    }
+
+    fn compare(&mut self, threads: &[Arc<Thread>], heard: Option<&Heard>) -> Vec<Event> {
         let mut next = HashMap::new();
         let mut events = Vec::new();
         for thread in threads {
-            let prior = self.previous.get(&thread.id);
+            let first = heard.map(|heard| Note {
+                thread: thread.clone(),
+                attention: heard.attention.get(&thread.id).cloned(),
+                completion: heard.completion,
+            });
+            let seen = self.previous.get(&thread.id);
             // The same thread cannot produce a new notification.
-            if let Some(prior) = prior.filter(|prior| Arc::ptr_eq(&prior.thread, thread)) {
-                next.insert(thread.id.clone(), prior.clone());
+            if let Some(seen) = seen.filter(|seen| Arc::ptr_eq(&seen.thread, thread)) {
+                next.insert(thread.id.clone(), seen.clone());
                 continue;
             }
+            let prior = seen.or(first.as_ref());
             let run = thread.latest_run.as_ref();
             let mut state = status(thread);
             if state == Status::Ready && run.is_some_and(|run| run.status == "failed") {
@@ -227,6 +265,52 @@ mod tests {
             Some(("r2", "completed", Some("2026-10-28T10:06:00.000Z"))),
         );
         assert!(notes.scan(&[done, other]).is_empty());
+    }
+
+    /// A client that starts again tells what happened while it was not running, once.
+    #[test]
+    fn what_was_heard_tells_a_new_scanner_what_it_missed() {
+        let (before, after) = ("2026-10-28T10:05:00.000Z", "2026-10-28T10:09:00.000Z");
+        let asks = |id: &str, run: &str| {
+            let mut thread = (*thread(id, Some((run, "waiting", None)))).clone();
+            thread.has_pending_user_input = true;
+            Arc::new(thread)
+        };
+        let mut notes = Scanner::default();
+        notes.scan(&[
+            thread("done", Some(("r1", "completed", Some(before)))),
+            thread("ends", Some(("r2", "running", None))),
+            thread("stops", Some(("r3", "running", None))),
+            asks("asked", "r4"),
+        ]);
+        let heard = notes.heard();
+        let text = serde_json::to_string(&heard).expect("json");
+        let heard: Heard = serde_json::from_str(&text).expect("read back");
+        let now = [
+            thread("done", Some(("r1", "completed", Some(before)))),
+            thread("ends", Some(("r2", "completed", Some(after)))),
+            asks("stops", "r3"),
+            asks("asked", "r4"),
+            // Created meanwhile.
+            thread("new", Some(("r5", "completed", Some(after)))),
+        ];
+        let mut again = Scanner::default();
+        let events = again.scan_since(&now, &heard);
+        let said: Vec<_> = events
+            .iter()
+            .map(|e| (e.thread_id.as_str(), e.title))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("ends", "Thread completed"),
+                ("stops", "Input needed"),
+                ("new", "Thread completed"),
+            ]
+        );
+        assert!(again.scan(&now).is_empty());
+        // Nothing heard before, as at the first start: the list is no news.
+        assert!(Scanner::default().scan(&now).is_empty());
     }
 
     #[test]

@@ -22,6 +22,7 @@ mod images;
 mod markdown;
 mod prefs;
 mod session;
+mod store;
 mod times;
 mod views;
 // The pages and sheets, each with its own `impl Core` block.
@@ -119,9 +120,11 @@ impl Core {
     /// clock format.
     #[uniffi::constructor]
     pub fn new(files_dir: String, clock_24h: bool, listener: Arc<dyn Listener>) -> Arc<Self> {
-        let dir = (!files_dir.is_empty()).then(|| std::path::PathBuf::from(files_dir));
+        let dir = (!files_dir.is_empty()).then(|| std::path::Path::new(&files_dir));
+        let mut session = session::Session::new(prefs::Prefs::load(dir));
+        session.notices = notices::Notices::load(dir);
         let app = App {
-            session: session::Session::new(prefs::Prefs::load(dir)),
+            session,
             drafts: compose::Drafts::default(),
             clock_24h,
             answers: Default::default(),
@@ -130,7 +133,11 @@ impl Core {
             app: Mutex::new(app),
             listener,
         });
-        hub.lock().session.prefs.report_to(&hub);
+        {
+            let mut app = hub.lock();
+            app.session.prefs.report_to(&hub);
+            app.session.notices.report_to(&hub);
+        }
         Arc::new(Self { hub })
     }
 }

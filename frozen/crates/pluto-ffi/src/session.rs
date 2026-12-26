@@ -206,7 +206,7 @@ impl Session {
             tasks: None,
             tasks_streaming: false,
             prefs,
-            notices: Default::default(),
+            notices: crate::notices::Notices::load(None),
             toast: None,
             serial: 0,
             resubscribe: None,
@@ -501,8 +501,12 @@ impl Session {
         // the phone's network stays the one it was.
         let mut link = std::mem::take(&mut self.link);
         link.aim(String::new(), None);
+        let none = crate::notices::Notices::load(None);
+        let mut notices = std::mem::replace(&mut self.notices, none);
+        notices.forget();
         *self = Session::new(self.prefs.clone());
         self.link = link;
+        self.notices = notices;
     }
 
     fn apply(&mut self, hub: &Arc<Hub>, event: Event) {
@@ -544,7 +548,8 @@ impl Session {
                 }
                 let on = self.prefs.flag(crate::notices::PREF);
                 let whole = value["kind"] == "snapshot";
-                self.notices.scan(&self.state.threads, on, whole);
+                self.notices
+                    .scan(&self.state.threads, self.link.environment(), on, whole);
                 self.forget_ended_secrets();
                 if let Some(id) = self.resubscribe.clone()
                     && self.thread(&id).is_some()

@@ -70,6 +70,8 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 
 ## The egui client and the Android app
 
+- A run that ended, but whose background work went on, is not notified on Android when the app was
+  stopped meanwhile and another run ended after it (`pluto_core::notifications::Heard`).
 - Pairing a phone by a QR code has never run on a phone: the camera, its permission, a real
   keyboard's paste and HTTPS wait for the owner's trial. A pairing code pasted alone in the app's
   Token field is sent as a token, since nothing tells one from the other, and refused. On the
