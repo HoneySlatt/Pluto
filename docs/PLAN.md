@@ -20,16 +20,25 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   server's `PLUTO.md`).
 - The egui client is worked on again: repairs first (A2). T3's missing features, Stage B of the
   [roadmap](ROADMAP.md), are already being added alongside, by several agents at once. That stage
-  ends when no row of the inventory waits and DW1 to DW4 are done, then its audit.
+  ends when no row of the inventory waits, CH1 to CH5 and DW1 to DW4 are done, and PH1 to PH5 are done or given to uwui, then its audit.
 - **Design and Web are planned**, by a design session of 2026-12-25: their essentials are built in
   this client before uwui, beside Stage B's lots
   ([ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)). The milestones DW1 to DW4
   are described in [Design and Web](design-and-web.md). DW1 is done. DW2 is built: the client's part
   is on `main`; the server's waits for A3 on its branch `dw2-browser-and-pages`.
+- **The chat's foundations are planned**, by a design session of 2026-12-26: built before uwui
+  ([ADR-0114](adr/0114-the-chats-foundations-before-uwui.md)), in the milestones CH1 to CH5 of
+  [The chat](chat.md).
+- **The order, decided by the owner**: CH1 now; A1 and A2; PH1; A3. Then two agents at once: CH2, CH3,
+  CH4, DW3, CH5, DW4 for one, PH2, PH3, PH4 for the other, PH4 never beside CH4. PH5 last.
+- **Design sessions**, which build nothing: the desktop's interface, then the phone's, both made with
+  Pluto's design tool; beside them, an agent that drives the owner's computer, with Yuna and Hollow.
 - The Android app is the owner's daily client on the phone, used a great deal. It stays Pluto's own
   and moves to uwui after the desktop client
   ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)). Until then it takes fixes, and the
-  additions the owner asks for; the switch (A3) waits until it works with the new server
+  additions the owner asks for: on 2026-12-26, what makes it work outside, with the computer off, and
+  sure to notify, in the milestones PH1 to PH5 of [The phone](mobile.md)
+  ([ADR-0119](adr/0119-what-the-phone-gains-before-uwui.md)). The switch (A3) waits until it works with the new server
   ([what is left](parity/phone-apps.md#what-the-switch-waited-for)).
 - **On 2026-12-26 the owner decided that DeepSeek's, Mistral's and the local models go through
   OpenCode**, and that Pluto's three drivers leave the server ([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)):
@@ -48,8 +57,18 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | [A4](#a4--the-next-update) | An update is a written procedure, used once more | Planned |
 | [DW1](design-and-web.md#dw1--the-browser-and-the-pages-in-the-client-2-sessions) | The browser and agents' pages, repaired and safe, in the client | Done. Agents' pages and MCP apps are held to their hosts ([ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)), and open no tab, window or mail program; the browser's keys, shortcuts, dialogs, lists, files, downloads, search and tabs after a restart are repaired; pages show at full height, wide ones fitted in the studio. Lists, file choosers and downloads show once A3 has switched the server |
 | [DW2](design-and-web.md#dw2--the-browser-and-the-pages-on-the-server-1-to-2-sessions) | The same on the server's next version: speed, definition, checks for agents | Built; the server's branch waits for A3, and the owner has none of it until then. How to bring it in: Design and Web, DW2 |
+| [CH1](chat.md#ch1--small-repairs-1-session-client) | The chat's small faults in the client gone | Planned: needs nothing of the new server |
+| [CH2](chat.md#ch2--a-chat-of-its-own-2-to-3-sessions-server) | A chat with its own instructions and tools, live search, a ready agent | Planned, once A1's lots are merged |
+| [CH3](chat.md#ch3--one-memory-that-knows-the-owner-2-sessions-server-then-both-clients) | One memory that knows the owner | Planned, after CH2 |
+| [CH4](chat.md#ch4--an-answer-that-shows-what-it-did-2-sessions-both-clients) | An answer that shows what it used and kept | Planned, after CH3 |
 | [DW3](design-and-web.md#dw3--versions-comments-export-the-list-of-designs-2-sessions) | Versions, comments, export, the list of designs | Planned |
+| [CH5](chat.md#ch5--research-whose-quotes-are-checked-2-sessions-both) | Research whose quotes are checked | Planned, after DW3 |
 | [DW4](design-and-web.md#dw4--three-directions-1-session) | Three directions proposed, one kept | Planned |
+| [PH1](mobile.md#ph1--sent-once-opened-light-1-to-2-sessions-core-and-app) | A message is sent once, the phone opens light, what waits shows in one place | Planned, before A3, once A2's lots are merged |
+| [PH2](mobile.md#ph2--the-computer-reached-from-outside-2-sessions) | The phone reaches the computer from outside | Planned after A3; the owner's trial first |
+| [PH3](mobile.md#ph3--alerts-that-arrive-2-sessions-server-and-app) | Alerts pushed by the server | Planned after A3 |
+| [PH4](mobile.md#ph4--read-and-prepared-without-the-computer-2-to-3-sessions-core-and-app) | Reading and preparing without the computer | Planned, never beside CH4 |
+| [PH5](mobile.md#ph5--the-chats-screens-and-the-voice-2-to-3-sessions-app) | The chat's screens and the voice on the phone | Planned after the phone's interface session |
 
 ## Stage A — On T3's current release
 

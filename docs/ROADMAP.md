@@ -146,15 +146,22 @@ out, and Pluto keeps what T3 lacks.
   9. the essentials of Design and Web
      ([ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)): the browser and the
      safety of pages, then versions, comments, export and the list of designs, then three directions
-     ([milestones](design-and-web.md)).
+     ([milestones](design-and-web.md));
+  10. the chat's foundations ([ADR-0114](adr/0114-the-chats-foundations-before-uwui.md)): small
+     repairs, a chat with its own instructions and tools, one memory, answers that show what they
+     used, research whose quotes are checked ([milestones](chat.md));
+  11. what makes the phone work everywhere
+     ([ADR-0119](adr/0119-what-the-phone-gains-before-uwui.md)): the computer reached from outside,
+     alerts pushed, reading and preparing without it, then its screens ([milestones](mobile.md)).
+     After A3 its agent works beside the chat's.
 - The rows the owner cut since are in the inventory's group 5 with their ADRs: 1Password, guest
   links, the interface's language, the issues of Linear and Jira. No other waits for uwui, but several servers on screen
   ([ADR-0092](adr/0092-workflows-issues-and-webhooks-before-uwui.md)).
 - What the inventory marks as cut stays cut, unless the owner says otherwise.
 
-**Exit.** No row of the inventory waits: each is done, or cut by the owner; and DW1 to DW4 are done.
+**Exit.** No row of the inventory waits: each is done, or cut by the owner; CH1 to CH5 and DW1 to DW4 are done, and PH1 to PH5 are done or given to uwui.
 Then the stage audit ([ADR-0102](adr/0102-stage-b-ends-when-the-inventory-is-empty.md),
-[ADR-0107](adr/0107-the-essentials-of-design-and-web-before-uwui.md)).
+[ADR-0114](adr/0114-the-chats-foundations-before-uwui.md)).
 
 ### Stage C — The client on uwui
 
@@ -175,7 +182,8 @@ the client on uwui only.
 
 The Android app moves to uwui after the desktop client, at uwui's Stage 5
 ([ADR-0094](adr/0094-the-android-app-moves-to-uwui-too.md)); its stage is written when this one
-ends. The Kotlin app's start, frames, memory and power are measured before its port. Until then the Kotlin app takes fixes, and an addition only when the owner asks.
+ends. The Kotlin app's start, frames, memory and power are measured before its port. Until then the Kotlin app takes fixes, and what the owner asks
+([ADR-0119](adr/0119-what-the-phone-gains-before-uwui.md)).
 
 ### After
 
