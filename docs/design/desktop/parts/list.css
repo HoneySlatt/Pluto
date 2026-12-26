@@ -1,0 +1,11 @@
+/* Several rows chosen, the card of a row, what is locked. */
+.row.se0,.row.se0:hover{background:var(--fill-2);color:var(--text)}
+.se9{display:flex;align-items:center;gap:2px;height:44px;margin:0 8px;padding:0 6px 0 12px;border-radius:12px;background:var(--fill);animation:fndin .16s cubic-bezier(.2,0,0,1);flex:none}.se9 b{font-weight:500;font-variant-numeric:tabular-nums}
+.hc9{position:fixed;z-index:35;width:320px;padding:16px 18px;border-radius:16px;background:var(--float);box-shadow:var(--shadow);pointer-events:none;animation:fade .11s}.hc9[hidden]{display:none}.hc9 b{font-weight:600;line-height:1.4;display:block}.hc9 p{display:flex;gap:8px;margin:6px 0 12px;color:var(--muted);font-size:13px;line-height:1.45}.hc9 p .g{width:14px;height:14px;flex:none;margin-top:2px}.hc9 .bad{color:var(--bad)}.hc9 dl{display:grid;grid-template-columns:16px 1fr;gap:6px 10px;margin:0;font-size:13px;color:var(--muted)}.hc9 dt{display:grid;place-items:center;color:var(--faint)}.hc9 dt .ic{width:14px;height:14px}.hc9 dd{margin:0;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.more.nap{display:flex;align-items:center;gap:8px}.more.nap .ic{width:13px;height:13px}[data-k=lk9] .add9{margin:4px 8px}
+@media(prefers-reduced-motion:reduce){.se9,.hc9{animation:none}}
+/* A window under 780: the list opens over the page. */
+.nar9{display:none}.row.of9{padding-left:44px}.kid.of9{padding-left:34px}.dash .kid0 .of9{padding-left:18px}
+.may9{color:var(--wait-text)!important}.bare .has .pop.mayp{width:300px;padding:14px 16px;cursor:default}.mayp p{margin:0 0 12px;line-height:1.5;font-size:13px;color:var(--muted)}
+.first li{flex-wrap:wrap}.first .how9{flex-basis:100%;display:flex;align-items:center;gap:16px;max-width:none;margin:0 0 14px;padding-left:32px;font-size:13px;line-height:1.5;color:var(--faint);text-align:start}.how9 .bt{flex:none;margin-left:auto}
+@media(max-width:780px){.nar9{display:grid}.lst9 .bar-l:not([data-k=setnav]) .scroll{display:block!important;grid-column:1/-1;height:calc(100vh - 170px)}.lst9 .app>.talk,.lst9 .bar-r{display:none}.slim .nar9{display:none}}

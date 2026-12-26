@@ -10,8 +10,8 @@ Nothing of it is built. Why is in:
 - [ADR-0126](adr/0126-the-bot-in-two-steps.md): the Bot, described in [its own page](bot.md);
 - [ADR-0127](adr/0127-images-are-drawn-by-the-agents-plans.md): images.
 
-Working pages and a design system (colours, type, spacing, motion, each part) were drawn with it, in a design
-project of the owner's. Where they are kept is not decided yet; this page holds the rules without them.
+It is drawn: [a page that works, and its design system](design/desktop/README.md) (colours, type, spacing, motion,
+each part). This document holds what was decided; the page shows it.
 
 ## The need
 

@@ -30,7 +30,8 @@ a right its project no longer gives says so, and can be stopped.
 **It is built once, on uwui**, at the ROADMAP's Stage C. Today's client takes from it nothing but what
 [ADR-0126](0126-the-bot-in-two-steps.md) names; a plain fault found on the way is repaired as any other.
 
-The whole is in [The desktop](../desktop.md).
+The whole is in [The desktop](../desktop.md), and drawn in
+[a page that works](../design/desktop/README.md), kept in this repository beside what it decided.
 
 ## Alternatives considered
 
