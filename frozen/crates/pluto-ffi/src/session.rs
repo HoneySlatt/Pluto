@@ -7,8 +7,9 @@
 //! tried again the same way. A refused token ends the tries.
 //!
 //! Commands only go out once the server synchronized; a reconnected session
-//! follows the open thread and the scheduled tasks again. A message the
-//! server refused (or whose fate the connection lost) comes back to its
+//! follows the open thread and the scheduled tasks again. A message cut
+//! before its receipt waits in the link, which sends it again
+//! (`ServerLink::deliver`); one the server refused comes back to its
 //! composer. Temporary chats the phone opened are deleted once it leaves
 //! them (`chat_mode.rs`'s sweep).
 //!
@@ -22,7 +23,7 @@ use std::time::Duration;
 use pluto_core::chat_files::ChatFiles;
 use pluto_core::model::{Project, State, Thread};
 use pluto_core::protocol::{Action, Event, Route};
-use pluto_core::server_link::ServerLink;
+use pluto_core::server_link::{Sending, ServerLink, TOO_MANY};
 use pluto_core::spaces::{Space, space_of};
 use pluto_core::timeline::Expansion;
 use serde_json::{Value, json};
@@ -34,10 +35,17 @@ use crate::prefs::Prefs;
 
 #[cfg(test)]
 pub(crate) mod fake_server;
+mod last_place;
+#[cfg(test)]
+mod light_list;
+pub mod older;
 mod pairing;
 mod retries;
+#[cfg(test)]
+mod sent_once;
 
 pub const NOT_CONNECTED: &str = "Not connected to the server: nothing was sent.";
+const TAKEN_BACK: &str = "Back in the composer. It may have reached the server already: check the conversation before you send it again.";
 /// On the connection screen, above "Where do I get a token?". A token lasts
 /// 30 days, unless `auth session issue` was given another `--ttl`.
 const TOKEN_REFUSED: &str = "The server refused this token: it is incomplete, expired or revoked. Get a new one on the computer, then paste it here.";
@@ -126,9 +134,8 @@ pub struct Session {
     /// Requests and tracked commands (`command:{id}`) still waiting for
     /// their reply.
     pending: HashSet<String>,
-    /// Messages on their way, by request key or command id: their composer
-    /// and text, given back if the server refuses them.
-    sends: HashMap<String, (String, String, Vec<Attached>)>,
+    /// The messages without their receipt yet, oldest first.
+    sends: Vec<Sent>,
     /// Messages waiting for their images to be stored
     /// (`persist:{message id}`), with their key in `sends`.
     persisting: HashMap<String, (Held, String)>,
@@ -173,6 +180,9 @@ pub struct Session {
     /// on this connection.
     temporary: HashSet<String>,
     deleted: HashSet<String>,
+    /// What was asked of the threads that the list leaves out.
+    older: older::Older,
+    last_place: last_place::LastPlace,
 }
 
 impl Session {
@@ -192,8 +202,7 @@ impl Session {
                 error: None,
                 refused: false,
             },
-            // Without a network until Android tells of one.
-            link: ServerLink::default(),
+            link: light_link(),
             established: false,
             launch: None,
             chat: true,
@@ -202,7 +211,7 @@ impl Session {
             listed: false,
             replies: HashMap::new(),
             pending: HashSet::new(),
-            sends: HashMap::new(),
+            sends: Vec::new(),
             persisting: HashMap::new(),
             attachments: HashMap::new(),
             setting_backups: HashMap::new(),
@@ -225,6 +234,8 @@ impl Session {
             generated: HashMap::new(),
             temporary,
             deleted: HashSet::new(),
+            older: older::Older::default(),
+            last_place: Default::default(),
         }
     }
 
@@ -267,6 +278,8 @@ impl Session {
     /// subagents are listed nowhere. Side chats and workflow steps are,
     /// unlike on the desktop (`Thread::is_listed`): the phone has no other
     /// place for them.
+    ///
+    /// A server that can leave some out does (`older.rs`).
     pub fn listed(&self, chat: bool) -> Vec<Arc<Thread>> {
         let mut threads: Vec<_> = self
             .state
@@ -364,17 +377,109 @@ impl Session {
         })
     }
 
-    /// Hands every message on its way back to its composer.
-    fn give_back_sends(&mut self) {
-        self.persisting.clear();
-        for (_, (composer, text, attachments)) in std::mem::take(&mut self.sends) {
-            self.give_back(composer, text, attachments);
+    /// Where the answer to the message `key` of `sends` comes: that of its
+    /// images while they are stored.
+    fn route_of(&self, key: &str) -> Route {
+        let mut persisting = self.persisting.iter();
+        if let Some((images, _)) = persisting.find(|(_, (_, sends_key))| sends_key == key) {
+            return Route::Rpc(images.clone());
+        }
+        if key.starts_with("launch:") {
+            Route::Rpc(key.to_owned())
+        } else {
+            Route::Command(key.to_owned())
+        }
+    }
+
+    fn take_send(&mut self, key: &str) -> Option<Sent> {
+        let at = self.sends.iter().position(|sent| sent.key == key)?;
+        Some(self.sends.remove(at))
+    }
+
+    /// Hands back to their composers the messages that the link does not
+    /// keep: those written for the server it left. Whether there was one.
+    fn give_back_lost(&mut self) -> bool {
+        let keys = self.sends.iter().map(|sent| sent.key.clone());
+        let lost = keys.filter(|key| self.link.sending(&self.route_of(key)).is_none());
+        let lost: Vec<String> = lost.collect();
+        for key in &lost {
+            self.persisting.retain(|_, (_, sends_key)| sends_key != key);
+            if let Some(sent) = self.take_send(key) {
+                self.give_back(sent);
+            }
+        }
+        !lost.is_empty()
+    }
+
+    /// The messages without their receipt that belong in the conversation
+    /// of `thread`, which may not show them yet, oldest first; and whether
+    /// they wait for the server.
+    pub fn sending(&self, thread: &str) -> impl Iterator<Item = (&Sent, bool)> {
+        let launch = format!("launch:{thread}");
+        let detail = self.state.detail.as_ref().filter(|d| d.id() == thread);
+        let arrived = move |sent: &Sent| {
+            detail.is_some_and(|detail| {
+                let mut messages = detail.messages.iter();
+                let mut items = detail.turn_items.iter();
+                messages.any(|message| message["id"] == sent.message.as_str())
+                    || items.any(|item| item.str("messageId") == Some(sent.message.as_str()))
+            })
+        };
+        let of_thread = move |sent: &&Sent| sent.composer == thread || sent.key == launch;
+        let sends = self.sends.iter().filter(of_thread);
+        sends.filter(move |sent| !arrived(sent)).map(|sent| {
+            let sending = self.link.sending(&self.route_of(&sent.key));
+            (sent, sending == Some(Sending::Waits))
+        })
+    }
+
+    /// The owner takes back the message `key`: it goes no more, and its text
+    /// and attachments are in its composer again. False when it has its
+    /// receipt already.
+    pub fn take_back(&mut self, hub: &Arc<Hub>, key: &str) -> bool {
+        let route = self.route_of(key);
+        if !self.link.take_back(&route) {
+            return false;
+        }
+        self.persisting.retain(|images, (_, sends_key)| {
+            let goes = sends_key != key;
+            if !goes {
+                self.pending.remove(images);
+            }
+            goes
+        });
+        self.pending.remove(key);
+        if let Some(sent) = self.take_send(key) {
+            self.give_back(sent);
+        }
+        self.leave_unmade_thread(key);
+        self.show_toast(TAKEN_BACK);
+        // What stayed behind it may go now.
+        self.deliver(hub);
+        true
+    }
+
+    /// The screen of a thread that will not exist, by its `launch:` key,
+    /// goes home.
+    fn leave_unmade_thread(&mut self, key: &str) {
+        let thread = key.strip_prefix("launch:");
+        if thread.is_some() && self.selected.as_deref() == thread {
+            self.selected = None;
+            let selected = self.state.select(None);
+            self.send(selected);
+            self.resubscribe = None;
         }
     }
 
     /// A message the server did not take: its text and attachments go back
     /// to its composer.
-    fn give_back(&mut self, composer: String, text: String, attachments: Vec<Attached>) {
+    fn give_back(&mut self, sent: Sent) {
+        let Sent {
+            composer,
+            text,
+            attachments,
+            ..
+        } = sent;
         // Added to what the composer holds since.
         if !attachments.is_empty() {
             self.attachments
@@ -389,8 +494,18 @@ impl Session {
 
     /// Sends `action` once the server synchronized; false without a
     /// synchronized connection.
-    pub fn send(&self, action: Action) -> bool {
+    pub fn send(&mut self, action: Action) -> bool {
         self.link.send(action)
+    }
+
+    /// Why [`Self::send`] sent nothing: the server is out of reach, or it is
+    /// there and leaves too many messages without an answer.
+    pub fn not_sent(&self) -> &'static str {
+        if self.link.synced() {
+            TOO_MANY
+        } else {
+            NOT_CONNECTED
+        }
     }
 
     /// Loads the open thread's earlier turns above.
@@ -454,14 +569,33 @@ impl Session {
             }
             self.apply(hub, event);
         }
+        self.deliver(hub);
         false
     }
 
+    /// Sends what may go now, and handles what never will.
+    fn deliver(&mut self, hub: &Arc<Hub>) {
+        for event in self.link.deliver(&self.state) {
+            self.apply(hub, event);
+        }
+    }
+
+    /// Whether the link sends again what the request or tracked command
+    /// `key` of `pending` waits for.
+    fn goes_again(&self, key: &str) -> bool {
+        let route = match key.strip_prefix("command:") {
+            Some(id) => Route::Command(id.to_owned()),
+            None if key.starts_with("launch:") => self.route_of(key),
+            None => Route::Rpc(key.to_owned()),
+        };
+        self.link.sending(&route).is_some()
+    }
+
     /// The connection is gone: what still waited will not hear back from it,
-    /// and the next one tells what happened meanwhile.
+    /// and the next one tells what happened meanwhile. What the link sends
+    /// again goes on waiting.
     fn settle(&mut self) {
-        if !self.sends.is_empty() {
-            self.give_back_sends();
+        if self.give_back_lost() {
             self.show_toast(
                 "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",
             );
@@ -471,11 +605,16 @@ impl Session {
             if ChatFiles::asked(&key) {
                 continue;
             }
+            if self.goes_again(&key) {
+                self.pending.insert(key);
+                continue;
+            }
             let error = crate::asks::dropped(&key);
             if !self.usage_access_saved(&key, Some(error)) {
                 self.replies.insert(key, Err(error.to_owned()));
             }
         }
+        self.older.cut();
         self.notices.lost();
     }
 
@@ -503,6 +642,7 @@ impl Session {
 
     /// Leaves the server for the connection screen.
     pub fn disconnect(&mut self) {
+        self.forget_place();
         // The link itself stays, aimed at nothing: its generation keeps
         // counting, so that a late event of the old connection stays out, and
         // the phone's network stays the one it was.
@@ -537,6 +677,7 @@ impl Session {
                             payload: json!({}),
                         });
                     }
+                    self.open_last_place();
                     if back {
                         // "Reconnected" stays for a moment, then the bar
                         // leaves.
@@ -554,24 +695,13 @@ impl Session {
                     Err(error) => self.show_toast(error),
                 }
                 let on = self.prefs.flag(crate::notices::PREF);
-                let whole = value["kind"] == "snapshot";
+                let whole = State::lists_all(&value);
                 self.notices
                     .scan(&self.state.threads, self.link.environment(), on, whole);
                 self.forget_ended_secrets();
-                if let Some(id) = self.resubscribe.clone()
-                    && self.thread(&id).is_some()
-                {
-                    self.resubscribe = None;
-                    self.thread_error = None;
-                    self.send(Action::Select(Some(id)));
-                }
-                if let Some(id) = self.selected.clone()
-                    && self.is_temporary(&id)
-                {
-                    self.temporary.insert(id);
-                    self.keep_temporary();
-                }
-                self.sweep_temporary();
+                self.threads_came();
+                self.list_changed(value["kind"] == "snapshot" && whole);
+                self.confirm_last_place();
             }
             Event::Data(Route::Thread(id), value) => {
                 if let Err(error) = self.state.thread(&id, &value) {
@@ -607,7 +737,10 @@ impl Session {
             Event::Failed(Route::Thread(id), message)
                 if self.selected.as_deref() == Some(id.as_str()) =>
             {
-                self.thread_error = Some((id.clone(), message));
+                // One that opened by itself may be gone: the list says it.
+                if !self.is_opening(&id) {
+                    self.thread_error = Some((id.clone(), message));
+                }
                 self.resubscribe = Some(id);
             }
             Event::Data(Route::Rpc(key), value) if key.starts_with("asset:") => {
@@ -631,7 +764,7 @@ impl Session {
             Event::Data(Route::Rpc(key), value) => self.rpc_result(key, Ok(value)),
             Event::Failed(Route::Rpc(key), message) => self.rpc_result(key, Err(message)),
             Event::Data(Route::Command(id), value) => {
-                self.sends.remove(&id);
+                self.take_send(&id);
                 let key = format!("command:{id}");
                 if self.pending.remove(&key) {
                     self.replies.insert(key, Ok(value));
@@ -642,8 +775,8 @@ impl Session {
                 // A tracked command shows its failure where it was asked.
                 if self.pending.remove(&key) {
                     self.replies.insert(key, Err(message));
-                } else if let Some((composer, text, attachments)) = self.sends.remove(&id) {
-                    self.give_back(composer, text, attachments);
+                } else if let Some(sent) = self.take_send(&id) {
+                    self.give_back(sent);
                     self.show_toast(format!(
                         "Message not sent: {} Your text is back in the composer.",
                         sentence(&message)
@@ -656,6 +789,25 @@ impl Session {
             // The phone shows no slow-request notice.
             Event::Data(..) | Event::Disconnected(_) | Event::Slow(_) => {}
         }
+    }
+
+    /// The list has threads it had not: the open one is followed again if it
+    /// is there, and the temporary chats left are deleted.
+    fn threads_came(&mut self) {
+        if let Some(id) = self.resubscribe.clone()
+            && self.thread(&id).is_some()
+        {
+            self.resubscribe = None;
+            self.thread_error = None;
+            self.send(Action::Select(Some(id)));
+        }
+        if let Some(id) = self.selected.clone()
+            && self.is_temporary(&id)
+        {
+            self.temporary.insert(id);
+            self.keep_temporary();
+        }
+        self.sweep_temporary();
     }
 
     /// What was typed for a secret goes as soon as the server says that its
@@ -823,7 +975,7 @@ impl Session {
     pub fn dispatch(&mut self, command: Value) -> bool {
         let sent = self.send(Action::Dispatch(command));
         if !sent {
-            self.show_toast(NOT_CONNECTED);
+            self.show_toast(self.not_sent());
         }
         sent
     }
@@ -839,7 +991,8 @@ impl Session {
         self.pending.insert(key.clone());
         if !self.send(Action::Dispatch(command)) {
             self.pending.remove(&key);
-            self.replies.insert(key.clone(), Err(NOT_CONNECTED.into()));
+            self.replies
+                .insert(key.clone(), Err(self.not_sent().into()));
         }
         key
     }
@@ -847,17 +1000,21 @@ impl Session {
     /// Sends a message from `composer`: refused, it comes back there.
     pub fn send_message(&mut self, mut command: Value, composer: String, text: String) -> bool {
         let id = command["commandId"].as_str().unwrap_or_default().to_owned();
-        let attachments = self.attachments.remove(&composer).unwrap_or_default();
-        self.sends
-            .insert(id.clone(), (composer.clone(), text, attachments));
+        self.sends.push(Sent {
+            key: id.clone(),
+            message: text_of(&command["messageId"]),
+            attachments: self.attachments.remove(&composer).unwrap_or_default(),
+            composer: composer.clone(),
+            text,
+        });
         let uploads = take_uploads(&mut command["attachments"]);
         let sent = if uploads.is_empty() {
             self.dispatch(command)
         } else {
             self.persist(Held::Message(command), uploads, id.clone())
         };
-        if !sent && let Some((_, _, attachments)) = self.sends.remove(&id) {
-            self.attachments.insert(composer, attachments);
+        if !sent && let Some(sent) = self.take_send(&id) {
+            self.attachments.insert(composer, sent.attachments);
         }
         sent
     }
@@ -872,9 +1029,13 @@ impl Session {
         text: String,
     ) -> bool {
         let key = format!("launch:{thread_id}");
-        let attachments = self.attachments.remove(&composer).unwrap_or_default();
-        self.sends
-            .insert(key.clone(), (composer.clone(), text, attachments));
+        self.sends.push(Sent {
+            key: key.clone(),
+            message: text_of(&input["initialMessage"]["messageId"]),
+            attachments: self.attachments.remove(&composer).unwrap_or_default(),
+            composer: composer.clone(),
+            text,
+        });
         let mut input = input;
         let uploads = take_uploads(&mut input["initialMessage"]["attachments"]);
         let refused = if uploads.is_empty() {
@@ -887,8 +1048,8 @@ impl Session {
                 key.clone(),
             )
         };
-        if refused && let Some((_, _, attachments)) = self.sends.remove(&key) {
-            self.attachments.insert(composer, attachments);
+        if refused && let Some(sent) = self.take_send(&key) {
+            self.attachments.insert(composer, sent.attachments);
         }
         !refused
     }
@@ -910,7 +1071,7 @@ impl Session {
             json!({"threadId": thread, "messageId": message, "attachments": uploads}),
         );
         if self.replies.remove(&key).is_some() {
-            self.show_toast(NOT_CONNECTED);
+            self.show_toast(self.not_sent());
             return false;
         }
         // The new thread's screen waits on its launch meanwhile.
@@ -929,14 +1090,14 @@ impl Session {
             (Held::Message(mut command), Ok(stored)) => {
                 add_attachments(&mut command["attachments"], stored);
                 if !self.dispatch(command)
-                    && let Some((composer, text, attachments)) = self.sends.remove(&sends_key)
+                    && let Some(sent) = self.take_send(&sends_key)
                 {
-                    self.give_back(composer, text, attachments);
+                    self.give_back(sent);
                 }
             }
             (Held::Message(_), Err(error)) => {
-                if let Some((composer, text, attachments)) = self.sends.remove(&sends_key) {
-                    self.give_back(composer, text, attachments);
+                if let Some(sent) = self.take_send(&sends_key) {
+                    self.give_back(sent);
                 }
                 self.show_toast(format!(
                     "Message not sent: could not upload the images: {} Your text is back in the composer.",
@@ -972,9 +1133,9 @@ impl Session {
         if !sent {
             self.pending.remove(&key);
             if key.starts_with("mutation:") || key.starts_with("settings:") {
-                self.show_toast(NOT_CONNECTED);
+                self.show_toast(self.not_sent());
             }
-            self.replies.insert(key, Err(NOT_CONNECTED.into()));
+            self.replies.insert(key, Err(self.not_sent().into()));
         }
     }
 
@@ -1029,13 +1190,19 @@ impl Session {
         if online {
             self.send(selected);
         }
+        match self.selected.clone() {
+            Some(id) => self.keep_place(Some(&id)),
+            None => self.last_place = last_place::LastPlace::Over,
+        }
         self.sweep_temporary();
+        self.seek_absent();
     }
 
     /// Follows the open thread again after it failed to load.
     pub fn follow_again(&mut self, id: &str) {
         self.thread_error = None;
         self.send(Action::Select(Some(id.to_owned())));
+        self.seek_again(id);
     }
 
     /// Marks a temporary chat started here, deleted once the phone leaves it.
@@ -1092,7 +1259,7 @@ impl Session {
 
     fn rpc_result(&mut self, key: String, result: Result<Value, String>) {
         self.pending.remove(&key);
-        if crate::memory::answered(self, &key, &result) {
+        if self.older_answered(&key, &result) || crate::memory::answered(self, &key, &result) {
             return;
         }
         let result = self.asks.answered(&key, result);
@@ -1111,19 +1278,12 @@ impl Session {
                 self.state.config["settings"][setting] = before;
             }
         }
-        if let Some(sent) = self.sends.remove(&key)
+        if let Some(sent) = self.take_send(&key)
             && let Err(error) = &result
         {
-            // The launch was refused: the draft comes back, and the screen of
-            // a thread that will not exist goes home.
-            let thread = key.trim_start_matches("launch:").to_owned();
-            self.give_back(sent.0, sent.1, sent.2);
-            if self.selected.as_deref() == Some(thread.as_str()) {
-                self.selected = None;
-                let selected = self.state.select(None);
-                self.send(selected);
-                self.resubscribe = None;
-            }
+            // The launch was refused: the draft comes back.
+            self.give_back(sent);
+            self.leave_unmade_thread(&key);
             self.show_toast(format!(
                 "Could not start the thread: {} Your text is back in the composer.",
                 sentence(error)
@@ -1131,9 +1291,14 @@ impl Session {
             self.replies.insert(key, result);
             return;
         }
-        // A launch the server took: nothing waits on its reply.
-        if key.starts_with("launch:") && result.is_ok() {
-            self.sends.remove(&key);
+        // A launch the server took: nothing waits on its reply, but its
+        // screen, when it was followed before it was made.
+        if let Some(thread) = key.strip_prefix("launch:")
+            && result.is_ok()
+        {
+            if let Some(id) = self.resubscribe.take_if(|id| *id == thread) {
+                self.follow_again(&id);
+            }
             return;
         }
         if let Some(thread) = key.strip_prefix("generated:") {
@@ -1173,6 +1338,14 @@ impl Session {
         }
         self.replies.insert(key, result);
     }
+}
+
+/// The link of a phone: without a network until Android tells of one, and
+/// without the threads that are over (`older.rs`).
+fn light_link() -> ServerLink {
+    let mut link = ServerLink::default();
+    link.trim_list();
+    link
 }
 
 /// The pump of one connection: woken by its events, it applies them until
@@ -1221,6 +1394,22 @@ fn sentence(text: &str) -> String {
     } else {
         format!("{text}.")
     }
+}
+
+/// A message, or the first one of a new thread, until its receipt.
+pub struct Sent {
+    /// Its command id, or `launch:{thread}`.
+    pub key: String,
+    /// Its id in the conversation.
+    pub message: String,
+    /// The composer it was written in, which has it back if it is refused.
+    composer: String,
+    pub text: String,
+    pub attachments: Vec<Attached>,
+}
+
+fn text_of(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
 }
 
 /// A message held while its images are stored (`Session::persist`).
@@ -1370,8 +1559,13 @@ mod tests {
         session.link.config(&json!({"type": "snapshot"}));
         session.net = Net::Connected;
         session.select(Some("t".into()));
-        let text = ("new".to_owned(), "hi".to_owned(), Vec::new());
-        session.sends.insert("launch:t".into(), text);
+        session.sends.push(Sent {
+            key: "launch:t".into(),
+            message: "m".into(),
+            composer: "new".into(),
+            text: "hi".into(),
+            attachments: Vec::new(),
+        });
         session.rpc_result("launch:t".into(), Err("No receipt received.".into()));
         assert_eq!(session.selected, None);
         session.select(Some("t".into()));

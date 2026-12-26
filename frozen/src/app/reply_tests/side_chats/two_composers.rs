@@ -527,8 +527,8 @@ fn words_stay_with_their_thread() {
     assert_eq!(text_of(&mut desk, "s"), "of s");
 }
 
-/// The connection drops with a message of each on its way: both come back where they were written,
-/// and what was being typed is not lost.
+/// The connection drops with a message of each on its way: both go again, what was being typed stays,
+/// and a refusal finds the composer where its message was written.
 #[test]
 fn a_dropped_connection_gives_each_its_words() {
     let mut desk = two();
@@ -538,16 +538,29 @@ fn a_dropped_connection_gives_each_its_words() {
         desk.key(egui::Key::Enter, NONE);
         write(&mut desk, &format!("next for {thread}"));
     }
-    assert_eq!(desk.commands_of("message.dispatch").len(), 2);
+    let messages = desk.commands_of("message.dispatch");
+    assert_eq!(messages.len(), 2);
     drop_and_come_back(&mut desk);
-    for thread in ["a", "s"] {
+    let (mut again, mut asked) = (Vec::new(), Vec::new());
+    for action in desk.sent() {
+        match action {
+            Action::Dispatch(command) => again.push(command),
+            Action::Select(Some(id)) => asked.push(format!("select {id}")),
+            Action::Follow(id) => asked.push(format!("follow {id}")),
+            _ => {}
+        }
+    }
+    again.retain(|command| command["type"] == "message.dispatch");
+    assert_eq!(again, messages);
+    asked.sort();
+    assert_eq!(asked, ["follow s", "select a"]);
+    for (thread, message) in ["a", "s"].into_iter().zip(&messages) {
+        assert_eq!(text_of(&mut desk, thread), format!("next for {thread}"));
+        desk.answer(message, Some("No."));
         let text = text_of(&mut desk, thread);
         assert!(text.contains(&format!("sent to {thread}")), "{text:?}");
         assert!(text.contains(&format!("next for {thread}")), "{text:?}");
     }
-    let mut sent = desk.subscriptions();
-    sent.sort();
-    assert_eq!(sent, ["follow s", "select a"]);
 }
 
 /// The main thread changes, is archived or is deleted with a message of its side chat on its way:

@@ -153,7 +153,8 @@ fn a_fresh_session_is_taken_back() {
     }
 }
 
-/// Refused, the message comes back with its arm; so does one lost with the connection.
+/// Refused, the message comes back with its arm; lost with the connection first, it went again with
+/// it.
 #[test]
 fn a_message_that_comes_back_is_still_fresh() {
     for (thread, other) in TURNS {
@@ -165,13 +166,14 @@ fn a_message_that_comes_back_is_still_fresh() {
             assert!(fresh);
             if lost {
                 drop_and_come_back(&mut desk);
+                assert_eq!(left(&mut desk), (sent.clone(), true));
+                assert!(!armed(&mut desk, thread));
                 offer(&mut desk);
                 knows_fresh(&mut desk);
                 desk.steps(2);
                 desk.sent();
-            } else {
-                desk.answer(&sent, Some("No."));
             }
+            desk.answer(&sent, Some("No."));
             assert_eq!(text_of(&mut desk, thread), "anew");
             assert!(armed(&mut desk, thread), "lost: {lost}");
             assert!(!armed(&mut desk, other));
@@ -194,15 +196,17 @@ fn a_fresh_session_that_started_is_not_started_again() {
         enter(&mut desk, thread, "anew");
         let (sent, _) = left(&mut desk);
         drop_and_come_back(&mut desk);
+        assert_eq!(left(&mut desk).0, sent, "the server knows it by its id");
         offer(&mut desk);
         knows_fresh(&mut desk);
         let mut fields = told(thread, true);
         fields["runs"][1]["userMessageId"] = sent["messageId"].clone();
         content(&mut desk, thread, fields);
+        desk.answer(&sent, None);
         desk.sent();
         assert!(!armed(&mut desk, thread));
-        press_in(&mut desk, thread);
-        desk.key(egui::Key::Enter, NONE);
+        assert_eq!(text_of(&mut desk, thread), "");
+        enter(&mut desk, thread, "and then");
         assert!(!left(&mut desk).1);
     }
 }

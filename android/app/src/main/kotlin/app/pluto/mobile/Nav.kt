@@ -60,12 +60,15 @@ sealed interface Sheet {
     data class License(val key: String) : Sheet
 }
 
+/** What the base view shows: a thread, or the draft of a place. */
+private data class Base(val thread: String?, val chat: Boolean)
+
 private sealed interface Layer {
     data object Drawer : Layer
     /** The base view changed; going back opens `prev` again. */
-    data class View(val prev: String?) : Layer
-    /** A page; a thread page restores the selection it replaced. */
-    data class Page(val restores: Boolean, val prev: String?) : Layer
+    data class View(val prev: Base) : Layer
+    /** A page; a thread page gives back the base view it replaced. */
+    data class Page(val prev: Base?) : Layer
     data object Sheet : Layer
 }
 
@@ -90,12 +93,13 @@ class Nav(private val model: Model) {
     var leavingSheet by mutableStateOf<Sheet?>(null)
         private set
     private var exits = 0L
-    private var restore: Pair<Long, String?>? = null
+    private var restore: Pair<Long, Base>? = null
     private val layers = mutableStateListOf<Layer>()
     private val scope = CoroutineScope(Dispatchers.Main)
 
     private val core get() = model.core
-    private fun selected(): String? = core.shell().selected
+    private fun base(): Base = core.shell().let { Base(it.selected, it.chat) }
+    private fun give(base: Base) = core.goBack(base.thread, base.chat)
 
     val canGoBack get() = layers.isNotEmpty()
 
@@ -117,12 +121,12 @@ class Nav(private val model: Model) {
     fun back() {
         when (val layer = layers.removeLastOrNull() ?: return) {
             Layer.Drawer -> drawer = false
-            is Layer.View -> core.select(layer.prev)
+            is Layer.View -> give(layer.prev)
             is Layer.Page -> {
                 val serial = ++exits
                 pages.removeLastOrNull()?.let { leavingPages.add(Leaving(pages.size, it, serial)) }
                 // A thread page keeps its thread while it slides out.
-                restore = if (layer.restores) serial to layer.prev else null
+                restore = layer.prev?.let { serial to it }
                 finishExit(serial)
             }
             Layer.Sheet -> {
@@ -143,7 +147,7 @@ class Nav(private val model: Model) {
             if (exits == serial) leavingSheet = null
             restore?.takeIf { it.first == serial }?.let {
                 restore = null
-                core.select(it.second)
+                give(it.second)
             }
         }
     }
@@ -176,15 +180,15 @@ class Nav(private val model: Model) {
         leavingPages.clear()
         restore?.let {
             restore = null
-            core.select(it.second)
+            give(it.second)
         }
     }
 
     // Opens `id` as the base view (from the drawer, the home chips).
     fun openThread(id: String) {
         settle()
-        val prev = selected()
-        if (prev == id) {
+        val prev = base()
+        if (prev.thread == id) {
             if (layers.lastOrNull() == Layer.Drawer) back()
             return
         }
@@ -195,22 +199,20 @@ class Nav(private val model: Model) {
     // The home draft of the current space.
     fun goHome() {
         settle()
-        val prev = selected() ?: run {
-            if (layers.lastOrNull() == Layer.Drawer) back()
-            return
-        }
-        place(Layer.View(prev))
-        core.select(null)
+        val prev = base()
+        core.openDraft()
+        if (prev.thread != null) place(Layer.View(prev))
+        else if (layers.lastOrNull() == Layer.Drawer) back()
     }
 
     fun openPage(page: Page) {
         settle()
         val layer = if (page is Page.Thread) {
-            val prev = selected()
+            val prev = base()
             core.select(page.id)
-            Layer.Page(true, prev)
+            Layer.Page(prev)
         } else {
-            Layer.Page(false, null)
+            Layer.Page(null)
         }
         place(layer)
         pages.add(page)

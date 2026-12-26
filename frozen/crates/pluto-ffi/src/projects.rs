@@ -7,6 +7,7 @@ use pluto_core::notifications::{Status, status};
 use serde_json::{Value, json};
 
 use crate::badge::{Badge, badge};
+use crate::session::older::OlderThreads;
 use crate::session::{Session, last_activity};
 use crate::views::asks_user;
 use crate::{App, Core, catalog};
@@ -36,6 +37,8 @@ pub struct ProjectView {
     pub badge: Badge,
     pub root: String,
     pub threads: Vec<ProjectThread>,
+    /// Those below, when the list lacks some.
+    pub older: Option<OlderThreads>,
     /// The New threads defaults' labels ("Default" when not overridden).
     pub model: String,
     pub model_mark: Option<String>,
@@ -174,6 +177,7 @@ fn project_view(app: &App, id: &str) -> Option<ProjectView> {
         badge: badge(project),
         root: project.workspace_root.clone(),
         threads,
+        older: s.older_threads(Some(id)),
         model,
         model_mark,
         access: entry["defaultRuntimeMode"]
@@ -189,6 +193,11 @@ fn project_view(app: &App, id: &str) -> Option<ProjectView> {
     })
 }
 
+/// The threads of `project` that the list leaves out.
+fn unlisted(session: &Session, project: &str) -> u32 {
+    session.state.count_unlisted(|id| id == project) as u32
+}
+
 fn remove_view(app: &App, project: &str) -> RemoveProjectView {
     let s = &app.session;
     let found = s.state.project(project);
@@ -200,7 +209,8 @@ fn remove_view(app: &App, project: &str) -> RemoveProjectView {
         .iter()
         // Those the phone lists (`Session::listed`).
         .filter(|t| t.project_id == project && t.archived_at.is_none() && !t.is_subagent())
-        .count();
+        .count() as u32
+        + unlisted(s, project);
     let heading = if threads > 0 {
         format!(
             "Remove project \"{title}\" and delete its {threads} thread{}?",
@@ -238,7 +248,7 @@ impl Core {
                     ProjectRow {
                         badge: badge(p),
                         root: p.workspace_root.clone(),
-                        threads: threads.len() as u32,
+                        threads: threads.len() as u32 + unlisted(s, &p.id),
                         waiting: threads.iter().filter(|t| asks_user(t)).count() as u32,
                         working: threads
                             .iter()
@@ -264,6 +274,7 @@ impl Core {
             app.drafts.base = None;
             app.session.chat = false;
             app.session.select(None);
+            app.session.keep_place(None);
         });
     }
 

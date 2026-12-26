@@ -40,7 +40,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -323,7 +326,7 @@ private fun Sheets() {
             .fillMaxSize()
             .graphicsLayer { alpha = scrim }
             .background(Color.Black.copy(alpha = .55f))
-            .then(if (open) Modifier.tap(label = "Close") { nav.back() } else Modifier),
+            .then(if (open) Modifier.tap(name = "Close") { nav.back() } else Modifier),
     )
     androidx.compose.runtime.key(sheet::class) { SheetView(sheet, open) }
 }
@@ -337,14 +340,21 @@ private fun NetBar(net: Net, host: String, noNetwork: Boolean) {
     // The last trouble stays while the bar fades out.
     var shown by remember { mutableStateOf(net) }
     if (on) shown = net
+    var height by remember { mutableStateOf(0.dp) }
+    // Read here, a new height composes this again.
+    val room = if (on) height else 0.dp
+    SideEffect { model.notices.connection = room }
+    DisposableEffect(Unit) { onDispose { model.notices.connection = 0.dp } }
     val fade by animateFloatAsState(if (on) 1f else 0f, tween(200), label = "netbar")
     if (fade == 0f) return
     val shape = RoundedCornerShape(24.dp)
     val bad = shown is Net.Offline
-    Box(Modifier.fillMaxWidth().safeBars().padding(top = 70.dp, start = 16.dp, end = 16.dp)) {
+    val density = LocalDensity.current
+    Box(Modifier.fillMaxWidth().safeBars().padding(top = CONNECTION_TOP, start = 16.dp, end = 16.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .onSizeChanged { height = with(density) { it.height.toDp() } }
                 .graphicsLayer {
                     alpha = fade
                     translationY = (1f - fade) * -8.dp.toPx()
@@ -396,17 +406,22 @@ private fun Toast(toast: app.pluto.core.Toast?) {
         model.core.dismissToast(current.serial)
     }
     val on = toast != null
+    var height by remember { mutableStateOf(0.dp) }
+    val room = if (on) height else 0.dp
+    SideEffect { model.notices.toast = room }
     val fade by animateFloatAsState(if (on) 1f else 0f, tween(220, easing = Enter), label = "toast")
     val drop by animateFloatAsState(if (on) 0f else -12f, tween(320, easing = Enter), label = "toast")
     val text = shown?.text ?: return
     if (fade == 0f && !on) return
     val shape = RoundedCornerShape(20.dp)
+    val density = LocalDensity.current
     Box(
-        Modifier.fillMaxWidth().safeBars(top = 0.dp).padding(top = 84.dp, start = 16.dp, end = 16.dp),
+        Modifier.fillMaxWidth().safeBars().padding(top = toastTop(model.notices.connection), start = 16.dp, end = 16.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         Box(
             Modifier
+                .onSizeChanged { height = with(density) { it.height.toDp() } }
                 .graphicsLayer {
                     alpha = fade
                     translationY = drop.dp.toPx()

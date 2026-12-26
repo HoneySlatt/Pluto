@@ -334,8 +334,9 @@ fn an_answer_whose_images_are_refused_stays() {
     }
 }
 
-/// The connection drops while the images are stored: the answer did not leave, and what the server
-/// answers late sends nothing. After it left, it may have arrived; it is kept in both cases.
+/// The connection drops while the images are stored: they are stored again, under the same ids,
+/// and the answer goes with them. After it left, it waits for the list, which says whether the
+/// question still does. Refused, all of it is back with the question.
 #[test]
 fn a_lost_connection_leaves_the_files_with_the_question() {
     for (thread, _) in TURNS {
@@ -347,17 +348,38 @@ fn a_lost_connection_leaves_the_files_with_the_question() {
             press_in(&mut desk, thread);
             desk.sent();
             desk.key(ENTER, NONE);
-            let (key, _) = storing(&mut desk);
-            if left {
+            let (key, stored) = storing(&mut desk);
+            let first = left.then(|| {
                 store(&mut desk, &key, &["one.png"]);
-                command(&mut desk);
-            }
+                command(&mut desk)
+            });
             drop_and_come_back(&mut desk);
             take_files(&mut desk, true);
-            assert!(said(&mut desk, "The connection dropped while answering."));
-            desk.sent();
-            store(&mut desk, &key, &["one.png"]);
-            assert!(desk.commands().is_empty(), "sent behind the user's back");
+            let answer = if let Some(first) = first {
+                assert!(desk.commands().is_empty(), "sent before the list came");
+                let mut asking = match thread {
+                    "a" => row("a"),
+                    _ => child("s", "a"),
+                };
+                asking["pendingRuntimeRequest"] =
+                    json!({"id": format!("r-{thread}"), "kind": "user_input", "createdAt": AT});
+                list(&mut desk, asking);
+                assert!(desk.commands().is_empty(), "sent before the list was whole");
+                desk.receive(Event::Data(
+                    Route::Shell,
+                    json!({"kind": "synchronized", "throughSequence": desk.sequence}),
+                ));
+                let again = command(&mut desk);
+                assert_eq!(again, first);
+                again
+            } else {
+                let again = storing(&mut desk);
+                assert_eq!(again, (key.clone(), stored));
+                store(&mut desk, &key, &["one.png"]);
+                command(&mut desk)
+            };
+            assert!(!said(&mut desk, "The connection dropped while answering."));
+            desk.answer(&answer, Some("No."));
             assert_eq!(held(&mut desk, thread), (1, 1));
             assert!(desk.shows("Submit"));
         }

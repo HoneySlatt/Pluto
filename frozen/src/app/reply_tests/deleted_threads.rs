@@ -169,6 +169,25 @@ fn nothing_goes_unless_the_archive_says_that_the_thread_is_gone() {
     assert!(keeps_all_of_a(&mut desk), "the connection was lost");
 }
 
+/// The list goes on from where it was: what the lost connection did not answer is asked again, once
+/// all the changes are known.
+#[test]
+fn a_list_that_goes_on_looks_again_for_the_deleted() {
+    let mut desk = written_in_a();
+    unlist(&mut desk, "a");
+    assert!(asked(&mut desk).is_some());
+    desk.drop_connection();
+    let identities = json!({"kind": "snapshot", "resolvedRepositoryIdentityRoots": [],
+        "snapshot": {"snapshotSequence": desk.sequence, "projects": [], "threads": []}});
+    desk.receive(Event::Data(Route::Shell, identities));
+    assert_eq!(asked(&mut desk), None);
+    let synchronized = json!({"kind": "synchronized", "throughSequence": desk.sequence});
+    desk.receive(Event::Data(Route::Shell, synchronized));
+    let key = asked(&mut desk).expect("the archive is asked again");
+    archive(&mut desk, key, json!([]));
+    assert_eq!(stash(&mut desk), ["kept"]);
+}
+
 /// A thread that nothing is kept for asks nothing.
 #[test]
 fn a_thread_without_words_or_panel_leaves_without_a_request() {

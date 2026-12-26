@@ -18,7 +18,7 @@
 //! run only).
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +27,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::protocol::Route;
 use crate::ui::attachments::{self, Attached, ComposerFile, ComposerImage, FileSource, Incoming};
 use crate::ui::cite::{self, Chip, CommentEditor};
 use crate::ui::composer::caret_at_end;
@@ -252,8 +253,10 @@ pub(crate) struct Drafts {
     /// New-thread draft sessions, by the same scoped key.
     sessions: HashMap<String, DraftSession>,
     /// Messages on their way, by send key (`launch:<thread>`,
-    /// `command:<id>`): their composer key and what it held.
-    sent: HashMap<String, (String, ComposerDraft)>,
+    /// `command:<id>`): their composer key and what it held. The launches of
+    /// one message to several models share that, until it goes back for one
+    /// of them: the others then hold nothing.
+    sent: HashMap<String, (String, Option<Arc<ComposerDraft>>)>,
     /// Threads that left the list with something on its way: the new draft it comes back to, and
     /// that draft's project.
     rehoused: HashMap<String, (String, String)>,
@@ -420,9 +423,38 @@ impl Drafts {
         }
     }
 
+    /// The messages on their way: their `TurnSend::send_key`, and the composer of each.
+    pub(crate) fn sent(&self) -> impl Iterator<Item = (&str, &str)> {
+        let sent = self.sent.iter();
+        sent.map(|(key, (composer, _))| (key.as_str(), composer.as_str()))
+    }
+
     /// What the message `send_key`, on its way, will give back if it does not arrive.
-    pub(crate) fn held(&self, send_key: &str) -> Option<&ComposerDraft> {
-        self.sent.get(send_key).map(|(_, draft)| draft)
+    pub(crate) fn held(&self, send_key: &str) -> Option<&Arc<ComposerDraft>> {
+        self.sent.get(send_key)?.1.as_ref()
+    }
+
+    /// The messages on their way that hold what `send_key` does, itself among them: the launches
+    /// of one message to several models.
+    pub(crate) fn sharing(&self, send_key: &str) -> Vec<String> {
+        let held = self.held(send_key);
+        let same = |other: &Arc<ComposerDraft>| held.is_some_and(|held| Arc::ptr_eq(held, other));
+        let sent = self.sent.iter();
+        let shared =
+            sent.filter(|(key, (_, other))| *key == send_key || other.as_ref().is_some_and(same));
+        shared.map(|(key, _)| key.clone()).collect()
+    }
+
+    /// Takes the message `send_key` from those on their way: its composer, and what goes back
+    /// there. No other message gives that back.
+    fn take_sent(&mut self, send_key: &str) -> Option<(String, Option<ComposerDraft>)> {
+        let (composer, held) = self.sent.remove(send_key)?;
+        if let Some(held) = &held {
+            for (_, other) in self.sent.values_mut() {
+                other.take_if(|other| Arc::ptr_eq(other, held));
+            }
+        }
+        Some((composer, held.map(Arc::unwrap_or_clone)))
     }
 }
 
@@ -770,8 +802,14 @@ impl App {
     }
 
     /// Keeps a message's draft until the server took it.
-    pub(crate) fn hold_sent(&mut self, send_key: String, composer: String, draft: ComposerDraft) {
-        self.drafts.sent.insert(send_key, (composer, draft));
+    pub(crate) fn hold_sent(
+        &mut self,
+        send_key: String,
+        composer: String,
+        draft: impl Into<Arc<ComposerDraft>>,
+    ) {
+        let held = Some(draft.into());
+        self.drafts.sent.insert(send_key, (composer, held));
     }
 
     /// The server took the message.
@@ -782,7 +820,7 @@ impl App {
     /// The message did not go: its draft comes back to its composer, unless
     /// something new was written there meanwhile. Returns whether it held one.
     pub(crate) fn give_back(&mut self, send_key: &str) -> bool {
-        let Some((composer, draft)) = self.drafts.sent.remove(send_key) else {
+        let Some((composer, Some(draft))) = self.drafts.take_sent(send_key) else {
             return false;
         };
         self.return_to_composer(&composer, draft);
@@ -1053,18 +1091,30 @@ impl App {
         self.drafts.revision += 1;
     }
 
-    /// The connection dropped: every message still on its way comes back, but the first one of a
-    /// side chat, which is asked again. Gives their composers.
+    /// Every message still on its way comes back, but the first one of a side chat, which is asked
+    /// again. Gives their composers.
     pub(crate) fn give_back_all(&mut self) -> BTreeSet<String> {
+        self.give_back_but(|_, _| false)
+    }
+
+    /// The connection dropped: the same for those that nothing sends again.
+    pub(crate) fn give_back_lost(&mut self) -> BTreeSet<String> {
+        self.give_back_but(Self::message_goes_on)
+    }
+
+    fn give_back_but(&mut self, stays: impl Fn(&Self, &str) -> bool) -> BTreeSet<String> {
         let first = self.side_chats.first_message_key();
-        let sent = std::mem::take(&mut self.drafts.sent);
+        let sent = self.drafts.sent.keys();
+        let back = sent.filter(|key| Some(*key) != first.as_ref() && !stays(self, key));
+        let back: Vec<String> = back.cloned().collect();
         let mut composers = BTreeSet::new();
-        for (key, (composer, draft)) in sent {
-            if Some(&key) == first.as_ref() {
-                self.drafts.sent.insert(key, (composer, draft));
+        for key in back {
+            let Some((composer, draft)) = self.drafts.take_sent(&key) else {
                 continue;
+            };
+            if let Some(draft) = draft {
+                self.return_to_composer(&composer, draft);
             }
-            self.return_to_composer(&composer, draft);
             composers.insert(composer);
         }
         composers
@@ -1077,7 +1127,7 @@ impl App {
         let Some(composer) = sent.map(|(composer, _)| composer.clone()) else {
             return false;
         };
-        self.give_back(send_key);
+        let given_back = self.give_back(send_key);
         let scope = self.draft_scope(thread);
         let home = self.draft_scope(&self.home_of(&composer).0);
         self.pasted_keys.move_to(&scope, &home);
@@ -1085,7 +1135,7 @@ impl App {
         if let Some(written) = written {
             self.return_to_composer(&composer, written);
         }
-        true
+        given_back
     }
 
     /// The attached file `id`, whichever composer holds it: one on screen, the
@@ -1157,6 +1207,11 @@ impl App {
             draft.fingerprint(&mut hasher);
         }
         self.side_chats.stage().hash(&mut hasher);
+        for route in self.link.waiting() {
+            if let Route::Command(id) | Route::Rpc(id) = route {
+                id.hash(&mut hasher);
+            }
+        }
         self.drafts.revision.hash(&mut hasher);
         self.drafts.questions.revision.hash(&mut hasher);
         self.workflows.revision.hash(&mut hasher);
@@ -1224,21 +1279,29 @@ impl App {
             .iter()
             .map(|(key, interrupted)| (key.clone(), interrupted.entry(&mut encoded)))
             .collect();
-        let mut new_home = None;
-        if let Some((parent, unfinished, unsent)) = self.unfinished_side_chat() {
+        // Nor would anything else keep the words that wait for the server.
+        let mut unsent = self.waiting_drafts();
+        if let Some((parent, unfinished, words)) = self.unfinished_side_chat() {
             let entry = unfinished.entry(&mut encoded);
             interrupted.insert(self.draft_scope(parent), entry);
-            if let Some(unsent) = unsent {
-                let (home, session) = self.home_of(parent);
-                let scope = self.draft_scope(&home);
+            unsent.extend(words.map(|words| (parent.to_owned(), words)));
+        }
+        let mut rejoined = BTreeMap::<String, (ComposerDraft, Option<DraftSession>)>::new();
+        for (composer, words) in unsent {
+            let (home, session) = self.home_of(&composer);
+            let scope = self.draft_scope(&home);
+            let (draft, _) = rejoined.entry(scope.clone()).or_insert_with(|| {
                 let open = self.open_drafts().find(|(key, _)| **key == home);
                 let open = open.map(|(_, draft)| draft.to_draft());
                 let there = open.or_else(|| self.drafts.stored.get(&scope).cloned());
-                let mut draft = there.unwrap_or_default();
-                draft.take_back(unsent);
-                entries.insert(scope.clone(), stored_entry(&draft, &mut encoded));
-                new_home = session.map(|session| (scope, session.entry()));
-            }
+                (there.unwrap_or_default(), session)
+            });
+            draft.take_back(words);
+        }
+        let mut new_homes = Vec::new();
+        for (scope, (draft, session)) in rejoined {
+            entries.insert(scope.clone(), stored_entry(&draft, &mut encoded));
+            new_homes.extend(session.map(|session| (scope, session.entry())));
         }
         // The encodings of images no draft holds anymore go.
         let held: std::collections::HashSet<String> = entries
@@ -1259,7 +1322,7 @@ impl App {
             .collect();
         let open_scope = self.draft_scope(&self.draft_key);
         let mut sessions = sessions;
-        if let Some((scope, session)) = new_home {
+        for (scope, session) in new_homes {
             sessions.entry(scope).or_insert(session);
         }
         if self.selected.is_none() && entries.contains_key(&open_scope) {

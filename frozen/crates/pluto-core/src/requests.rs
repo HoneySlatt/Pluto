@@ -62,19 +62,24 @@ pub struct ApprovalRow {
 /// `PUSH_HOOKS_APPROVAL_QUESTION`.
 pub const PUSH_HOOKS_QUESTION: &str = "Run this repository's push hooks?";
 
+/// The title of an approval of this `kind` (`APPROVAL_PRESENTATION`).
+pub fn approval_label(kind: &str) -> &'static str {
+    match kind {
+        "mcp-elicitation" => "App access approval",
+        "command" => "Command approval",
+        "file-read" => "File read approval",
+        "permission" => "App permission approval",
+        _ => "File change approval",
+    }
+}
+
 impl PendingApproval {
-    /// The approval's title, by what it asks (`APPROVAL_PRESENTATION`).
+    /// The approval's title, by what it asks.
     pub fn label(&self) -> &'static str {
         if !self.push_hooks.is_empty() {
             return "Push hooks approval";
         }
-        match self.request_kind.as_str() {
-            "mcp-elicitation" => "App access approval",
-            "command" => "Command approval",
-            "file-read" => "File read approval",
-            "permission" => "App permission approval",
-            _ => "File change approval",
-        }
+        approval_label(&self.request_kind)
     }
 
     /// Provider options, or the upstream defaults.

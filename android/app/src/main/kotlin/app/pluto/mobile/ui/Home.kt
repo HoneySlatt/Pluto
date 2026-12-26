@@ -7,6 +7,7 @@ package app.pluto.mobile.ui
 // workspace, the branch and Continue; its right disc picks the project.
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -59,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import app.pluto.core.Target
 import app.pluto.mobile.LocalModel
 import app.pluto.mobile.Sheet
+import app.pluto.mobile.TOP_BAR
+import app.pluto.mobile.room
 import app.pluto.mobile.safeBars
 
 @Composable
@@ -72,7 +76,7 @@ fun Home() {
         Column(Modifier.fillMaxSize().safeBars().imePadding()) {
             // Top bar
             Row(
-                Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp),
+                Modifier.fillMaxWidth().height(TOP_BAR).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -88,6 +92,15 @@ fun Home() {
                         val project = home.project
                         if (project != null) ProjectBadge(project, BadgeDisc) else Icon("folder", P.text)
                     }
+                }
+            }
+            // At most half of what the draft leaves, which the keyboard takes most of.
+            val waiting = rememberWaiting(model.revision)
+            if (waiting.isNotEmpty()) {
+                NoticesRoom()
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    WaitingTitle(waiting.size)
+                    for (row in waiting) androidx.compose.runtime.key(row.thread) { Waiting(row) }
                 }
             }
             // Hero
@@ -147,6 +160,14 @@ fun Home() {
             Spacer(height = 8.dp)
         }
     }
+}
+
+// The notices float over the page: what waits starts below them.
+@Composable
+private fun NoticesRoom() {
+    val notices = LocalModel.current.notices
+    val room by animateDpAsState(room(notices.connection, notices.toast), tween(200, easing = Enter), label = "notices")
+    Spacer(height = room)
 }
 
 private fun placeholder(home: app.pluto.core.HomeView) = when {
@@ -335,7 +356,7 @@ private fun Tool(
             .then(if (round) Modifier.width(44.dp) else Modifier.widthIn(min = 44.dp))
             .clip(shape)
             .then(if (quiet) Modifier else Modifier.background(P.overlay))
-            .tap(label = label, onClick = onClick)
+            .tap(name = label, onClick = onClick)
             .padding(horizontal = if (round) 0.dp else if (quiet) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -362,7 +383,7 @@ private fun SendButton(stop: Boolean, enabled: Boolean, label: String, onClick: 
             .then(if (enabled) Modifier.pressScale(interaction, .92f) else Modifier)
             .clip(CircleShape)
             .background(fill)
-            .tap(enabled = enabled, label = label, interaction = interaction, onClick = onClick),
+            .tap(enabled = enabled, name = label, interaction = interaction, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(if (stop) "stop" else "arrow-up", tint, stroke = 2.25f)

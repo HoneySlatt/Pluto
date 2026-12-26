@@ -35,21 +35,19 @@ place of Claude Code. Battery, deep sleep, a mobile network and the feel are not
 
 **Repaired the same day**, on the owner's go: a notification lost when Android stopped the app; none
 after a restart of the phone; none for a request that came just before leaving; a draft lost; a sent
-message out of view; a composer that promised files and commands.
+message out of view; a composer that promised files and commands. **By PH1**: a message that could go
+twice; a whole list of threads at each opening (4.2 MB for 2,300 threads, now 0.12 MB); a request of
+Chat unseen in Code, and the reverse; the empty page at opening; controls without a name.
 
 **Left:**
 
 | Fault | Proof |
 |---|---|
-| A message can go twice: after a cut, or a receipt later than 30 s, its text comes back, and sending it again makes a new message | Read: new ids at each send (`pluto-core/src/commands.rs`); the server recognises a command sent again under its id (`Orchestrator.ts`) |
-| Each opening asks for the whole list of threads, about 1.6 KB each: some 3.7 MB for 2,300 threads | Read (`protocol.rs`, `ShellChangeLog.ts`) and multiplied, not measured. T3's own clients ask for a trimmed list, or for what changed |
 | The phone must be paired again after 30 days, from the computer | Read (`SessionStore.ts`): only a device paired with a proof key is renewed |
 | Without the server nothing can be read | Seen |
 | A connection that dies in silence while the phone sleeps is noticed at its waking | Read |
-| A request in Chat shows nowhere in Code, and the reverse; the app opens on an empty page, not on the last conversation | Seen |
 | Mathematics as raw LaTeX; no copy or redo under an answer; an agent's page "opens on the computer"; search in titles alone | Seen |
 | No project can be created from the phone; the keyboard stays over the drawer; the "Continue" chip is cut at the edge | Seen |
-| Icon buttons, Send among them, have no name for a screen reader | Read, and seen in the accessibility tree |
 
 **What holds**: reconnection when the network returns, notifications while the app lives, the
 approval card with its hidden characters shown, text at 1.6 times its size.
@@ -124,6 +122,9 @@ A session is one agent's work on one milestone; the sizes are rough.
   core.
 - **Measured.** Bytes and time from opening to a list that can be read, with 2,300 threads, before and
   after. The connection cut at each step of a send: one message on the server, never two.
+- **Done** on 2026-12-26: the opening goes from 4,227,300 to 120,137 bytes and from 86.9 to 1.3 ms (on
+  the computer's loopback, other work beside it), a reconnection with one change takes 2,335 bytes. Tried
+  on an emulator against a server 0.1.17; not on a phone, nor with TalkBack.
 
 ### PH2 — The computer reached from outside (2 sessions)
 

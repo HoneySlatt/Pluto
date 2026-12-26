@@ -235,7 +235,7 @@ private fun MemoryRow(entry: MemoryEntry) {
             T(entry.`when`, 12f, P.muted, modifier = Modifier.padding(top = 4.dp))
         }
         Box(
-            Modifier.offset(y = (-8).dp).size(44.dp).clip(CircleShape).tap(label = "Actions for this memory") {
+            Modifier.offset(y = (-8).dp).size(44.dp).clip(CircleShape).tap(name = "Actions for this memory") {
                 nav.openSheet(Sheet.MemoryMenu(entry.id))
             },
             contentAlignment = Alignment.Center,

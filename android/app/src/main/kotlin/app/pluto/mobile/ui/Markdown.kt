@@ -227,7 +227,7 @@ fun CodeBlock(language: String, text: String, tokens: List<CodeToken>) {
                 Modifier
                     .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .tap(label = "Copy code") {
+                    .tap(name = "Copy code") {
                         clipboard.setText(AnnotatedString(text))
                         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
                         copied = true
@@ -318,7 +318,7 @@ private fun MarkdownImage(src: String, alt: String, loadsByItself: Boolean, answ
                 .fillMaxWidth()
                 .aspectRatio(bitmap.width.toFloat() / bitmap.height)
                 .clip(shape)
-                .tap(label = "Open $name") { model.viewer = viewed },
+                .tap(name = "Open $name") { model.viewer = viewed },
         ) {
             Image(bitmap, name, Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
         }

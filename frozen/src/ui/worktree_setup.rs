@@ -537,10 +537,13 @@ impl App {
     }
 
     /// The connection dropped. A message whose files were on their way stays, and says so. One
-    /// that left may have arrived: it can go once more under the same names, and is taken once.
+    /// that left goes again by itself.
     pub(crate) fn work_locally_lost(&mut self) {
         let resent = self.resent.iter();
-        let resent = resent.filter(|(_, resent)| !matches!(resent.state, ResentState::WentOn));
+        let resent = resent.filter(|(run, resent)| {
+            !matches!(resent.state, ResentState::WentOn)
+                && !self.message_goes_on(&format!("launch:{}", local_thread(run)))
+        });
         let runs: Vec<_> = resent
             .map(|(run, resent)| (run.clone(), resent.from.clone()))
             .collect();

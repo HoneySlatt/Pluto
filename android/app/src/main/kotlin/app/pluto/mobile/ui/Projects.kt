@@ -118,14 +118,23 @@ fun ProjectPage(id: String) {
             core.projectNewThread(id)
         }
         GroupLabel("Threads")
-        if (view.threads.isEmpty()) {
+        if (view.threads.isEmpty() && view.older == null) {
             PageNote("No threads yet.")
-        } else {
+        } else if (view.threads.isNotEmpty()) {
             Group {
                 for (thread in view.threads) {
                     PRow(null, thread.title, thread.line, titleLines = 2) { nav.openPage(Page.Thread(thread.id)) }
                 }
             }
+        }
+        // The page draws every row it has: it asks for more on a tap only.
+        view.older?.let { older ->
+            if (older.failed) PageNote("Could not load the older threads.")
+            Btn(
+                "Show more (${older.left} older)",
+                Modifier.fillMaxWidth().padding(top = 12.dp),
+                enabled = older.ready,
+            ) { core.loadOlder(id) }
         }
         GroupLabel("New threads")
         Group {

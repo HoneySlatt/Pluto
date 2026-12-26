@@ -82,11 +82,18 @@ fn an_edit_that_the_server_took_leaves_the_draft_alone() {
     assert_eq!(text_of(&mut desk, "a"), "");
 }
 
+/// It goes again as it was, and comes back once the server refused it.
 #[test]
-fn an_edit_on_its_way_when_the_connection_drops_comes_back() {
+fn an_edit_on_its_way_when_the_connection_drops_goes_again() {
     let mut desk = edited();
-    save(&mut desk);
+    let command = save(&mut desk);
     drop_and_come_back(&mut desk);
+    assert_eq!(
+        desk.commands_of("queued-run.edit"),
+        std::slice::from_ref(&command)
+    );
+    assert_eq!(text_of(&mut desk, "a"), "");
+    desk.answer(&command, Some("Run r2 is not queued."));
     assert_eq!(text_of(&mut desk, "a"), EDITED);
 }
 

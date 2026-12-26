@@ -79,7 +79,10 @@ protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
 - **Opening.** The client subscribes to `subscribeServerConfig`. The first snapshot must announce
   orchestration protocol 2, or the connection fails; it must arrive within 15 seconds. Then the
   client subscribes to the shell (`orchestration.subscribeShell`: projects and threads) and to the
-  server's lifecycle.
+  server's lifecycle. After a cut, the list goes on from the sequence held (`server_link/`,
+  `listing.rs`), or comes whole when the server or its version changed. The phone asks for it without
+  the settled threads, and for those a page at a time when they are looked for
+  (`model/older_threads.rs`); the desktop asks for all, taking an absent thread for a deleted one.
 - **A thread.** Selecting one subscribes to `orchestration.subscribeThread`: a snapshot first, then
   events in sequence, applied to the model (`model.rs`). Older history is fetched over HTTP
   (`GET /api/orchestration/threads/<id>/history`, `http.rs`).
@@ -87,6 +90,15 @@ protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
   `orchestration.dispatchCommand` (builders in `commands.rs`). Other calls are one-shot requests or
   streams (`Action` in `protocol.rs`). A stream the server needs only to keep measuring is held
   (`Action::Hold`): its values are dropped, and it ends 15 seconds after its last renewal.
+- **Sent once.** What starts or feeds a turn (a message, a new thread, an answer, an approval) is kept
+  by `ServerLink` until its receipt, in memory and 32 at most (`server_link/deliveries.rs`), with the
+  steps that a message goes after: its images, the fork of its thread, the approvals it declines.
+  Without a receipt it goes again under the same ids, which the server does once. What it would do
+  twice if asked twice at once (storing images, copying files, making a new thread) goes again only
+  after a cut, however slow. What a thread sends next stays behind what waits there, but for the
+  owner's answer to its agent. Nothing goes to another server, nor does an answer to a thread that
+  asks nothing any more. It comes back to its writer only when refused or taken back
+  (`app/waiting.rs` on the desktop, `waiting.rs` in `pluto-ffi`).
 - **Liveness.** A ping every 15 seconds; 45 seconds without a word from the server is a lost
   connection. When the window or the app comes back to the front, a ping must be answered within 6
   seconds. A request without an answer after its threshold is reported as slow (`Event::Slow`),

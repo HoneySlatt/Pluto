@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 
+use pluto_core::server_link::REQUEST_ENDED;
+
 use super::{App, KEY_REFUSED};
 use crate::protocol::{Action, NO_RECEIPT};
 use crate::ui::attachments::{FILE_UPLOAD, SENT_FILE};
@@ -20,7 +22,7 @@ pub(super) struct Replies {
 /// What failed and why, or only why when the server may have done it all the same, and when that
 /// says it all.
 pub(crate) fn not_done(failure: &str, error: &str) -> String {
-    if [NO_RECEIPT, KEY_REFUSED].contains(&error) {
+    if [NO_RECEIPT, KEY_REFUSED, REQUEST_ENDED].contains(&error) {
         error.to_owned()
     } else {
         format!("{failure}: {error}")
@@ -144,9 +146,13 @@ impl App {
     }
 
     /// The connection dropped, and the replies to come with it: what may not have arrived goes
-    /// back where it was written, and says so.
+    /// back where it was written, and says so. What the link sends again goes on waiting for its
+    /// reply (`waiting.rs`).
     pub(super) fn replies_lost(&mut self) {
         let asked = std::mem::take(&mut self.replies).asked;
+        let (goes_on, asked) = asked.into_iter().partition(|(key, _)| self.goes_on(key));
+        self.replies.asked = goes_on;
+        let asked: HashMap<String, String> = asked;
         for key in asked.keys() {
             let file = key.strip_prefix(FILE_UPLOAD);
             let Some(file) = file.or_else(|| key.strip_prefix(SENT_FILE)) else {
@@ -162,7 +168,7 @@ impl App {
                 "The connection dropped. The thread may still be rewinding: check it before sending anything.",
             );
         }
-        for composer in self.give_back_all() {
+        for composer in self.give_back_lost() {
             self.dropped(
                 &composer,
                 "The connection dropped while sending: your message is back in the composer. Check the thread before sending it again.",

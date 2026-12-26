@@ -180,11 +180,14 @@ impl Questions {
     }
 
     /// Whether the answers to `request` arrived will never be known: they are
-    /// the user's again, with that doubt.
-    pub(crate) fn unconfirmed(&mut self, request: &str) {
+    /// the user's again, with that doubt. Whether there are any.
+    pub(crate) fn unconfirmed(&mut self, request: &str) -> bool {
+        let mut any = false;
         for answers in self.of_request(request) {
             answers.unconfirmed |= std::mem::take(&mut answers.sent);
+            any |= answers.unconfirmed;
         }
+        any
     }
 
     /// The server took the answers to `request`.

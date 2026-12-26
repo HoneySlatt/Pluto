@@ -74,6 +74,7 @@ import app.pluto.core.Changes
 import app.pluto.core.ImageRef
 import app.pluto.core.Item
 import app.pluto.core.QuestionCard
+import app.pluto.core.SendingMessage
 import app.pluto.core.Target
 import app.pluto.core.ThreadView
 import app.pluto.core.Work
@@ -129,7 +130,7 @@ private fun Header(id: String, view: ThreadView, page: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (page) DiscIcon("chevron-left", "Back") { nav.back() } else DiscIcon("menu", "Open threads") { nav.openDrawer() }
+        if (page) DiscIcon("chevron-left", "Back") { nav.back() } else Threads(id)
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             T(view.title, 16f, weight = FontWeight.SemiBold, lines = 1, line = 1.4f)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -148,6 +149,28 @@ private fun Header(id: String, view: ThreadView, page: Boolean) {
             }
         }
         DiscIcon("ellipsis-vertical", "Thread actions", enabled = view.listed) { nav.openSheet(Sheet.ThreadMenu(id)) }
+    }
+}
+
+// The drawer's button, with a dot while another conversation waits for you.
+@Composable
+private fun Threads(id: String) {
+    val model = LocalModel.current
+    val waits = remember(model.revision, id) { model.core.waiting().any { it.thread != id } }
+    Box {
+        DiscIcon("menu", if (waits) "Open threads, one waits for you" else "Open threads") { model.nav.openDrawer() }
+        if (waits) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(P.canvas)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(P.warning),
+            )
+        }
     }
 }
 
@@ -229,6 +252,14 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
                     }
                 }
             }
+            for (message in view.sending.asReversed()) {
+                // The row it becomes once the conversation holds it: the message stays in place.
+                item(key = message.row) {
+                    Box(Modifier.animateItem(fadeInSpec = tween(220), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
+                        SendingMessageRow(message)
+                    }
+                }
+            }
             for (item in view.items.asReversed()) {
                 item(key = itemKey(item)) {
                     Box(Modifier.animateItem(fadeInSpec = tween(220), placementSpec = tween(260, easing = Enter), fadeOutSpec = tween(160))) {
@@ -259,7 +290,8 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
                 failure != null && !view.loaded -> item(key = "state") {
                     ThreadState("Could not open this thread", failure, "Retry", view.online) { core.followAgain(id) }
                 }
-                !view.loaded -> item(key = "state") {
+                // A launch that waits says so on its message.
+                !view.loaded && view.sending.none { it.waits } -> item(key = "state") {
                     T(
                         if (view.launching) "Starting…" else "Loading…",
                         15f,
@@ -284,7 +316,7 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
                     .clip(CircleShape)
                     .background(P.overlay)
                     .border(1.dp, P.input, CircleShape)
-                    .tap(label = "Jump to the latest message") { scope.launch { list.animateScrollToItem(0) } },
+                    .tap(name = "Jump to the latest message") { scope.launch { list.animateScrollToItem(0) } },
                 contentAlignment = Alignment.Center,
             ) { Icon("arrow-down", P.text) }
         }
@@ -299,6 +331,7 @@ private fun newestKey(view: ThreadView): String? =
         ?: view.secrets.lastOrNull()?.let { "s:${it.id}" }
         ?: view.questions.lastOrNull()?.let { "q:${it.requestId}" }
         ?: view.approvals.lastOrNull()?.let { "p:${it.requestId}" }
+        ?: view.sending.lastOrNull()?.row
         ?: view.items.lastOrNull()?.let(::itemKey)
 
 private fun itemKey(item: Item): String = when (item) {
@@ -510,6 +543,43 @@ internal fun rememberImage(key: String, name: String, fetch: () -> ByteArray?): 
     return image
 }
 
+// A message that the server has not confirmed: fainter than one that is
+// sent. Once its connection was cut or its receipt is late, it says that it
+// waits, and can be taken back.
+@Composable
+private fun SendingMessageRow(message: SendingMessage) {
+    val core = LocalModel.current.core
+    Column(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 16.dp), horizontalAlignment = Alignment.End) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+            val shape = RoundedCornerShape(24.dp, 24.dp, 8.dp, 24.dp)
+            Column(
+                Modifier
+                    .widthIn(max = maxWidth * .86f)
+                    .alpha(.6f)
+                    .clip(shape)
+                    .background(P.message)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+            ) {
+                if (message.text.isNotEmpty()) T(message.text, 16f)
+                message.attachments?.let { T(it, 14f, P.muted2) }
+            }
+        }
+        Row(
+            Modifier.heightIn(min = 40.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (message.waits) {
+                Icon("clock", P.muted, size = 14.dp)
+                T("Waiting for the server", 13f, P.muted)
+                TextBtn("Take back") { core.takeBack(message.key) }
+            } else {
+                T("Sending…", 13f, P.muted)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserMessage(item: Item.User) {
@@ -580,7 +650,7 @@ private fun AttachmentImage(image: ImageRef, modifier: Modifier) {
         modifier
             .aspectRatio(4f / 3f)
             .card(P.chip, shape)
-            .then(if (viewed != null) Modifier.tap(label = "Open ${image.name}") { model.viewer = viewed } else Modifier),
+            .then(if (viewed != null) Modifier.tap(name = "Open ${image.name}") { model.viewer = viewed } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
@@ -607,7 +677,7 @@ private fun GeneratedImage(thread: String, path: String) {
             .fillMaxWidth()
             .then(if (bitmap != null) Modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height) else Modifier.aspectRatio(1f))
             .card(P.chip, shape)
-            .then(if (viewed != null) Modifier.tap(label = "Open $name") { model.viewer = viewed } else Modifier),
+            .then(if (viewed != null) Modifier.tap(name = "Open $name") { model.viewer = viewed } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {

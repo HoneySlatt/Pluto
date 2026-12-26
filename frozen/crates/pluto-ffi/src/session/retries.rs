@@ -516,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_while_sending_gives_back_and_tries_again() {
+    fn a_drop_while_sending_keeps_the_message_and_tries_again() {
         let core = core();
         core.set_network(WIFI);
         let server = online(&core);
@@ -528,7 +528,8 @@ mod tests {
         });
         server.hangs_up(&core);
         let app = core.hub.lock();
-        assert_eq!(app.session.unsent["t"], ["hi"]);
+        // It goes again by itself (`sent_once.rs`).
+        assert!(app.session.unsent.is_empty());
         assert!(app.session.replies["asked"].is_err());
         drop(app);
         assert!(core.take_retry_wait().is_some());

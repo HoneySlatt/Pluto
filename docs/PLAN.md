@@ -29,7 +29,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **The chat's foundations are planned**, by a design session of 2026-12-26: built before uwui
   ([ADR-0114](adr/0114-the-chats-foundations-before-uwui.md)), in the milestones CH1 to CH5 of
   [The chat](chat.md).
-- **The order, decided by the owner**: CH1, done; A1 and A2; PH1; A3. Then two agents at once: CH2, CH3,
+- **The order, decided by the owner**: CH1 and PH1, done; the end of A1 and A2; A3. Then two agents at once: CH2, CH3,
   CH4, DW3, CH5, DW4 for one, PH2, PH3, PH4 for the other, PH4 never beside CH4. PH5 last.
 - **Design sessions**, which build nothing: the desktop's interface, then the phone's, both made with
   Pluto's design tool. An agent that drives the owner's computer is decided and waits for Yuna and
@@ -68,7 +68,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 | [DW3](design-and-web.md#dw3--versions-comments-export-the-list-of-designs-2-sessions) | Versions, comments, export, the list of designs | Planned |
 | [CH5](chat.md#ch5--research-whose-quotes-are-checked-2-sessions-both) | Research whose quotes are checked | Planned, after DW3 |
 | [DW4](design-and-web.md#dw4--three-directions-1-session) | Three directions proposed, one kept | Planned |
-| [PH1](mobile.md#ph1--sent-once-opened-light-1-to-2-sessions-core-and-app) | A message is sent once, the phone opens light, what waits shows in one place | In progress, before A3 |
+| [PH1](mobile.md#ph1--sent-once-opened-light-1-to-2-sessions-core-and-app) | A message is sent once, the phone opens light, what waits shows in one place | Done; the owner's phone has it at A3 |
 | [PH2](mobile.md#ph2--the-computer-reached-from-outside-2-sessions) | The phone reaches the computer from outside | Planned after A3; the owner's trial first |
 | [PH3](mobile.md#ph3--alerts-that-arrive-2-sessions-server-and-app) | Alerts pushed by the server | Planned after A3 |
 | [PH4](mobile.md#ph4--read-and-prepared-without-the-computer-2-to-3-sessions-core-and-app) | Reading and preparing without the computer | Planned, never beside CH4 |

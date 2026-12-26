@@ -202,7 +202,7 @@ private fun Remove(composer: String, attachment: AttachmentView, modifier: Modif
             .clip(CircleShape)
             .background(P.overlay)
             .border(1.dp, P.input, CircleShape)
-            .tap(label = "Remove ${attachment.name}") {
+            .tap(name = "Remove ${attachment.name}") {
                 thumbnails.remove(attachment.id)
                 core.detach(composer, attachment.id)
             },

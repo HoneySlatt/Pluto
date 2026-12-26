@@ -201,7 +201,7 @@ impl App {
                 true,
                 &crate::ui::composer::Mode::Normal,
             );
-        } else if !self.chat_mode() {
+        } else if !self.waiting_launch(ui, body) && !self.chat_mode() {
             self.empty_state(ui, body);
         }
     }
@@ -2012,8 +2012,7 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.chat_versions.editing = Some((message.id.clone(), message.text.clone()));
-                    self.chat_versions.focus_editor = true;
+                    self.edit_message(&message.id, &message.text);
                 }
                 meta_right = edit.left() - 4.0;
             }

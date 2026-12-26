@@ -54,7 +54,11 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - T3 waits five seconds, or for a monitor's end, before it notifies the end of a run that background
   work woke; Pluto and its Android app notify at once.
 - An open terminal's Ctrl+V pastes on Linux, where T3's leaves it to the program.
-- The Android app still says that a thread could not start when only the receipt is late.
+- The upload of images or a new thread that the server never answers waits for a cut or for "Take
+  back", and holds what is written after it in its thread.
+- Messages that wait for the server live in memory: the desktop writes them back as drafts when it
+  closes, Android stopping the app loses them. A secret, a link's answer or the deletion of a
+  temporary chat that a cut took is not sent again.
 - `checkpoint_rollback_row` in the desktop client's `ui/chat.rs` is dead: the timeline skips every
   checkpoint item.
 - `frozen/deny.toml` ignores eight advisories of unmaintained crates with no maintained release
@@ -275,7 +279,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   a turn of its own, where T3 folds it into the turn that launched the subagent.
 - "Fork from this response" is not offered under a turn that only sent a text; `/fork` works.
 - A turn's diff over 10 MB comes cut from the server, and neither app says so; T3's web app does.
-- The phone's lists do not show a failed thread or a usage limit, and it cannot ask for a new title.
+- The phone's lists do not show a failed thread, and it cannot ask for a new title. What waits names the
+  kind of request, not its content. Older threads are searched by title only.
+- The check of the names for screen readers (`NamesTest.kt`) reads the sources: it skips text fields
+  and selected states.
 - The alarm that wakes the phone for a finished thread has never run on a phone. After a restart the
   phone remembers only the last request told per thread: an earlier one that comes back is told again.
 - A damaged file of the chat space that holds bytes that are no text, or over 1 MB, cannot be copied
@@ -294,9 +301,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 - A message search that the server refuses shows as nothing found.
 - A terminal left open in a chat keeps running on the server, unseen, until the chat is deleted.
 - After a restart, a chat that only ever asked for images goes on with a new chat's default model.
-- A version of a chat whose message may or may not have arrived when the connection dropped stays in
-  the list on a server without `sideChats`; one launched just before the client is killed shows as a
-  separate chat.
+- A version of a chat taken back while its message may have arrived stays in the list on a server
+  without `sideChats`; one launched just before the client is killed shows as a separate chat, one
+  killed between its fork and its message stays, cut short, and the text of one that waits is lost
+  with the client, as that of any message being edited.
 
 ## The server
 

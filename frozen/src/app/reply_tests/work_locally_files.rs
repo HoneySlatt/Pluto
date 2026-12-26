@@ -447,11 +447,7 @@ fn a_file_past_the_servers_limit_is_refused_at_once() {
 /// them again.
 #[test]
 fn a_refused_message_leaves_no_upload() {
-    let refusals = [
-        "Provider instance codex is disabled",
-        NO_RECEIPT,
-        THREAD_ID_TAKEN,
-    ];
+    let refusals = ["Provider instance codex is disabled", THREAD_ID_TAKEN];
     for refusal in refusals {
         let (mut server, mut desk) = two_files();
         server.refuses = Some(refusal);
@@ -551,10 +547,11 @@ fn a_transfer_that_outlives_the_connection_is_deleted() {
     }
 }
 
-/// The message left with its files: the server had it or not, the next press makes no second one.
+/// The message left with its files: the server had it or not, the same launch goes again by itself
+/// with the same uploads, that the server copied.
 #[test]
 fn a_launch_that_the_connection_took_goes_once() {
-    for (arrives, listed, launches) in [(true, false, 2), (true, true, 1), (false, false, 1)] {
+    for (arrives, listed, launches) in [(true, false, 2), (true, true, 2), (false, false, 1)] {
         let (mut server, mut desk) = two_files();
         press(&mut desk, LABEL);
         serve_until(&mut server, &mut desk, |server, desk| {
@@ -563,28 +560,22 @@ fn a_launch_that_the_connection_took_goes_once() {
         if arrives {
             server.take(&mut desk);
         }
-        server.lags = true;
+        server.lags = !listed;
         drop_connection(&mut desk);
         assert_eq!(toasts(&mut desk), [""; 0], "it may be there");
+        assert_eq!(server.files.uploads().len(), 2, "it still needs them");
         come_back(&mut desk);
-        server.serve(&mut desk);
-        assert_eq!(server.files.uploads(), [""; 0]);
-        // The list does not say that it is there, or says so while the files go again.
-        stays(&desk);
-        press(&mut desk, LABEL);
-        serve_until(&mut server, &mut desk, |server, _| {
-            server.files.uploads().len() == 1
-        });
-        server.lags = !listed;
         serve_until(&mut server, &mut desk, |_, desk| {
             shown(desk).as_deref() == Some("local:a-r")
         });
         server.serve(&mut desk);
         assert_eq!(server.ran(), [("local:a-r", "Fix a")]);
         assert_eq!(server.launches.len(), launches);
-        if listed {
-            assert_eq!(server.files.uploads(), [""; 0], "for nothing");
-        }
+        let first = &server.launches[0];
+        assert!(server.launches.iter().all(|launch| launch == first));
+        let log = server.files.shelf().log.clone();
+        let announced = log.iter().filter(|step| step.starts_with("announce"));
+        assert_eq!(announced.count(), 2, "uploaded once: {log:?}");
     }
 }
 

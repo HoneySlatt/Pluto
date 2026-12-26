@@ -20,34 +20,64 @@ fn drafts(desk: &mut Desk) -> Vec<(String, String, Option<String>)> {
         .collect()
 }
 
-/// No receipt in time is no refusal: the agent may have the answer.
+/// No receipt in time is no refusal: the agent may have the answer. It goes again as long as the
+/// question waits.
 #[test]
 fn an_answer_whose_receipt_is_late_is_not_called_unsent() {
+    let mut desk = Desk::new();
+    let sent = desk.answer_name("pluto");
+    desk.list_again(true);
+    desk.answer(&sent, Some(NO_RECEIPT));
+    assert!(!desk.shows(NO_RECEIPT), "{:?}", desk.texts());
+    assert_eq!(
+        desk.commands_of("runtime-request.respond"),
+        std::slice::from_ref(&sent)
+    );
+
     for (failure, wanted) in [
-        (NO_RECEIPT, "Your answer may have reached the agent"),
-        ("Refused.", "The question ended before your answer was sent"),
+        (None, "Your answer may have reached the agent"),
+        (
+            Some("Refused."),
+            "The question ended before your answer was sent",
+        ),
     ] {
         let mut desk = Desk::new();
         let sent = desk.answer_name("pluto");
-        desk.answer(&sent, Some(failure));
-        assert!(desk.shows(failure));
+        match failure {
+            Some(failure) => {
+                desk.answer(&sent, Some(failure));
+                assert!(desk.shows(failure));
+            }
+            None => {
+                desk.list_again(false);
+                desk.answer(&sent, Some(NO_RECEIPT));
+                assert_eq!(
+                    desk.commands_of("runtime-request.respond"),
+                    [] as [Value; 0]
+                );
+            }
+        }
         desk.question_is("resolved");
         assert_eq!(desk.app().composer, "pluto");
-        assert!(desk.shows(wanted), "{failure}: {:?}", desk.texts());
+        assert!(desk.shows(wanted), "{failure:?}: {:?}", desk.texts());
     }
 }
 
+/// It goes again, as it was, and says nothing of it; its text comes back when it is refused.
 #[test]
 fn a_message_whose_receipt_is_late_is_not_called_unsent() {
-    for (failure, unsent) in [(NO_RECEIPT, false), ("Refused.", true)] {
-        let mut desk = Desk::new();
-        desk.send("for a");
-        let sent = desk.commands_of("message.dispatch");
-        desk.answer(&sent[0], Some(failure));
-        assert_eq!(desk.shows("Message not sent"), unsent, "{failure}");
-        assert!(desk.shows(&format!("{failure} Your text is back in the composer.")));
-        assert_eq!(desk.app().composer, "for a");
-    }
+    let mut desk = Desk::new();
+    desk.send("for a");
+    let sent = desk.commands_of("message.dispatch");
+    desk.answer(&sent[0], Some(NO_RECEIPT));
+    assert!(!desk.shows("Message not sent"));
+    assert!(!desk.shows("Your text is back"), "{:?}", desk.texts());
+    assert_eq!(desk.app().composer, "");
+    assert_eq!(desk.commands_of("message.dispatch"), sent);
+    desk.answer(&sent[0], Some("Refused."));
+    assert!(desk.shows("Message not sent"));
+    assert!(desk.shows("Refused. Your text is back in the composer."));
+    assert_eq!(desk.app().composer, "for a");
 
     let mut desk = Desk::new();
     desk.app().start_draft(Some("p".into()));
@@ -55,10 +85,17 @@ fn a_message_whose_receipt_is_late_is_not_called_unsent() {
     desk.send("a new task");
     let launch = desk.requests();
     let launch = launch.iter().find(|(key, ..)| key.starts_with("launch:"));
-    let key = launch.expect("a launch").0.clone();
-    desk.receive(Event::Failed(Route::Rpc(key), NO_RECEIPT.into()));
+    let launch = launch.expect("a launch").clone();
+    let route = Route::Rpc(launch.0.clone());
+    desk.receive(Event::Failed(route.clone(), NO_RECEIPT.into()));
     assert!(!desk.shows("Could not start the thread"));
-    assert!(desk.shows(NO_RECEIPT), "{:?}", desk.texts());
+    assert!(!desk.shows(NO_RECEIPT), "{:?}", desk.texts());
+    assert!(!desk.requests().contains(&launch), "it may be under way");
+    desk.drop_connection();
+    assert!(!desk.shows("Could not start the thread"));
+    assert!(desk.requests().contains(&launch), "the same launch again");
+    desk.receive(Event::Failed(route, "Refused.".into()));
+    assert!(desk.shows("Could not start the thread"));
     assert_eq!(desk.app().composer, "a new task");
 }
 

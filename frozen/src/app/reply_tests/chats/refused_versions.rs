@@ -112,40 +112,43 @@ fn a_fork_refused_leaves_the_reader_in_the_chat() {
 #[test]
 fn a_version_without_its_message_does_not_stay() {
     enum Lost {
-        Message(&'static str),
-        Connection { forked: bool },
+        Refused,
+        TakenBackAtTheFork,
+        TakenBack,
     }
     for (lost, why, sure) in [
-        (Lost::Message("the agent is gone"), "agent is gone", true),
-        (Lost::Message(NO_RECEIPT), "No receipt received", false),
-        (
-            Lost::Connection { forked: false },
-            "The connection dropped",
-            true,
-        ),
-        (
-            Lost::Connection { forked: true },
-            "The connection dropped",
-            false,
-        ),
+        (Lost::Refused, "agent is gone", true),
+        (Lost::TakenBackAtTheFork, "Back in its editor", true),
+        (Lost::TakenBack, "Back in its editor", false),
     ] {
         for checks in [true, false] {
             let mut desk = editing("other words");
             desk.click("Send");
             let fork = command(&mut desk, "thread.fork");
             let version = fork["targetThreadId"].as_str().expect("a chat").to_owned();
-            if !matches!(lost, Lost::Connection { forked: false }) {
+            if matches!(lost, Lost::TakenBackAtTheFork) {
+                desk.receive(Event::Disconnected("gone".into()));
+                desk.click("Take back");
+                desk.connect();
+                desk.steps(3);
+                // Neither the chat nor its message goes any more.
+                assert_eq!(desk.commands(), [] as [Value; 0]);
+            } else {
                 desk.answer(&fork, None);
                 let message = command(&mut desk, "message.dispatch");
                 assert_eq!(message["threadId"], version);
-                if let Lost::Message(error) = &lost {
-                    desk.answer(&message, Some(error));
+                if matches!(lost, Lost::Refused) {
+                    desk.answer(&message, Some("the agent is gone"));
+                } else {
+                    desk.receive(Event::Disconnected("gone".into()));
+                    desk.click("Take back");
+                    desk.connect();
+                    desk.steps(3);
+                    assert!(desk.commands_of("message.dispatch").is_empty());
                 }
             }
-            if let Lost::Connection { .. } = lost {
-                desk.drop_connection();
-            }
             stayed(&mut desk, "other words", why);
+            assert!(desk.shows("Send"), "{why}: {:?}", desk.texts());
             assert!(desk.commands_of("thread.delete").is_empty(), "{why}");
             listed(&mut desk, &version, checks);
             let deleted: Vec<(Value, Value)> = desk
@@ -161,6 +164,45 @@ fn a_version_without_its_message_does_not_stay() {
             assert_eq!(deleted, wanted, "{why}, {checks}");
             assert_eq!(desk.app().selected.as_deref(), Some("k"));
         }
+    }
+}
+
+/// Its message goes again by itself, the same: the version is made once, stays in the lists, and
+/// opens when the server has it.
+#[test]
+fn a_version_whose_message_has_no_receipt_waits_and_opens() {
+    for cut in [true, false] {
+        let mut desk = editing("other words");
+        desk.click("Send");
+        let fork = command(&mut desk, "thread.fork");
+        let version = fork["targetThreadId"].as_str().expect("a chat").to_owned();
+        desk.answer(&fork, None);
+        let message = command(&mut desk, "message.dispatch");
+        if cut {
+            desk.receive(Event::Disconnected("gone".into()));
+            assert!(desk.shows("Waits for the server"), "{:?}", desk.texts());
+            desk.picture("chat-version-waits");
+            desk.connect();
+            desk.steps(3);
+        } else {
+            desk.answer(&message, Some(NO_RECEIPT));
+        }
+        assert_eq!(command(&mut desk, "message.dispatch"), message, "{cut}");
+        assert!(desk.shows("Waits for the server"), "{:?}", desk.texts());
+        assert_eq!(desk.app().selected.as_deref(), Some("k"));
+        listed(&mut desk, &version, true);
+        // Nothing else is made of it meanwhile, and its editor keeps what was sent.
+        desk.app().branch_message("u3", "more words");
+        desk.app().edit_message("u3", "third");
+        desk.app().edit_message("u2", "second");
+        desk.steps(2);
+        assert!(desk.commands().is_empty(), "{cut}");
+        let kept = desk.app().chat_versions.editing.clone();
+        assert_eq!(kept, Some(("u2".into(), "other words".into())));
+        desk.answer(&message, None);
+        assert_eq!(desk.app().selected.as_deref(), Some(version.as_str()));
+        assert_eq!(desk.app().chat_versions.editing, None);
+        assert!(desk.commands_of("thread.delete").is_empty(), "{cut}");
     }
 }
 
@@ -183,33 +225,106 @@ fn a_new_first_question_refused_leaves_the_reader_in_the_chat() {
     assert_eq!(versions_saved(&mut desk, json!({})), json!({other: "k"}));
 }
 
-/// Whatever was on its way when the connection dropped, the reader has their text, and can go on.
+/// A fork on its way when the connection drops, or that the server is slow to make, goes again by
+/// itself, the same, then its message: the version is made once.
 #[test]
 fn a_connection_that_drops_takes_no_text_with_it() {
-    for step in ["fork", "launch"] {
-        let mut desk = on(talks());
-        let message = if step == "launch" { "u1" } else { "u2" };
-        edit(&mut desk, message, "other words");
+    for cut in [true, false] {
+        let mut desk = editing("other words");
         desk.click("Send");
-        let started = (step == "launch").then(|| launch(&mut desk).1);
-        assert!(started.is_some() || !desk.sent().is_empty());
-        desk.drop_connection();
-        stayed(&mut desk, "other words", "The connection dropped");
-        desk.steps(1);
-        if let Some(chat) = started {
-            // The server may have made it: it is no chat of its own.
-            assert_eq!(versions_saved(&mut desk, json!({})), json!({chat: "k"}));
+        let fork = command(&mut desk, "thread.fork");
+        if cut {
+            desk.drop_connection();
+        } else {
+            desk.answer(&fork, Some(NO_RECEIPT));
         }
-        desk.sent();
-        // The fork, if it was made, has no message.
+        assert_eq!(desk.app().toasts.titles(), [] as [&str; 0], "{cut}");
+        assert!(desk.shows("Waits for the server"), "{:?}", desk.texts());
+        assert!(desk.shows("other words"), "{:?}", desk.texts());
+        assert_eq!(command(&mut desk, "thread.fork"), fork, "{cut}");
+        desk.answer(&fork, None);
+        let message = command(&mut desk, "message.dispatch");
+        assert_eq!(message["threadId"], fork["targetThreadId"]);
+        assert_eq!(message["text"], "other words");
+        assert_eq!(desk.app().selected.as_deref(), Some("k"));
+        desk.answer(&message, None);
+        assert_eq!(desk.app().selected.as_deref(), message["threadId"].as_str());
+        assert!(desk.commands_of("thread.fork").is_empty(), "{cut}");
+    }
+}
+
+/// The version that waited comes at a time its reader does not expect: it does not take them from
+/// what they write meanwhile.
+#[test]
+fn a_version_that_waited_leaves_its_reader_to_what_they_write() {
+    for (waited, written, opens) in [
+        (true, "", true),
+        (true, "a next question", false),
+        (false, "a next question", true),
+    ] {
+        let case = format!("{waited}, {written:?}");
+        let mut desk = editing("other words");
         desk.click("Send");
-        let sent = desk.sent().into_iter();
-        let turn = |action: &Action| match action {
-            Action::Dispatch(command) => command["type"] == "thread.fork",
-            Action::Request { method, .. } => *method == "orchestration.launchThread",
-            _ => false,
-        };
-        assert_eq!(sent.filter(turn).count(), 1, "{step}");
+        let fork = command(&mut desk, "thread.fork");
+        let version = fork["targetThreadId"].as_str().expect("a chat").to_owned();
+        if waited {
+            desk.drop_connection();
+        }
+        desk.answer(&fork, None);
+        let message = command(&mut desk, "message.dispatch");
+        listed(&mut desk, &version, true);
+        desk.app().composer = written.into();
+        desk.steps(2);
+        desk.answer(&message, None);
+        assert_eq!(desk.app().chat_versions.editing, None, "{case}");
+        if !opens {
+            assert_eq!(desk.app().selected.as_deref(), Some("k"), "{case}");
+            assert_eq!(desk.app().composer, written);
+            assert!(desk.shows("The new version is ready"), "{:?}", desk.texts());
+            desk.click("Open");
+        }
+        assert_eq!(
+            desk.app().selected.as_deref(),
+            Some(version.as_str()),
+            "{case}"
+        );
+        desk.select("k");
+        assert_eq!(desk.app().composer, written, "{case}");
+    }
+}
+
+/// A new first question goes again by itself, as the same chat; taken back, it may be one all the
+/// same, which is no chat of its own.
+#[test]
+fn a_new_first_question_waits_for_the_server() {
+    for taken_back in [false, true] {
+        let mut desk = on(talks());
+        edit(&mut desk, "u1", "other words");
+        desk.click("Send");
+        let sent = launch(&mut desk);
+        desk.receive(Event::Disconnected("gone".into()));
+        assert!(desk.shows("Waits for the server"), "{:?}", desk.texts());
+        if taken_back {
+            desk.click("Take back");
+            stayed(&mut desk, "other words", "Back in its editor");
+        }
+        desk.connect();
+        desk.steps(3);
+        let mut launched = desk.requests();
+        launched.retain(|(_, method, _)| *method == "orchestration.launchThread");
+        let (key, chat) = sent;
+        if taken_back {
+            assert_eq!(launched, []);
+        } else {
+            assert_eq!(launched.len(), 1);
+            assert_eq!(
+                (&launched[0].0, &launched[0].2["threadId"]),
+                (&key, &json!(chat))
+            );
+            desk.receive(Event::Data(Route::Rpc(key), json!({})));
+            assert_eq!(desk.app().selected.as_deref(), Some(chat.as_str()));
+        }
+        assert_eq!(versions_saved(&mut desk, json!({})), json!({chat: "k"}));
     }
 }
 

@@ -1,10 +1,9 @@
 package app.pluto.mobile.ui
 
-// The drawer (`#drawer`, Grok's second screen): the connection header, the
-// menu (Projects or Memory, Scheduled tasks, Usage), then Code's "Needs
-// you" (threads waiting on an approval or an answer), Threads and Settled,
-// or Chat's chats by day; Search, Settings and New at the bottom. The list
-// pulls down to refresh.
+// The drawer (`#drawer`, Grok's second screen): the connection header, what
+// waits for you in both places, the menu (Projects or Memory, Scheduled
+// tasks, Usage), then Code's Threads and Settled, or Chat's chats by day;
+// Search, Settings and New at the bottom. The list pulls down to refresh.
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -55,11 +54,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import app.pluto.core.Dot
 import app.pluto.core.DrawerView
+import app.pluto.core.OlderThreads
 import app.pluto.core.ThreadRow
 import app.pluto.mobile.LocalModel
 import app.pluto.mobile.Model
@@ -98,7 +97,6 @@ fun Drawer(open: Boolean) {
     val nav = model.nav
     val core = model.core
     var query by rememberSaveable { mutableStateOf("") }
-    var attentionOpen by rememberSaveable { mutableStateOf(true) }
     var threadsOpen by rememberSaveable { mutableStateOf(true) }
     var settledOpen by rememberSaveable { mutableStateOf(false) }
     // The times move on while it is open.
@@ -112,6 +110,12 @@ fun Drawer(open: Boolean) {
     // Closed, it does not follow every event.
     val revision = if (open) model.revision else -1
     val view = remember(revision, query, minute) { core.drawer(query) }
+    val waiting = rememberWaiting(revision, open)
+    // The server searches the older threads, once the typing rests.
+    LaunchedEffect(query, view.chat) {
+        if (query.isNotBlank()) delay(200)
+        core.searchOlder(query)
+    }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val pull = remember { Animatable(0f) }
@@ -185,11 +189,15 @@ fun Drawer(open: Boolean) {
                     state = list,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 24.dp),
                 ) {
-                    if (query.isBlank()) item(key = "menu") { Menu(view) }
+                    if (query.isBlank()) {
+                        if (waiting.isNotEmpty()) item(key = "waiting") { WaitingTitle(waiting.size) }
+                        for (row in waiting) item(key = "w:${row.thread}") { Box(Modifier.animateItem()) { Waiting(row) } }
+                        item(key = "menu") { Menu(view) }
+                    }
                     content(
                         view,
                         query,
-                        attentionOpen to { attentionOpen = !attentionOpen },
+                        open,
                         threadsOpen to { threadsOpen = !threadsOpen },
                         settledOpen to { settledOpen = !settledOpen },
                     )
@@ -294,29 +302,37 @@ private fun MenuRow(icon: String, label: String, count: String? = null, onClick:
 private fun LazyListScope.content(
     view: DrawerView,
     query: String,
-    attention: Pair<Boolean, () -> Unit>,
+    open: Boolean,
     threads: Pair<Boolean, () -> Unit>,
     settled: Pair<Boolean, () -> Unit>,
 ) {
     when {
         !view.listed -> item(key = "loading") { Note("Loading…") }
-        view.chat -> for (day in view.days) {
-            item(key = "day:${day.label}") { Section(day.label, null, null) }
-            for (row in day.rows) item(key = row.id) { Box(Modifier.animateItem()) { TRow(row, view) } }
+        view.chat -> {
+            for (day in view.days) {
+                item(key = "day:${day.label}") { Section(day.label, null, null) }
+                for (row in day.rows) item(key = row.id) { Box(Modifier.animateItem()) { TRow(row, view) } }
+            }
+            view.older?.let { item(key = "older:chat") { Older(it, open) } }
         }
         else -> {
-            if (view.attention.isNotEmpty()) {
-                item(key = "s:attention") { Section("Needs you", attention.first, attention.second) }
-                if (attention.first) for (row in view.attention) item(key = "a:${row.id}") { Box(Modifier.animateItem()) { AttentionRow(row) } }
-            }
             item(key = "s:threads") { Section("Threads", threads.first, threads.second) }
-            if (threads.first) for (row in view.active) item(key = row.id) { Box(Modifier.animateItem()) { TRow(row, view) } }
-            if (view.settled.isNotEmpty()) {
-                item(key = "s:settled") { Section("Settled (${view.settled.size})", settled.first, settled.second) }
-                if (settled.first) for (row in view.settled) item(key = row.id) { Box(Modifier.animateItem()) { TRow(row, view) } }
+            if (threads.first) for (row in view.attention + view.active) item(key = row.id) { Box(Modifier.animateItem()) { TRow(row, view) } }
+            if (view.settledCount > 0u) {
+                // A search shows what it found in there.
+                val searches = query.isNotBlank()
+                val label = "Settled (${view.settledCount})"
+                item(key = "s:settled") {
+                    if (searches) Section(label, null, null) else Section(label, settled.first, settled.second)
+                }
+                if (searches || settled.first) {
+                    for (row in view.settled) item(key = row.id) { Box(Modifier.animateItem()) { TRow(row, view) } }
+                    view.older?.let { item(key = "older:code") { Older(it, open) } }
+                }
             }
         }
     }
+    if (view.searching) item(key = "searching") { Note("Searching the older threads…") }
     if (view.listed && view.empty) {
         item(key = "empty") {
             Note(
@@ -327,6 +343,26 @@ private fun LazyListScope.content(
                 },
             )
         }
+    }
+}
+
+// Where the list goes on: seen, it asks for the next page.
+@Composable
+private fun Older(older: OlderThreads, open: Boolean) {
+    val core = LocalModel.current.core
+    val asks = open && older.ready && !older.failed
+    LaunchedEffect(older.page, asks) { if (asks) core.loadOlder(null) }
+    if (older.failed) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            T("Could not load the ${older.left} older threads", 15f, P.muted, modifier = Modifier.weight(1f))
+            Btn("Try again", enabled = older.ready, height = 40.dp, fontSize = 14f) { core.loadOlder(null) }
+        }
+    } else {
+        Note("${older.left} older threads…")
     }
 }
 
@@ -413,61 +449,11 @@ private fun TRow(row: ThreadRow, view: DrawerView) {
             }
         }
         Box(
-            Modifier.offset(y = (-4).dp).size(44.dp).clip(CircleShape).tap(label = "Actions for ${row.title}") {
+            Modifier.offset(y = (-4).dp).size(44.dp).clip(CircleShape).tap(name = "Actions for ${row.title}") {
                 nav.openSheet(Sheet.ThreadMenu(row.id))
             },
             contentAlignment = Alignment.Center,
         ) { Icon("ellipsis-vertical", P.muted) }
-    }
-}
-
-// A "Needs you" row (Grok's "Bots" block): the project disc with its pip,
-// the title, the status and what is asked.
-@Composable
-private fun AttentionRow(row: ThreadRow) {
-    val nav = LocalModel.current.nav
-    val approval = row.status == "approval"
-    val tone = if (approval) P.warning else P.info
-    val interaction = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .pressRow(interaction)
-            .tap(interaction = interaction) { nav.openThread(row.id) }
-            .padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(Modifier.size(48.dp)) {
-            Box(
-                Modifier.size(48.dp).clip(CircleShape).background(tone.copy(alpha = .1f)),
-                contentAlignment = Alignment.Center,
-            ) { row.project?.let { ProjectBadge(it, BadgeAttention) } }
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(P.sidebar)
-                    .padding(2.dp)
-                    .clip(CircleShape)
-                    .background(tone),
-                contentAlignment = Alignment.Center,
-            ) { T(if (approval) "!" else "?", 11f, P.accentFg, FontWeight.Bold, line = 1f, align = TextAlign.Center) }
-        }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                T(row.title, 17f, weight = FontWeight.Medium, line = 1.35f, lines = 1, modifier = Modifier.weight(1f))
-                T(if (approval) "Approval" else "Input", 13f, tone, FontWeight.Medium, lines = 1)
-            }
-            T(
-                if (approval) "Waiting for your approval" else "Waiting for your input",
-                15f,
-                P.muted2,
-                lines = 1,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
     }
 }
 

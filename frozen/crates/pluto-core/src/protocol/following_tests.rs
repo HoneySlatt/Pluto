@@ -7,14 +7,14 @@ const SOON: Duration = Duration::from_secs(10);
 
 /// A server on this computer that synchronizes, then says each frame it receives and sends each
 /// one it is given.
-struct Server {
-    connection: Connection,
+pub(super) struct Server {
+    pub connection: Connection,
     received: mpsc::Receiver<Value>,
     answers: mpsc::Sender<Value>,
 }
 
 impl Server {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
         let port = listener.local_addr().expect("an address").port();
         let (received_in, received) = mpsc::channel();
@@ -76,7 +76,7 @@ impl Server {
     }
 
     /// The next request for `method`: its id and payload.
-    fn request(&self, method: &str) -> Value {
+    pub fn request(&self, method: &str) -> Value {
         loop {
             let frame = self.received.recv_timeout(SOON).expect("a request");
             if frame["tag"] == method {
@@ -124,11 +124,11 @@ impl Server {
         self.answer(json!({"_tag":"Chunk","requestId":request["id"],"values":[value]}));
     }
 
-    fn answer(&self, frame: Value) {
+    pub fn answer(&self, frame: Value) {
         self.answers.send(frame).expect("the server");
     }
 
-    fn event(&self) -> Event {
+    pub fn event(&self) -> Event {
         self.connection.events.recv_timeout(SOON).expect("an event")
     }
 

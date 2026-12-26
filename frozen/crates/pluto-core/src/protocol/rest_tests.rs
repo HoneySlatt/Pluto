@@ -84,6 +84,7 @@ impl Worker {
             run(
                 url,
                 Zeroizing::default(),
+                Listing::default(),
                 inbox,
                 &worker_wake,
                 limits,

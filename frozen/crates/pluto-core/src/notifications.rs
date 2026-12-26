@@ -62,7 +62,7 @@ pub fn row_status(thread: &Thread, visited: Option<&str>) -> Status {
 }
 
 /// `hasUnseenRunFailure`: a time that is missing, or cannot be read, hides no failure.
-fn unseen_failure(run: &RunSummary, visited: Option<&str>) -> bool {
+pub(crate) fn unseen_failure(run: &RunSummary, visited: Option<&str>) -> bool {
     // A run of older data that says no end is dated by its start.
     let failed = run.completed_at.as_deref().or(run.started_at.as_deref());
     let failed = failed.or(run.requested_at.as_deref()).and_then(parse_time);
@@ -273,6 +273,19 @@ impl Scanner {
         self.compare(threads, Some(heard))
     }
 
+    /// Takes `threads` as they are, which the client had not listed before: what they did until now
+    /// is no news.
+    pub fn learn(&mut self, threads: &[Arc<Thread>]) {
+        let mut fresh = Self {
+            lists_asides: self.lists_asides,
+            ..Self::default()
+        };
+        fresh.compare(threads, None);
+        for (id, note) in fresh.previous {
+            self.previous.entry(id).or_insert(note);
+        }
+    }
+
     /// The ends that waited long enough at `now`, and how long the next one still waits. Called
     /// after each scan, where the ones it brings begin to wait, then once that time is over. `now`
     /// is the time since any moment, the same each time; [`Duration::MAX`] ends every wait.
@@ -439,6 +452,32 @@ mod tests {
     }
 
     /// A client that starts again tells what happened while it was not running, once.
+    /// Read late, from a page: only what happens next is told.
+    #[test]
+    fn what_a_thread_did_before_it_was_read_is_no_news() {
+        let ended = thread(
+            "old",
+            Some(("r1", "completed", Some("2026-10-28T10:00:01.000Z"))),
+        );
+        let known = thread("new", Some(("r1", "running", None)));
+        let mut notes = Scanner::default();
+        notes.scan(std::slice::from_ref(&known));
+        let heard = notes.heard();
+        // What it knew better stays: the end of `new` is still to tell.
+        let done = thread(
+            "new",
+            Some(("r1", "completed", Some("2026-10-28T10:00:05.000Z"))),
+        );
+        notes.learn(&[ended.clone(), done.clone()]);
+        let told = |events: Vec<Event>| -> Vec<String> {
+            events.into_iter().map(|event| event.thread_id).collect()
+        };
+        let now = [ended, done.clone()];
+        assert_eq!(told(notes.scan_since(&now, &heard)), ["new"]);
+        let next = thread("old", Some(("r2", "failed", None)));
+        assert_eq!(told(notes.scan(&[next, done])), ["old"]);
+    }
+
     #[test]
     fn what_was_heard_tells_a_new_scanner_what_it_missed() {
         let (before, after) = ("2026-10-28T10:05:00.000Z", "2026-10-28T10:09:00.000Z");

@@ -57,6 +57,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -66,11 +70,14 @@ import app.pluto.core.Badge
 import app.pluto.mobile.LocalModel
 import app.pluto.mobile.R
 
-// A click without ripple; `pressed` reports the finger on it.
+// A click without ripple; `interaction` reports the finger on it. A control
+// without a text of its own has a `name`, which a screen reader says
+// (`NamesTest`); `label` says what the tap does.
 @Composable
 fun Modifier.tap(
     enabled: Boolean = true,
     role: Role = Role.Button,
+    name: String? = null,
     label: String? = null,
     interaction: MutableInteractionSource = remember { MutableInteractionSource() },
     onClick: () -> Unit,
@@ -81,7 +88,7 @@ fun Modifier.tap(
     role = role,
     onClickLabel = label,
     onClick = onClick,
-)
+).then(if (name != null) Modifier.semantics { contentDescription = name } else Modifier)
 
 // Shrinks to `to` while pressed (`:active { transform: scale(…) }`).
 @Composable
@@ -120,7 +127,7 @@ fun Disc(
             .clip(CircleShape)
             .background(fill)
             .border(1.dp, if (on) Color.Transparent else P.border, CircleShape)
-            .tap(enabled = enabled, label = label, interaction = interaction, onClick = onClick),
+            .tap(enabled = enabled, name = label, interaction = interaction, onClick = onClick),
         contentAlignment = Alignment.Center,
         content = content,
     )
@@ -204,7 +211,7 @@ fun Spinner(tint: Color, size: Dp = 22.dp, name: String = "loader-circle") {
 
 // `.toggle`: 52×32, the knob sliding 20dp.
 @Composable
-fun Toggle(checked: Boolean, label: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+fun Toggle(checked: Boolean, label: String, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val x by animateFloatAsState(if (checked) 20f else 0f, tween(180, easing = Ease), label = "knob")
     val track by animateColorAsState(if (checked) P.accent else P.input, tween(180), label = "track")
     val knob by animateColorAsState(if (checked) P.accentFg else P.muted2, tween(180), label = "knob")
@@ -214,7 +221,8 @@ fun Toggle(checked: Boolean, label: String? = null, enabled: Boolean = true, onC
             .size(52.dp, 32.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(track)
-            .tap(enabled = enabled, role = Role.Switch, label = label) {
+            .semantics { toggleableState = ToggleableState(checked) }
+            .tap(enabled = enabled, role = Role.Switch, name = label) {
                 haptic.performHapticFeedback(
                     if (checked) androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff
                     else androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOn,

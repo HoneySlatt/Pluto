@@ -152,7 +152,7 @@ private fun TaskCardView(task: TaskCard) {
                 T(task.modelLabel, 13f, P.muted, lines = 1, modifier = Modifier.weight(1f, fill = false))
                 Grow()
                 Box(
-                    Modifier.size(44.dp).clip(CircleShape).tap(label = "Actions") { nav.openSheet(Sheet.TaskMenu(task.id)) },
+                    Modifier.size(44.dp).clip(CircleShape).tap(name = "Actions for ${task.title}") { nav.openSheet(Sheet.TaskMenu(task.id)) },
                     contentAlignment = Alignment.Center,
                 ) { Icon("ellipsis-vertical", P.muted) }
             }

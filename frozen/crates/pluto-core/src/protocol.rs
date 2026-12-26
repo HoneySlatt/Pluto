@@ -1,6 +1,8 @@
 //! T3 v0.1.0 uses Effect RPC JSON envelopes, not JSON-RPC 2.0, and
 //! orchestration protocol 2 (`ORCHESTRATION_PROTOCOL_QUERY_PARAM`).
 use crate::Repaint;
+use crate::listing::Listing;
+use crate::server_link::may_be_kept;
 use crate::wake::Wake;
 use serde_json::{Value, json};
 use std::{
@@ -33,6 +35,7 @@ pub enum Route {
     },
 }
 
+#[derive(Clone)]
 pub enum Action {
     /// Opens a thread in place of the one selected before, whose
     /// subscription ends unless it is followed too. A followed thread keeps
@@ -200,6 +203,16 @@ type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 impl Connection {
     pub fn open(server: &str, token: Zeroizing<String>, repaint: Repaint) -> Result<Self, String> {
+        Self::open_listing(server, token, repaint, Listing::default())
+    }
+
+    /// The same, for a client that asks for the list of threads by `listing`.
+    pub(crate) fn open_listing(
+        server: &str,
+        token: Zeroizing<String>,
+        repaint: Repaint,
+        listing: Listing,
+    ) -> Result<Self, String> {
         let url = socket_url(server)?;
         let api = Arc::new(Api {
             origin: http_origin(server)?,
@@ -220,7 +233,7 @@ impl Connection {
                     repaint.now();
                     sent
                 };
-                if let Err(error) = run(url, token, inbox, &worker_wake, LIMITS, &emit) {
+                if let Err(error) = run(url, token, listing, inbox, &worker_wake, LIMITS, &emit) {
                     emit(Event::Disconnected(error));
                 }
             })
@@ -561,6 +574,9 @@ fn connect(url: &url::Url, token: &str) -> Result<Socket, String> {
         }
     }
     let tcp = tcp.ok_or("Could not reach the server")?;
+    // An acknowledgement and the request that follows it are two small writes: the second would
+    // wait for the other side's TCP to answer the first, some 40 ms.
+    let _ = tcp.set_nodelay(true);
     tcp.set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|_| "Could not configure the connection")?;
     tcp.set_write_timeout(Some(Duration::from_secs(5)))
@@ -669,6 +685,7 @@ fn request_deadlines(
 fn run(
     url: url::Url,
     token: Zeroizing<String>,
+    listing: Listing,
     inbox: mpsc::Receiver<Action>,
     wake: &Wake,
     limits: Limits,
@@ -686,6 +703,8 @@ fn run(
     // Requests timed for the slow-request notice, and the last list sent.
     let mut watched: BTreeMap<u64, SlowRequest> = BTreeMap::new();
     let mut writes: BTreeSet<u64> = BTreeSet::new();
+    // What the link may keep until its receipt, and send again under the same route.
+    let mut kept: BTreeSet<u64> = BTreeSet::new();
     let mut reported_slow: Vec<SlowRequest> = Vec::new();
     let mut subscribe =
         |socket: &mut Socket, pending: &mut Pending, route, method, payload, stream| {
@@ -714,7 +733,9 @@ fn run(
     let mut probe: Option<Instant> = None;
     loop {
         loop {
-            match inbox.try_recv() {
+            let action = inbox.try_recv();
+            let keeps = action.as_ref().is_ok_and(may_be_kept);
+            match action {
                 // A probe needs no synchronization.
                 Ok(Action::Ping) => {
                     send(&mut socket, json!({"_tag":"Ping"}))?;
@@ -768,7 +789,7 @@ fn run(
                             .as_str()
                             .ok_or("Missing command id")?
                             .to_owned();
-                        subscribe(
+                        let id = subscribe(
                             &mut socket,
                             &mut pending,
                             Route::Command(id),
@@ -776,6 +797,9 @@ fn run(
                             command,
                             false,
                         )?;
+                        if keeps {
+                            kept.insert(id);
+                        }
                     }
                     Action::Request {
                         key,
@@ -792,6 +816,9 @@ fn run(
                         )?;
                         if writes_on_a_forge(method) {
                             writes.insert(id);
+                        }
+                        if keeps {
+                            kept.insert(id);
                         }
                         if let Some(threshold) = slow_threshold(method) {
                             watched.insert(
@@ -878,6 +905,7 @@ fn run(
         // A request no longer pending is no longer watched.
         watched.retain(|id, _| pending.contains_key(id));
         writes.retain(|id| pending.contains_key(id));
+        kept.retain(|id| pending.contains_key(id));
         let slow = slow(&pending, &watched, now);
         if slow != reported_slow {
             reported_slow = slow.clone();
@@ -886,7 +914,14 @@ fn run(
             }
         }
         for (id, stopped) in late(&pending, &watched, &writes, now) {
-            if let Some((route, _)) = pending.remove(&id) {
+            // Its receipt is still heard: the link may send it again meanwhile, and the server,
+            // which may be in the middle of it, is not told to stop.
+            if kept.contains(&id) {
+                if let Some((route, awaited)) = pending.get_mut(&id) {
+                    *awaited = None;
+                    emit(Event::Failed(route.clone(), NO_RECEIPT.into()));
+                }
+            } else if let Some((route, _)) = pending.remove(&id) {
                 emit(Event::Failed(route, NO_RECEIPT.into()));
                 if stopped {
                     send(
@@ -968,7 +1003,7 @@ fn run(
                                         &mut pending,
                                         Route::Shell,
                                         "orchestration.subscribeShell",
-                                        json!({}),
+                                        listing.input(&value["config"]),
                                         true,
                                     )?;
                                     subscribe(
@@ -988,6 +1023,14 @@ fn run(
                         }
                         Some("Exit") => {
                             pending.remove(&id);
+                            if kept.contains(&id) {
+                                if interrupted(&frame["exit"]) {
+                                    emit(Event::Failed(route, STOPPED.into()));
+                                    continue;
+                                }
+                                // The answer to one try is the answer to all.
+                                pending.retain(|_, (other, _)| *other != route);
+                            }
                             if frame["exit"]["_tag"] == "Success" {
                                 if matches!(route, Route::Vcs(_) | Route::Lifecycle) {
                                     continue;
@@ -1051,6 +1094,10 @@ fn run(
 /// Why a request fails when its answer did not come in time. It is no refusal: the server may have
 /// done what was asked.
 pub const NO_RECEIPT: &str = "No receipt received. The operation may have been accepted; check the conversation before retrying.";
+/// The same for what the link may keep, when the server stopped it, as it does when it ends: it said
+/// neither yes nor no, and is no longer at work on it. For the link alone, which tells its client
+/// [`NO_RECEIPT`].
+pub(crate) const STOPPED: &str = "The server stopped before it answered";
 /// What `remote_error` says of a refusal that carries no words.
 pub const UNNAMED_ERROR: &str = "The server rejected the request";
 /// What it says of a new thread whose id the server gave already: the thread is there, or was.
@@ -1061,6 +1108,12 @@ pub const NO_SUCH_FILE: &str = "This file does not exist";
 pub const NOT_TEXT: &str = "This file is not text";
 /// What it says of a method the server does not have, being older than this client.
 pub const UNKNOWN_REQUEST: &str = "The server does not know this request";
+
+/// Whether the `exit` of a request says only that the server stopped it.
+fn interrupted(exit: &Value) -> bool {
+    let causes = exit["cause"].as_array().filter(|causes| !causes.is_empty());
+    causes.is_some_and(|causes| causes.iter().all(|cause| cause["_tag"] == "Interrupt"))
+}
 
 /// What a request the server ended in failure says to the user, from the `exit` it sent.
 pub fn remote_error(exit: &Value) -> String {
@@ -1159,6 +1212,8 @@ fn link_request_error(reason: &str) -> &'static str {
 
 #[cfg(test)]
 mod following_tests;
+#[cfg(test)]
+mod receipt_tests;
 #[cfg(test)]
 mod rest_tests;
 

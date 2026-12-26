@@ -8,17 +8,20 @@
 //! Threads open on a bounded snapshot (the recent turns) and page in older
 //! turns on demand, like `state/threads.ts` and `state/threadHistoryMerge.ts`;
 //! compact snapshots get their local items back (`boundedSnapshotProjection`).
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
+mod older_threads;
 mod open_thread;
 pub mod threads;
 mod waits;
+use crate::listing::{Held, Origin};
 use crate::thread_groups::ThreadGroup;
+pub use older_threads::OlderSettled;
 pub use open_thread::OpenThread;
 use open_thread::Selected;
 pub use threads::Threads;
@@ -1396,6 +1399,12 @@ pub struct State {
     /// the recent threads.
     pub detail_synced: bool,
     shell_sequence: Option<u64>,
+    /// What the list was read from, whole or trimmed: a later connection goes on from it there.
+    list_origin: Option<Arc<Origin>>,
+    /// The settled threads that a trimmed list leaves out.
+    older: Option<OlderSettled>,
+    /// The threads that left the list since it was read, each with the change that took it.
+    left: HashMap<String, u64>,
     /// The last event applied to `detail`.
     thread_sequence: Option<u64>,
     /// `OpenThread::revision` of the selected thread.
@@ -1422,7 +1431,12 @@ impl State {
 
     pub fn config_event(&mut self, item: &Value) {
         match item["type"].as_str() {
-            Some("snapshot") => self.config = item["config"].clone(),
+            Some("snapshot") => {
+                self.config = item["config"].clone();
+                // Another server, or another version of it: the list is out of date.
+                let origin = self.list_origin.take();
+                self.list_origin = origin.filter(|origin| origin.holds(&self.config));
+            }
             Some("providerStatuses") => {
                 self.config["providers"] = item["payload"]["providers"].clone()
             }
@@ -1448,10 +1462,41 @@ impl State {
         self.shell_sequence
     }
 
+    /// As if the list had come `earlier`, for a test.
+    #[doc(hidden)]
+    pub fn list_earlier(&mut self, earlier: std::time::Duration) {
+        if let Some(origin) = &mut self.list_origin {
+            *origin = Arc::new(origin.earlier(earlier));
+        }
+    }
+
+    /// The list as a later connection may go on from it.
+    pub(crate) fn held_list(&self) -> Option<Held> {
+        Some(Held {
+            origin: self.list_origin.clone()?,
+            sequence: self.shell_sequence?,
+        })
+    }
+
+    /// Whether `item` ends the synchronization of the list: with it, the list is whole and current.
+    pub fn lists_all(item: &Value) -> bool {
+        match item["kind"].as_str() {
+            Some("synchronized") => true,
+            // An enrichment refresh brings no thread.
+            Some("snapshot") => item.get("resolvedRepositoryIdentityRoots").is_none(),
+            _ => false,
+        }
+    }
+
     /// Applies an `OrchestrationV2ShellStreamItem` (`shellReducer.ts`).
     pub fn shell(&mut self, item: &Value) -> Result<(), String> {
         match item["kind"].as_str() {
-            Some("synchronized") => return Ok(()),
+            Some("synchronized") => {
+                // Changes that concern no thread of the list went by too.
+                let through = item["throughSequence"].as_u64();
+                self.shell_sequence = self.shell_sequence.map(|at| at.max(through.unwrap_or(at)));
+                return Ok(());
+            }
             Some("snapshot") => {
                 let snapshot = &item["snapshot"];
                 // An enrichment refresh only patches repository identities.
@@ -1493,6 +1538,9 @@ impl State {
                 self.projects = projects;
                 self.threads = threads.into_iter().map(Arc::new).collect::<Vec<_>>().into();
                 self.shell_sequence = snapshot["snapshotSequence"].as_u64();
+                self.list_origin = Origin::of(&self.config).map(Arc::new);
+                self.older = OlderSettled::of(snapshot);
+                self.left.clear();
                 self.refresh_subagent_requests();
                 self.revision += 1;
                 return Ok(());
@@ -1515,19 +1563,20 @@ impl State {
             Some("thread.updated") => {
                 let id = item["thread"]["id"].as_str().unwrap_or_default();
                 if item["location"] == "active" {
-                    upsert(
-                        &mut self.threads,
-                        Arc::new(Thread::from_shell(&item["thread"])?),
-                        |t| &t.id,
-                    );
+                    let thread = Arc::new(Thread::from_shell(&item["thread"])?);
+                    self.thread_changes(id, Some(&thread), sequence);
+                    upsert(&mut self.threads, thread, |t| &t.id);
                 } else {
                     // The archive has its own subscription.
+                    self.thread_changes(id, None, sequence);
                     self.threads.retain(|t| t.id != id);
                 }
                 self.refresh_subagent_requests();
             }
             Some("thread.removed") => {
-                self.thread_deleted(item["threadId"].as_str().unwrap_or_default());
+                let id = item["threadId"].as_str().unwrap_or_default();
+                self.thread_changes(id, None, sequence);
+                self.thread_deleted(id);
                 self.threads.retain(|t| t.id != item["threadId"]);
                 self.refresh_subagent_requests();
             }

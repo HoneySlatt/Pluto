@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::protocol::{Action, Connection, Event, Route};
+use pluto_core::server_link::REQUEST_ENDED;
 
 mod approval_keyboard;
 mod approval_replies;
@@ -96,6 +97,18 @@ impl Scene {
         app.select_thread(Some(id.into()));
         app.state.thread(id, &snapshot).unwrap();
         self.harness.run_steps(4);
+    }
+
+    /// The new connection tells the whole list: `t` waits for the answer to `request`, or for none.
+    fn list_again(&mut self, request: Option<(&str, &str)>) {
+        let mut thread = row("t");
+        if let Some((id, kind)) = request {
+            thread["pendingRuntimeRequest"] = json!({"id": id, "kind": kind, "createdAt": AT});
+        }
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+            "threads": [thread]}});
+        self.receive(Event::Data(Route::Shell, shell));
     }
 
     /// Goes back to the thread `t`, as the client kept it.
@@ -566,23 +579,31 @@ fn a_link_answer_lost_with_the_connection_can_be_sent_again() {
     assert_eq!(scene.requests().len(), 1);
 }
 
+/// It goes again once the list shows that the approval still waits, and never when it ended.
 #[test]
-fn an_approval_lost_with_the_connection_can_be_sent_again() {
+fn an_approval_lost_with_the_connection_goes_again_while_it_waits() {
     let request = item(
         "approval_request",
         json!({"requestId": "r", "requestKind": "command", "prompt": "make"}),
     );
     let mut scene = Scene::new(json!([request]), pending("command"));
     scene.click("Approve");
-    assert_eq!(scene.commands().len(), 1);
+    let sent = scene.commands();
+    assert_eq!(sent.len(), 1);
     scene.drop_connection();
-    assert!(scene.shows(LOST), "{:?}", scene.texts());
-    scene.click("Approve");
-    assert_eq!(scene.commands()[0]["decision"], json!("accept"));
+    assert!(!scene.shows(LOST), "{:?}", scene.texts());
+    assert_eq!(scene.commands(), [] as [Value; 0]);
+    scene.list_again(Some(("r", "command")));
+    assert_eq!(scene.commands(), sent);
+
+    scene.drop_connection();
+    scene.list_again(None);
+    assert_eq!(scene.commands(), [] as [Value; 0]);
+    assert!(scene.shows(REQUEST_ENDED), "{:?}", scene.texts());
 }
 
 #[test]
-fn an_answer_lost_with_the_connection_can_be_sent_again() {
+fn an_answer_lost_with_the_connection_goes_again_while_it_waits() {
     let request = asked(json!([
         {"id": "name", "header": "Name", "question": "Which name?", "options": []},
         {"id": "note", "header": "Note", "question": "Any note?", "required": false,
@@ -592,11 +613,18 @@ fn an_answer_lost_with_the_connection_can_be_sent_again() {
     scene.write("pluto");
     scene.click("Next");
     scene.click("Submit");
-    assert_eq!(scene.commands()[0]["answers"], json!({"name": "pluto"}));
+    let sent = scene.commands();
+    assert_eq!(sent[0]["answers"], json!({"name": "pluto"}));
     scene.drop_connection();
-    assert!(scene.shows(LOST), "{:?}", scene.texts());
+    assert!(!scene.shows(LOST), "{:?}", scene.texts());
+    scene.list_again(Some(("r", "user_input")));
+    assert_eq!(scene.commands(), sent);
+    // Refused, it is the owner's again, under another id.
+    scene.refusal(&sent[0]);
     scene.click("Submit");
-    assert_eq!(scene.commands()[0]["answers"], json!({"name": "pluto"}));
+    let again = scene.commands();
+    assert_eq!(again[0]["answers"], json!({"name": "pluto"}));
+    assert_ne!(again[0]["commandId"], sent[0]["commandId"]);
 }
 
 /// The other server's thread and requests even have the same ids.

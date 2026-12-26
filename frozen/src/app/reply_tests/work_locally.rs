@@ -393,13 +393,16 @@ fn a_refused_message_has_its_button_back() {
     press(&mut desk, LABEL);
     let told = server.take(&mut desk);
     assert_eq!(server.ran(), [("local:a-r", "Fix a")]);
-    // Without an answer the server may have it: the same command again.
+    // Without an answer the server may have it: the same command again, by itself, once the server
+    // is no longer at work on the first.
     let [Event::Data(Route::Rpc(key), _)] = told.as_slice() else {
         panic!("one answer");
     };
     desk.receive(Event::Failed(Route::Rpc(key.clone()), NO_RECEIPT.into()));
-    assert!(desk.shows("The operation may have been accepted"));
-    press(&mut desk, LABEL);
+    assert!(!desk.shows("The operation may have been accepted"));
+    server.serve(&mut desk);
+    assert_eq!(server.launches.len(), 2);
+    desk.drop_connection();
     server.serve(&mut desk);
     assert_eq!(server.launches[2], server.launches[1]);
     assert_eq!(server.ran().len(), 1);
@@ -423,7 +426,8 @@ fn a_refused_message_has_its_button_back() {
     }
 }
 
-/// The connection falls after the button: whether the message arrived or not, it is there once.
+/// The connection falls after the button: whether the message arrived or not, the same launch goes
+/// again by itself, and it is there once.
 #[test]
 fn a_message_the_connection_took_goes_once() {
     for (arrives, listed) in [(true, true), (true, false), (false, false)] {
@@ -435,22 +439,17 @@ fn a_message_the_connection_took_goes_once() {
             server.take(&mut desk);
         }
         desk.receive(Event::Disconnected("gone".into()));
-        assert_eq!(buttons(&desk, LABEL), (1, 0), "nothing leaves now");
-        press(&mut desk, LABEL);
+        assert_eq!(buttons(&desk, LABEL), (1, 0));
+        assert!(desk.shows(LEAVING));
         desk.connect();
         desk.steps(3);
-        assert!(desk.sent().iter().all(|action| {
-            !matches!(action, Action::Request { method, .. } if method.contains("launch"))
-        }));
         if listed {
             server.list(&mut desk);
-            assert!(desk.shows(WENT_ON));
-            assert_eq!(buttons(&desk, LABEL), (0, 0));
-            press(&mut desk, "Open thread");
-        } else {
-            press(&mut desk, LABEL);
-            server.serve(&mut desk);
         }
+        server.serve(&mut desk);
+        let launches = &server.launches;
+        assert_eq!(launches.len(), 1 + usize::from(arrives));
+        assert!(launches.iter().all(|launch| *launch == launches[0]));
         assert_eq!(server.ran(), [("local:a-r", "Fix a")]);
         assert_eq!(shown(&mut desk).as_deref(), Some("local:a-r"));
         desk.select("a");

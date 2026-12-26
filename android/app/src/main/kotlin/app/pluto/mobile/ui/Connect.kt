@@ -146,7 +146,7 @@ fun Inbox(
 @Composable
 fun FieldButton(icon: String, label: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp).clip(CircleShape).tap(label = label, onClick = onClick),
+        Modifier.size(44.dp).clip(CircleShape).tap(name = label, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, P.muted2) }
 }
@@ -379,7 +379,7 @@ fun Connect() {
                                 T(TOKEN_COMMAND, 12.5f, mono = true, lines = 1)
                             }
                             Box(
-                                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).tap(label = "Copy command") {
+                                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).tap(name = "Copy command") {
                                     clipboard.setText(AnnotatedString(TOKEN_COMMAND))
                                     core.toast("Command copied")
                                 },

@@ -11,11 +11,12 @@ use crate::protocol::{Action, Event, Route};
 use crate::theme;
 use crate::timeline::Expansion;
 use layout::{Layout, Place};
-use pluto_core::server_link::ServerLink;
+use pluto_core::server_link::{REQUEST_ENDED, ServerLink, TOO_MANY};
 
 mod layout;
 pub(crate) mod panes;
 mod replies;
+mod waiting;
 pub(crate) use replies::not_done;
 
 /// How many times a thread whose subscription failed is subscribed to again.
@@ -1285,7 +1286,7 @@ impl App {
                             );
                         }
                         // The open thread has left the composer to the draft.
-                        if whole && is_read {
+                        if State::lists_all(&value) && is_read {
                             self.find_deleted_threads(&value);
                         } else if let Some((thread, project)) =
                             about.filter(|(thread, _)| self.listed_thread(thread).is_none())
@@ -1379,6 +1380,7 @@ impl App {
         self.poll_advance();
         self.poll_side_chat();
         if let Some(message) = disconnected {
+            self.slow_requests(&[]);
             // What was on its way may not have arrived: it comes back.
             self.replies_lost();
             self.files.connection_lost();
@@ -1424,6 +1426,18 @@ impl App {
                 self.screen = Screen::Connect;
             }
         }
+        // The state holds what was said: what was cut goes again, or is given up.
+        for given_up in self.link.deliver(&self.state) {
+            self.fail_locally(given_up);
+        }
+    }
+
+    /// Handled like the server's own as the next frame begins.
+    fn fail_locally(&mut self, failure: Event) {
+        self.local_failures.push(failure);
+        if let Some(ctx) = &self.egui_ctx {
+            ctx.request_repaint();
+        }
     }
 
     /// The reply to a request, handled for the composer that asked.
@@ -1444,7 +1458,17 @@ impl App {
         {
             return;
         }
-        self.finish_reply(id, Some(&message));
+        let told = self.finish_reply(id, Some(&message));
+        // A message was declining what its thread asked, which asks nothing any more: there is
+        // nothing left to decline, whatever the conversation on screen still shows.
+        let step = format!("after:{id}");
+        if message == REQUEST_ENDED
+            && let Some(send) = self.turn_sends.get_mut(&step)
+        {
+            send.redirect = None;
+            self.turn_command_done(id, true);
+            return;
+        }
         let unconfirmed = self.rewind_done(id, Some(&message));
         if self.turn_command_done(id, false) {
             // It never left: it waited on this command.
@@ -1455,7 +1479,7 @@ impl App {
             self.refused(not_done("Queued message not updated", &message), true);
         } else if unconfirmed {
             self.refused(crate::ui::rewind::UNCONFIRMED.into(), true);
-        } else {
+        } else if !told {
             self.refused(message, false);
         }
     }
@@ -2102,27 +2126,26 @@ impl App {
             Action::Dispatch(command) => self.departure_refusal(command),
             _ => None,
         });
-        if let Some(reason) = refusal {
-            let route = match action {
-                _ if !session => None,
-                Action::Dispatch(command) => {
-                    let id = command["commandId"].as_str();
-                    id.map(|id| Route::Command(id.to_owned()))
-                }
-                Action::Request { key, .. } => Some(Route::Rpc(key)),
-                _ => None,
-            };
-            if let Some(route) = route {
-                self.local_failures
-                    .push(Event::Failed(route, reason.into()));
-                // They are handled as the next frame begins.
-                if let Some(ctx) = &self.egui_ctx {
-                    ctx.request_repaint();
-                }
+        let route = match &action {
+            _ if !session => None,
+            Action::Dispatch(command) => {
+                let id = command["commandId"].as_str();
+                id.map(|id| Route::Command(id.to_owned()))
             }
-            return;
+            Action::Request { key, .. } => Some(Route::Rpc(key.clone())),
+            _ => None,
+        };
+        // What a message goes after waits like the message, whatever it is.
+        let step = |id: &String| self.turn_sends.contains_key(&format!("after:{id}"));
+        let sent = match (refusal, &route) {
+            (Some(reason), _) => Err(reason),
+            (None, Some(Route::Command(id))) if step(id) => Ok(self.link.send_kept(action)),
+            (None, _) => Ok(self.link.send(action)),
+        };
+        let failure = sent.map_or_else(Some, |sent| (!sent).then_some(TOO_MANY));
+        if let (Some(why), Some(route)) = (failure, route) {
+            self.fail_locally(Event::Failed(route, why.into()));
         }
-        self.link.send(action);
     }
 
     /// Compares the panels themselves: every thread that ever had one is there, and this runs at
@@ -2269,6 +2292,9 @@ impl App {
         self.files.forget_server();
         self.close_pane();
         self.forget_side_chats();
+        // What waited for that server goes to no other: its words are drafts there again.
+        self.give_back_all();
+        self.link.forget_server();
         self.connect.server = next;
         self.forget_requests();
         self.state = State::default();

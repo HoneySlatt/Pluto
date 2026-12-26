@@ -686,7 +686,8 @@ impl App {
     ) -> Option<(&str, Interrupted, Option<ComposerDraft>)> {
         let start = self.side_chats.starting.as_ref()?;
         let held = start.send_key();
-        let held = held.and_then(|key| self.drafts.held(&key)).cloned();
+        let held = held.and_then(|key| self.drafts.held(&key));
+        let held = held.map(|held| (**held).clone());
         let (sent, unsent) = match start.step {
             Step::Sent => (held, None),
             _ => (None, held),
@@ -743,10 +744,13 @@ impl App {
     /// The connection dropped, and the answers to come with it: the start goes on once it is back.
     pub(crate) fn side_chats_lost(&mut self) {
         self.side_chats.deleting.clear();
+        // Its message is the link's to send again.
+        let first = self.side_chats.first_message_key();
+        let goes_on = first.is_some_and(|key| self.message_goes_on(&key));
         let Some(start) = &mut self.side_chats.starting else {
             return;
         };
-        start.lost = true;
+        start.lost = !(goes_on && matches!(start.step, Step::Sent));
         // Nothing else shows that it waits: the composer is empty, and there is no tab yet.
         if !std::mem::replace(&mut start.offline, true) {
             let toast = Toast::new(Kind::Info, "The side chat waits for the connection");

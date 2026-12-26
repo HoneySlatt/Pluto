@@ -37,6 +37,7 @@ mod sheets;
 mod tasks;
 mod usage;
 mod usage_access;
+mod waiting;
 
 pub use badge::Badge;
 pub use compose::Target;

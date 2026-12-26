@@ -127,9 +127,9 @@ impl Notices {
         self.store.report_to(hub);
     }
 
-    /// Keeps up with `threads`, the list of `server`, `whole` or the one its
-    /// changes made; their events wait for the service when the setting is
-    /// `on` and the app is away.
+    /// Keeps up with `threads`, the list of `server`, `whole` and current, or
+    /// the one its changes make; their events wait for the service when the
+    /// setting is `on` and the app is away.
     pub fn scan(&mut self, threads: &[Arc<Thread>], server: Option<&str>, on: bool, whole: bool) {
         self.follow(threads, server, on, whole, clock());
     }
@@ -143,7 +143,12 @@ impl Notices {
         whole: bool,
         now: Duration,
     ) {
-        let since = if whole { self.since.take() } else { None };
+        // The changes since the connection was lost come one by one: compared before the last
+        // of them, a new thread would hide what it did meanwhile.
+        if !whole && self.since.is_some() {
+            return;
+        }
+        let since = self.since.take();
         let mut events = match since {
             Some(told) if told.server.as_deref() == server => {
                 self.scanner.scan_since(threads, &told.heard)
@@ -163,6 +168,11 @@ impl Notices {
                 .any(|t| asked.notice.thread_id.as_ref() == Some(&t.id) && waits(t))
         });
         self.tell(events);
+    }
+
+    /// `threads` were read from a page of older ones: what they did before is not told.
+    pub fn learn(&mut self, threads: &[Arc<Thread>]) {
+        self.scanner.learn(threads);
     }
 
     /// The ends that waited long enough at `now`; the timer goes with the next one.
@@ -246,6 +256,11 @@ impl Notices {
         }
     }
 
+    /// Whether the app is on screen.
+    pub fn on_screen(&self) -> bool {
+        self.foreground
+    }
+
     /// The thread `id` is on screen.
     fn opened(&mut self, id: &str) {
         for asked in &mut self.asked {
@@ -310,7 +325,10 @@ impl Core {
     /// The app went to the background or came back.
     pub fn set_foreground(&self, foreground: bool) {
         // Told as a change: what waits is posted then.
-        self.update(|app, _| app.session.notices.show(foreground, Instant::now()));
+        self.update(|app, _| {
+            app.session.notices.show(foreground, Instant::now());
+            app.session.open_last_place();
+        });
     }
 
     /// The thread `id` is open on screen.

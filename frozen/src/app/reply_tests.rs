@@ -49,6 +49,7 @@ mod terminal_writes;
 mod tool_calls;
 mod typeset_answers;
 mod visits;
+mod waiting;
 mod window_parts;
 mod work_locally;
 mod work_locally_files;
@@ -134,6 +135,18 @@ impl Desk {
         assert!(!self.app().connected());
         self.connect();
         self.steps(3);
+    }
+
+    /// The new connection tells the whole list of threads; the thread `a` still asks `r`, or not.
+    fn list_again(&mut self, asks: bool) {
+        let mut a = row("a");
+        if asks {
+            a["pendingRuntimeRequest"] = json!({"id": "r", "kind": "user_input", "createdAt": AT});
+        }
+        let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+            "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+            "threads": [a, row("b")]}});
+        self.receive(Event::Data(Route::Shell, shell));
     }
 
     /// Opens a thread, whose projection the server sends with `fields`.
@@ -699,13 +712,18 @@ fn a_refused_message_says_which_thread_has_it_back() {
     assert_eq!(desk.app().composer, "for a");
 }
 
-/// The connection drops with a message on its way: the notice says which composer has it.
+/// The connection drops with a message on its way: the same one goes again once it is back. Only
+/// the server's refusal gives it back, and the notice says which composer has it.
 #[test]
 fn a_message_the_connection_took_away_says_where_it_is() {
     let mut desk = Desk::new();
     desk.send("for a");
+    let sent = desk.commands_of("message.dispatch");
     desk.select("b");
     desk.drop_connection();
+    assert_eq!(desk.commands_of("message.dispatch"), sent);
+    assert!(!desk.shows("Your text is back"), "{:?}", desk.texts());
+    desk.answer(&sent[0], Some("Refused."));
     assert!(!desk.shows("your message is back in the composer"));
     assert!(
         desk.shows("Your text is back in “Thread a”."),
@@ -1150,6 +1168,16 @@ fn an_answer_without_a_receipt_comes_back_with_the_truth() {
             desk.restart()
         } else {
             desk.drop_connection();
+            assert_eq!(
+                desk.commands_of("runtime-request.respond"),
+                [] as [Value; 0]
+            );
+            // The question ended meanwhile: what waited is not sent again.
+            desk.list_again(false);
+            assert_eq!(
+                desk.commands_of("runtime-request.respond"),
+                [] as [Value; 0]
+            );
             desk
         };
         desk.open("a", json!({"runtimeRequests": [question("resolved")]}));

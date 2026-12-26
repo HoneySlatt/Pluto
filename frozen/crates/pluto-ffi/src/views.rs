@@ -21,7 +21,8 @@ use crate::asks::{self, RequestCard, SecretCard};
 use crate::badge::{Badge, badge};
 use crate::compose::{self, Target};
 use crate::markdown::{self, Block, BlockKind};
-use crate::session::{Net, Session, last_activity};
+use crate::session::older::OlderThreads;
+use crate::session::{Net, Sent, Session, last_activity};
 use crate::times::{chat_time, day_group, relative_time};
 use crate::{App, Core, catalog};
 
@@ -130,12 +131,18 @@ pub struct DrawerView {
     pub tasks: Option<u32>,
     pub listed: bool,
     pub selected: Option<String>,
-    /// Code: "Needs you", Threads and Settled.
+    /// Code: the threads that wait on the user, the others, and those settled.
     pub attention: Vec<ThreadRow>,
     pub active: Vec<ThreadRow>,
     pub settled: Vec<ThreadRow>,
+    /// Those the phone does not hold included.
+    pub settled_count: u32,
     /// Chat: the chats by day.
     pub days: Vec<DayGroup>,
+    /// Those below, when the list lacks some.
+    pub older: Option<OlderThreads>,
+    /// The server still looks for older threads that match.
+    pub searching: bool,
     pub empty: bool,
 }
 
@@ -327,6 +334,22 @@ pub struct SubagentCard {
     pub question: bool,
 }
 
+/// A message that the server has not confirmed: it is on its way, or waits
+/// for the connection to go again.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SendingMessage {
+    /// For `take_back`.
+    pub key: String,
+    /// The key of its row once the conversation holds it.
+    pub row: String,
+    pub text: String,
+    /// "2 attachments".
+    pub attachments: Option<String>,
+    /// Its connection was cut, its receipt is late, or one before it waits:
+    /// it goes by itself.
+    pub waits: bool,
+}
+
 /// A thread (`#thread`).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ThreadView {
@@ -340,6 +363,8 @@ pub struct ThreadView {
     pub branch: Option<String>,
     pub worktree: bool,
     pub items: Vec<Item>,
+    /// After the conversation, until it holds them.
+    pub sending: Vec<SendingMessage>,
     pub approvals: Vec<ApprovalCard>,
     pub questions: Vec<QuestionCard>,
     pub secrets: Vec<SecretCard>,
@@ -707,6 +732,20 @@ fn remember_answer(key: &str, text: &str, run_id: Option<&str>) -> u64 {
         answers.insert(key.to_owned(), answer);
     }
     hash
+}
+
+fn sending_message((sent, waits): (&Sent, bool)) -> SendingMessage {
+    SendingMessage {
+        key: sent.key.clone(),
+        row: format!("u:{}", sent.message),
+        text: sent.text.clone(),
+        attachments: match sent.attachments.len() {
+            0 => None,
+            1 => Some("1 attachment".into()),
+            count => Some(format!("{count} attachments")),
+        },
+        waits,
+    }
 }
 
 /// The user's messages waiting in the queue, in its order. The conversation
@@ -1186,9 +1225,27 @@ impl Core {
         self.update(|app, _| app.session.select(id));
     }
 
+    /// Back to what was open: `thread`, or the draft in its place.
+    pub fn go_back(&self, thread: Option<String>, chat: bool) {
+        self.update(|app, _| {
+            if thread.is_none() {
+                app.session.chat = chat;
+            }
+            app.session.select(thread);
+        });
+    }
+
+    /// The draft of the place on screen, which the owner asked for.
+    pub fn open_draft(&self) {
+        self.update(|app, _| {
+            app.session.select(None);
+            app.session.keep_place(None);
+        });
+    }
+
     pub fn set_chat(&self, chat: bool) {
         self.update(|app, _| {
-            app.session.chat = chat;
+            app.session.change_place(chat);
             if !chat {
                 app.drafts.temporary = false;
             }
@@ -1308,6 +1365,12 @@ impl Core {
             .map(|texts| texts.join("\n\n"))
     }
 
+    /// Takes back a message that the server has not confirmed: it is in its
+    /// composer again. False when it was confirmed meanwhile.
+    pub fn take_back(&self, key: String) -> bool {
+        self.update(|app, hub| app.session.take_back(hub, &key))
+    }
+
     /// Stops the thread's run, holding its queue.
     pub fn stop(&self, thread: String) {
         self.update(|app, _| {
@@ -1369,6 +1432,15 @@ impl Core {
                 Net::Offline => (Dot::Bad, "Offline"),
                 _ => (Dot::Ok, "Connected"),
             };
+            let settled_rows: Vec<ThreadRow> = visible
+                .iter()
+                .filter(|t| settled(t))
+                .map(|t| row(t))
+                .collect();
+            // A search shows what it found, not where the lists go on.
+            let older = s.older_threads(None).filter(|_| q.is_empty());
+            let left = older.as_ref().map_or(0, |older| older.left);
+            let searching = s.searches_older(&query);
             DrawerView {
                 chat,
                 host: s.host(),
@@ -1388,15 +1460,26 @@ impl Core {
                     .map(|t| row(t))
                     .collect(),
                 active: active.into_iter().map(|t| row(t)).collect(),
-                settled: visible
-                    .iter()
-                    .filter(|t| settled(t))
-                    .map(|t| row(t))
-                    .collect(),
+                settled_count: settled_rows.len() as u32 + left,
+                settled: settled_rows,
                 days,
-                empty: visible.is_empty(),
+                empty: visible.is_empty() && older.is_none() && !searching,
+                older,
+                searching,
             }
         })
+    }
+
+    /// Asks for more of the older threads: those of `project`, else of the
+    /// drawer's place.
+    pub fn load_older(&self, project: Option<String>) {
+        self.update(|app, _| app.session.load_older(project.as_deref()));
+    }
+
+    /// Looks for `query` among the older threads that the phone does not
+    /// hold, for the drawer.
+    pub fn search_older(&self, query: String) {
+        self.update(|app, _| app.session.search_older(&query));
     }
 
     pub fn watch_tasks(&self) {
@@ -1409,12 +1492,13 @@ impl Core {
             let now = chrono::Utc::now();
             let thread = s.thread(&id);
             let detail = s.state.detail.clone().filter(|d| d.id() == id);
+            let launching = s.waiting(&format!("launch:{id}"));
+            // One that is not made yet cannot be followed, which is no failure.
             let failure = s
                 .thread_error
                 .as_ref()
-                .filter(|(failed, _)| *failed == id)
+                .filter(|(failed, _)| *failed == id && !launching)
                 .map(|(_, message)| message.clone());
-            let launching = s.waiting(&format!("launch:{id}"));
             let pending = detail.as_ref().map(|d| pending(s, d)).unwrap_or_default();
             ThreadView {
                 listed: thread.is_some(),
@@ -1449,6 +1533,7 @@ impl Core {
                     }
                     _ => Vec::new(),
                 },
+                sending: s.sending(&id).map(sending_message).collect(),
                 approvals: pending.approvals.iter().map(approval_card).collect(),
                 questions: pending
                     .user_inputs
@@ -1468,7 +1553,11 @@ impl Core {
                 }),
                 waits: thread.as_ref().map_or_else(Vec::new, |t| waits(t)),
                 loaded: detail.is_some(),
-                gone: s.listed && thread.is_none() && !launching && failure.is_none(),
+                gone: s.listed
+                    && thread.is_none()
+                    && !launching
+                    && failure.is_none()
+                    && !s.may_be_older(&id),
                 failure,
                 launching,
                 partial: detail.as_ref().is_some_and(|d| d.history.partial()),
@@ -2739,19 +2828,32 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_whose_connection_drops_can_be_sent_again() {
+    fn an_answer_whose_connection_drops_goes_again_by_itself() {
         let questions = json!([question("which", json!({}))]);
         let ask = [("user_input", json!({"questions": questions}))];
         let (core, server) = asking("0.1.17", &ask);
         pick(&core, "which", "B");
-        let sent = core.submit_answers("t".into(), "q0".into()).unwrap();
-        assert!(core.reply_state(sent.clone()).waiting);
+        let key = core.submit_answers("t".into(), "q0".into()).unwrap();
+        let sent = server.commands();
+        assert_eq!(sent[0]["answers"], json!({"which": "B"}));
         server.hangs_up(&core);
-        let state = core.reply_state(sent);
-        assert!(!state.waiting && state.error.is_some());
-        // The request still waits, with what was picked.
-        let server = online_with(&core, json!({"settings": {}}));
+        assert!(core.reply_state(key.clone()).waiting);
         assert!(asked_questions(&core).questions[0].options[1].checked);
+        // The list says that the request still waits.
+        let server = online_with(&core, json!({"settings": {}}));
+        let request = json!({"id": "q0", "kind": "user_input", "createdAt": AT});
+        server.lists(
+            &core,
+            json!([{"id": "t", "projectId": "p", "title": "T", "createdAt": AT,
+                "updatedAt": AT, "status": "running", "pendingRuntimeRequest": request}]),
+        );
+        assert_eq!(server.commands(), sent);
+        // Refused, it can be sent again, with what was picked.
+        use pluto_core::protocol::{Event, Route};
+        let route = Route::Command(sent[0]["commandId"].as_str().unwrap().into());
+        server.says(&core, Event::Failed(route, "Busy".into()));
+        let state = core.reply_state(key);
+        assert!(!state.waiting && state.error.is_some());
         assert_eq!(submitted(&core, &server), Some(json!({"which": "B"})));
     }
 

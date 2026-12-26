@@ -307,7 +307,7 @@ pub fn send(app: &mut App, target: &Target, text: &str) -> Result<Option<String>
             }
             let temporary = chat && drafts.temporary;
             if !session.launch(&thread_id, input, target.key(), text.to_owned()) {
-                return Err(crate::session::NOT_CONNECTED.into());
+                return Err(session.not_sent().into());
             }
             // Deleted once the phone leaves it.
             if temporary {

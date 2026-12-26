@@ -29,7 +29,7 @@ use crate::timeline::Message;
 use crate::timeline::notices::sent_to_user;
 use crate::ui::chat_image::asks_for_image;
 use crate::ui::composer::{TurnSend, launch_input, message_dispatch};
-use crate::ui::toasts::{Kind, Toast};
+use crate::ui::toasts::{Action, Kind, Toast};
 use crate::ui::widgets;
 
 /// The id of the message that `item` shows as the agent's own words: its reply, or what it sent
@@ -88,6 +88,8 @@ struct Waiting {
 struct Leaving {
     thread_id: String,
     message_id: String,
+    /// What was sent, for its editor.
+    text: String,
     version: String,
     /// The conversation's first chat, for a version of its first message: the
     /// file links them once the server may have the version.
@@ -97,6 +99,8 @@ struct Leaving {
     fork: Option<String>,
     /// Where the answer about the message lands (`TurnSend::send_key`).
     message: String,
+    /// It had no answer in time, there or about its fork: its reader no longer expects it to open.
+    waited: bool,
 }
 
 /// Where versions of a message branch off.
@@ -443,7 +447,7 @@ impl App {
     /// the user message `message_id`, and opens it once the server has it.
     /// With nothing loaded before the message, it first loads what is.
     pub(crate) fn branch_message(&mut self, message_id: &str, text: &str) {
-        if self.chat_versions.leaving.is_some() {
+        if self.another_leaves() {
             return;
         }
         if let Some(why) = self.send_block() {
@@ -556,12 +560,50 @@ impl App {
         self.chat_versions.leaving = Some(Leaving {
             thread_id: thread.id.clone(),
             message_id: message_id.to_owned(),
+            text: text.to_owned(),
             version,
             first,
             fork: fork.map(|id| format!("command:{id}")),
             message: send.send_key(),
+            waited: false,
         });
         self.start_turn(send);
+    }
+
+    /// Opens the editor of the message `message_id`, which reads `text`. That of a version on its
+    /// way holds what was sent, and no other opens meanwhile: it may come back.
+    pub(crate) fn edit_message(&mut self, message_id: &str, text: &str) {
+        let leaving = self.chat_versions.leaving.as_ref();
+        let sent = leaving.filter(|leaving| leaving.message_id == message_id);
+        let text = sent.map_or(text, |leaving| &leaving.text).to_owned();
+        if sent.is_none() && self.another_leaves() {
+            return;
+        }
+        self.chat_versions.editing = Some((message_id.to_owned(), text));
+        self.chat_versions.focus_editor = true;
+    }
+
+    /// Whether a version is on its way, which is said: they are made one at a time.
+    fn another_leaves(&mut self) -> bool {
+        let leaves = self.chat_versions.leaving.is_some();
+        if leaves {
+            self.notify(Kind::Info, "Another new version is still being sent");
+        }
+        leaves
+    }
+
+    /// The version that waits for the server goes no more: its text is in its editor.
+    fn take_back_version(&mut self) {
+        let leaving = &mut self.chat_versions.leaving;
+        let Some(leaving) = leaving.take() else {
+            return;
+        };
+        if !self.stop_sending(&leaving.message) {
+            self.chat_versions.leaving = Some(leaving);
+            return;
+        }
+        self.version_gone(leaving, false, "");
+        self.taken_back("its editor");
     }
 
     /// Whether a new version of the message `message_id` is on its way.
@@ -571,7 +613,8 @@ impl App {
     }
 
     /// The server did what `key` asked (`TurnSend::send_key`): the version
-    /// whose message that was opens, unless its reader left the chat.
+    /// whose message that was opens, unless its reader left the chat. One
+    /// that waited does not take them from what they write meanwhile either.
     pub(crate) fn version_taken(&mut self, key: &str) {
         let Some(leaving) = &mut self.chat_versions.leaving else {
             return;
@@ -588,7 +631,14 @@ impl App {
         if let Some(first) = taken.first {
             versions.link(taken.version.clone(), first);
         }
-        if self.selected.as_deref() == Some(taken.thread_id.as_str()) {
+        if self.selected.as_deref() != Some(taken.thread_id.as_str()) {
+            return;
+        }
+        if taken.waited && self.wrote_in(&taken.thread_id) {
+            let mut toast = Toast::new(Kind::Success, "The new version is ready");
+            toast.action = Some(("Open".into(), Action::OpenThread(taken.version)));
+            self.toasts.add(toast);
+        } else {
             self.select_thread(Some(taken.version));
         }
     }
@@ -618,13 +668,10 @@ impl App {
         }
     }
 
-    /// The connection is gone, with the answers to come.
+    /// The connection is gone, with the answers to come. A version goes on: the link sends its fork
+    /// again, then its message.
     pub(crate) fn chat_versions_lost(&mut self) {
         self.chat_versions.asked = false;
-        if let Some(leaving) = self.chat_versions.leaving.take() {
-            let why = "The connection dropped while the new version was being made: look at the chat's versions before asking again.";
-            self.version_gone(leaving, false, why);
-        }
     }
 
     /// `leaving` has not its message, for sure or not: what was made of it is
@@ -709,6 +756,12 @@ impl App {
     /// Makes the version that waits, reads the first-message versions once the
     /// chat space exists, and saves the new ones.
     pub(crate) fn poll_chat_versions(&mut self) {
+        let leaving = self.chat_versions.leaving.as_ref();
+        if leaving.is_some_and(|leaving| self.message_waits(&leaving.message))
+            && let Some(leaving) = &mut self.chat_versions.leaving
+        {
+            leaving.waited = true;
+        }
         self.continue_version();
         self.delete_empty_versions();
         let versions = &self.chat_versions;
@@ -891,6 +944,8 @@ impl App {
         let edit_id = ui.id().with(("edit-message", &message.id));
         // On its way, it stays as it was sent until the server took it.
         let leaves = self.version_leaves(&message.id);
+        let leaving = self.chat_versions.leaving.as_ref().filter(|_| leaves);
+        let waits = leaving.is_some_and(|leaving| self.message_waits(&leaving.message));
         let focused = !leaves && ui.memory(|m| m.has_focus(edit_id));
         let submit = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
         let cancel = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
@@ -924,17 +979,17 @@ impl App {
         // `Button size="sm"`: Send (primary), then Cancel (outline) left of it.
         let button_font = font(14.0, Weight::Medium);
         let mut right = frame.right() - 12.0;
-        let mut clicked = |ui: &mut Ui, label: &str, primary: bool| {
+        let mut clicked = |ui: &mut Ui, label: &str, primary: bool, enabled: bool| {
             let label_width = widgets::text_width(ui, label, button_font.clone()).ceil();
             let button = Rect::from_min_size(
                 Pos2::new(right - label_width - 24.0, frame.bottom() - 12.0 - 32.0),
                 Vec2::new(label_width + 24.0, 32.0),
             );
             right = button.left() - 8.0;
-            let sense = if leaves {
-                Sense::hover()
-            } else {
+            let sense = if enabled {
                 Sense::click()
+            } else {
+                Sense::hover()
             };
             let response = ui.interact(button, ui.id().with(("edit-button", label)), sense);
             let (fill, text_color) = if primary {
@@ -953,7 +1008,7 @@ impl App {
                 (fill, theme::foreground())
             };
             let dimmed =
-                |color: egui::Color32| color.gamma_multiply(if leaves { 0.5 } else { 1.0 });
+                |color: egui::Color32| color.gamma_multiply(if enabled { 1.0 } else { 0.5 });
             let (fill, text_color) = (dimmed(fill), dimmed(text_color));
             let stroke = if primary {
                 Stroke::NONE
@@ -976,9 +1031,17 @@ impl App {
             );
             response.clicked()
         };
-        let send = clicked(ui, if leaves { "Sending…" } else { "Send" }, true) || submit;
-        let dismissed = clicked(ui, "Cancel", false) || cancel;
-        if send && !text.trim().is_empty() {
+        let sending = match (leaves, waits) {
+            (false, _) => "Send",
+            (true, false) => "Sending…",
+            (true, true) => "Waits for the server",
+        };
+        let send = clicked(ui, sending, true, !leaves) || submit;
+        let taken_back = waits && clicked(ui, "Take back", false, true);
+        let dismissed = !waits && clicked(ui, "Cancel", false, !leaves) || cancel;
+        if taken_back {
+            self.take_back_version();
+        } else if send && !text.trim().is_empty() {
             self.branch_message(&id, &text);
         } else if dismissed {
             self.chat_versions.editing = None;

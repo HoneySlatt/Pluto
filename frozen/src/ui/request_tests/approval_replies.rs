@@ -174,10 +174,13 @@ fn feedback_that_did_not_go_comes_back() {
     scene.refusal(&sent);
     assert_eq!(scene.app().composer, "Use pnpm");
     assert!(scene.shows("Refused."), "{:?}", scene.texts());
-    // It can be sent again, then lost with the connection.
+    // It can be sent again, then lost with the connection, which gives it back once the approval
+    // ended.
     scene.enter();
     assert_eq!(scene.command()["feedback"], "Use pnpm");
     scene.drop_connection();
+    assert_eq!(scene.app().composer, "");
+    scene.list_again(None);
     assert_eq!(scene.app().composer, "Use pnpm");
     assert_eq!(scene.commands(), Vec::<Value>::new());
 }
@@ -245,12 +248,52 @@ fn a_refused_decline_stops_the_message() {
     assert_eq!(scene.commands(), Vec::<Value>::new());
     assert_eq!(scene.app().composer, "Use pnpm");
     assert!(scene.shows("Message not sent: Refused."));
-    // Lost with the connection, it is not sent to the next one by itself.
+    // Lost with the connection, it goes again while its approval waits, and the message after it.
     scene.enter();
-    assert_eq!(payload(&scene.command()), declined("one"));
+    let first = scene.command();
+    assert_eq!(payload(&first), declined("one"));
     scene.drop_connection();
     assert_eq!(scene.commands(), Vec::<Value>::new());
+    scene.list_again(Some(("one", "command")));
+    assert_eq!(scene.command(), first);
+    assert_eq!(scene.app().composer, "");
+    scene.refusal(&first);
     assert_eq!(scene.app().composer, "Use pnpm");
+}
+
+/// The approvals that a message was declining ended while the connection was cut: nothing holds the
+/// message any more.
+#[test]
+fn a_decline_that_is_no_longer_needed_lets_the_message_go() {
+    let mut scene = waiting(&live());
+    scene.write("Use pnpm");
+    scene.enter();
+    scene.command();
+    scene.drop_connection();
+    scene.list_again(None);
+    assert_eq!(scene.app().composer, "");
+    let message = scene.command();
+    assert_eq!(message["type"], "message.dispatch");
+    assert_eq!(message["text"], "Use pnpm");
+}
+
+/// The row of a thread names one request alone, the newest approval: the older one still waits, and
+/// is declined all the same before the message leaves.
+#[test]
+fn the_older_of_two_approvals_is_still_declined() {
+    let mut scene = waiting(&live());
+    scene.write("Use pnpm");
+    scene.enter();
+    let first = scene.command();
+    assert_eq!(payload(&first), declined("one"));
+    scene.drop_connection();
+    scene.list_again(Some(("two", "command")));
+    assert_eq!(scene.command(), first);
+    scene.receipt(&first);
+    let second = scene.command();
+    assert_eq!(payload(&second), declined("two"));
+    scene.receipt(&second);
+    assert_eq!(scene.command()["type"], "message.dispatch");
 }
 
 #[test]

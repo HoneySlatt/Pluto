@@ -2779,7 +2779,8 @@ impl App {
         let interaction = self.composer_interaction_mode(true);
         let uploads = crate::ui::attachments::upload_payload(&self.composer_images);
         let composer = self.composer_key(true);
-        let mut held = Some(self.take_composer());
+        let held = std::sync::Arc::new(self.take_composer());
+        let mut sends = Vec::new();
         for selection in models {
             let thread_id = uuid::Uuid::new_v4().to_string();
             let mut model = json!({"instanceId": selection.instance_id, "model": selection.model});
@@ -2811,10 +2812,12 @@ impl App {
                 redirect: None,
             };
             send.set_attachments(json!(files));
-            // The draft comes back if the first launch is refused.
-            if let Some(draft) = held.take() {
-                self.hold_sent(send.send_key(), composer.clone(), draft);
-            }
+            // The draft comes back once, for the first launch that is refused or taken back: all
+            // hold it before one leaves.
+            self.hold_sent(send.send_key(), composer.clone(), held.clone());
+            sends.push(send);
+        }
+        for send in sends {
             self.start_turn(send);
         }
         let count = models.len();
@@ -3002,7 +3005,7 @@ impl App {
 
     /// A message that did not go: a new thread that will not exist leaves
     /// for the draft, and the text comes back to its composer. Whether it held one.
-    fn unsend(&mut self, key: &str, thread: &str) -> bool {
+    pub(crate) fn unsend(&mut self, key: &str, thread: &str) -> bool {
         if !key.starts_with("launch:") {
             return self.give_back(key);
         }

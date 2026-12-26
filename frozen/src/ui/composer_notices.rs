@@ -68,6 +68,8 @@ pub(crate) enum Priority {
 pub(crate) enum NoticeAction {
     ChangeServer,
     Reconnect,
+    /// The messages that wait for the server are written again in the composer (`app/waiting.rs`).
+    TakeBack,
     OpenThread(String),
     RestoreBranch(String),
     /// Sends a command as its own turn (`/goal resume`), leaving the draft.
@@ -509,9 +511,57 @@ impl App {
         Some(notice)
     }
 
+    /// The messages of the composer whose receipt did not come, which go again by themselves.
+    fn waiting_notice(&self, draft: bool) -> Option<Notice> {
+        let waiting = self.waiting_here(draft);
+        let title = match waiting.as_slice() {
+            [] => return None,
+            [_] => "Your message waits for the server".into(),
+            several => format!("{} messages wait for the server", several.len()),
+        };
+        let mut notice = Notice::new(
+            "messages-waiting".into(),
+            Variant::Info,
+            Priority::Urgent,
+            "clock",
+            title,
+        );
+        let first = self.drafts.held(&waiting[0]);
+        let first = first.and_then(|held| held.text.lines().find(|line| !line.trim().is_empty()));
+        notice.description = Some(first.unwrap_or("Sent again by itself").trim().to_owned());
+        notice.tooltip = Some("Sent again by itself once the server answers.".into());
+        notice
+            .actions
+            .push(("Take back".into(), NoticeAction::TakeBack));
+        Some(notice)
+    }
+
+    /// The page of a new thread whose first message waits for the server: that notice alone, the
+    /// thread having no composer yet. Whether there is one.
+    pub(crate) fn waiting_launch(&mut self, ui: &mut Ui, body: Rect) -> bool {
+        let Some(notice) = self.waiting_notice(false) else {
+            return false;
+        };
+        let width = self
+            .chat_max_width()
+            .min(body.width() - 2.0 * theme::WORKSPACE_GUTTER);
+        let size = Vec2::new(width, row_height(ui, width, &notice));
+        let rect = Rect::from_center_size(body.center().round(), size.round());
+        let (fill, outline) = colors(notice.variant);
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(16),
+            fill,
+            Stroke::new(1.0, outline),
+            StrokeKind::Inside,
+        );
+        self.notice_row(ui, &notice, rect);
+        true
+    }
+
     /// The notices of the open composer, front first.
     pub(crate) fn composer_notices(&self, draft: bool) -> Vec<Notice> {
-        let mut notices = Vec::new();
+        let mut notices = Vec::from_iter(self.waiting_notice(draft));
         let thread = if draft { None } else { self.current_thread() };
         let working = thread.as_ref().is_some_and(|t| t.is_running());
         // A usage limit: the reset time it waits for, and what to do then.
@@ -1069,6 +1119,8 @@ impl App {
                 self.change_server();
             } else if let NoticeAction::Reconnect = action {
                 self.reconnect_now();
+            } else if let NoticeAction::TakeBack = action {
+                self.take_back_waiting(self.selected.is_none());
             } else if let NoticeAction::Clone { project, action } = action {
                 self.clone_action(&project, action);
             } else if let NoticeAction::UseModel(model) = action {
@@ -1079,6 +1131,7 @@ impl App {
         match action {
             NoticeAction::ChangeServer => self.change_server(),
             NoticeAction::Reconnect => self.reconnect_now(),
+            NoticeAction::TakeBack => self.take_back_waiting(false),
             NoticeAction::Clone { project, action } => self.clone_action(&project, action),
             NoticeAction::OpenThread(id) => self.open_related_thread(&id, Some(intent)),
             NoticeAction::Move(act) => self.move_act(&thread, act),

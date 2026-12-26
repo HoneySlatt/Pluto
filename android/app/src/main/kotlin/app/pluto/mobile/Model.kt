@@ -69,6 +69,7 @@ class Model(context: Context) {
 
     val secret = Secret(context)
     val nav = Nav(this)
+    val notices = TopNotices()
 
     // The composers' texts by key (`chat`, `code` or a thread id). The core
     // keeps them on the disk: a second after the last key, when a message

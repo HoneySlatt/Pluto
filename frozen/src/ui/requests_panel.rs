@@ -12,6 +12,7 @@ use crate::theme::{self, Weight, font};
 use crate::ui::request_card::Stack;
 use crate::ui::toasts::Kind;
 use crate::ui::{in_view, question_previews, widgets};
+use pluto_core::server_link::REQUEST_ENDED;
 
 pub(crate) use crate::requests::ANSWER_LOST;
 
@@ -950,27 +951,35 @@ impl App {
     /// The receipt of a reply. A request whose reply was taken stays
     /// "responding" until its thread shows it ended
     /// (`forget_ended_requests`): shown again before that, it asks nothing.
-    pub(crate) fn finish_reply(&mut self, command_id: &str, error: Option<&str>) {
+    /// Whether the end of its question says what became of it.
+    pub(crate) fn finish_reply(&mut self, command_id: &str, error: Option<&str>) -> bool {
         let Some(request_id) = self.reply_commands.remove(command_id) else {
-            return;
+            return false;
         };
         let Some(error) = error else {
             self.drafts.questions.taken(&request_id);
-            return;
+            return false;
         };
         // It can be answered again, with what was picked and typed.
         self.responding.remove(&request_id);
-        if error == NO_RECEIPT {
-            self.drafts.questions.unconfirmed(&request_id);
-        } else {
-            self.drafts.questions.not_sent(&request_id);
+        if [NO_RECEIPT, REQUEST_ENDED].contains(&error) {
+            let answered = self.drafts.questions.unconfirmed(&request_id);
+            return answered && error == REQUEST_ENDED;
         }
+        self.drafts.questions.not_sent(&request_id);
+        false
     }
 
-    /// No receipt will come for the replies on their way: each request can be
-    /// answered again, though its first answer may have arrived. How many.
-    fn replies_unconfirmed(&mut self) -> usize {
-        let lost = std::mem::take(&mut self.reply_commands);
+    /// No receipt will come for the replies on their way, but for those that
+    /// the link sends again when it `keeps` them: each request can be answered
+    /// again, though its first answer may have arrived. How many.
+    fn replies_unconfirmed(&mut self, keeps: bool) -> usize {
+        let replies = std::mem::take(&mut self.reply_commands);
+        let (goes_on, lost) = replies
+            .into_iter()
+            .partition(|(key, _)| keeps && self.goes_on(key));
+        self.reply_commands = goes_on;
+        let lost: std::collections::HashMap<String, String> = lost;
         for request_id in lost.values() {
             self.responding.remove(request_id);
             self.drafts.questions.unconfirmed(request_id);
@@ -984,7 +993,7 @@ impl App {
         self.secrets.answers_lost();
         self.pasted_keys_lost();
         self.agent_requests.answers_lost();
-        if self.replies_unconfirmed() > 0 {
+        if self.replies_unconfirmed(true) > 0 {
             // Beside the notice of a message given back, not in its place.
             self.toasts.notice(Kind::Warning, ANSWER_LOST.into());
         }
@@ -998,7 +1007,7 @@ impl App {
         // The keys themselves wait with that server's drafts.
         self.pasted_keys.replies_lost();
         self.agent_requests = Default::default();
-        self.replies_unconfirmed();
+        self.replies_unconfirmed(false);
         self.responding.clear();
         self.question_advance = None;
         // Its answers are kept with its drafts, for when it is back.

@@ -134,6 +134,21 @@ impl Thread {
         Some((strongest, card.filter(|_| asked == Some(strongest))))
     }
 
+    /// Whether what this thread asks through the one above it is for the user: a question stops at
+    /// the first agent that can answer it, one at work, or about to be woken for it.
+    pub(crate) fn asks_user_from_below(&self, threads: &Threads) -> bool {
+        let Some((asked, card)) = self.asked_above() else {
+            return false;
+        };
+        let above = self.lineage.parent_thread_id.as_ref();
+        let above = above.and_then(|id| threads.get(id));
+        asked != Asked::Question
+            || above.is_some_and(|above| {
+                let answers = card.is_some_and(|card| above.is_yet_to_answer(&card.created_at));
+                !answers && !above.child_run_live()
+            })
+    }
+
     /// `wakeIsPending`: whether the agent of this thread is still to look at the question that a
     /// subagent asked at `asked_at`. The server wakes it for that, a little later when it is at
     /// rest: it has left the question to the user once a run asked for since has ended, or once it
@@ -164,13 +179,10 @@ pub(super) fn asked_below(threads: &Threads) -> HashMap<String, Below> {
         let Some((asked, card)) = child.asked_above() else {
             continue;
         };
-        let mut above = child.lineage.parent_thread_id.as_ref();
-        if asked == Asked::Question
-            && let Some(parent) = above.and_then(|id| threads.get(id))
-            && card.is_some_and(|card| parent.is_yet_to_answer(&card.created_at))
-        {
+        if !child.asks_user_from_below(threads) {
             continue;
         }
+        let mut above = child.lineage.parent_thread_id.as_ref();
         let since = card.map_or(child.input_asked_at(), |card| Some(&card.created_at));
         let below = Below {
             asked,
