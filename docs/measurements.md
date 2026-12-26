@@ -100,8 +100,11 @@ The fixture, since M1.2: the threads of before, plus "Fil de 5 000 messages" (2,
 prompt, a command and a Markdown answer with a list, a code block and a table), and "Flux 01" to
 "Flux 15", three turns each, for the streams (`scripts/seed-fixture.mjs`).
 
-Every figure of the sections below: the owner's desktop, the high tier, 2026-11-07, the client at
-`d0d79f5` with M1.2's measuring hooks.
+Every figure of the sections below, unless dated otherwise: the owner's desktop, the high tier,
+2026-11-07, the client at `d0d79f5` with M1.2's measuring hooks. **Those dated 2026-12-26** are the
+script's whole run on the repaired client, `903af15`, against the server on T3 v0.1.17
+(`628be0b76c3`), under Yuna. The machine was not at rest, its load average going from 5 to 16 on
+account of other work: the memory and the wake-ups hold, the times are indicative and may be too high.
 
 ## The client at rest
 
@@ -128,6 +131,11 @@ before the sandbox had a session bus of its own, as with one.
 On 2026-12-25, under Yuna, at the commit that moved the measure there, 20 seconds of rest on a loaded
 machine: 4 frames, 2.7 wake-ups a second (`blocking-1` 2.0, the clipboard's 0.28, the connection 0.22,
 the interface's thread 0.22), 147 MB resident.
+
+On 2026-12-26, 60 seconds: 7 frames, 2.7 wake-ups a second (`blocking-1` 2.0, the interface's thread
+0.36, the connection 0.19, the clipboard's 0.19), 149 MB resident with 20 threads (102.5 MB of
+mapped files, 46.7 MB anonymous), 31.4 MiB of live heap split as below within 0.3 MiB a row. The
+features added since November cost nothing at rest; the 100 MB budget is still missed.
 
 The mapped files are the binary, 74.5 MB unstripped, and the libraries, the GPU driver's among
 them. The anonymous memory is the heap, plus the allocator's slack, the threads' stacks and the
@@ -175,6 +183,10 @@ it near 330 to 365 ms, and one cold start once. Their likely cause, not proven: 
 frames' times found the frame after the useful one beginning 183 ms after it, its own CPU work done
 in 5 ms, which points at that headless weston's pacing. The median is not moved by them.
 
+On 2026-12-26: the first useful frame 158 ms after `main` warm, 183 ms cold; before `main` 2.5 ms
+and 12.7 ms; `App::new` 21 ms, the shell shown at 46 ms. Warm is 35 ms slower than in November. The
+load, the change of compositor or the client may each be the cause: not separated.
+
 ## A long thread and streams
 
 Budget: 5,000 messages scroll at the display's rate, p99 within 4.17 ms on the high tier and 16.7
@@ -201,6 +213,24 @@ many cheap frames fall between two pages.
 
 The long thread misses its budget: scrolling it costs 7 to 8.5 ms a frame, against 0.5 ms for the
 60-turn thread; loading its pages costs up to 28 ms a frame. The streams stay within it.
+
+On 2026-12-26 the long thread scrolls within its budget, some five times faster, and all its pages
+load in 1.3 s; only the frames that load them go over it:
+
+| Scenario | p50 | p99 | max |
+|---|---|---|---|
+| The 60-turn thread, scrolled | 0.32 | 0.72 | 0.79 |
+| The 5,000-message thread, its pages loading | 0.82 | 11.74 | 13.36 |
+| The 5,000-message thread, scrolled at 120 points a frame | 1.26 | 1.70 | 2.11 |
+| 15 streams, the open thread "Flux 01" | 0.31 | 2.10 | 2.32 |
+| 15 streams, scrolling meanwhile | 0.28 | 3.73 | 4.01 |
+| 15 streams, the 5,000-message thread open | 0.32 | 1.65 | 1.99 |
+| 15 streams, the 5,000-message thread open and scrolled | 0.33 | 2.33 | 3.08 |
+| 15 streams, two threads side by side, scrolled | 0.49 | 4.46 | 7.41 |
+
+Two threads side by side miss 4.17 ms by a little at p99 when scrolled; alone they stay at 1.93. The
+frame bench ends at 457 MB resident, against 256 in November; it now runs more scenes (settings, a
+diff, a file, two threads side by side), and what holds the rest is not known.
 
 Until 2026-11-07 the bench turned the wheel to each thread's end before measuring it, to work
 around a fault of the client since fixed ([CHANGELOG](../CHANGELOG.md)). It no longer does. Run
@@ -400,6 +430,10 @@ on a migrated copy of the owner's database, cut off from the network and with no
 - **Memory**: 353 MB resident for its first 25 seconds, 278 MB after 45 s, and 2 MB for T3's resource
   monitor. That is under the old server's figures [above](#the-fork), and far over the budget of
   80 MB, which this architecture does not reach: Node and T3's code are most of it.
+- **At rest on the fixture**, on 2026-12-26 at `628be0b76c3`: 298 MB resident before the client, 323
+  MB after serving every measurement, where the old server went from 394 to about 890. The Node
+  process that starts its commands holds 65 MB more, then 80. 17 threads, 10 to 11 wake-ups a second
+  for a budget of 0, half of them the main thread's (the old server: 4.4).
 - **What it adds to the package**: T3's local speech, `onnxruntime-node` and `transcribe-cpp`,
   111 MB on Linux.
 - **The client's decoding**: the 15 projects and 2,294 threads of the shell, then 57 threads of ten
