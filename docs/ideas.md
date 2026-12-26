@@ -65,8 +65,7 @@ issue or drops it. The current work is in [`PLAN.md`](PLAN.md).
     and dictation for a coding session; dictation into any app, offline (Handy);
   - **forges**: a ticket starts a thread; a pull request's template filled; issues triaged with a
     rationale and a confidence;
-  - **the desktop and creative work**: a private desktop session as a tool, with takeover; the
-    owner's desktop driven through Niri and AT-SPI, on the owner's leave (computer-use-linux); LFS
+  - **the desktop and creative work**: LFS
     and Perforce, edits refused on unlocked files (p4mcp-server); Figma and Penpot read; audio,
     MIDI and score viewers in the files panel; MusicBrainz tag proposals and voice control for
     Opium;

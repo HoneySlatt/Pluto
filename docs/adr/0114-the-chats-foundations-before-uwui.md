@@ -2,7 +2,9 @@
 
 - Status: Accepted; supersedes in part [0107](0107-the-essentials-of-design-and-web-before-uwui.md)
   (what ends Stage B, and the order of its last milestones); amended by
-  [0119](0119-what-the-phone-gains-before-uwui.md) (the phone's milestones beside the chat's)
+  [0119](0119-what-the-phone-gains-before-uwui.md) (the phone's milestones beside the chat's); superseded in part by
+  [0120](0120-the-assistant-on-the-screen-waits-for-yuna-and-hollow.md) (the small window over the
+  desktop)
 - Date: 2026-12-26
 
 ## Context

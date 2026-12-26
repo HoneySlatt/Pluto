@@ -190,9 +190,12 @@ CH1 now; A1, A2 and A3 finished; CH2, CH3, CH4; DW3; CH5; DW4. Stage B ends when
 - a document written together beside the chat, a selection changed alone;
 - an image changed by a remark on a region, the library of images;
 - several models side by side on one question;
-- a small window over the desktop, a part of the screen shown to the model, a selected text explained;
+- a selected text explained;
 - the look: motion, glass, typography;
 - a large library of files searched by meaning; chats locked; morning summaries.
+
+**For Yuna's desktop and Hollow**: a small window over the desktop, the screen shown to the model
+([On the screen](on-screen.md)).
 
 ## What the chat asks of the phone
 

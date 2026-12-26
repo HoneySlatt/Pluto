@@ -94,7 +94,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0069](0069-authentication-and-authorization.md) | Who may connect: sockets on the machine, keys between devices, no secret in the environment | Accepted |
 | [0070](0070-updates-and-migrations.md) | No updater of Pluto's own; logs never migrated, the rest migrated with a way back | Accepted |
 | [0071](0071-the-data-layouts-compatibility.md) | The data root's layout names the oldest version it stays compatible with | Accepted; supersedes in part 0063 |
-| [0072](0072-privacy-secrets-and-the-sandbox.md) | Privacy, secrets and the sandbox: an empty root, nothing of the session reachable | Accepted; supersedes 0009 and 0035; supersedes in part 0016, 0018, 0019, 0022 and 0040; superseded in part by 0077 and 0081 |
+| [0072](0072-privacy-secrets-and-the-sandbox.md) | Privacy, secrets and the sandbox: an empty root, nothing of the session reachable | Accepted; supersedes 0009 and 0035; supersedes in part 0016, 0018, 0019, 0022 and 0040; superseded in part by 0077, 0081 and 0121 |
 | [0073](0073-permissions-approvals-and-provenance.md) | Permissions as typed actions, who approves them, and the provenance of content | Accepted; supersedes in part 0016, 0034, 0043, 0051 and 0068; superseded in part by 0081 |
 | [0074](0074-what-pluto-loads-and-the-trust-gate.md) | What Pluto loads: a trust gate engines included, few sources in a fixed order, hooks that fail closed | Accepted; supersedes 0046 |
 | [0075](0075-plutos-nix-packages-and-the-engines-clis.md) | Pluto's Nix packages and module, and its own pinned copy of each engine's CLI | Accepted; supersedes in part 0062; superseded in part by 0083 |
@@ -135,9 +135,12 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0110](0110-several-servers-wait-for-uwui.md) | Several servers on screen wait for uwui; the core is ready for them | Accepted |
 | [0111](0111-agents-may-look-at-the-owners-tabs.md) | Agents may look at the owner's browser tabs, and act only in one handed over | Accepted; amends 0108 |
 | [0112](0112-deepseek-mistral-and-local-models-through-opencode.md) | DeepSeek, Mistral and local models go through OpenCode; T3's releases are taken monthly | Accepted; supersedes 0021 and 0086; supersedes in part 0100; superseded in part by 0115 |
-| [0114](0114-the-chats-foundations-before-uwui.md) | The chat's foundations are built before uwui | Accepted; supersedes in part 0107; amended by 0119 |
+| [0114](0114-the-chats-foundations-before-uwui.md) | The chat's foundations are built before uwui | Accepted; supersedes in part 0107; superseded in part by 0120; amended by 0119 |
 | [0115](0115-one-memory-its-traces-and-who-receives-it.md) | One memory: the server writes it, shows it, and says who receives it | Accepted; supersedes in part 0020 and 0112 |
 | [0116](0116-what-a-chats-agent-is-given.md) | What a chat's agent is given | Accepted; supersedes in part 0020 |
 | [0117](0117-how-the-phone-reaches-the-computer.md) | How the phone reaches the computer from outside | Accepted; amends 0007 and 0018 |
 | [0118](0118-the-phones-notifications-are-pushed.md) | The phone's notifications are pushed by the server, without a kept connection | Accepted; supersedes in part 0018 |
 | [0119](0119-what-the-phone-gains-before-uwui.md) | What the phone gains before uwui, and in which order | Accepted; amends 0018, 0094 and 0114 |
+| [0120](0120-the-assistant-on-the-screen-waits-for-yuna-and-hollow.md) | The assistant on the screen: voice and eyes first, once Yuna and Hollow are there | Accepted; supersedes in part 0114 |
+| [0121](0121-an-agent-acts-on-the-owners-desktop-under-a-lasting-leave.md) | An agent acts on the owner's desktop under a lasting leave, application by application | Accepted; supersedes in part 0072 |
+| [0122](0122-an-agent-beside-the-owner-has-a-lasting-space-of-its-own.md) | An agent that works beside the owner has a lasting space of its own | Accepted |
