@@ -254,5 +254,15 @@ Terms this project uses in a sense of its own.
   conversation, isolated, with its versions ([ADR-0020](adr/0020-the-chat.md)).
 - **Thread**: one conversation with one agent, in a project, on one server.
 - **Chat space**: the project where chats live, apart from code projects, with its memory.
+- **A profile** (of a person): a Pluto server with a folder of its own, its threads, memory, agents'
+  accounts and browser sign-ins read by no other ([ADR-0123](adr/0123-a-profile-is-a-server-of-its-own.md)).
+- **What waits for you**: the one list of the requests that only the owner can answer, over every
+  profile ([ADR-0125](adr/0125-how-a-request-is-answered-and-where-it-shows.md)).
+- **The capsule**: the small surface above other windows that shows what waits while Pluto is behind
+  them, where the system allows it ([ADR-0125](adr/0125-how-a-request-is-answered-and-where-it-shows.md)).
+- **The Dashboard**: the view of every agent at once, the only one with a window of its own
+  ([ADR-0124](adr/0124-the-desktops-interface-on-uwui.md)).
+- **The Bot**: the one agent of a profile that never closes: it follows threads, watches and reminds
+  ([The Bot](bot.md)).
 - **Tier**: a class of machine the quality bar names: the high tier (the owner's desktop) and the
   lowest (the owner's HP laptop).

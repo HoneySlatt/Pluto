@@ -84,7 +84,8 @@ We found none that approves from a locked phone today, nor one that pushes witho
 ## What both apps share
 
 Where the design sessions of the desktop's and the phone's interfaces start from. What it looks like
-is theirs.
+is theirs. The desktop's is done:
+[what the phone takes from it](desktop.md#what-the-phone-takes-from-it).
 
 - **Two places, Chat and Code**, the same words and the same conversations on both. The owner leans
   towards a bar at the bottom of the phone, with the side panel kept for memory, projects, scheduled

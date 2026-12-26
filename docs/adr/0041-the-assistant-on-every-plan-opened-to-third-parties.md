@@ -1,6 +1,7 @@
 # 0041. The assistant on every plan opened to third-party applications
 
-- Status: Accepted; amends [0030](0030-pluto-becomes-a-harness.md) (what the assistant runs on)
+- Status: Superseded by [0126](0126-the-bot-in-two-steps.md); amends
+  [0030](0030-pluto-becomes-a-harness.md) (what the assistant runs on)
 - Date: 2026-11-15
 
 ## Context

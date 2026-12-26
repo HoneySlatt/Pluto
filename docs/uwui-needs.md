@@ -38,7 +38,8 @@ and on messages, against ADR-0190 and ADR-0284 on 2026-12-13. ADR-0353 to ADR-03
 - *Precision*: they hold it in general terms, and Pluto says what it needs exactly.
 - *New*: they do not mention it.
 
-Rows marked *New (parity)* came on 2026-12-24. The needs come from the egui client as it is
+Rows marked *New (parity)* came on 2026-12-24. Those marked *(design)* came on 2026-12-26 from the
+[desktop's interface](desktop.md), and were read against uwui's ROADMAP of that day. The needs come from the egui client as it is
 (`frozen/src/`, `frozen/crates/pluto-core`) and from the requirements of 2026-11-06 (ADR-0003).
 Module paths are under `frozen/src/` unless they name a crate.
 
@@ -135,8 +136,17 @@ SlimeEngine's ADR-0202 does not script either case yet.
 | A secret field: masked, and its undo history keeps nothing of it | A provider's keys, an agent's request for a secret | New (parity) |
 | Forms that fit any width by themselves: a control goes under its text, nothing is cut or overlaps, what is typed outlives a change of width, the page follows the keyboard | The settings, from 576 points to a 4K window (`ui/settings/layout.rs`) | New (parity) |
 | A key's press and its release both seen by a shortcut, a modifier's included | Hold to dictate; a switcher of recent threads open while Ctrl is held | New (parity) |
+| A notification that bears two or three actions and tells which was pressed, replaced in place, withdrawn once answered elsewhere *(design)* | What waits, while Pluto is behind other windows ([ADR-0125](adr/0125-how-a-request-is-answered-and-where-it-shows.md)) | Precision: its Stage 3 has notifications with an image, and does not say actions |
+| A small surface above the other windows, on Linux's layer shell: it grows with its content, takes the pointer on its shape alone and the keyboard only when a field is entered *(design)* | The capsule | Later: the layer shell comes after its 1.0, with Hollow. The notification stands for it until then |
+| To know that the window is behind, covered or hidden, and that a full-screen application or a game is in front, or that the system cannot say *(design)* | When to notify, when to stay silent, when to close the microphone | Precision: its host receives a covered window; nothing on another application |
+| A control that takes no press for a moment after it came or moved under the pointer, nor the second press of a double click, nor a key held down *(design)* | A request that appears where the owner was about to press | New |
+| To know that a line of a text has been on screen, however the text was scrolled *(design)* | A command is allowed once read whole | New |
+| A view that leaves for a window of its own with its state, and comes back; both windows on one state *(design)* | The Dashboard on a second screen | Precision: each window has its own focus and frames; a view that moves is not named |
+| A dense table that sorts, its header staying, its rows folding to show others under them *(design)* | The Dashboard's agents and their subagents | Precision: tables are in its Stage 6, after Pluto's port |
+| A curve and bars over a time axis, whose last point changes four times a second and draws nothing else again *(design)* | Tokens per minute | Precision: its Stage 4 has one simple chart |
+| A very dark radial gradient as large as a 4K window, without visible steps, with a fine grain, drawn once *(design)* | The ground of the window | Yes: dithered radial gradients, its Stage 2; the grain is an image |
 
-All are indispensable but the modal navigation: the port would lose a function Pluto has or is
+All are indispensable but the modal navigation, the capsule's surface and the ground's gradient: the port would lose a function Pluto has or is
 gaining, or an ADR asks for it. Three needs left the list on 2026-12-24, as nothing planned asks for
 them: the whole code editor ([ADR-0040](adr/0040-out-of-the-plan.md)), the 3D viewport, and the
 global shortcut's small window with its captures of the screen.

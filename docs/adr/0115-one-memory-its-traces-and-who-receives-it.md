@@ -2,7 +2,8 @@
 
 - Status: Accepted; supersedes in part [0020](0020-the-chat.md) (the memory) and
   [0112](0112-deepseek-mistral-and-local-models-through-opencode.md) (the chats' memory and Python
-  leave T3's files for an outside program)
+  leave T3's files for an outside program); superseded in part by
+  [0123](0123-a-profile-is-a-server-of-its-own.md) (one memory for the owner)
 - Date: 2026-12-26
 
 ## Context

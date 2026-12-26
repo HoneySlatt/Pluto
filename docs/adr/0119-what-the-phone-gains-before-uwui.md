@@ -2,7 +2,8 @@
 
 - Status: Accepted; amends [0094](0094-the-android-app-moves-to-uwui-too.md) (what is built before the
   move), [0018](0018-the-markets-features-and-the-triage.md) (what waits for uwui) and
-  [0114](0114-the-chats-foundations-before-uwui.md) (the order)
+  [0114](0114-the-chats-foundations-before-uwui.md) (the order); superseded in part by
+  [0126](0126-the-bot-in-two-steps.md) (the order after A3, and what ends Stage B)
 - Date: 2026-12-26
 
 ## Context
