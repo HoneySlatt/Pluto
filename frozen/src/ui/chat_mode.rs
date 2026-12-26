@@ -21,22 +21,23 @@
 //! phone) may have open; a temporary chat idle for `STALE` (a client that
 //! closed without deleting it) goes too.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::model::{Project, Thread};
+use crate::model::{ModelSelection, Project, Thread};
 use crate::theme::{self, Weight, font};
+use crate::ui::cite::passage;
+use crate::ui::thread_search::{Match, Seeker, named};
 use crate::ui::widgets;
 
 const PROFILE_PATH: &str = ".pluto/chat.json";
+const NO_SCRATCH: &str = "Chats need a connected server with a Scratch folder";
 const ROW: f32 = 32.0;
-/// A row with a message excerpt under its title.
-const MATCH_ROW: f32 = 50.0;
-/// The pause in typing before the messages are searched.
-const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+/// A line under the title of a chat found: its project, or the excerpt of a message.
+const LINE: f32 = 18.0;
 const GROUP: f32 = 28.0;
 /// A temporary chat no client touched for this long was left behind.
 const STALE: chrono::Duration = chrono::Duration::hours(12);
@@ -78,12 +79,14 @@ impl Space {
     }
 }
 
-/// A chat project's setup this run.
+/// A chat project's setup over this connection.
 #[derive(Default)]
 struct SpaceState {
     /// Being created: its `project.create` command id.
     creating: Option<String>,
-    /// Its profile was written this run.
+    /// The client asked for it by itself: refused, it does not ask again.
+    prepared: bool,
+    /// Its profile was written.
     profile_written: bool,
     /// Open a new chat in it once it exists.
     pending_draft: bool,
@@ -98,40 +101,21 @@ pub(crate) struct ChatMode {
     deleted: HashSet<String>,
     /// The temporary chats (their first version) this window showed.
     opened: HashSet<String>,
-    search: ChatSearch,
     /// The next message is a research request (`chat_research`).
     pub(crate) research: bool,
     /// The next message asks for an image (`chat_image`).
     pub(crate) image: bool,
-    /// Threads an image moved to Codex: the model to come back to.
-    pub(crate) image_return: std::collections::HashMap<String, Value>,
+    /// The chats that asked for an image: their last message that did, and the
+    /// model to come back to (`chat_image`).
+    pub(crate) image_return: HashMap<String, (String, ModelSelection)>,
 }
 
-/// The sidebar's message search.
-#[derive(Default)]
-struct ChatSearch {
-    /// The query being typed, and since when.
-    typed: Option<(String, std::time::Instant)>,
-    /// The query last sent, and its matches: thread and excerpt.
-    asked: String,
-    matches: Vec<(String, String)>,
-}
-
-/// An excerpt starting shortly before `query`, so the narrow sidebar shows
-/// the match.
+/// An excerpt starting shortly before the words of `query`, so the narrow
+/// sidebar shows them.
 fn excerpt_around(snippet: &str, query: &str) -> String {
-    let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let chars: Vec<char> = snippet.chars().collect();
-    let lower: Vec<char> = chars.iter().copied().map(fold).collect();
-    let needle: Vec<char> = query.chars().map(fold).collect();
-    if needle.is_empty() || needle.len() > lower.len() {
-        return snippet.to_owned();
-    }
-    match lower
-        .windows(needle.len())
-        .position(|w| w == needle.as_slice())
-    {
-        Some(at) if at > 16 => {
+    match passage::find(std::iter::once(snippet), query) {
+        Some((_, words)) if words.start > 16 => {
+            let (at, chars) = (words.start, snippet.chars().collect::<Vec<char>>());
             // From the first word start within a dozen characters before it.
             let mut start = at - 12;
             if let Some(space) = chars[start..at].iter().position(|c| c.is_whitespace()) {
@@ -142,6 +126,12 @@ fn excerpt_around(snippet: &str, query: &str) -> String {
         }
         _ => snippet.to_owned(),
     }
+}
+
+/// The folder `name` in the parent of `scratch`, the Scratch folder.
+pub(crate) fn beside(scratch: &str, name: &str) -> Option<String> {
+    let (parent, _) = scratch.trim_end_matches('/').rsplit_once('/')?;
+    Some(format!("{parent}/{name}"))
 }
 
 /// A chat's day group, from the time of its last message.
@@ -165,19 +155,19 @@ impl App {
         self.client_settings["plutoMode"] == "chat"
     }
 
-    /// A chat project's folder, beside the Scratch folder.
+    /// A chat project's folder, beside the Scratch folder of the connected
+    /// server.
     fn space_root(&self, space: Space) -> Option<String> {
-        let scratch = self.scratch_root()?.trim_end_matches('/');
-        let (parent, _) = scratch.rsplit_once('/')?;
-        Some(format!("{parent}/{}", space.folder()))
+        beside(self.scratch_root()?, space.folder())
     }
 
     /// Which chat project `project` is, if any.
     fn space_of(&self, project: &Project) -> Option<Space> {
         let root = project.workspace_root.trim_end_matches('/');
+        let scratch = self.known_scratch_root()?;
         Space::ALL
             .into_iter()
-            .find(|space| self.space_root(*space).is_some_and(|r| r == root))
+            .find(|space| beside(scratch, space.folder()).is_some_and(|r| r == root))
     }
 
     /// Whether `project` holds chats: the chat space, temporary chats or a
@@ -191,12 +181,21 @@ impl App {
         self.space_of(project) == Some(Space::Temporary)
     }
 
+    /// The project of `space` on the connected server.
     fn space_project(&self, space: Space) -> Option<Project> {
-        self.state
-            .projects
-            .iter()
-            .find(|p| self.space_of(p) == Some(space))
-            .cloned()
+        self.space_root(space)?;
+        self.known_space(space)
+    }
+
+    /// The same, still known while the connection is away.
+    fn known_space(&self, space: Space) -> Option<Project> {
+        let mut projects = self.state.projects.iter();
+        projects.find(|p| self.space_of(p) == Some(space)).cloned()
+    }
+
+    /// Where a new chat goes. None until the server listed the chat space.
+    pub(crate) fn new_chats_project(&self) -> Option<Project> {
+        self.known_space(Space::Chats)
     }
 
     /// The chat space, whose chats are kept.
@@ -209,6 +208,16 @@ impl App {
         self.state
             .project(&thread.project_id)
             .is_some_and(|p| self.is_chats(p))
+    }
+
+    /// The projects whose chats a search looks through: the chat space and every
+    /// chat project, archived or not. A temporary chat is listed nowhere.
+    pub(crate) fn searched_projects(&self) -> Vec<String> {
+        let projects = self.state.projects.iter();
+        projects
+            .filter(|p| self.is_chats(p) && !self.is_temporary_chats(p))
+            .map(|p| p.id.clone())
+            .collect()
     }
 
     /// Every chat, temporary ones and side chats included, project by project.
@@ -233,7 +242,9 @@ impl App {
     /// Whether the open thread or draft is a chat.
     pub(crate) fn chat_context(&self, draft: bool) -> bool {
         if draft {
-            self.draft_project().is_some_and(|p| self.is_chats(&p))
+            // The chat space may still have to be made.
+            let project = self.draft_project();
+            project.map_or_else(|| self.chat_mode(), |p| self.is_chats(&p))
         } else {
             self.current_thread()
                 .is_some_and(|t| self.is_chat_thread(&t))
@@ -294,10 +305,7 @@ impl App {
     /// Opens a new chat in `space`, creating it the first time.
     fn open_space(&mut self, space: Space) {
         let Some(root) = self.space_root(space) else {
-            self.notify(
-                crate::ui::toasts::Kind::Warning,
-                "Chats need a connected server with a Scratch folder",
-            );
+            self.notify(crate::ui::toasts::Kind::Warning, NO_SCRATCH);
             return;
         };
         match self.space_project(space) {
@@ -308,32 +316,66 @@ impl App {
                 self.start_draft(Some(project.id));
             }
             None => {
-                let state = &mut self.chat_mode.spaces[space.index()];
-                if state.creating.is_some() {
-                    return;
-                }
-                let command_id = uuid::Uuid::new_v4().to_string();
-                state.creating = Some(command_id.clone());
-                state.pending_draft = true;
-                // Temporary chats start on the chat space's model.
-                let model = match space {
-                    Space::Chats => Value::Null,
-                    Space::Temporary => self
-                        .chats_project()
-                        .and_then(|p| p.default_model_selection)
-                        .unwrap_or(Value::Null),
-                };
+                self.chat_mode.spaces[space.index()].pending_draft = true;
                 self.select_thread(None);
-                self.dispatch(json!({
-                    "type": "project.create",
-                    "commandId": command_id,
-                    "projectId": uuid::Uuid::new_v4().to_string(),
-                    "title": space.title(),
-                    "workspaceRoot": root,
-                    "createWorkspaceRootIfMissing": true,
-                    "defaultModelSelection": model,
-                }));
+                self.create_space(space, root);
             }
+        }
+    }
+
+    /// Asks the server for `space`, in the folder `root`, unless that is on
+    /// its way.
+    fn create_space(&mut self, space: Space, root: String) {
+        let state = &mut self.chat_mode.spaces[space.index()];
+        if state.creating.is_some() {
+            return;
+        }
+        let command_id = uuid::Uuid::new_v4().to_string();
+        state.creating = Some(command_id.clone());
+        // Temporary chats start on the chat space's model.
+        let model = match space {
+            Space::Chats => Value::Null,
+            Space::Temporary => self
+                .chats_project()
+                .and_then(|p| p.default_model_selection)
+                .unwrap_or(Value::Null),
+        };
+        self.dispatch(json!({
+            "type": "project.create",
+            "commandId": command_id,
+            "projectId": uuid::Uuid::new_v4().to_string(),
+            "title": space.title(),
+            "workspaceRoot": root,
+            "createWorkspaceRootIfMissing": true,
+            "defaultModelSelection": model,
+        }));
+    }
+
+    /// A new chat is on screen and the server has no chat space: it is asked
+    /// for, once over a connection, so that the first message can go.
+    fn prepare_chats(&mut self) {
+        let wanted = self.chat_mode() && self.selected.is_none() && self.state.has_list();
+        if !wanted || self.chat_mode.spaces[Space::Chats.index()].prepared {
+            return;
+        }
+        let missing = self.known_space(Space::Chats).is_none();
+        if let Some(root) = self.space_root(Space::Chats).filter(|_| missing) {
+            self.chat_mode.spaces[Space::Chats.index()].prepared = true;
+            self.create_space(Space::Chats, root);
+        }
+    }
+
+    /// A new chat's message cannot leave, for want of the chat space: says
+    /// why, and asks for it again.
+    pub(crate) fn chats_not_ready(&mut self) {
+        let root = self.space_root(Space::Chats);
+        let why = match root {
+            Some(_) => "The chats are still being set up: message not sent. Try again in a moment.",
+            None => NO_SCRATCH,
+        };
+        self.notify(crate::ui::toasts::Kind::Warning, why);
+        if let Some(root) = root {
+            self.create_space(Space::Chats, root);
         }
     }
 
@@ -350,65 +392,8 @@ impl App {
         }
     }
 
-    /// The chats whose messages match the sidebar's search, best match
-    /// first, with the excerpt; searched once typing pauses.
-    fn search_chat_messages(&mut self, ctx: &egui::Context) -> Vec<(String, String)> {
-        let query = self.search.trim().to_owned();
-        let search = &mut self.chat_mode.search;
-        if query.chars().count() < 2 {
-            search.typed = None;
-            search.asked.clear();
-            search.matches.clear();
-            return Default::default();
-        }
-        if query != search.asked {
-            match &search.typed {
-                Some((typed, since)) if *typed == query => {
-                    if since.elapsed() >= SEARCH_DELAY {
-                        search.typed = None;
-                        search.asked = query.clone();
-                        search.matches.clear();
-                        if let Some(chats) = self.chats_project() {
-                            self.send_request(
-                                format!("chat-search:{query}"),
-                                "orchestration.searchThreads",
-                                json!({"query": query, "limit": 50, "projectIds": [chats.id]}),
-                            );
-                        }
-                    } else {
-                        ctx.request_repaint_after(SEARCH_DELAY);
-                    }
-                }
-                _ => {
-                    search.typed = Some((query, std::time::Instant::now()));
-                    ctx.request_repaint_after(SEARCH_DELAY);
-                }
-            }
-        }
-        self.chat_mode.search.matches.clone()
-    }
-
     /// The chat projects' creation and profile answers.
     pub(crate) fn chat_mode_result(&mut self, key: &str, result: &Result<Value, String>) -> bool {
-        if let Some(query) = key.strip_prefix("chat-search:") {
-            // Only the search still asked counts.
-            if query == self.chat_mode.search.asked {
-                self.chat_mode.search.matches = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|value| value["matches"].as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|m| {
-                        Some((
-                            m["threadId"].as_str()?.to_owned(),
-                            m["snippet"].as_str().unwrap_or_default().to_owned(),
-                        ))
-                    })
-                    .collect();
-            }
-            return true;
-        }
         if let Some(index) = key.strip_prefix("chat-profile:") {
             if let Err(error) = result {
                 if let Some(state) = index
@@ -452,22 +437,28 @@ impl App {
         true
     }
 
-    /// The connection is gone: a chat space being created is asked for again
-    /// by the next New chat. It opens if the server made it all the same.
+    /// The connection is gone, with the answers to come: a chat space being
+    /// created is asked for again, by a new chat on screen or the next New
+    /// chat. It opens if the server made it all the same.
     pub(crate) fn chat_spaces_lost(&mut self) {
         for state in &mut self.chat_mode.spaces {
-            state.creating = None;
+            *state = SpaceState {
+                pending_draft: state.pending_draft,
+                ..Default::default()
+            };
         }
     }
 
-    /// Another server has chat spaces of its own.
+    /// Another server has chat spaces and chats of its own.
     pub(crate) fn forget_chat_spaces(&mut self) {
         self.chat_mode.spaces = Default::default();
+        self.chat_mode.image_return.clear();
     }
 
     /// Opens the new chat once a created chat project reaches the shell, and
     /// deletes the temporary chats the user left.
     pub(crate) fn poll_chat_mode(&mut self) {
+        self.close_code_tools();
         self.poll_chat_versions();
         self.poll_shared_instructions();
         self.poll_chat_projects();
@@ -483,6 +474,7 @@ impl App {
         if !self.connected() {
             return;
         }
+        self.prepare_chats();
         // The open chat keeps all that came from the same first chat. One
         // the server does not list yet may be a new version of a chat just
         // left, so nothing goes until it does.
@@ -542,8 +534,7 @@ impl App {
         let mut right = if panel_header {
             rect.right() - theme::WORKSPACE_GUTTER
         } else {
-            self.panel_controls(ui, rect.right());
-            rect.right() - 13.0 - 3.0 * 32.0
+            self.panel_controls(ui, rect.right())
         };
         let temporary = self.temporary_context();
         let project = self.open_chat_project();
@@ -771,28 +762,30 @@ impl App {
         self.chat_search_row(ui, rect);
 
         // The chats, newest first, by day.
-        let query = self.search.trim().to_lowercase();
+        let query = self.search.trim().to_owned();
         let roots = if query.is_empty() {
             Default::default()
         } else {
             self.version_roots()
         };
         let root = |id: &str| roots.get(id).map_or(id, String::as_str).to_owned();
+        let found = self.thread_search(ui.ctx(), Seeker::ChatSidebar, &query);
+        let searching = found.is_none();
+        let found = found.unwrap_or_default();
         // A conversation shows its best-ranked excerpt.
-        let excerpts: std::collections::HashMap<String, String> = self
-            .search_chat_messages(ui.ctx())
-            .into_iter()
+        let excerpts: std::collections::HashMap<String, &(String, Match)> = found
+            .iter()
             .rev()
-            .map(|(thread, excerpt)| (root(&thread), excerpt))
+            .map(|found| (root(&found.0), found))
             .collect();
         let chats: Vec<std::sync::Arc<Thread>> = self
             .chat_threads()
-            // A project's chats live on its page.
+            // A project's chats live on its page, and a search finds them too.
             .filter(|t| {
                 t.archived_at.is_none()
                     && t.is_listed()
                     && self.in_mode(t)
-                    && !self.is_project_chat_thread(t)
+                    && !(query.is_empty() && self.is_project_chat_thread(t))
             })
             .cloned()
             .collect();
@@ -800,19 +793,14 @@ impl App {
         // those whose title or messages match.
         let mut conversations = self.chat_conversations(chats);
         if !query.is_empty() {
-            conversations.retain(|(t, _)| {
-                t.title.to_lowercase().contains(&query) || excerpts.contains_key(&root(&t.id))
-            });
+            conversations
+                .retain(|(t, _)| named(&t.title, &query) || excerpts.contains_key(&root(&t.id)));
         }
-        let excerpt_of = |t: &Thread| {
-            excerpts
-                .get(&root(&t.id))
-                .filter(|_| !t.title.to_lowercase().contains(&query))
-                .map(|excerpt| excerpt_around(excerpt, &query))
-        };
-        let excerpts: std::collections::HashMap<String, String> = conversations
+        // One found by its messages alone shows the one that matched.
+        let excerpts: std::collections::HashMap<String, &(String, Match)> = conversations
             .iter()
-            .filter_map(|(t, _)| Some((t.id.clone(), excerpt_of(t)?)))
+            .filter(|(t, _)| !named(&t.title, &query))
+            .filter_map(|(t, _)| Some((t.id.clone(), *excerpts.get(&root(&t.id))?)))
             .collect();
         let at = |t: &Thread| {
             t.latest_user_message_at
@@ -834,6 +822,7 @@ impl App {
             Pos2::new(rect.right() - 1.0, rect.bottom() - 48.0),
         );
         let mut open = None;
+        let mut open_found = None;
         let mut menu = None;
         let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list));
         egui::ScrollArea::vertical()
@@ -847,6 +836,8 @@ impl App {
                 if chats.is_empty() {
                     let text = if query.is_empty() {
                         "No chats yet"
+                    } else if searching {
+                        "Searching…"
                     } else {
                         "No matching chats"
                     };
@@ -882,8 +873,19 @@ impl App {
                             theme::sidebar_muted(),
                         );
                     }
-                    let excerpt = excerpts.get(&thread.id);
-                    let height = if excerpt.is_some() { MATCH_ROW } else { ROW };
+                    let found = excerpts.get(&thread.id);
+                    let excerpt = found.map(|(_, found)| excerpt_around(&found.snippet, &query));
+                    // A chat found in a project says which.
+                    let project = (!query.is_empty() && self.is_project_chat_thread(thread))
+                        .then(|| self.state.project(&thread.project_id))
+                        .flatten()
+                        .map(|project| project.title.clone());
+                    let lines = [("folder", project), ("", excerpt)];
+                    let lines = lines
+                        .into_iter()
+                        .filter_map(|(icon, line)| Some((icon, line?)));
+                    let lines: Vec<(&str, String)> = lines.collect();
+                    let height = ROW + LINE * lines.len() as f32;
                     let (row, response) =
                         ui.allocate_exact_size(Vec2::new(list.width(), height), Sense::click());
                     let item = Rect::from_min_max(
@@ -912,24 +914,39 @@ impl App {
                         );
                         text_right -= 14.0;
                     }
-                    // The title, above the excerpt a message search matched.
-                    let band = if excerpt.is_some() {
-                        Rect::from_min_max(item.min, Pos2::new(item.right(), item.top() + 28.0))
-                    } else {
+                    // The title, above the project and the message found.
+                    let band = if lines.is_empty() {
                         item
+                    } else {
+                        Rect::from_min_max(item.min, Pos2::new(item.right(), item.top() + 28.0))
                     };
-                    if let Some(excerpt) = excerpt {
+                    let mut below = Rect::from_min_max(
+                        Pos2::new(item.left() + 10.0, band.bottom() - 4.0),
+                        Pos2::new(text_right, band.bottom() + 16.0),
+                    );
+                    let mut name = thread.title.clone();
+                    for (icon, line) in &lines {
+                        let mut left = below.left();
+                        if !icon.is_empty() {
+                            let icon_rect = Rect::from_min_size(
+                                Pos2::new(left, below.center().y - 6.0),
+                                Vec2::splat(12.0),
+                            );
+                            theme::paint_icon(ui, icon, icon_rect, 12.0, theme::sidebar_icon());
+                            left += 16.0;
+                        }
                         widgets::text_in(
                             ui,
-                            Rect::from_min_max(
-                                Pos2::new(item.left() + 10.0, band.bottom() - 4.0),
-                                Pos2::new(text_right, item.bottom() - 4.0),
-                            ),
-                            excerpt,
+                            Rect::from_min_max(Pos2::new(left, below.top()), below.max),
+                            line,
                             font(12.0, Weight::Regular),
                             theme::sidebar_muted(),
                         );
+                        below = below.translate(Vec2::new(0.0, LINE));
+                        name.push_str(", ");
+                        name.push_str(line);
                     }
+                    widgets::name_button(&response, &name);
                     // "Rename thread" edits the title in place.
                     let title = Rect::from_min_max(
                         Pos2::new(band.left() + 6.0, band.top() + 2.0),
@@ -952,7 +969,19 @@ impl App {
                         );
                     }
                     if response.clicked() {
-                        open = Some(thread.id.clone());
+                        match found {
+                            // At the message, in the version that has it.
+                            Some((
+                                thread,
+                                Match {
+                                    message_id: Some(message),
+                                    ..
+                                },
+                            )) => {
+                                open_found = Some((thread.clone(), message.clone()));
+                            }
+                            _ => open = Some(thread.id.clone()),
+                        }
                     }
                     if response.secondary_clicked()
                         && let Some(at) = response.interact_pointer_pos()
@@ -961,7 +990,9 @@ impl App {
                     }
                 }
             });
-        if let Some(id) = open {
+        if let Some((thread, message)) = open_found {
+            self.open_found(&thread, &message, &query);
+        } else if let Some(id) = open {
             self.select_thread(Some(id));
         }
         if let Some((id, at)) = menu {
@@ -1198,6 +1229,11 @@ mod tests {
         );
         assert_eq!(excerpt_around("Une crêpe", "CRÊPE"), "Une crêpe");
         assert_eq!(excerpt_around("ab", "abc"), "ab");
+        // Several words, and an accent left out.
+        assert_eq!(
+            excerpt_around(snippet, "japonaises crepes"),
+            "…goûte les crêpes japonaises soufflées chez Gram"
+        );
     }
 
     #[test]

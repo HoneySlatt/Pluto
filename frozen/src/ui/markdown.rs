@@ -2604,7 +2604,7 @@ pub struct Markdown<'a> {
     pub(crate) task_links: bool,
     /// Code blocks start wrapped (the `wordWrap` setting).
     pub(crate) word_wrap: bool,
-    /// Formulas are typeset (the `mathRenderingEnabled` setting).
+    /// Formulas are typeset (`App::renders_math`).
     pub(crate) math: bool,
     /// An answer in a project: a shell command can run in its terminal,
     /// and the one clicked lands here.

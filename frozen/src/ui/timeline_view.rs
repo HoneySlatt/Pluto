@@ -127,15 +127,19 @@ impl TimelineView {
         rows
     }
 
-    /// The run whose fold hides `entry_id` from the rows made last.
-    pub fn fold_containing(
+    /// Opens in `expansion` what folds `entry_id` away from the rows made last. Whether there was
+    /// something to open.
+    pub fn unfold(
         &self,
         thread: &Thread,
         detail: &Detail,
         entry_id: &str,
-    ) -> Option<String> {
-        let showing = &self.rows.as_ref()?.showing;
-        timeline::fold_containing(thread, detail, showing, entry_id)
+        expansion: &mut Expansion,
+    ) -> bool {
+        let Some(last) = &self.rows else {
+            return false;
+        };
+        timeline::unfold(thread, detail, &last.showing, entry_id, expansion)
     }
 
     /// What the agent is writing, where its answer shows only once it is whole.

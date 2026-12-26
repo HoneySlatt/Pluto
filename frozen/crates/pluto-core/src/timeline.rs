@@ -2808,16 +2808,21 @@ pub fn message_role(detail: &Detail, message_id: &str) -> Option<String> {
     })
 }
 
-/// The fold that hides `entry_id` while folded (a citation reveal opens it).
-pub fn fold_containing(
+/// The key, among the groups of `Expansion`, of the fold over the attempt `attempt_id`, which a steer
+/// cut off.
+pub fn attempt_fold_key(attempt_id: &str) -> String {
+    format!("attempt-fold:{attempt_id}")
+}
+
+/// Opens in `expansion` what folds the entry `entry_id` away: its turn, and the attempt that a steer
+/// cut off. Whether there was something to open.
+pub fn unfold(
     thread: &Thread,
     detail: &Detail,
     showing: &Showing,
     entry_id: &str,
-) -> Option<String> {
-    if showing.zen() {
-        return None;
-    }
+    expansion: &mut Expansion,
+) -> bool {
     let runtime = thread.runtime.as_ref();
     let working = runtime.is_some_and(|r| matches!(r.status.as_str(), "running" | "waiting"));
     let running = runtime
@@ -2826,15 +2831,25 @@ pub fn fold_containing(
     let latest = thread.latest_run.as_ref();
     let unsettled = unsettled_run_id(latest, running);
     let answering = Answering {
-        working,
+        working: working && !(showing.zen() && turn_ended(detail, latest)),
         unsettled: unsettled.as_deref(),
     };
     let (entries, attempts) = (entries(detail), entry_attempts(detail));
     let kept = kept_replies(&entries);
     let entries = showing.filter(entries, detail, &answering, &attempts, &kept);
-    let kept = &kept | &finished_replies(&entries, &attempts);
+    let finished = finished_replies(&entries, &attempts);
+    let kept = &kept | &finished;
+    let failed = failed_run_ids(&entries, latest);
+    let mut opened = false;
+    let mut cut_off = attempt_folds(&entries, &attempts, &failed, &finished).into_values();
+    if let Some(fold) = cut_off.find(|fold| fold.hidden.contains(entry_id)) {
+        opened |= expansion.groups.insert(attempt_fold_key(&fold.attempt_id));
+    }
+    if showing.zen() {
+        return opened;
+    }
     let unfolded: HashSet<String> = active_response_runs(&entries, unsettled.as_deref(), working)
-        .union(&failed_run_ids(&entries, latest))
+        .union(&failed)
         .cloned()
         .collect();
     let folds = turn_folds(
@@ -2844,10 +2859,11 @@ pub fn fold_containing(
         &unfolded,
         &kept,
     );
-    folds
-        .into_values()
-        .find(|fold| fold.hidden.contains(entry_id))
-        .map(|fold| fold.run_id)
+    let mut turns = folds.into_values();
+    if let Some(fold) = turns.find(|fold| fold.hidden.contains(entry_id)) {
+        opened |= expansion.turns.insert(fold.run_id);
+    }
+    opened
 }
 
 /// `deriveMessagesTimelineRows` for `thread` (the shell row: its latest run
@@ -2898,10 +2914,12 @@ pub fn rows_showing(
             collapsed.extend(fold.hidden.iter().cloned());
         }
     }
-    let attempt_key = |id: &str| format!("attempt-fold:{id}");
     let mut cut_off: HashSet<String> = HashSet::new();
     for fold in attempt_folds.values() {
-        if !expansion.groups.contains(&attempt_key(&fold.attempt_id)) {
+        if !expansion
+            .groups
+            .contains(&attempt_fold_key(&fold.attempt_id))
+        {
             cut_off.extend(fold.hidden.iter().cloned());
         }
     }
@@ -3075,7 +3093,9 @@ pub fn rows_showing(
         if let Some(fold) = attempt_folds.get(entry.id()) {
             out.push(Row::AttemptFold {
                 attempt_id: fold.attempt_id.clone(),
-                expanded: expansion.groups.contains(&attempt_key(&fold.attempt_id)),
+                expanded: expansion
+                    .groups
+                    .contains(&attempt_fold_key(&fold.attempt_id)),
             });
         }
         if cut_off.contains(entry.id()) {
@@ -3827,12 +3847,18 @@ mod tests {
             !ids.iter().any(|id| id.contains("c1") || id.contains("c2")),
             "{ids:?}"
         );
-        expansion.groups.insert("attempt-fold:a1".into());
+        expansion.groups.insert(attempt_fold_key("a1"));
         let open = rows(&thread, &detail, &expansion);
         assert!(
             open.iter()
                 .any(|r| matches!(r, Row::AttemptFold { expanded: true, .. }))
         );
+        // A search that found one of its calls opens the turn, then the attempt within it.
+        let mut opened = Expansion::default();
+        let mut unfold = || unfold(&thread, &detail, &Showing::default(), "c1", &mut opened);
+        assert!(unfold());
+        assert!(!unfold(), "both are open");
+        assert!(opened == expansion);
     }
 
     #[test]

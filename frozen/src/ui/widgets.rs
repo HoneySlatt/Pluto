@@ -366,6 +366,11 @@ pub struct CopyCleanup {
 }
 
 impl CopyCleanup {
+    /// This pass's selectable texts, in the order they were drawn.
+    pub(crate) fn placed(&self) -> &[crate::ui::md_copy::Placed] {
+        &self.placed
+    }
+
     /// How many texts "Select All" gathered so far in this frame.
     pub fn gathered(&self) -> usize {
         self.collected.len()

@@ -1,5 +1,5 @@
 //! Chat versions (Pluto, not upstream), after ChatGPT: editing a message or
-//! regenerating a response keeps the conversation as it was and continues a
+//! asking any answer again keeps the conversation as it was and continues a
 //! new version of it, and "‹ 2/3 ›" under a message switches between the
 //! versions that branch there. The chat sidebar lists one entry per
 //! conversation.
@@ -9,6 +9,10 @@
 //! shows the shared history and hands the agent its context. A first
 //! message has no run to fork from, so its versions are new chats linked to
 //! the first one in the chat space's `.pluto/versions.json`.
+//!
+//! The reader stays in the conversation, and what they edited in its editor,
+//! until the server has the new version's message: a version refused leaves
+//! nothing behind.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,11 +23,13 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::model::{Detail, Thread, TurnItem};
+use crate::protocol::NO_RECEIPT;
 use crate::theme::{self, Weight, font};
 use crate::timeline::Message;
 use crate::timeline::notices::sent_to_user;
+use crate::ui::chat_image::asks_for_image;
 use crate::ui::composer::{TurnSend, launch_input, message_dispatch};
-use crate::ui::toasts::{self, Toast};
+use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets;
 
 /// The id of the message that `item` shows as the agent's own words: its reply, or what it sent
@@ -50,6 +56,47 @@ pub(crate) struct ChatVersions {
     /// The server was asked for the file, or handed the links above: not
     /// again on its own, whatever came of it, before the connection is back.
     asked: bool,
+    /// A version that waits for the messages before the ones loaded, which
+    /// say where it branches.
+    waiting: Option<Waiting>,
+    /// The version whose message the server does not have yet.
+    leaving: Option<Leaving>,
+    /// Versions made without their message, deleted once the server lists
+    /// them; and whether that message is known not to have arrived.
+    empty: Vec<(String, bool)>,
+}
+
+impl ChatVersions {
+    /// Has the file link `version` to the conversation that `first` started.
+    fn link(&mut self, version: String, first: String) {
+        let roots = self.roots.get_or_insert_default();
+        roots.insert(version.clone(), first.clone());
+        self.unsaved.push((version, first));
+        self.asked = false;
+    }
+}
+
+/// `text` in place of the user message `message_id` of the chat `thread_id`.
+struct Waiting {
+    thread_id: String,
+    message_id: String,
+    text: String,
+}
+
+/// A new version of the message `message_id` of the chat `thread_id`, on its
+/// way.
+struct Leaving {
+    thread_id: String,
+    message_id: String,
+    version: String,
+    /// The conversation's first chat, for a version of its first message: the
+    /// file links them once the server may have the version.
+    first: Option<String>,
+    /// Where the answer about the fork lands, until it was made: its message
+    /// waits for it. A first message has none.
+    fork: Option<String>,
+    /// Where the answer about the message lands (`TurnSend::send_key`).
+    message: String,
 }
 
 /// Where versions of a message branch off.
@@ -78,13 +125,15 @@ fn owner(detail: &Detail, index: usize) -> String {
     }
 }
 
-/// The run before the message at `index`, with its owner.
+/// The run before the message at `index`, with its owner: that of the message
+/// before, since what an older run leaves in the background may come later.
 fn run_before(detail: &Detail, index: usize) -> Option<(String, String)> {
     let run = detail.visible[index].item.run_id.as_deref();
     detail.visible[..index]
         .iter()
         .enumerate()
         .rev()
+        .filter(|(_, row)| matches!(row.item.kind.as_str(), "user_message" | "assistant_message"))
         .find_map(|(at, row)| {
             let other = row.item.run_id.as_deref()?;
             (Some(other) != run).then(|| (owner(detail, at), other.to_owned()))
@@ -234,12 +283,14 @@ impl App {
     }
 
     /// Where the open chat's message `message_id` can branch, and the
-    /// version it shows there.
+    /// version it shows there. None while older messages are not loaded
+    /// that may come right before it.
     fn branch_point(&self, detail: &Detail, message_id: &str) -> Option<(BranchPoint, String)> {
         let index = user_message_index(detail, message_id)?;
         let shown = owner(detail, index);
         let point = match run_before(detail, index) {
             Some((thread, run)) => BranchPoint::After { thread, run },
+            None if detail.history.has_more => return None,
             None => BranchPoint::Start(self.version_root(&shown)),
         };
         Some((point, shown))
@@ -320,6 +371,7 @@ impl App {
             })
         };
         !thread.is_running()
+            && self.chat_versions.leaving.is_none()
             && self.is_chat_thread(&thread)
             && self
                 .current_detail()
@@ -360,61 +412,78 @@ impl App {
             .map_or_else(|| version.to_owned(), |t| t.id.clone())
     }
 
-    /// The user message that started the open chat's last answer, if that
-    /// answer is `message_id`.
+    /// The user message that `message_id`, the last thing its run said in the
+    /// open chat, is to: the first of the run. What was sent into the run is
+    /// not asked again; and an answer whose question is gone, or shown with the
+    /// agent's own (`async-answer:`), cannot be.
     pub(crate) fn regenerable_prompt(&self, message_id: &str) -> Option<(String, String)> {
         let detail = self.current_detail()?;
-        let rows = detail.visible.iter().rev().map(|row| &row.item);
-        let said = rows.filter(|item| said_as(item).is_some());
+        let rows = detail.visible.iter().map(|row| &row.item);
+        let said = rows.clone().filter(|item| said_as(item).is_some());
         let answer = said
             .clone()
             .find(|item| said_as(item) == Some(message_id))?;
+        let run = answer.run_id.as_deref()?;
+        let mut of_run = rows.filter(|item| item.run_id.as_deref() == Some(run));
         // A reply that ended without a word is not drawn below what its run said.
         let unseen = |item: &Arc<TurnItem>| {
-            item.kind == "assistant_message"
-                && item.run_id == answer.run_id
-                && item.text().trim().is_empty()
+            item.kind == "assistant_message" && item.text().trim().is_empty()
         };
-        let mut after = said.take_while(|item| said_as(item) != Some(message_id));
+        let after = said.skip_while(|item| said_as(item) != Some(message_id));
+        let mut after = after.skip(1).filter(|item| item.run_id == answer.run_id);
         if !after.all(unseen) {
             return None;
         }
-        let run = answer.run_id.as_deref()?;
-        detail
-            .visible
-            .iter()
-            .find(|row| row.item.kind == "user_message" && row.item.run_id.as_deref() == Some(run))
-            .map(|row| {
-                (
-                    row.item.str("messageId").unwrap_or_default().to_owned(),
-                    row.item.text().to_owned(),
-                )
-            })
+        let prompt = of_run.find(|item| item.kind == "user_message")?;
+        let id = prompt.str("messageId")?;
+        (!id.starts_with("async-answer:")).then(|| (id.to_owned(), prompt.text().to_owned()))
     }
 
     /// Continues a new version of the open chat with `text` in place of
-    /// the user message `message_id`, and opens it.
+    /// the user message `message_id`, and opens it once the server has it.
+    /// With nothing loaded before the message, it first loads what is.
     pub(crate) fn branch_message(&mut self, message_id: &str, text: &str) {
+        if self.chat_versions.leaving.is_some() {
+            return;
+        }
+        if let Some(why) = self.send_block() {
+            self.notify(Kind::Warning, why);
+            return;
+        }
         let text = text.trim();
         let (Some(thread), Some(detail)) = (self.current_thread(), self.current_detail()) else {
             return;
         };
-        if text.is_empty() || thread.is_running() {
-            return;
-        }
-        let Some((point, _)) = self.branch_point(&detail, message_id) else {
+        let Some(original) = user_message_index(&detail, message_id) else {
             return;
         };
         // The new version carries the message's files and context records:
         // the server takes attachments a thread already holds as they are.
-        let original = user_message_index(&detail, message_id).map(|i| &detail.visible[i].item);
-        let attachments = original.map_or(Value::Null, |item| item.get("attachments").clone());
-        let context = original.map_or(Value::Null, |item| item.get("context").clone());
-        let model = self.composer_model_json(false);
-        // Before the version is written, whose thread would never exist.
-        if !self.may_start_turn(model["instanceId"].as_str().unwrap_or_default()) {
+        let original = &detail.visible[original].item;
+        let attachments = original.get("attachments").clone();
+        let context = original.get("context").clone();
+        // Files alone are a question too.
+        let asks = !text.is_empty() || attachments.as_array().is_some_and(|a| !a.is_empty());
+        if !asks || thread.is_running() {
             return;
         }
+        let Some((point, _)) = self.branch_point(&detail, message_id) else {
+            self.load_earlier_history();
+            let detail = self.current_detail().filter(|d| {
+                // Asked for, or refused at once.
+                d.history.loading || d.history.error.is_some()
+            });
+            self.chat_versions.waiting = detail.map(|detail| Waiting {
+                thread_id: detail.id().to_owned(),
+                message_id: message_id.to_owned(),
+                text: text.to_owned(),
+            });
+            return;
+        };
+        let image = asks_for_image(&context);
+        let Some(model) = self.question_model(false, image) else {
+            return;
+        };
         let version = uuid::Uuid::new_v4().to_string();
         let mut first = None;
         let mut send = match point {
@@ -472,24 +541,176 @@ impl App {
                 send.message["context"] = context;
             }
         }
-        if !self.start_turn(send) {
+        if !self.may_leave(&send) {
             // It said why. What was written stays in its editor.
             return;
         }
-        if let Some(first) = first {
-            let versions = &mut self.chat_versions;
-            let roots = versions.roots.get_or_insert_default();
-            roots.insert(version.clone(), first.clone());
-            versions.unsaved.push((version.clone(), first));
-            versions.asked = false;
+        if image {
+            self.leaves_for_image(&send, false);
         }
-        self.chat_versions.editing = None;
-        self.select_thread(Some(version));
+        if let Some((first, roots)) = first.clone().zip(self.chat_versions.roots.as_mut()) {
+            // The server may list it before it answers.
+            roots.insert(version.clone(), first);
+        }
+        let fork = send.before.first().and_then(|it| it["commandId"].as_str());
+        self.chat_versions.leaving = Some(Leaving {
+            thread_id: thread.id.clone(),
+            message_id: message_id.to_owned(),
+            version,
+            first,
+            fork: fork.map(|id| format!("command:{id}")),
+            message: send.send_key(),
+        });
+        self.start_turn(send);
     }
 
-    /// Reads the first-message versions once the chat space exists, and saves
-    /// the new ones.
+    /// Whether a new version of the message `message_id` is on its way.
+    fn version_leaves(&self, message_id: &str) -> bool {
+        let leaving = self.chat_versions.leaving.as_ref();
+        leaving.is_some_and(|leaving| leaving.message_id == message_id)
+    }
+
+    /// The server did what `key` asked (`TurnSend::send_key`): the version
+    /// whose message that was opens, unless its reader left the chat.
+    pub(crate) fn version_taken(&mut self, key: &str) {
+        let Some(leaving) = &mut self.chat_versions.leaving else {
+            return;
+        };
+        if leaving.fork.as_deref() == Some(key) {
+            leaving.fork = None;
+        }
+        let Some(taken) = self.chat_versions.leaving.take_if(|it| it.message == key) else {
+            return;
+        };
+        let versions = &mut self.chat_versions;
+        let editing = &mut versions.editing;
+        editing.take_if(|(message, _)| *message == taken.message_id);
+        if let Some(first) = taken.first {
+            versions.link(taken.version.clone(), first);
+        }
+        if self.selected.as_deref() == Some(taken.thread_id.as_str()) {
+            self.select_thread(Some(taken.version));
+        }
+    }
+
+    /// The server refused what `key` asked, for the reason `error`. Whether
+    /// that was a version on its way: its reader stays where they are, with
+    /// the text they edited.
+    pub(crate) fn version_refused(&mut self, key: &str, error: &str) -> bool {
+        let leaving = self
+            .chat_versions
+            .leaving
+            .take_if(|leaving| leaving.fork.as_deref() == Some(key) || leaving.message == key);
+        let Some(leaving) = leaving else {
+            return false;
+        };
+        let why = crate::app::not_done("The chat has no new version", error);
+        self.version_gone(leaving, error != NO_RECEIPT, &why);
+        true
+    }
+
+    /// The message of a version could not leave once its fork was made, for a
+    /// reason that was said; `key` is where its answer would land.
+    pub(crate) fn version_unsent(&mut self, key: &str) {
+        let leaving = self.chat_versions.leaving.take_if(|it| it.message == key);
+        if let Some(leaving) = leaving {
+            self.version_gone(leaving, true, "");
+        }
+    }
+
+    /// The connection is gone, with the answers to come.
+    pub(crate) fn chat_versions_lost(&mut self) {
+        self.chat_versions.asked = false;
+        if let Some(leaving) = self.chat_versions.leaving.take() {
+            let why = "The connection dropped while the new version was being made: look at the chat's versions before asking again.";
+            self.version_gone(leaving, false, why);
+        }
+    }
+
+    /// `leaving` has not its message, for sure or not: what was made of it is
+    /// taken away, and the reader told `why`, if there is still something to say.
+    fn version_gone(&mut self, leaving: Leaving, sure: bool, why: &str) {
+        // Its message leaves only once the fork is made.
+        let held = leaving
+            .fork
+            .as_deref()
+            .and_then(|it| it.strip_prefix("command:"));
+        if let Some(fork) = held {
+            self.turn_sends.remove(&format!("after:{fork}"));
+        }
+        let versions = &mut self.chat_versions;
+        match leaving.first {
+            None => {
+                let empty = (leaving.version, sure || held.is_some());
+                versions.empty.push(empty);
+            }
+            Some(first) if !sure => versions.link(leaving.version, first),
+            Some(_) => {
+                let roots = versions.roots.as_mut();
+                roots.and_then(|roots| roots.remove(&leaving.version));
+            }
+        }
+        // Its editor takes the keyboard again.
+        let editing = versions.editing.as_ref();
+        versions.focus_editor |= editing.is_some_and(|(id, _)| *id == leaving.message_id);
+        if !why.is_empty() {
+            let why = why.to_owned();
+            self.on_behalf_of(Some(leaving.thread_id), |app| app.refused(why, false));
+        }
+    }
+
+    /// Deletes the versions made without their message, which would show the
+    /// chat cut short in the lists. The server that knows how checks that they
+    /// are empty.
+    fn delete_empty_versions(&mut self) {
+        if self.chat_versions.empty.is_empty() || !self.connected() {
+            return;
+        }
+        let empty = std::mem::take(&mut self.chat_versions.empty);
+        let (listed, awaited): (Vec<_>, Vec<_>) = empty
+            .into_iter()
+            .partition(|(version, _)| self.live_thread(version).is_some());
+        self.chat_versions.empty = awaited;
+        for (version, sure) in listed {
+            if self.capability("sideChats") {
+                self.delete_if_unused(&version);
+            } else if sure {
+                self.dispatch(crate::model::command("thread.delete", &version));
+            }
+        }
+    }
+
+    /// Makes the version that waited for older messages, once they are
+    /// there. The reader who opened another thread meanwhile gave it up.
+    fn continue_version(&mut self) {
+        let Some(waiting) = &self.chat_versions.waiting else {
+            return;
+        };
+        let detail = self
+            .current_detail()
+            .filter(|d| d.id() == waiting.thread_id);
+        if detail.as_ref().is_some_and(|d| d.history.loading) {
+            return;
+        }
+        let waiting = self.chat_versions.waiting.take();
+        let (Some(waiting), Some(detail)) = (waiting, detail) else {
+            return;
+        };
+        if let Some(error) = &detail.history.error {
+            self.toasts.add(
+                Toast::new(Kind::Error, "Could not load earlier messages")
+                    .description(format!("The chat has no new version. {error}")),
+            );
+        } else {
+            self.branch_message(&waiting.message_id, &waiting.text);
+        }
+    }
+
+    /// Makes the version that waits, reads the first-message versions once the
+    /// chat space exists, and saves the new ones.
     pub(crate) fn poll_chat_versions(&mut self) {
+        self.continue_version();
+        self.delete_empty_versions();
         let versions = &self.chat_versions;
         let nothing = versions.roots.is_some() && versions.unsaved.is_empty();
         if versions.asked || nothing || !self.connected() {
@@ -511,15 +732,19 @@ impl App {
     pub(crate) fn chat_versions_read(&mut self, file: &ChatFile) {
         match self.chat_files.shown(file) {
             Some(Ok(held)) => {
+                let versions = &mut self.chat_versions;
                 let mut roots = parse_roots(&held);
-                roots.extend(self.chat_versions.unsaved.iter().cloned());
-                self.chat_versions.roots = Some(roots);
+                roots.extend(versions.unsaved.iter().cloned());
+                let leaving = versions.leaving.iter();
+                roots
+                    .extend(leaving.filter_map(|it| Some((it.version.clone(), it.first.clone()?))));
+                versions.roots = Some(roots);
             }
             // The links it had when it was read last stay.
             Some(Err(error)) if self.chat_versions.roots.is_none() => {
                 let title = "Could not read the chat versions";
                 let shows = "Until they are, each version of a first message shows as a chat.";
-                let toast = Toast::new(toasts::Kind::Warning, title);
+                let toast = Toast::new(Kind::Warning, title);
                 self.toasts
                     .add_once(toast.description(format!("{} {shows}", error.reason())));
             }
@@ -551,10 +776,6 @@ impl App {
         self.chat_versions.unsaved.splice(0..0, linked);
     }
 
-    pub(crate) fn chat_versions_lost(&mut self) {
-        self.chat_versions.asked = false;
-    }
-
     /// A first message was written again before the versions could be read:
     /// says why, and reads them.
     fn versions_unread(&mut self) {
@@ -569,15 +790,12 @@ impl App {
                 error.reason()
             ),
             None => {
-                self.notify(
-                    crate::ui::toasts::Kind::Warning,
-                    "Chat versions are still loading; try again",
-                );
+                self.notify(Kind::Warning, "Chat versions are still loading; try again");
                 return;
             }
         };
         self.chat_versions.asked = false;
-        let toast = Toast::new(toasts::Kind::Error, "Your message was not sent");
+        let toast = Toast::new(Kind::Error, "Your message was not sent");
         self.toasts.add_once(toast.description(how));
     }
 }
@@ -635,7 +853,10 @@ impl App {
             }
         }
         if let Some(version) = open {
-            self.chat_versions.editing = None;
+            // What is on its way may come back to its editor.
+            if self.chat_versions.leaving.is_none() {
+                self.chat_versions.editing = None;
+            }
             let thread = self.latest_in_branch(&version, original);
             self.select_thread(Some(thread));
         }
@@ -668,7 +889,9 @@ impl App {
             .rect_filled(frame, CornerRadius::same(18), theme::message_surface());
 
         let edit_id = ui.id().with(("edit-message", &message.id));
-        let focused = ui.memory(|m| m.has_focus(edit_id));
+        // On its way, it stays as it was sent until the server took it.
+        let leaves = self.version_leaves(&message.id);
+        let focused = !leaves && ui.memory(|m| m.has_focus(edit_id));
         let submit = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
         let cancel = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         let edit_rect = Rect::from_min_size(
@@ -685,6 +908,7 @@ impl App {
                 let response = ui.add(
                     egui::TextEdit::multiline(&mut text)
                         .id(edit_id)
+                        .interactive(!leaves)
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .font(body)
@@ -707,8 +931,12 @@ impl App {
                 Vec2::new(label_width + 24.0, 32.0),
             );
             right = button.left() - 8.0;
-            let response =
-                ui.interact(button, ui.id().with(("edit-button", label)), Sense::click());
+            let sense = if leaves {
+                Sense::hover()
+            } else {
+                Sense::click()
+            };
+            let response = ui.interact(button, ui.id().with(("edit-button", label)), sense);
             let (fill, text_color) = if primary {
                 let fill = if response.hovered() {
                     theme::alpha(theme::primary(), 0.9)
@@ -724,6 +952,9 @@ impl App {
                 };
                 (fill, theme::foreground())
             };
+            let dimmed =
+                |color: egui::Color32| color.gamma_multiply(if leaves { 0.5 } else { 1.0 });
+            let (fill, text_color) = (dimmed(fill), dimmed(text_color));
             let stroke = if primary {
                 Stroke::NONE
             } else {
@@ -745,12 +976,13 @@ impl App {
             );
             response.clicked()
         };
-        let send = clicked(ui, "Send", true) || submit;
+        let send = clicked(ui, if leaves { "Sending…" } else { "Send" }, true) || submit;
         let dismissed = clicked(ui, "Cancel", false) || cancel;
         if send && !text.trim().is_empty() {
             self.branch_message(&id, &text);
         } else if dismissed {
             self.chat_versions.editing = None;
+            self.chat_versions.waiting = None;
         } else {
             self.chat_versions.editing = Some((id, text));
         }
@@ -841,9 +1073,9 @@ mod tests {
         assert_eq!(harness.state().regenerable_prompt("b"), prompt);
     }
 
-    /// Only the last thing said in the chat, an answer or a text sent with a tool.
+    /// The last thing said in each turn, an answer or a text sent with a tool.
     #[test]
-    fn only_the_last_turn_is_offered_again() {
+    fn the_last_word_of_each_turn_is_offered_again() {
         let said = |rows: &[Value]| {
             let mut all = vec![
                 json!({"id": "i1", "runId": "r1", "type": "user_message", "messageId": "u1",
@@ -873,16 +1105,16 @@ mod tests {
             json!({"id": "b", "runId": "r2", "type": "assistant_message", "messageId": "b",
                 "status": status, "text": text})
         };
-        let second = || Some("u2".to_owned());
+        let [first, second] = ["u1", "u2"].map(|id| || Some(id.to_owned()));
         for status in ["completed", "cancelled"] {
-            // The later turn has no answer: that of the turn before is not the last word.
-            assert_eq!(said(&[reply(status, "")])[0], None, "{status}");
+            // The later turn has no answer: that of the turn before is asked with its own question.
+            assert_eq!(said(&[reply(status, "")])[0], first(), "{status}");
             let offered = said(&[sent.clone(), reply(status, "")]);
-            assert_eq!(offered[..2], [None, second()], "{status}");
+            assert_eq!(offered[..2], [first(), second()], "{status}");
         }
-        assert_eq!(said(std::slice::from_ref(&sent)), [None, second(), None]);
+        assert_eq!(said(std::slice::from_ref(&sent)), [first(), second(), None]);
         let then = said(&[sent, reply("completed", "Done")]);
-        assert_eq!(then, [None, None, second()]);
+        assert_eq!(then, [first(), None, second()]);
     }
 
     /// The chats the sidebar lists, in name order.

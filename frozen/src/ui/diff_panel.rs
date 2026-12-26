@@ -1221,7 +1221,8 @@ impl App {
     }
 
     /// Maximize / terminal / right panel toggles shared by both headers.
-    pub(crate) fn panel_controls(&mut self, ui: &mut Ui, right: f32) {
+    /// Returns where the room left of them ends.
+    pub(crate) fn panel_controls(&mut self, ui: &mut Ui, right: f32) -> f32 {
         let mut x = right - 13.0;
         // `RightPanelMaximizeControl`.
         let maximized = self.panel().maximized;
@@ -1237,8 +1238,8 @@ impl App {
         for (icon, tip, active) in buttons {
             let shown = match icon {
                 "maximize-2" | "minimize-2" => self.panel_open(),
-                // The drawer belongs to a thread.
-                "panel-bottom" => self.selected.is_some(),
+                // The drawer belongs to a thread, and no chat has one.
+                "panel-bottom" => self.selected.is_some() && self.offers_code_tools(),
                 _ => true,
             };
             if !shown {
@@ -1309,7 +1310,9 @@ impl App {
                 self.open_menu = (!open).then(|| MENU.to_owned());
             }
             self.thread_details_card(ui, button);
+            x -= 32.0;
         }
+        x
     }
 
     pub(crate) fn resize_handle(&mut self, ui: &mut Ui, rect: Rect) {

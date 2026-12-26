@@ -89,11 +89,13 @@ impl App {
     }
 
     /// Opens the pull request at `url` in a tab of the open thread's panel; in the browser when
-    /// this server cannot read it, or when `outside` asks for its own page.
+    /// this server cannot read it, beside a chat, or when `outside` asks for its own page.
     pub(crate) fn open_pull_request_at(&mut self, url: &str, outside: bool) {
         let opened = self.pull_request_at(url).filter(|_| !outside);
         match opened {
-            Some(opened) if self.main_thread_id().is_some() => self.show_pull_request(opened),
+            Some(opened) if self.main_thread_id().is_some() && self.offers_code_tools() => {
+                self.show_pull_request(opened)
+            }
             _ => self.browse(url),
         }
     }

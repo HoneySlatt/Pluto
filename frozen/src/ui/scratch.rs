@@ -32,10 +32,14 @@ pub(crate) struct Pending {
 impl App {
     /// The Scratch folder of the connected environment, when it offers one.
     pub(crate) fn scratch_root(&self) -> Option<&str> {
-        self.connected()
-            .then(|| self.state.config["scratchWorkspaceRoot"].as_str())
-            .flatten()
-            .filter(|root| !root.trim().is_empty())
+        self.known_scratch_root().filter(|_| self.connected())
+    }
+
+    /// The same, still known while the connection is away: a chat, told by
+    /// its folder, stays one.
+    pub(crate) fn known_scratch_root(&self) -> Option<&str> {
+        let root = self.state.config["scratchWorkspaceRoot"].as_str();
+        root.filter(|root| !root.trim().is_empty())
     }
 
     /// `isScratchProject`: the project rooted at the Scratch folder.

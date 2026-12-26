@@ -63,6 +63,12 @@ impl Follow {
         self.scrolled_at = None;
     }
 
+    /// The reader went elsewhere in the thread, at `now`.
+    pub(super) fn left(&mut self, now: f64) {
+        self.scrolled_at = Some(now);
+        self.arrived();
+    }
+
     /// The thread is where it was going, or as near as it can.
     pub(super) fn arrived(&mut self) {
         self.returning = false;
@@ -81,8 +87,7 @@ impl Follow {
     ) -> Option<f32> {
         let drawn = std::mem::take(&mut self.drawn);
         if scrolled {
-            self.scrolled_at = Some(now);
-            self.arrived();
+            self.left(now);
         }
         let place = match (drawn, self.place) {
             (true, Some(place)) => place,

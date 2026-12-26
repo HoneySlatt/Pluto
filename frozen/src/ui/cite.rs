@@ -4,7 +4,8 @@
 //! comment editor (`ComposerPromptEditorTiptap.tsx`'s citation node,
 //! `AssistantCitationChip.tsx`, `AssistantCitationCommentEditor.tsx`,
 //! `assistantCitationCommentDismissal.ts`), and revealing a cited source
-//! with its pulse (`AssistantCitationSource.tsx`).
+//! with its pulse (`AssistantCitationSource.tsx`). A message that a search
+//! found is revealed the same way (Pluto, not upstream).
 //!
 //! The composer keeps the prompt as sent, citation links included; its
 //! editor shows each link as one private-use character (`U+F0000 + n`),
@@ -28,9 +29,15 @@ use crate::ui::md_copy::Recipe;
 use crate::ui::toasts::{Kind, Toast};
 use crate::ui::widgets::{self, CopyCleanup};
 
+pub(crate) mod passage;
+
 const PLACEHOLDER_BASE: u32 = 0xF0000;
 /// `CITATION_HIGHLIGHT_PEAK`: the comment-editing highlight strength.
 const HIGHLIGHT_PEAK: f32 = 0.45;
+/// How much fainter a message marked whole is than words.
+const WASH: f32 = 0.3;
+/// How many times the view may move to a revealed message: rows are measured on the way.
+const APPROACHES: u8 = 6;
 const PULSE_MS: f64 = 650.0;
 const HOLD_MS: f64 = 1575.0;
 const FADE_MS: f64 = 450.0;
@@ -237,8 +244,14 @@ impl CommentEditor {
 pub(crate) struct Target {
     thread_id: String,
     pub(crate) message_id: String,
+    /// The words to mark: what was cited, or what the search found once the
+    /// message is drawn. Empty when it shows none: it is marked whole.
     pub(crate) quote: String,
+    /// The words searched, for a message that a search found.
+    query: Option<String>,
     started: Option<f64>,
+    /// How many times the view moved towards it.
+    approaches: u8,
     /// The history cursors already loaded while looking for the source.
     pages: std::collections::HashSet<String>,
 }
@@ -874,15 +887,38 @@ impl App {
             thread_id: citation.thread_id.clone(),
             message_id: citation.message_id.clone(),
             quote: citation.text.clone(),
+            query: None,
             started: None,
+            approaches: 0,
             pages: Default::default(),
         });
     }
 
+    /// Opens the thread that a search of `query` found by its messages, at
+    /// the one that matched.
+    pub(crate) fn open_found(&mut self, thread: &str, message: &str, query: &str) {
+        self.select_thread(Some(thread.to_owned()));
+        self.cite.target = Some(Target {
+            thread_id: thread.to_owned(),
+            message_id: message.to_owned(),
+            quote: String::new(),
+            query: Some(query.to_owned()),
+            started: None,
+            approaches: 0,
+            pages: Default::default(),
+        });
+    }
+
+    /// Another thread opens: what a search found in the one before is
+    /// looked for no more.
+    pub(crate) fn leave_found(&mut self) {
+        self.cite.target.take_if(|target| target.query.is_some());
+    }
+
     /// `useAssistantCitationTarget`: whether the revealed source is loaded
     /// and can scroll into view. A source before the loaded turns pages
-    /// them in (20 pages at most); a missing source or one that is not an
-    /// answer ends the reveal with a warning.
+    /// them in (20 pages at most); a missing source or a citation of what is
+    /// not an answer ends the reveal with a warning.
     pub(crate) fn locate_citation_source(&mut self, detail: &crate::model::Detail) -> bool {
         let synced = self.detail_synced();
         let Some(target) = &mut self.cite.target else {
@@ -891,6 +927,7 @@ impl App {
         if !synced || detail.id() != target.thread_id {
             return false;
         }
+        let found = target.query.is_some();
         let fail = |app: &mut App, title: &str, description: &str| {
             app.cite.target = None;
             app.toasts
@@ -898,6 +935,12 @@ impl App {
         };
         match crate::timeline::message_role(detail, &target.message_id).as_deref() {
             Some("assistant") => true,
+            // Its words may be under the fold of a long prompt.
+            Some(_) if found => {
+                self.expanded_user_messages
+                    .insert(target.message_id.clone());
+                true
+            }
             Some(_) => {
                 fail(
                     self,
@@ -912,15 +955,32 @@ impl App {
                 }
                 let cursor = detail.history.cursor.as_deref().unwrap_or("first");
                 if target.pages.contains(cursor) || target.pages.len() >= 20 {
-                    fail(
-                        self,
-                        "Could not load the cited response",
-                        "Load earlier turns, then click the citation to try again. Your saved quote is unchanged.",
-                    );
+                    if found {
+                        fail(
+                            self,
+                            "Could not load the message found",
+                            "Load earlier turns to read it.",
+                        );
+                    } else {
+                        fail(
+                            self,
+                            "Could not load the cited response",
+                            "Load earlier turns, then click the citation to try again. Your saved quote is unchanged.",
+                        );
+                    }
                     return false;
                 }
                 target.pages.insert(cursor.to_owned());
-                self.load_earlier_history();
+                let message = target.message_id.clone();
+                self.load_earlier_history_through(Some(&message));
+                false
+            }
+            None if found => {
+                fail(
+                    self,
+                    "The message found is unavailable",
+                    "It may have been removed since.",
+                );
                 false
             }
             None => {
@@ -952,10 +1012,73 @@ impl App {
             .is_some_and(|t| t.started.is_none())
     }
 
-    /// The revealed message is in view: its pulse starts.
-    pub(crate) fn citation_revealed(&mut self, ctx: &egui::Context) {
-        if let Some(target) = &mut self.cite.target {
+    /// Nothing drawn holds the revealed message: the thread stays as it is.
+    pub(crate) fn citation_unseen(&mut self) {
+        self.cite.target = None;
+    }
+
+    /// Where the words to reveal are in the message just drawn as `row`,
+    /// whose texts are those placed from `first` on; without them, its top.
+    pub(crate) fn passage_drawn(&mut self, ctx: &egui::Context, first: usize, row: Rect) -> Rect {
+        let top = Rect::from_min_size(row.min, Vec2::new(row.width(), row.height().min(24.0)));
+        let Some(target) = &mut self.cite.target else {
+            return top;
+        };
+        let plugin = ctx.plugin::<CopyCleanup>();
+        let plugin = plugin.lock();
+        let texts = plugin.placed().get(first..).unwrap_or_default();
+        let found = match &target.query {
+            Some(query) => passage::find(texts.iter().map(|text| text.galley.text()), query),
+            None => target.quote.lines().find_map(|line| {
+                texts.iter().enumerate().find_map(|(place, text)| {
+                    let text = text.galley.text();
+                    let (start, end) = citations::find_quote(text, line, 0)?;
+                    let characters = |end: usize| text[..end].chars().count();
+                    Some((place, characters(start)..characters(end)))
+                })
+            }),
+        };
+        let Some((place, range)) = found else {
+            return top;
+        };
+        let galley = &texts[place].galley;
+        if target.query.is_some() {
+            let words = galley.text().chars().skip(range.start).take(range.len());
+            target.quote = words.collect();
+        }
+        let Some(place) = ctx.read_response(texts[place].id) else {
+            return top;
+        };
+        let at = |character| galley.pos_from_cursor(egui::text::CCursor::new(character));
+        at(range.start)
+            .union(at(range.end))
+            .translate(place.rect.min.to_vec2())
+    }
+
+    /// Whether the view still has to move by `by` to show the revealed
+    /// words. Once it has not, their pulse starts.
+    pub(crate) fn approach_passage(&mut self, ctx: &egui::Context, by: f32) -> bool {
+        let Some(target) = &mut self.cite.target else {
+            return false;
+        };
+        let moves = by.abs() >= 1.0 && target.approaches < APPROACHES;
+        if moves {
+            target.approaches += 1;
+        } else {
             target.started = Some(ctx.input(|i| i.time));
+        }
+        moves
+    }
+
+    /// Marks `row`, the message `message_id`, whole while it pulses, when
+    /// none of the words searched shows in it as such.
+    pub(crate) fn wash_found(&self, ui: &Ui, message_id: &str, row: Rect) {
+        let target = self.cite.target.as_ref();
+        let target = target.filter(|t| t.message_id == message_id && t.quote.is_empty());
+        if let Some(started) = target.and_then(|target| target.started) {
+            let elapsed = (ui.input(|i| i.time) - started) * 1000.0;
+            let color = theme::primary().gamma_multiply(WASH * pulse_alpha(elapsed));
+            ui.painter().rect_filled(row, CornerRadius::same(8), color);
         }
     }
 

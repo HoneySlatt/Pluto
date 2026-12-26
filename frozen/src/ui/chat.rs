@@ -33,6 +33,22 @@ fn row_entry(row: &Row) -> Option<&str> {
     }
 }
 
+/// How far the conversation moves for `target` to show in `viewport`, clear of its edges and of the
+/// composer over its end.
+fn into_view(viewport: Rect, bottom_padding: f32, target: Rect) -> f32 {
+    let room = viewport.height() - bottom_padding - target.height();
+    let margin = thread_find::VIEW_MARGIN.min((room / 2.0).max(0.0));
+    let top = viewport.top() + margin;
+    let bottom = viewport.bottom() - margin - bottom_padding;
+    if target.top() < top {
+        target.top() - top
+    } else if target.bottom() > bottom {
+        target.bottom() - bottom
+    } else {
+        0.0
+    }
+}
+
 /// The row id of a find entry: plans are found by their turn item.
 fn find_row_id(detail: &crate::model::Detail, entry_id: &str) -> String {
     detail
@@ -160,7 +176,7 @@ impl App {
         } else if let Some(project) = draft_project.clone().filter(|p| self.is_chat_project(p)) {
             // Pluto: a chat project's page (`chat_projects`).
             self.project_page(ui, body, &project, column_left, column);
-        } else if let Some(project) = draft_project {
+        } else if draft_project.is_some() || self.chat_mode() && self.selected.is_none() {
             // Hero + composer, vertically centered as one group.
             // Centered as one group; without the checkout strip it is 32px
             // shorter.
@@ -171,7 +187,13 @@ impl App {
                 body,
                 Pos2::new(column_left + column / 2.0, composer_top - 40.0),
             );
-            self.draft_hero(ui, &project, column_left, column, composer_top);
+            match draft_project.filter(|project| !self.is_chats(project)) {
+                Some(project) => {
+                    self.draft_hero(ui, &project, column_left, column, composer_top);
+                }
+                // Pluto: a new chat, whose space may still have to be made.
+                None => self.chat_hero(ui, column_left, column, composer_top),
+            }
             self.composer(
                 ui,
                 Pos2::new(column_left, composer_top),
@@ -179,7 +201,7 @@ impl App {
                 true,
                 &crate::ui::composer::Mode::Normal,
             );
-        } else {
+        } else if !self.chat_mode() {
             self.empty_state(ui, body);
         }
     }
@@ -518,6 +540,47 @@ impl App {
         crate::ui::logo::paint(ui, rect);
     }
 
+    /// Pluto: a new chat asks how it can help, with no project picker; a
+    /// temporary one says what it keeps.
+    fn chat_hero(&mut self, ui: &mut Ui, left: f32, width: f32, composer_top: f32) {
+        let temporary = self.temporary_context();
+        let text = if temporary {
+            "Temporary chat"
+        } else {
+            "How can I help?"
+        };
+        let hero = font(30.0, Weight::Regular);
+        let text_width = widgets::text_width(ui, text, hero.clone());
+        let top = composer_top - if temporary { 100.0 } else { 72.0 };
+        self.hero_logo(ui, left, width, top);
+        widgets::text_in(
+            ui,
+            Rect::from_min_size(
+                Pos2::new(left + (width - text_width) / 2.0, top),
+                Vec2::new(text_width + 1.0, 40.0),
+            ),
+            text,
+            hero,
+            theme::foreground(),
+        );
+        if temporary {
+            let note = "This chat won't appear in your history or use your memory, \
+                        and it is deleted when you leave it.";
+            let small = font(14.0, Weight::Regular);
+            let note_width = widgets::text_width(ui, note, small.clone());
+            widgets::text_in(
+                ui,
+                Rect::from_min_size(
+                    Pos2::new(left + (width - note_width) / 2.0, top + 44.0),
+                    Vec2::new(note_width + 1.0, 20.0),
+                ),
+                note,
+                small,
+                theme::muted_foreground(),
+            );
+        }
+    }
+
     fn draft_hero(
         &mut self,
         ui: &mut Ui,
@@ -526,47 +589,6 @@ impl App {
         width: f32,
         composer_top: f32,
     ) {
-        // Pluto: a new chat asks how it can help, with no project picker; a
-        // temporary one says what it keeps.
-        if self.is_chats(project) {
-            let temporary = self.is_temporary_chats(project);
-            let text = if temporary {
-                "Temporary chat"
-            } else {
-                "How can I help?"
-            };
-            let hero = font(30.0, Weight::Regular);
-            let text_width = widgets::text_width(ui, text, hero.clone());
-            let top = composer_top - if temporary { 100.0 } else { 72.0 };
-            self.hero_logo(ui, left, width, top);
-            widgets::text_in(
-                ui,
-                Rect::from_min_size(
-                    Pos2::new(left + (width - text_width) / 2.0, top),
-                    Vec2::new(text_width + 1.0, 40.0),
-                ),
-                text,
-                hero,
-                theme::foreground(),
-            );
-            if temporary {
-                let note = "This chat won't appear in your history or use your memory, \
-                            and it is deleted when you leave it.";
-                let small = font(14.0, Weight::Regular);
-                let note_width = widgets::text_width(ui, note, small.clone());
-                widgets::text_in(
-                    ui,
-                    Rect::from_min_size(
-                        Pos2::new(left + (width - note_width) / 2.0, top + 44.0),
-                        Vec2::new(note_width + 1.0, 20.0),
-                    ),
-                    note,
-                    small,
-                    theme::muted_foreground(),
-                );
-            }
-            return;
-        }
         let offers_scratch = self.scratch_root().is_some();
         let scratch_draft = self.is_scratch(project);
         let regular = font(30.0, Weight::Regular);
@@ -820,17 +842,21 @@ impl App {
             self.keep_scroll = self.cite_target_pending();
         }
         if let Some(message_id) = &reveal {
-            let shown = rows
-                .iter()
-                .any(|r| matches!(r, Row::Assistant { message, .. } if &message.id == message_id));
-            if !shown {
+            let shown = |rows: &[Row]| rows.iter().any(|r| row_entry(r) == Some(message_id));
+            if !shown(&rows) {
                 let view = &mut self.timeline_view;
-                let fold = view.fold_containing(&thread, &detail, message_id);
-                self.expansion.turns.extend(fold);
                 view.revealed = Some(message_id.clone());
                 rows = view.rows(&thread, &detail, &self.expansion, calls, revision, &images);
+                if !shown(&rows) && view.unfold(&thread, &detail, message_id, &mut self.expansion) {
+                    rows = view.rows(&thread, &detail, &self.expansion, calls, revision, &images);
+                }
             }
-            self.keep_scroll = true;
+            if shown(&rows) {
+                self.keep_scroll = true;
+            } else {
+                self.citation_unseen();
+                reveal = None;
+            }
         }
         // Find in thread: the active match's turn opens, or the older turns
         // holding it are paged in (`useThreadFindNavigation`).
@@ -840,19 +866,9 @@ impl App {
             let row_id = find_row_id(&detail, &selection.matched.entry_id);
             let shown = |rows: &[Row]| rows.iter().any(|r| row_entry(r) == Some(row_id.as_str()));
             if !shown(&rows) {
-                let fold = self
-                    .timeline_view
-                    .fold_containing(&thread, &detail, &row_id);
-                if let Some(fold) = fold {
-                    self.expansion.turns.insert(fold);
-                    rows = self.timeline_view.rows(
-                        &thread,
-                        &detail,
-                        &self.expansion,
-                        calls,
-                        revision,
-                        &images,
-                    );
+                let view = &mut self.timeline_view;
+                if view.unfold(&thread, &detail, &row_id, &mut self.expansion) {
+                    rows = view.rows(&thread, &detail, &self.expansion, calls, revision, &images);
                 } else if timeline::message_role(&detail, &row_id).is_none()
                     && row_id == selection.matched.entry_id
                     && detail.history.has_more
@@ -1046,6 +1062,7 @@ impl App {
         let mut load_earlier = false;
         let mut first_entry = None;
         let mut find_row_rect = None;
+        let mut revealed = None;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let output = egui::ScrollArea::vertical()
             .id_salt(("timeline", &thread.id))
@@ -1075,10 +1092,9 @@ impl App {
                         let top = ui.cursor().top() - origin;
                         let near = top + guess >= viewport.top() - overscan
                             && top <= viewport.bottom() + overscan;
-                        let revealing = matches!(
-                            (row, &reveal),
-                            (Row::Assistant { message, .. }, Some(id)) if &message.id == id
-                        ) || find_key == Some(*key)
+                        let sought = reveal.is_some() && row_entry(row) == reveal.as_deref();
+                        let revealing = sought
+                            || find_key == Some(*key)
                             || matches!(row, Row::Assistant { message, .. }
                                 if self.wants_answer(&message.id));
                         if first_entry.is_none()
@@ -1101,11 +1117,27 @@ impl App {
                             Row::Thinking { .. } => view.live_answer(),
                             _ => None,
                         };
+                        let texts = || {
+                            let texts = ui.ctx().plugin::<widgets::CopyCleanup>();
+                            let texts = texts.lock();
+                            texts.placed().len()
+                        };
+                        let first_text = sought.then(texts);
                         let mut blocks = self.row(ui, row, column, aside);
                         for block in &mut blocks {
                             block.top -= before;
                         }
                         let height = ui.cursor().top() - before;
+                        if let Some(id) = row_entry(row) {
+                            let drawn = Rect::from_min_size(
+                                Pos2::new(column_left, before),
+                                Vec2::new(column, height),
+                            );
+                            if let Some(first) = first_text {
+                                revealed = Some(self.passage_drawn(ui.ctx(), first, drawn));
+                            }
+                            self.wash_found(ui, id, drawn);
+                        }
                         if find_key == Some(*key) {
                             find_row_rect = Some(Rect::from_min_max(
                                 Pos2::new(column_left, before),
@@ -1183,19 +1215,9 @@ impl App {
                 .and_then(|p| p.active_rect)
                 .or(find_row_rect);
             if let Some(target) = target {
-                let viewport = output.inner_rect;
-                let margin = thread_find::VIEW_MARGIN
-                    .min(((viewport.height() - bottom_padding - target.height()) / 2.0).max(0.0));
-                let top = viewport.top() + margin;
-                let bottom = viewport.bottom() - margin - bottom_padding;
-                let delta = if target.top() < top {
-                    target.top() - top
-                } else if target.bottom() > bottom {
-                    target.bottom() - bottom
-                } else {
-                    0.0
-                };
+                let delta = into_view(output.inner_rect, bottom_padding, target);
                 view.follow = false;
+                self.leave_reading(ui);
                 self.find_attempts += 1;
                 if delta.abs() < 1.0 || self.find_attempts > 6 {
                     self.find.revealed = Some(selection.navigation_id);
@@ -1204,6 +1226,17 @@ impl App {
                     next = (next + delta).clamp(0.0, max);
                     ui.ctx().request_repaint();
                 }
+            }
+        }
+        // So does what was cited or found in a search, which then pulses.
+        if let Some(target) = revealed {
+            let delta = into_view(output.inner_rect, bottom_padding, target);
+            view.follow = false;
+            self.leave_reading(ui);
+            if self.approach_passage(ui.ctx(), delta) {
+                next = (next + delta).clamp(0.0, max);
+                ui.ctx().request_repaint();
+                ui.ctx().request_discard("a message is revealed");
             }
         }
         // The word read aloud stays in view, until the reader scrolls away.
@@ -1236,6 +1269,7 @@ impl App {
             view.fold.open(now);
             view.follow = true;
             view.away_since = None;
+            self.leave_reading(ui);
             next = max;
             ui.ctx().request_repaint();
         }
@@ -1271,6 +1305,7 @@ impl App {
             if let Some(target) = pointed.or(stepped) {
                 view.let_go();
                 view.follow = false;
+                self.leave_reading(ui);
                 next = target.min(max);
                 ui.ctx().request_repaint();
             }
@@ -1412,7 +1447,7 @@ impl App {
                 expanded,
             } => {
                 if self.attempt_fold_row(ui, *expanded, width).clicked() {
-                    self.toggle_work_group(&format!("attempt-fold:{attempt_id}"));
+                    self.toggle_work_group(&timeline::attempt_fold_key(attempt_id));
                 }
                 ui.add_space(8.0);
             }
@@ -1862,11 +1897,13 @@ impl App {
             child.set_clip_rect(body.expand2(Vec2::new(2.0, 0.0)).intersect(ui.clip_rect()));
             let workspace = self.workspace_cwd();
             let marks = self.find_marks(&message.id);
+            let highlight = self.citation_highlight(ui.ctx(), &message.id);
             let mut markdown = Markdown::new(
                 &mut self.highlighter,
                 ui.id().with(("user-text", &message.id)),
             );
             markdown.find = marks;
+            markdown.highlight = highlight;
             markdown.line_breaks = true;
             markdown.skill_chips = true;
             markdown.text_color = Some(theme::foreground());
@@ -2125,8 +2162,10 @@ impl App {
             let word_wrap = self.client_setting("wordWrap") != false;
             let math = self.renders_math();
             let project = self.current_thread().map(|t| t.project_id.clone());
-            let can_run_shell =
-                !message.streaming && project.is_some() && self.shares_main_folder();
+            let can_run_shell = !message.streaming
+                && project.is_some()
+                && self.shares_main_folder()
+                && self.offers_code_tools();
             let sources = self.answer_sources(message.run_id.as_deref());
             let mut markdown = Markdown::new(&mut self.highlighter, text_id);
             markdown.sources = sources;
@@ -2187,23 +2226,6 @@ impl App {
             }
         });
         ui.add_space(2.0);
-        // A revealed citation's message scrolls into view, then pulses.
-        if self
-            .cite
-            .target
-            .as_ref()
-            .is_some_and(|t| t.message_id == message.id)
-            && self.current_thread().is_some_and(|t| {
-                self.citation_scroll_target(&t.id).as_deref() == Some(message.id.as_str())
-            })
-        {
-            let rect = Rect::from_min_max(
-                Pos2::new(left, top),
-                Pos2::new(left + width, ui.cursor().top()),
-            );
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-            self.citation_revealed(ui.ctx());
-        }
         if show_meta {
             ui.add_space(6.0);
             let (meta, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
@@ -2237,7 +2259,7 @@ impl App {
                     true,
                     || message.text.clone(),
                 );
-                // Pluto: a chat's last answer can be regenerated (`chat_versions`).
+                // Pluto: a chat's answer can be asked again (`chat_versions`).
                 let mut after = if reads { read.right() } else { copy.right() };
                 let main = !self.in_panel();
                 if main

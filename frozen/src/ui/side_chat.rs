@@ -769,8 +769,9 @@ impl App {
     }
 
     /// `thread.delete` with `onlyIfUnused`: the server alone knows whether another client wrote in
-    /// it, so it decides, and an empty side chat that stays is no harm: nothing is said.
-    fn delete_if_unused(&mut self, chat: &str) {
+    /// it, so it decides, and an empty side chat that stays is no harm: nothing is said. So for a
+    /// chat's version (`chat_versions`).
+    pub(crate) fn delete_if_unused(&mut self, chat: &str) {
         // An older server would not read the condition, and delete it in any case.
         if !self.capability("sideChats") {
             return;

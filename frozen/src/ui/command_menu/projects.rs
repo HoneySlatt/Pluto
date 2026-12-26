@@ -9,9 +9,17 @@ const LIMIT: usize = 5;
 
 /// `foldSearchText`: in lowercase, the accented Latin letters as the plain ones. The letters of
 /// the languages of Europe, precomposed as keyboards write them, or with their mark apart.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars().flat_map(char::to_lowercase) {
+    for c in text.chars() {
+        fold_letter(c, &mut out);
+    }
+    out
+}
+
+/// The same for one letter, added to `out`: none, one or two.
+pub(crate) fn fold_letter(letter: char, out: &mut String) {
+    for c in letter.to_lowercase() {
         let plain = match c {
             '\u{300}'..='\u{36f}' => "",
             'à'..='å' | 'ā' | 'ă' | 'ą' | 'ǎ' => "a",
@@ -44,7 +52,6 @@ fn fold(text: &str) -> String {
         };
         out.push_str(plain);
     }
-    out
 }
 
 impl App {

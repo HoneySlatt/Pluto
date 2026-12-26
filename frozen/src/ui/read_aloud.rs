@@ -522,6 +522,16 @@ impl App {
         Some(to)
     }
 
+    /// The thread being drawn goes where the reader asked, by a search, the minimap or a button: it
+    /// counts as their scrolling.
+    pub(super) fn leave_reading(&mut self, ui: &Ui) {
+        let thread = self.selected.as_deref();
+        let current = self.read_aloud.current.as_mut();
+        if let Some(current) = current.filter(|it| it.is_in(thread)) {
+            current.follow.left(ui.input(|i| i.time));
+        }
+    }
+
     /// Has the server load its own model while answers are on screen, which hides its start from the
     /// first press (`warmReadAloud`).
     fn warm_read_aloud(&mut self) {

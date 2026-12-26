@@ -746,6 +746,15 @@ const BEFORE: &[Item] = &[
         auto_settlement: false,
     },
     Item {
+        id: "chat-math-rendering",
+        title: "Render math in chats",
+        page: 1,
+        target: "chat-math-rendering",
+        terms: "latex tex katex equations formulas markdown chat projects",
+        secondary: false,
+        auto_settlement: false,
+    },
+    Item {
         id: "interface-font",
         title: "Interface font",
         page: 1,

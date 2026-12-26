@@ -15,6 +15,7 @@ use crate::app::App;
 use crate::model::{Project, Thread};
 use crate::theme::{self, Weight, font};
 use crate::ui::secret_field::forget_typing;
+use crate::ui::thread_search::{self, Seeker};
 use crate::ui::{pickers, project_icon, widgets};
 
 mod projects;
@@ -75,8 +76,8 @@ pub struct PaletteState {
     /// The native image chooser opened from the favicon picker, while it is
     /// open: the chosen file, `None` on cancel, or why it could not open.
     picking_favicon: Option<Receiver<PickedFavicon>>,
-    /// Threads whose messages match the query, by id.
-    matches: std::collections::HashMap<String, crate::ui::thread_search::Match>,
+    /// Threads whose messages match the query.
+    matches: thread_search::Found,
     adding: projects::Adding,
 }
 
@@ -118,6 +119,12 @@ enum Action {
     NewThreadIn(String),
     Push(View),
     OpenThread(String),
+    /// A thread at the message that a search found in it.
+    OpenFound {
+        thread: String,
+        message: String,
+        query: String,
+    },
     BrowseInto(String),
     /// The button of the step on screen (see `projects`).
     Submit,
@@ -158,7 +165,7 @@ pub(crate) struct Item {
     /// Sorts after every other match (keybinding settings).
     secondary: bool,
     /// The thread's message that matches the query (`threadContentMatch`).
-    excerpt: Option<crate::ui::thread_search::Match>,
+    excerpt: Option<thread_search::Match>,
     action: Action,
 }
 
@@ -319,6 +326,11 @@ impl App {
     }
 
     fn thread_items(&self, limit: Option<usize>) -> Vec<Item> {
+        let query = self.palette.query.trim();
+        let matches: std::collections::HashMap<&str, &thread_search::Match> = {
+            let found = self.palette.matches.iter();
+            found.map(|(id, found)| (id.as_str(), found)).collect()
+        };
         self.threads_by_use()
             .into_iter()
             .take(limit.unwrap_or(usize::MAX))
@@ -327,9 +339,19 @@ impl App {
                 let mut item = self.thread_item(thread);
                 item.terms.extend(project.map(|p| normalize(&p.title)));
                 item.terms.extend(thread.branch.as_deref().map(normalize));
-                if let Some(found) = self.palette.matches.get(&thread.id) {
-                    item.terms.push(normalize(&found.snippet));
+                if let Some(&found) = matches.get(thread.id.as_str()) {
+                    // The server's rule found it, whatever words the excerpt shows.
+                    item.terms.push(normalize(query));
                     item.excerpt = Some(found.clone());
+                    if let Some(message) = &found.message_id
+                        && !thread_search::named(&thread.title, query)
+                    {
+                        item.action = Action::OpenFound {
+                            thread: thread.id.clone(),
+                            message: message.clone(),
+                            query: query.to_owned(),
+                        };
+                    }
                 }
                 item.terms.push(thread.id.clone());
                 item
@@ -503,7 +525,8 @@ impl App {
                     }
                 }
                 // `threadPullRequestLinkMode` other than unsupported.
-                if self.selected.is_some() && self.links_pull_requests() {
+                if self.selected.is_some() && self.links_pull_requests() && self.offers_code_tools()
+                {
                     let mut link = Item::new(
                         "link-2",
                         "Link pull request to thread",
@@ -558,7 +581,7 @@ impl App {
                     new.terms = terms.map(str::to_owned).to_vec();
                     actions.push(new);
                 }
-                if self.linked_issue_count() > 0 {
+                if self.linked_issue_count() > 0 && self.offers_code_tools() {
                     let show = Action::Open(App::go_to_linked_pull_requests);
                     let mut linked = Item::new("link-2", "Show linked issues", show);
                     let terms = ["show linked issues", "issues", "tracker"];
@@ -899,7 +922,8 @@ impl App {
         } else {
             String::new()
         };
-        self.palette.matches = self.thread_search(ui.ctx(), &query);
+        let found = self.thread_search(ui.ctx(), Seeker::Palette, &query);
+        self.palette.matches = found.unwrap_or_default();
         let (groups, empty) = self.palette_groups();
         let rows: Vec<&Item> = groups.iter().flat_map(|g| g.items.iter()).collect();
         let count = rows.len();
@@ -1346,6 +1370,15 @@ impl App {
                 self.settings_page = None;
                 self.select_thread(Some(id));
             }
+            Action::OpenFound {
+                thread,
+                message,
+                query,
+            } => {
+                self.palette = PaletteState::default();
+                self.settings_page = None;
+                self.open_found(&thread, &message, &query);
+            }
             Action::ProjectSettings(project) => {
                 self.palette = PaletteState::default();
                 self.open_project_settings(&project);
@@ -1680,7 +1713,7 @@ pub(crate) fn paint_item(ui: &Ui, row: Rect, item: &Item) {
     let mut sub_top = title_top + 20.0;
     let muted = theme::alpha(theme::muted_foreground(), 0.7);
     if let Some(found) = item.excerpt.as_ref().filter(|_| item.thread.is_some()) {
-        crate::ui::thread_search::paint_excerpt(
+        thread_search::paint_excerpt(
             ui,
             Rect::from_min_max(
                 Pos2::new(row.left() + 32.0, sub_top),

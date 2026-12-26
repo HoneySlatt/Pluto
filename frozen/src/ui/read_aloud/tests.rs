@@ -558,6 +558,66 @@ fn a_long_answer_is_followed_until_the_reader_scrolls() {
     assert!(!reader.client().shows("Jump to current"));
 }
 
+/// The next word does not take the reader back from where they went without the wheel.
+#[test]
+fn a_reader_who_goes_elsewhere_is_left_there() {
+    let paragraph = "Some words to fill a line of this answer, and then a few more of them.";
+    let mut text = vec![paragraph; 120];
+    text[60] = "Crêpes in Osaka.";
+    let text = text.join("\n\n");
+    let prompt = |id: &str, ordinal: usize| {
+        let mut prompt = answer(id, ordinal, "And then?", false);
+        prompt["item"]["type"] = json!("user_message");
+        prompt
+    };
+    type Go = fn(&mut Reader);
+    let ways: [(&str, Go); 4] = [
+        ("a message found", |reader| {
+            reader.app().open_found("a", "m", "osaka");
+        }),
+        ("words found in the thread", |reader| {
+            reader.app().state.config["threadFind"] = json!(true);
+            reader.app().open_thread_find();
+            reader.app().find.query = "osaka".into();
+            reader.client().steps(30);
+            let found = json!({"entryId": "m", "runId": null, "occurrence": 0});
+            let found = json!({"snapshotSequence": 1, "totalMatches": 1, "activeIndex": 0,
+                "match": found, "navigation": []});
+            let key = format!("thread-find:{}", reader.app().find_keys);
+            assert!(reader.app().thread_find_result(&key, &Ok(found)));
+        }),
+        ("the end", |reader| {
+            reader.client().click("Scroll to end");
+        }),
+        ("the next turn", |reader| {
+            reader.app().timeline_view.turn = Some(true);
+        }),
+    ];
+    let mut taken_back = Vec::new();
+    for (way, go) in ways {
+        let mut reader = Reader::saying("elsewhere", &text, EACH);
+        let read = answer("m", 2, &text, false);
+        reader.show(vec![prompt("t", 1), read, prompt("u", 3)]);
+        reader.read();
+        reader.client().steps(60);
+        let read_at = reader.app().timeline_view.offset;
+        go(&mut reader);
+        reader.client().steps(30);
+        let there = reader.app().timeline_view.offset;
+        assert!(there - read_at > 500.0, "{way}: from {read_at} to {there}");
+        for _ in 0..2 {
+            let was = word(reader.app());
+            reader.wait(|app| word(app).is_some_and(|word| Some(word) != was));
+            reader.client().steps(30);
+        }
+        let stayed = reader.app().timeline_view.offset == there;
+        if !stayed || !reader.client().shows("Jump to current") {
+            taken_back.push(way);
+        }
+    }
+    assert!(taken_back.is_empty(), "{taken_back:?}");
+}
+
 #[test]
 fn a_server_that_does_not_read_aloud_is_asked_nothing() {
     let mut reader = Reader::new("older", TEXT);

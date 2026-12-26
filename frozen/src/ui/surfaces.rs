@@ -1,5 +1,8 @@
 //! Right-panel surfaces (`RightPanelTabs.tsx`): the "Open a surface" launcher
 //! an empty panel shows and the tab bar's "+" menu.
+//!
+//! Beside a chat the panel has no terminal, no diff and no pull requests (Pluto, not upstream):
+//! `offers_code_tools` says so to every way that leads there.
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
     CornerRadius, Key, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, WidgetType,
@@ -25,6 +28,10 @@ struct Surface {
 /// The one that reads the pull request of the thread's branch (`crate::ui::pull_requests`).
 const PULL_REQUEST: &str = "Pull request";
 
+/// The surfaces of code, which a chat goes without.
+const TERMINAL: &str = "Terminal";
+const DIFF: &str = "Diff";
+
 const SURFACES: [Surface; 9] = [
     Surface {
         label: "Browser",
@@ -34,7 +41,7 @@ const SURFACES: [Surface; 9] = [
         hint: "Needs Chromium or another Chromium-based browser.",
     },
     Surface {
-        label: "Terminal",
+        label: TERMINAL,
         icon: "square-terminal",
         shortcut: "T",
         key: Key::T,
@@ -48,7 +55,7 @@ const SURFACES: [Surface; 9] = [
         hint: "Available when a project is open.",
     },
     Surface {
-        label: "Diff",
+        label: DIFF,
         icon: "file-diff",
         shortcut: "D",
         key: Key::D,
@@ -105,14 +112,59 @@ const ROW: f32 = 32.0; // h-8
 const ROW_GAP: f32 = 2.0; // gap-0.5
 const WIDTH: f32 = 320.0; // max-w-xs
 
+impl crate::app::PanelTab {
+    /// A terminal, a diff or pull requests: the panel of a chat has none.
+    fn is_of_code(&self) -> bool {
+        matches!(
+            self,
+            Self::Terminal { .. } | Self::Diff | Self::PullRequests | Self::PullRequest(_)
+        )
+    }
+}
+
 impl App {
+    /// Whether terminals, diffs and pull requests open beside the main thread: any but a chat.
+    pub(crate) fn offers_code_tools(&self) -> bool {
+        let main = self.main_thread_id().and_then(|id| self.thread_row(id));
+        main.is_none_or(|thread| !self.is_chat_thread(&thread))
+    }
+
+    /// Beside a chat, closes the tabs and the drawer that an earlier version left there, without
+    /// a word. The terminals' sessions stay on the server, which ends them with the chat.
+    pub(crate) fn close_code_tools(&mut self) {
+        let Some(main) = self.main_thread_id() else {
+            return;
+        };
+        let panel = self.panels.get(main);
+        let tabs = panel.is_some_and(|panel| panel.tabs.iter().any(|tab| tab.is_of_code()));
+        let drawer = self.drawers.get(main).is_some_and(|drawer| drawer.open);
+        if !(tabs || drawer) || self.offers_code_tools() {
+            return;
+        }
+        let main = main.clone();
+        if let Some(panel) = self.panels.get_mut(&main) {
+            for index in (0..panel.tabs.len()).rev() {
+                if panel.tabs[index].is_of_code() {
+                    panel.close(index);
+                }
+            }
+            panel.open &= !tabs || !panel.tabs.is_empty();
+        }
+        if let Some(drawer) = self.drawers.get_mut(&main) {
+            drawer.open = false;
+        }
+        crate::app::save_ui_state(self);
+    }
+
     /// The surfaces to choose from, those that cannot open now included.
     fn surfaces(&self) -> Vec<&'static Surface> {
         let side_chats = self.side_chat_offered();
         let reads = self.reads_pull_requests();
+        let code = self.offers_code_tools();
         let offered = |surface: &&Surface| match surface.label {
             SIDE_CHAT => side_chats,
-            PULL_REQUEST => reads,
+            PULL_REQUEST => reads && code,
+            TERMINAL | DIFF | LINKED => code,
             _ => true,
         };
         SURFACES.iter().filter(offered).collect()
@@ -132,7 +184,7 @@ impl App {
                 self.links_pull_requests() && self.linked_pull_request_count() > 0
                     || self.linked_issue_count() > 0
             }
-            "Diff" => self.workspace_is_repo() || self.reaches_repositories(),
+            DIFF => self.workspace_is_repo() || self.reaches_repositories(),
             PULL_REQUEST => self.has_branch_pull_request(),
             "Subagents" => self.subagents_available(),
             "Design" => !self.thread_pages().is_empty(),
@@ -162,7 +214,10 @@ impl App {
     pub(crate) fn reopen_closed_view(&mut self) -> bool {
         while !self.closed_views.is_empty() {
             let (thread, tab, url) = self.closed_views.remove(0);
-            if self.listed_thread(&thread).is_none() {
+            let Some(listed) = self.listed_thread(&thread) else {
+                continue;
+            };
+            if tab.is_of_code() && self.is_chat_thread(listed) {
                 continue;
             }
             // A side chat that nobody used went with its tab.
@@ -192,13 +247,13 @@ impl App {
     }
 
     fn open_surface(&mut self, label: &str) {
-        if label == "Diff" {
+        if label == DIFF {
             if let Some(panel) = self.panel_mut() {
                 panel.show(crate::app::PanelTab::Diff, |t| {
                     *t == crate::app::PanelTab::Diff
                 });
             }
-        } else if label == "Terminal" {
+        } else if label == TERMINAL {
             self.open_terminal_tab();
         } else if label == "Browser" {
             if let Some(ctx) = self.egui_ctx.clone() {

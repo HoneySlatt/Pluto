@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::model::{RuntimeSummary, Thread};
-use crate::timeline::{Expansion, Row, fold_containing, rows_showing};
+use crate::timeline::{Expansion, Row, rows_showing, unfold};
 
 const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -383,10 +383,11 @@ fn a_citation_reveals_what_zen_hides() {
     let rows = rows_showing(&thread, &detail, &Expansion::default(), &showing);
     assert_eq!(names(rows), ["u", "step", "final"]);
     // There is no fold to open for it; the other choices have theirs.
-    assert_eq!(fold_containing(&thread, &detail, &showing, "step"), None);
+    let mut expansion = Expansion::default();
+    assert!(!unfold(&thread, &detail, &showing, "step", &mut expansion));
     showing.calls = ToolCalls::HideAll;
-    let fold = fold_containing(&thread, &detail, &showing, "step");
-    assert_eq!(fold.as_deref(), Some("r"));
+    assert!(unfold(&thread, &detail, &showing, "step", &mut expansion));
+    assert!(expansion.turns.contains("r"), "its turn is open");
 }
 
 #[test]

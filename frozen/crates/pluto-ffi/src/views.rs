@@ -852,7 +852,7 @@ fn items(rows: Vec<Row>, thread: &str) -> Vec<Item> {
             } => fold(
                 "Superseded attempt · Cut off by a steer".into(),
                 expanded,
-                format!("attempt-fold:{attempt_id}"),
+                timeline::attempt_fold_key(&attempt_id),
                 false,
                 false,
             ),

@@ -1,4 +1,5 @@
-//! "Render math", in Settings → Appearance: this device's, and off until someone turns it on.
+//! "Render math", in Settings → Appearance: this device's, and off until someone turns it on. Its
+//! twin for chats is on until someone turns it off.
 
 use eframe::egui::{Key, Vec2};
 use serde_json::json;
@@ -9,7 +10,8 @@ use crate::ui::settings_search::search;
 use crate::ui::typography::APPEARANCE_PAGE;
 
 const NAME: &str = "Render math";
-const DESCRIPTION: &str = "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.";
+const IN_CHATS: &str = "Render math in chats";
+const DESCRIPTION: &str = "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in the messages and Markdown previews of code threads. The composer keeps TeX source editable.";
 
 fn page(width: f32) -> Client {
     // Whatever the client asks for, under any key.
@@ -90,6 +92,36 @@ fn it_is_found_by_its_name_and_by_latex() {
         assert_eq!(found[0].target, "math-rendering");
         assert_eq!(found[0].page, APPEARANCE_PAGE);
     }
+}
+
+#[test]
+fn chats_have_a_line_of_their_own() {
+    let mut client = page(1440.0);
+    let chosen = |client: &mut Client| {
+        let app = client.app();
+        ["mathRenderingEnabled", "chatMathRenderingEnabled"].map(|key| app.client_setting(key))
+    };
+    assert_eq!(chosen(&mut client), [false, true]);
+    client.click_named(IN_CHATS);
+    assert_eq!(chosen(&mut client), [false, false]);
+    client.click_named(NAME);
+    assert_eq!(chosen(&mut client), [true, false]);
+    client
+        .app()
+        .apply_general("chat-math-rendering", crate::ui::settings::RowAction::Reset);
+    assert_eq!(chosen(&mut client), [true, true]);
+    let found = search("render math in chats", false);
+    assert_eq!(found[0].title, IN_CHATS);
+    assert_eq!(found[0].target, "chat-math-rendering");
+    assert_eq!(found[0].page, APPEARANCE_PAGE);
+    // Whoever looks for formulas sees both.
+    let found = search("latex", false);
+    let titles: Vec<&str> = found
+        .iter()
+        .take(2)
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(titles, [NAME, IN_CHATS]);
 }
 
 /// Down to the narrowest window that the client takes, at the largest interface size.

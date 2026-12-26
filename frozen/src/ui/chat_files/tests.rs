@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, SyncSender};
 
 use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -73,7 +74,8 @@ impl Server {
         self.harness.state_mut()
     }
 
-    /// The files read and written since the last look, answered; whether there was any.
+    /// The files read and written, and the chats started since the last look, answered; whether
+    /// there was any.
     fn serve_once(&mut self) -> bool {
         let actions: Vec<Action> = self.actions.try_iter().collect();
         let mut any = false;
@@ -89,6 +91,7 @@ impl Server {
             let answer = match method {
                 "projects.readFile" => self.read_file(&payload),
                 "projects.writeFile" => self.write_file(&payload),
+                "orchestration.launchThread" => Ok(json!({})),
                 _ => continue,
             };
             any = true;
@@ -201,6 +204,17 @@ impl Server {
         self.app().open_project_page("open");
         self.serve();
         self.harness.run_steps(3);
+        self.unfold("Instructions");
+        self.unfold("Memory");
+    }
+
+    /// Opens a card of the project's page, unless it is.
+    fn unfold(&mut self, card: &str) {
+        let open = format!("Fold {card}");
+        if self.harness.query_by_label(&open).is_none() {
+            self.click(card);
+            self.harness.run_steps(1);
+        }
     }
 
     fn open_page(&mut self) {
@@ -490,9 +504,7 @@ fn a_rename_whose_read_failed_leaves_the_file_and_says_so() {
 fn a_projects_instructions_are_saved_without_the_rest() {
     let held = json!({"version": 1, "name": "open", "instructions": "Cite."});
     let mut server = Server::holding(&[(PROJECT, held)]);
-    server.app().open_project_page("open");
-    server.serve();
-    server.harness.run_steps(3);
+    server.open_project();
     server.type_after("Cite.", " In French.");
     server.put(
         PROJECT,
@@ -513,6 +525,9 @@ fn a_project_whose_file_could_not_be_read_says_so() {
     let held = json!({"version": 1, "name": "open", "instructions": "Cite the files."});
     let mut server = Server::holding(&[(PROJECT, held)]);
     server.while_late(|app| app.open_project_page("open"));
+    let texts = server.texts();
+    assert!(server.shows("Could not be read"), "{texts:?}");
+    server.unfold("Instructions");
     let texts = server.texts();
     assert!(server.shows("Could not read"), "{texts:?}");
     server.click("Try again");

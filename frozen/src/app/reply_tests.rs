@@ -14,6 +14,7 @@ use crate::ui::attachments::{Attached, ComposerFile, FileSource};
 mod activity_widths;
 mod agents_pages;
 mod announcements;
+mod chats;
 mod command_outputs;
 mod deleted_threads;
 mod effort_choice;

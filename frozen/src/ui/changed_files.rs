@@ -186,8 +186,8 @@ impl App {
             .and_then(|t| self.state.projects.iter().find(|p| p.id == t.project_id))
             .map_or("Project folder", |p| p.title.as_str());
         let rows = card_rows(changes, project, all_expanded, &self.expansion.groups);
-        // The panel's diff is the main thread's: another thread offers none.
-        let offers_diff = !self.in_panel();
+        // The panel's diff is the main thread's: another thread offers none, nor does a chat.
+        let offers_diff = !self.in_panel() && self.offers_code_tools();
         let unlisted = if offers_diff { changes.unlisted() } else { 0 };
         let footer = if unlisted > 0 { 32.0 } else { 0.0 };
         let height = 40.0 + 8.0 + rows.len() as f32 * 28.0 + 8.0 + footer;

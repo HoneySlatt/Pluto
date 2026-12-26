@@ -29,7 +29,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **The chat's foundations are planned**, by a design session of 2026-12-26: built before uwui
   ([ADR-0114](adr/0114-the-chats-foundations-before-uwui.md)), in the milestones CH1 to CH5 of
   [The chat](chat.md).
-- **The order, decided by the owner**: CH1 now; A1 and A2; PH1; A3. Then two agents at once: CH2, CH3,
+- **The order, decided by the owner**: CH1, done; A1 and A2; PH1; A3. Then two agents at once: CH2, CH3,
   CH4, DW3, CH5, DW4 for one, PH2, PH3, PH4 for the other, PH4 never beside CH4. PH5 last.
 - **Design sessions**, which build nothing: the desktop's interface, then the phone's, both made with
   Pluto's design tool. An agent that drives the owner's computer is decided and waits for Yuna and
@@ -44,6 +44,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **On 2026-12-26 the owner decided that DeepSeek's, Mistral's and the local models go through
   OpenCode**, and that Pluto's three drivers leave the server ([ADR-0112](adr/0112-deepseek-mistral-and-local-models-through-opencode.md)):
   part of A1. T3 is updated about once a month from then on.
+- **Until A3 the owner has two clients**: the one used every day, of 2026-12-14 with one repair, and
+  beside it `main`'s latest, on settings and drafts of its own (`--settings-file`), brought up to date
+  after each lot. Both run on the old server.
 - **The owner's steps**, which no agent can take: before A3, enter the keys for DeepSeek and
   Mistral in OpenCode, and set the Ollama service's context length in the NixOS configuration; switch
   that configuration at A3; turn on GitHub's private vulnerability reporting.
@@ -52,20 +55,20 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 
 | Milestone | Goal | Status |
 |---|---|---|
-| [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress: the closing review found the migration sound and points to repair, in three lots on branches of the server's repository |
-| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: the closing review holds the first group's repairs good, and found others to make, in three lots (`a2-kept`, `a2-timeline`, `a2-states`). Then the Android app on a phone and the measurements |
+| [A1](#a1--the-server-on-v0117) | The fork's additions run on T3 v0.1.17 | In progress: built, with the three lots of its closing review. Left: the server's memory at rest, on a quiet machine |
+| [A2](#a2--the-client-repaired) | The client understands what the new server sends | In progress: built, with the three lots of its closing review, and tried on the fixture. Left: the Android app on a phone and the measurements |
 | [A3](#a3--the-switch) | The owner's daily server is the new one | Planned |
 | [A4](#a4--the-next-update) | An update is a written procedure, used once more | Planned |
 | [DW1](design-and-web.md#dw1--the-browser-and-the-pages-in-the-client-2-sessions) | The browser and agents' pages, repaired and safe, in the client | Done. Agents' pages and MCP apps are held to their hosts ([ADR-0109](adr/0109-one-chromium-a-closed-proxy-for-pages.md)), and open no tab, window or mail program; the browser's keys, shortcuts, dialogs, lists, files, downloads, search and tabs after a restart are repaired; pages show at full height, wide ones fitted in the studio. Lists, file choosers and downloads show once A3 has switched the server |
 | [DW2](design-and-web.md#dw2--the-browser-and-the-pages-on-the-server-1-to-2-sessions) | The same on the server's next version: speed, definition, checks for agents | Built; the server's branch waits for A3, and the owner has none of it until then. How to bring it in: Design and Web, DW2 |
-| [CH1](chat.md#ch1--small-repairs-1-session-client) | The chat's small faults in the client gone | Planned: needs nothing of the new server |
-| [CH2](chat.md#ch2--a-chat-of-its-own-2-to-3-sessions-server) | A chat with its own instructions and tools, live search, a ready agent | Planned, once A1's lots are merged |
+| [CH1](chat.md#ch1--small-repairs-1-session-client) | The chat's small faults in the client gone | Done |
+| [CH2](chat.md#ch2--a-chat-of-its-own-2-to-3-sessions-server) | A chat with its own instructions and tools, live search, a ready agent | Planned, after A3 |
 | [CH3](chat.md#ch3--one-memory-that-knows-the-owner-2-sessions-server-then-both-clients) | One memory that knows the owner | Planned, after CH2 |
 | [CH4](chat.md#ch4--an-answer-that-shows-what-it-did-2-sessions-both-clients) | An answer that shows what it used and kept | Planned, after CH3 |
 | [DW3](design-and-web.md#dw3--versions-comments-export-the-list-of-designs-2-sessions) | Versions, comments, export, the list of designs | Planned |
 | [CH5](chat.md#ch5--research-whose-quotes-are-checked-2-sessions-both) | Research whose quotes are checked | Planned, after DW3 |
 | [DW4](design-and-web.md#dw4--three-directions-1-session) | Three directions proposed, one kept | Planned |
-| [PH1](mobile.md#ph1--sent-once-opened-light-1-to-2-sessions-core-and-app) | A message is sent once, the phone opens light, what waits shows in one place | Planned, before A3, once A2's lots are merged |
+| [PH1](mobile.md#ph1--sent-once-opened-light-1-to-2-sessions-core-and-app) | A message is sent once, the phone opens light, what waits shows in one place | In progress, before A3 |
 | [PH2](mobile.md#ph2--the-computer-reached-from-outside-2-sessions) | The phone reaches the computer from outside | Planned after A3; the owner's trial first |
 | [PH3](mobile.md#ph3--alerts-that-arrive-2-sessions-server-and-app) | Alerts pushed by the server | Planned after A3 |
 | [PH4](mobile.md#ph4--read-and-prepared-without-the-computer-2-to-3-sessions-core-and-app) | Reading and preparing without the computer | Planned, never beside CH4 |
@@ -121,6 +124,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([the figures](measurements.md#what-fills-the-database)).
 - **Before it.** The Android app, built from the same commit, was run against the new server on the
   fixture: connection, threads, a request answered, a diff.
+- **Tidied.** The settings and drafts of the trial client taken back into `~/.config/pluto`, its folder and
+  its launcher entry removed.
 - **Done when.** The owner has worked a day on it, on the desktop and on the phone.
 - **By hand.** The switch is the owner's.
 

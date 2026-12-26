@@ -90,6 +90,11 @@ impl Client {
 
     /// What left for the server since the last look that starts a turn, or prepares one.
     pub fn turns(&mut self) -> Vec<String> {
+        Self::turns_of(&self.sent())
+    }
+
+    /// The same, of what was looked at.
+    pub fn turns_of(sent: &[Action]) -> Vec<String> {
         const STARTS: [&str; 11] = [
             "message.dispatch",
             "orchestration.launchThread",
@@ -103,9 +108,9 @@ impl Client {
             "prepared-run.retry",
             "scheduledTasks.runNow",
         ];
-        let sent = self.sent().into_iter().filter_map(|action| match action {
+        let sent = sent.iter().filter_map(|action| match action {
             Action::Dispatch(command) => command["type"].as_str().map(str::to_owned),
-            Action::Request { method, .. } => Some(method.to_owned()),
+            Action::Request { method, .. } => Some((*method).to_owned()),
             _ => None,
         });
         sent.filter(|name| STARTS.contains(&name.as_str()))

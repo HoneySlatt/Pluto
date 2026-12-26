@@ -8,8 +8,9 @@
 //! `files/` its reference files, all of which the server hands every chat in
 //! it (`chatProject.ts`). The chat sidebar lists the projects above the
 //! chats; a project opens on its page, a new chat's draft with the project's
-//! instructions, files, memory and chats under the composer. Its chats stay
-//! out of the main chat list. The project's memory (its own
+//! chats under the composer, then its instructions, files and memory, each
+//! folded to a line that says what it holds. Its chats stay out of the main
+//! chat list, and a search there finds them. The project's memory (its own
 //! `.pluto/memory.json`, see `memory_settings`) is listed there, each
 //! memory with a remove button. Files travel as base64 through `projects.writeFile`,
 //! so a remote server works too.
@@ -24,12 +25,16 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::model::{Project, Thread};
 use crate::theme::{self, Weight, font};
+use crate::ui::chat_mode::beside;
 use crate::ui::context_menu;
 use crate::ui::memory_settings::{MemoryScope, Repair, unread_card};
+use crate::ui::settings_parts::{follow_keyboard, show_focus};
 use crate::ui::toasts::{self, Toast};
 use crate::ui::widgets;
 
 const PROFILE: &str = "{\n  \"version\": 1\n}\n";
+/// The folder of the chat projects' own folders.
+const PROJECTS: &str = "chat-projects";
 /// "Delete all"'s confirmation command: handled here, never dispatched.
 pub(crate) const CLEAR_MEMORY_COMMAND: &str = "pluto.project-memory.clear";
 const FILES: &str = "files";
@@ -37,6 +42,10 @@ const FILES: &str = "files";
 const MAX_FILE_BYTES: u64 = 30 * 1024 * 1024;
 /// `FILESYSTEM_METADATA_BATCH_LIMIT`.
 const METADATA_BATCH: usize = 64;
+/// How many chats a project's page lists before its cards, unless asked for all.
+const LATEST: usize = 8;
+/// A card folded to its line.
+const FOLDED: f32 = 44.0;
 
 /// Files read off the UI thread for a project: its id, the file's name and
 /// base64 contents, or why it was refused.
@@ -54,7 +63,7 @@ pub(crate) struct ChatProjects {
     unanswered: Vec<(String, String)>,
     /// Open the page of the project in this folder once it reaches the shell.
     open_root: Option<String>,
-    /// Projects whose chat profile was written this run.
+    /// Projects whose chat profile was written over this connection.
     profiled: HashSet<String>,
     /// Loaded project pages, by project id.
     pages: HashMap<String, Page>,
@@ -63,8 +72,48 @@ pub(crate) struct ChatProjects {
     menu: Option<(String, context_menu::State)>,
 }
 
+/// What a project's page holds under its chats, a card each.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Card {
+    Instructions,
+    Files,
+    Memory,
+}
+
+impl Card {
+    const ALL: [Card; 3] = [Card::Instructions, Card::Files, Card::Memory];
+
+    fn title(self) -> &'static str {
+        match self {
+            Card::Instructions => "Instructions",
+            Card::Files => "Files",
+            Card::Memory => "Memory",
+        }
+    }
+
+    /// The project's file that it shows, and its title once open when that
+    /// could not be read. The reference files are no such file.
+    fn file(self, project: &Project) -> Option<(ChatFile, &'static str)> {
+        let (kind, unread) = match self {
+            Card::Instructions => (FileKind::Project, UNREAD_INSTRUCTIONS),
+            Card::Memory => (FileKind::Memory, UNREAD_MEMORY),
+            Card::Files => return None,
+        };
+        Some((ChatFile::new(kind, &project.workspace_root), unread))
+    }
+}
+
+const UNREAD_INSTRUCTIONS: &str = "Could not read the project's instructions";
+const UNREAD_MEMORY: &str = "Could not read the project's memory";
+
 #[derive(Default)]
 struct Page {
+    /// Over this connection, the server was asked what the page holds.
+    asked: bool,
+    /// The cards that are open; the others are a line each.
+    open: HashSet<Card>,
+    /// Every chat is listed, not only the latest.
+    every_chat: bool,
     /// The instructions as edited, while they differ from the saved ones.
     draft: Option<String>,
     /// The reference files, once listed: name and size.
@@ -112,16 +161,16 @@ fn file_name(name: &str) -> String {
 }
 
 impl App {
-    /// The folder holding the chat projects, beside the Scratch folder.
+    /// The folder holding the chat projects, beside the Scratch folder of the
+    /// connected server.
     fn chat_projects_root(&self) -> Option<String> {
-        let scratch = self.scratch_root()?.trim_end_matches('/');
-        let (parent, _) = scratch.rsplit_once('/')?;
-        Some(format!("{parent}/chat-projects"))
+        beside(self.scratch_root()?, PROJECTS)
     }
 
     /// Whether `project` is a chat project.
     pub(crate) fn is_chat_project(&self, project: &Project) -> bool {
-        self.chat_projects_root().is_some_and(|root| {
+        let root = self.known_scratch_root().and_then(|s| beside(s, PROJECTS));
+        root.is_some_and(|root| {
             project
                 .workspace_root
                 .strip_prefix(&root)
@@ -165,6 +214,23 @@ impl App {
         let Some(project) = self.state.project(project_id).cloned() else {
             return;
         };
+        // What it holds is read again.
+        let page = self.chat_projects.pages.entry(project.id.clone());
+        page.or_default().asked = false;
+        self.load_project_page(&project);
+        self.start_draft(Some(project.id));
+    }
+
+    /// Has the server say what a project's page holds, once over a connection. Without one the page
+    /// stays as it was, and asks when it is back.
+    fn load_project_page(&mut self, project: &Project) {
+        let connected = self.connected();
+        let page = self.chat_projects.pages.entry(project.id.clone());
+        let page = page.or_default();
+        if page.asked || !connected {
+            return;
+        }
+        page.asked = true;
         if self.chat_projects.profiled.insert(project.id.clone()) {
             self.send_request(
                 format!("chat-project-profile:{}", project.id),
@@ -173,16 +239,11 @@ impl App {
                     "contents": PROFILE}),
             );
         }
-        self.load_project_page(&project);
-        self.start_draft(Some(project.id));
+        self.read_project_page(project);
     }
 
     /// Reads a project's instructions and memory, and lists its files.
-    fn load_project_page(&mut self, project: &Project) {
-        self.chat_projects
-            .pages
-            .entry(project.id.clone())
-            .or_default();
+    fn read_project_page(&mut self, project: &Project) {
         for kind in [FileKind::Project, FileKind::Memory] {
             self.read_chat_file(&ChatFile::new(kind, &project.workspace_root));
         }
@@ -215,7 +276,8 @@ impl App {
         }
     }
 
-    /// The connection is gone: what was on its way is not awaited any more.
+    /// The connection is gone: what was on its way is not awaited any more,
+    /// and each page is read again once it is back.
     pub(crate) fn chat_projects_lost(&mut self) {
         const LOST: &str = "The connection dropped before the server answered.";
         let mut lost = Vec::new();
@@ -223,7 +285,9 @@ impl App {
             lost.push(format!("The project \"{name}\" may not have been created"));
             self.chat_projects.unanswered.push((name, folder));
         }
+        self.chat_projects.profiled.clear();
         for page in self.chat_projects.pages.values_mut() {
+            page.asked = false;
             for name in std::mem::take(&mut page.uploading) {
                 lost.push(format!("Could not add {name} to the project"));
             }
@@ -444,6 +508,10 @@ impl App {
         else {
             return false;
         };
+        // Listed without a server, no file is missing: what is known of them stays.
+        if kind == "files" && result.is_err() && !self.connected() {
+            return true;
+        }
         match kind {
             "files" => {
                 let names: Vec<String> = result
@@ -754,8 +822,8 @@ impl App {
         }
     }
 
-    /// A project's page: its name, the composer for a new chat in it, then
-    /// its instructions, files and chats.
+    /// A project's page: its name, the composer for a new chat in it, its
+    /// chats, then its instructions, files and memory.
     pub(crate) fn project_page(
         &mut self,
         ui: &mut Ui,
@@ -764,9 +832,7 @@ impl App {
         left: f32,
         width: f32,
     ) {
-        if !self.chat_projects.pages.contains_key(&project.id) {
-            self.load_project_page(project);
-        }
+        self.load_project_page(project);
         let title_top = body.top() + 40.0;
         theme::paint_icon(
             ui,
@@ -801,17 +867,186 @@ impl App {
             .id_salt(("project-page", &project.id))
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
-                let top = ui.max_rect().top();
-                let mut y = top;
-                y = self.project_instructions_card(ui, project, left, y, width) + 24.0;
-                y = self.project_files_card(ui, project, left, y, width) + 24.0;
-                y = self.project_memory_card(ui, project, left, y, width) + 24.0;
-                y = self.project_chats(ui, project, left, y, width);
-                ui.allocate_rect(
-                    Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + width, y + 32.0)),
-                    Sense::hover(),
-                );
+                follow_keyboard(ui, area, |ui| {
+                    let top = ui.max_rect().top();
+                    let mut y = top;
+                    y = self.project_chats(ui, project, left, y, width) + 28.0;
+                    for card in Card::ALL {
+                        y = self.page_card(ui, project, card, Pos2::new(left, y), width) + 8.0;
+                    }
+                    ui.allocate_rect(
+                        Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + width, y + 32.0)),
+                        Sense::hover(),
+                    );
+                });
             });
+    }
+
+    /// What a folded card holds, in a line. What is not saved, and why its
+    /// file could not be read, are said there too.
+    fn card_holds(&self, project: &Project, card: Card) -> String {
+        const LOADING: &str = "Loading…";
+        const NONE: &str = "None yet";
+        const UNSAVED: &str = "Unsaved changes";
+        let page = self.chat_projects.pages.get(&project.id);
+        let shown = card.file(project);
+        let shown = shown.and_then(|(file, _)| self.chat_files.shown(&file));
+        let unread = |error: &Unreadable| format!("Could not be read: {}", error.reason());
+        match card {
+            Card::Instructions => {
+                let draft = page.and_then(|page| page.draft.as_deref());
+                match shown {
+                    None if draft.is_none() => LOADING.to_owned(),
+                    None => UNSAVED.to_owned(),
+                    Some(Err(error)) if draft.is_none() => unread(error),
+                    Some(Err(error)) => format!("{UNSAVED}. {}", unread(error)),
+                    Some(Ok(held)) => {
+                        let saved = held["instructions"].as_str().unwrap_or_default().trim();
+                        if draft.is_some_and(|draft| draft.trim() != saved) {
+                            UNSAVED.to_owned()
+                        } else if saved.is_empty() {
+                            NONE.to_owned()
+                        } else {
+                            // As much as a line can show.
+                            let start: String = saved.chars().take(200).collect();
+                            start.split_whitespace().collect::<Vec<_>>().join(" ")
+                        }
+                    }
+                }
+            }
+            Card::Files if page.is_some_and(|page| !page.uploading.is_empty()) => {
+                "Uploading…".to_owned()
+            }
+            Card::Files => match page.and_then(|page| page.files.as_deref()) {
+                None => LOADING.to_owned(),
+                Some([]) => NONE.to_owned(),
+                Some(files) => {
+                    let names = files.iter().take(8).map(|(name, _)| name.as_str());
+                    let names: Vec<&str> = names.collect();
+                    let s = if files.len() == 1 { "" } else { "s" };
+                    format!("{} file{s}: {}", files.len(), names.join(", "))
+                }
+            },
+            Card::Memory => {
+                let scope = MemoryScope::Project(project.id.clone());
+                let waiting = self.unsaved_memories(&scope).count();
+                match shown {
+                    None if waiting == 0 => LOADING.to_owned(),
+                    None => format!("{waiting} not saved"),
+                    Some(Err(error)) if waiting == 0 => unread(error),
+                    Some(Err(error)) => format!("{waiting} not saved. {}", unread(error)),
+                    Some(Ok(held)) => {
+                        let saved = held["memories"].as_array().into_iter().flatten();
+                        let waits = |entry: &&Value| {
+                            let id = entry["id"].as_str().unwrap_or_default();
+                            self.unsaved_memory(&scope, id).is_some()
+                        };
+                        let count = saved.filter(|entry| !waits(entry)).count() + waiting;
+                        let holds = match count {
+                            0 => NONE.to_owned(),
+                            1 => "1 memory".to_owned(),
+                            count => format!("{count} memories"),
+                        };
+                        match waiting {
+                            0 => holds,
+                            waiting => format!("{holds}, {waiting} not saved"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// One of the project's cards, open or folded to its line: a press on its
+    /// heading changes that. Returns the card's bottom.
+    fn page_card(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        card: Card,
+        at: Pos2,
+        width: f32,
+    ) -> f32 {
+        let page = self.chat_projects.pages.get(&project.id);
+        let open = page.is_some_and(|page| page.open.contains(&card));
+        // Open, a card that could not be read has another title.
+        let unread = card.file(project).filter(|(file, _)| {
+            let shown = self.chat_files.shown(file);
+            open && shown.is_some_and(|shown| shown.is_err())
+        });
+        let unread = unread.map(|(_, title)| title);
+        let bottom = if open {
+            match card {
+                Card::Instructions => {
+                    self.project_instructions_card(ui, project, at.x, at.y, width)
+                }
+                Card::Files => self.project_files_card(ui, project, at.x, at.y, width),
+                Card::Memory => self.project_memory_card(ui, project, at.x, at.y, width),
+            }
+        } else {
+            at.y + FOLDED
+        };
+        let title_font = font(14.0, Weight::Medium);
+        let title = unread.unwrap_or(card.title());
+        let title_width = widgets::text_width(ui, title, title_font.clone());
+        // Open, the heading leaves the card's own buttons at its right.
+        let heading = if open {
+            let line = if unread.is_some() { 12.0 } else { 10.0 };
+            Rect::from_min_size(
+                at + Vec2::new(8.0, line),
+                Vec2::new(title_width + 38.0, 28.0),
+            )
+        } else {
+            Rect::from_min_size(at, Vec2::new(width, FOLDED))
+        };
+        let response = ui.interact(
+            heading,
+            ui.id().with(("project-card", &project.id, card.title())),
+            Sense::click(),
+        );
+        if open {
+            widgets::name_button(&response, &format!("Fold {}", card.title()));
+        } else {
+            let holds = self.card_holds(project, card);
+            widgets::name_button(&response, &format!("{}, {holds}", card.title()));
+            Self::card(ui, heading);
+            let title = Rect::from_min_size(
+                at + Vec2::new(16.0, 0.0),
+                Vec2::new(title_width + 1.0, FOLDED),
+            );
+            widgets::text_in(ui, title, card.title(), title_font, theme::foreground());
+            let line = Rect::from_min_max(
+                Pos2::new(title.right() + 26.0, heading.top()),
+                Pos2::new(heading.right() - 16.0, heading.bottom()),
+            );
+            let color = theme::muted_foreground();
+            widgets::text_in(ui, line, &holds, font(13.0, Weight::Regular), color);
+        }
+        let chevron = Rect::from_center_size(
+            Pos2::new(at.x + 16.0 + title_width + 13.0, heading.center().y),
+            Vec2::splat(14.0),
+        );
+        let (icon, tint) = (
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            if response.hovered() {
+                theme::foreground()
+            } else {
+                theme::muted_foreground()
+            },
+        );
+        theme::paint_icon(ui, icon, chevron, 14.0, tint);
+        crate::ui::settings_parts::show_focus(ui, &response, heading, 14);
+        if response.clicked()
+            && let Some(page) = self.chat_projects.pages.get_mut(&project.id)
+            && !page.open.remove(&card)
+        {
+            page.open.insert(card);
+        }
+        bottom
     }
 
     fn card(ui: &Ui, rect: Rect) {
@@ -863,7 +1098,7 @@ impl App {
             Some(Ok(held)) => Some(held["instructions"].as_str().unwrap_or_default().to_owned()),
             Some(Err(error)) => {
                 let error = error.clone();
-                let title = "Could not read the project's instructions";
+                let title = UNREAD_INSTRUCTIONS;
                 let at = Pos2::new(left, top);
                 return self.unread_project_card(ui, project, &file, at, width, (title, &error));
             }
@@ -961,7 +1196,7 @@ impl App {
     ) -> f32 {
         let (bottom, clicked) = unread_card(ui, at, width, title, error);
         match clicked {
-            Some(Repair::ReadAgain) => self.load_project_page(project),
+            Some(Repair::ReadAgain) => self.read_project_page(project),
             Some(Repair::StartOver) => {
                 // The server reads no project's file without its name.
                 let named = (file.kind == FileKind::Project).then(|| Change::Project {
@@ -1124,7 +1359,7 @@ impl App {
             }
             Some(Err(error)) => {
                 let error = error.clone();
-                let title = "Could not read the project's memory";
+                let title = UNREAD_MEMORY;
                 let at = Pos2::new(left, top);
                 let bottom =
                     self.unread_project_card(ui, project, &file, at, width, (title, &error));
@@ -1335,6 +1570,15 @@ impl App {
             );
             return y + 20.0;
         }
+        let count = chats.len();
+        let every = self
+            .chat_projects
+            .pages
+            .get(&project.id)
+            .is_some_and(|page| page.every_chat);
+        if !every && count > LATEST {
+            chats.truncate(LATEST);
+        }
         let mut open = None;
         for thread in &chats {
             let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 44.0));
@@ -1343,6 +1587,8 @@ impl App {
                 ui.id().with(("project-chat", &thread.id)),
                 Sense::click(),
             );
+            widgets::name_button(&response, &thread.title);
+            show_focus(ui, &response, row, 10);
             if response.hovered() {
                 ui.painter().rect_filled(
                     row,
@@ -1382,6 +1628,30 @@ impl App {
                 open = Some(thread.id.clone());
             }
             y += 44.0;
+        }
+        if chats.len() < count {
+            let label = format!("Show all {count} chats");
+            let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 36.0));
+            let response = ui.interact(
+                row,
+                ui.id().with(("project-chats-all", &project.id)),
+                Sense::click(),
+            );
+            widgets::name_button(&response, &label);
+            crate::ui::settings_parts::show_focus(ui, &response, row, 10);
+            let color = if response.hovered() {
+                theme::foreground()
+            } else {
+                theme::muted_foreground()
+            };
+            let text = row.with_min_x(row.left() + 16.0);
+            widgets::text_in(ui, text, &label, font(13.0, Weight::Regular), color);
+            if response.clicked()
+                && let Some(page) = self.chat_projects.pages.get_mut(&project.id)
+            {
+                page.every_chat = true;
+            }
+            y += 36.0;
         }
         if let Some(id) = open {
             self.select_thread(Some(id));

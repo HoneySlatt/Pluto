@@ -272,7 +272,7 @@ impl TurnSend {
         instance.unwrap_or_default().to_owned()
     }
 
-    fn message_id(&self) -> String {
+    pub(crate) fn message_id(&self) -> String {
         let message = if self.launch {
             &self.message["initialMessage"]
         } else {
@@ -676,7 +676,7 @@ impl App {
             Mode::Question(_) => {
                 "Type your own answer, or leave this blank to use the selected option"
             }
-            Mode::Normal if draft && self.draft_project().is_none() => {
+            Mode::Normal if draft && self.draft_project().is_none() && !self.chat_mode() => {
                 "Choose a project above to start a thread"
             }
             Mode::Normal | Mode::Plan(_) | Mode::Approval(..) if let Some(reason) = &blocked => {
@@ -2295,7 +2295,9 @@ impl App {
             return selection.clone();
         }
         if !draft && let Some(thread) = self.current_thread() {
-            return thread.model_selection.clone();
+            // Pluto: an image leaves a chat's model as it was (`chat_image`).
+            let own = self.model_beside_images(&thread);
+            return own.unwrap_or_else(|| thread.model_selection.clone());
         }
         match self.draft_default_model(draft) {
             Some(default) => self.default_or_fallback(default),
@@ -2538,29 +2540,10 @@ impl App {
         };
         let runtime = self.composer_runtime_mode(draft);
         let title = title_seed(&text, &self.composer_images, &self.composer_files);
-        // Pluto: after an image, a chat comes back to its own model.
-        let mut chosen = self.composer_model_json(draft);
-        if !draft
-            && let Some(thread) = self.current_thread()
-            && let Some(back) = self.model_after_image(&thread.id, draft)
-        {
-            chosen = back;
-        }
         // Pluto: an image request goes to Codex (`chat_image`).
         let image = self.image_on(draft);
-        let model = if image {
-            match self.image_model() {
-                Some(model) => model,
-                None => {
-                    self.notify(
-                        crate::ui::toasts::Kind::Warning,
-                        "Image generation needs Codex (a ChatGPT login)",
-                    );
-                    return;
-                }
-            }
-        } else {
-            chosen.clone()
+        let Some(model) = self.question_model(draft, image) else {
+            return;
         };
         let interaction = self.composer_interaction_mode(draft);
         let uploads = crate::ui::attachments::upload_payload(&self.composer_images);
@@ -2575,6 +2558,9 @@ impl App {
         };
         let send = if draft {
             let Some(project) = self.draft_project() else {
+                if self.chat_mode() {
+                    self.chats_not_ready();
+                }
                 return;
             };
             if let Some(models) = self.fanout_models(true).cloned() {
@@ -2594,6 +2580,7 @@ impl App {
             }
             // Pluto: the chat space keeps the last chat model as its default,
             // so Chat mode has its own default model. One taken by fallback is no choice.
+            let chosen = self.composer_model_json(true);
             if self.is_chats(&project)
                 && project.default_model_selection.as_ref() != Some(&chosen)
                 && !self.starts_on_fallback()
@@ -2688,10 +2675,8 @@ impl App {
         let mut send = send;
         send.set_attachments(json!(files));
         let thread_id = send.thread_id.clone();
-        if image && model != chosen {
-            self.chat_mode
-                .image_return
-                .insert(thread_id.clone(), chosen);
+        if image {
+            self.leaves_for_image(&send, draft);
         }
         // The draft waits for the server: refused, it comes back.
         let key = send.send_key();
@@ -2953,10 +2938,12 @@ impl App {
             match result {
                 Ok(_) => {
                     self.sent_done(key);
+                    self.version_taken(key);
                     if self.background_launches.remove(thread) {
                         self.started_in_background(thread);
                     }
                 }
+                Err(error) if self.version_refused(key, error) => {}
                 Err(error) => {
                     let failure = crate::app::not_done("Could not start the thread", error);
                     let unapproved = pluto_core::worktree_layout::refused(error);
@@ -3037,7 +3024,11 @@ impl App {
             return false;
         };
         if ok {
-            self.start_turn(send);
+            let key = send.send_key();
+            if !self.start_turn(send) {
+                // Said already.
+                self.version_unsent(&key);
+            }
             return false;
         }
         // The mode change before it failed: the message stays here.

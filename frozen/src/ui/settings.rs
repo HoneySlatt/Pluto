@@ -125,6 +125,7 @@ pub fn default_client_settings() -> Value {
     });
     // `json!` takes no more keys at once.
     settings["mathRenderingEnabled"] = json!(false);
+    settings["chatMathRenderingEnabled"] = json!(true);
     settings
 }
 
@@ -1253,6 +1254,7 @@ impl App {
             "chat-width" => Some("chatWidth"),
             "diff-color-scheme" => Some("diffColorScheme"),
             "math-rendering" => Some("mathRenderingEnabled"),
+            "chat-math-rendering" => Some("chatMathRenderingEnabled"),
             "thread-group-tint" => Some("sidebarThreadGroupTint"),
             "thread-details-items" => Some(DETAILS),
             "sidebar-row-layout" => Some(ROW_LAYOUT),
@@ -1810,9 +1812,16 @@ impl App {
         card.bottom()
     }
 
-    /// Whether answers and Markdown previews typeset their mathematics ("Render math").
+    /// Whether the answers, plans and Markdown previews of the open thread typeset their
+    /// mathematics: a chat's unless "Render math in chats" is off, any other's once "Render math"
+    /// is on.
     pub(super) fn renders_math(&self) -> bool {
-        self.client_setting("mathRenderingEnabled") == true
+        let draft = self.current_thread().is_none();
+        if self.chat_context(draft) {
+            self.client_setting("chatMathRenderingEnabled") != false
+        } else {
+            self.client_setting("mathRenderingEnabled") == true
+        }
     }
 
     /// `AppearanceSettingsPanel`'s Interface section: diff colors, chat width, what the
@@ -1900,11 +1909,20 @@ impl App {
                 Row {
                     id: "math-rendering".into(),
                     title: "Render math".into(),
-                    description: r"Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable.".into(),
+                    description: r"Typeset LaTeX math, such as $x^2$ or \[x^2\], in the messages and Markdown previews of code threads. The composer keeps TeX source editable.".into(),
                     status: None,
                     layers: false,
                     reset: changed("mathRenderingEnabled"),
-                    control: Control::Switch(self.renders_math()),
+                    control: Control::Switch(self.client_setting("mathRenderingEnabled") == true),
+                },
+                Row {
+                    id: "chat-math-rendering".into(),
+                    title: "Render math in chats".into(),
+                    description: "The same in chats and their projects, where it is on by default.".into(),
+                    status: None,
+                    layers: false,
+                    reset: changed("chatMathRenderingEnabled"),
+                    control: Control::Switch(self.client_setting("chatMathRenderingEnabled") != false),
                 },
             ],
         }]

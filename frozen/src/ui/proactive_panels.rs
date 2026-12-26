@@ -35,7 +35,7 @@ impl App {
 
     /// Opens what a settled turn or new links warrant, once per change.
     pub(crate) fn proactive_panels(&mut self) {
-        if self.client_setting("proactivePanelsEnabled") != true {
+        if self.client_setting("proactivePanelsEnabled") != true || !self.offers_code_tools() {
             return;
         }
         let (Some(thread), Some(detail)) = (self.current_thread(), self.current_detail()) else {

@@ -87,6 +87,10 @@ impl App {
 
     /// Whether the open thread or draft can have a worktree at all (`offersWorkspaceModes`).
     pub(crate) fn offers_workspaces(&self) -> bool {
+        if self.selected.is_none() && self.draft_project().is_none() {
+            // Pluto: a new chat before the chat space is made works in no folder.
+            return false;
+        }
         if self.workspace_is_repo() {
             return true;
         }

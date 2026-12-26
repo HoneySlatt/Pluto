@@ -32,6 +32,8 @@ mod projects;
 mod skill_text;
 pub(crate) mod workspace_catalog;
 
+pub(crate) use projects::{fold, fold_letter};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TriggerKind {
     Path,

@@ -479,6 +479,8 @@ impl App {
             return false;
         }
         let thread = self.current_thread();
+        // The terminals, the diff and the project's actions are not a chat's.
+        let code = thread.is_some() && self.offers_code_tools();
         match command {
             "commandPalette.toggle" => self.toggle_palette(View::Root),
             "filePicker.toggle" => self.toggle_palette(View::Files),
@@ -510,7 +512,7 @@ impl App {
             "chat.newWithoutProject" if self.scratch_root().is_some() => {
                 self.start_scratch_thread()
             }
-            "terminal.toggle" if thread.is_some() => self.toggle_terminal_drawer(),
+            "terminal.toggle" if code => self.toggle_terminal_drawer(),
             "rightPanel.toggle" if thread.is_some() => {
                 if let Some(panel) = self.panel_mut() {
                     panel.open = !panel.open;
@@ -533,7 +535,7 @@ impl App {
             "rightPanel.new" if !self.panel().tabs.is_empty() => {
                 self.open_menu = Some(crate::ui::surfaces::ADD_MENU.to_owned());
             }
-            "diff.toggle" if thread.is_some() => {
+            "diff.toggle" if code => {
                 if let Some(panel) = self.panel_mut() {
                     if panel.open && panel.active_tab() == Some(&PanelTab::Diff) {
                         panel.open = false;
@@ -647,16 +649,16 @@ impl App {
                 self.use_previous_worktree(branch, path);
             }
             "terminal.split" | "terminal.splitVertical" | "terminal.new" | "terminal.close"
-                if thread.is_some() =>
+                if code =>
             {
                 return self.terminal_command(command);
             }
-            "terminal.previous" | "terminal.next" if thread.is_some() => {
+            "terminal.previous" | "terminal.next" if code => {
                 self.cycle_terminal(command == "terminal.next")
             }
             // `projectScriptIdFromCommand`: an action's shortcut runs it in
             // the open thread's project.
-            script if script.starts_with("script.") && script.ends_with(".run") => {
+            script if code && script.starts_with("script.") && script.ends_with(".run") => {
                 let id = &script["script.".len()..script.len() - ".run".len()];
                 let Some(project) = thread.as_ref().map(|t| t.project_id.clone()) else {
                     return false;

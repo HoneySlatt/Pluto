@@ -223,8 +223,9 @@ pub struct App {
     pub(crate) mcp_apps: crate::ui::mcp_apps::McpApps,
     /// The thread details card's paging and folds.
     pub(crate) thread_details: crate::ui::thread_details::DetailsState,
-    /// Every thread's messages searched (`orchestration.searchThreads`).
-    pub(crate) thread_search: crate::ui::thread_search::ThreadSearch,
+    /// The threads' messages searched (`orchestration.searchThreads`), by the
+    /// palette and by the chats' sidebar.
+    pub(crate) thread_search: [crate::ui::thread_search::ThreadSearch; 2],
     /// Storage cleanup's last report (`server.getStorageCleanupReport`), the
     /// stream asked, and a manual run in flight.
     pub(crate) storage_report: Option<serde_json::Value>,
@@ -1315,6 +1316,7 @@ impl App {
                         app.finish_reply(&id, None);
                         app.rewind_done(&id, None);
                         app.sent_done(&format!("command:{id}"));
+                        app.version_taken(&format!("command:{id}"));
                         app.edit_saved(&id);
                         app.turn_command_done(&id, true);
                     }),
@@ -1401,6 +1403,7 @@ impl App {
             self.command_outputs_lost();
             self.local_servers_lost();
             self.thread_repositories_lost();
+            self.thread_searches_lost();
             self.git_connection_lost();
             self.publish_connection_lost();
             self.work_locally_lost();
@@ -1437,6 +1440,7 @@ impl App {
             || self.title_command_refused(id, &message)
             || self.side_chat_settled(id, Some(&message))
             || self.command_settled(id, Some(&message))
+            || self.version_refused(&format!("command:{id}"), &message)
         {
             return;
         }
@@ -1773,6 +1777,7 @@ impl App {
         let to = id.clone().unwrap_or_else(|| self.draft_key.clone());
         self.swap_drafts(&from, &to);
         self.selected = id.clone();
+        self.leave_found();
         let selected = self.state.select(id.as_deref());
         self.expansion = Expansion::default();
         if id.is_some() {
@@ -2058,6 +2063,15 @@ impl App {
         }
     }
 
+    /// Why nothing can leave for the server now.
+    pub(crate) fn send_block(&self) -> Option<&'static str> {
+        if self.link.lost().is_some_and(|lost| lost.refused) {
+            Some(KEY_REFUSED)
+        } else {
+            (!self.link.synced()).then_some(NOT_CONNECTED)
+        }
+    }
+
     pub(crate) fn send(&mut self, action: Action) {
         match &action {
             Action::Stream {
@@ -2084,12 +2098,10 @@ impl App {
         }
         // What is for the agent of a thread that left for another machine fails here too,
         // whatever sends it.
-        let refusal = match &action {
-            _ if self.link.lost().is_some_and(|lost| lost.refused) => Some(KEY_REFUSED),
-            _ if !self.link.synced() => Some(NOT_CONNECTED),
+        let refusal = self.send_block().or_else(|| match &action {
             Action::Dispatch(command) => self.departure_refusal(command),
             _ => None,
-        };
+        });
         if let Some(reason) = refusal {
             let route = match action {
                 _ if !session => None,
@@ -2136,9 +2148,13 @@ impl App {
     /// The open thread's shell row, or for a thread the shell does not
     /// list (an archived one) the row its projection gives.
     pub(crate) fn current_thread(&self) -> Option<Arc<Thread>> {
-        let selected = self.selected.as_deref()?;
-        self.listed_thread(selected).cloned().or_else(|| {
-            self.current_detail()
+        self.thread_row(self.selected.as_deref()?)
+    }
+
+    /// The same for `id`, one of the threads on screen.
+    pub(crate) fn thread_row(&self, id: &str) -> Option<Arc<Thread>> {
+        self.listed_thread(id).cloned().or_else(|| {
+            self.open_detail(id)
                 .and_then(|d| d.shell_thread())
                 .map(Arc::new)
         })
@@ -2168,7 +2184,7 @@ impl App {
         // Code takes the latest code thread's project, never a chat space,
         // which would show "How can I help?" in Code.
         if self.chat_mode() {
-            return self.chats_project();
+            return self.new_chats_project();
         }
         let code_project = |p: &&Project| {
             p.archived_at.is_none()
@@ -2275,6 +2291,7 @@ impl App {
         self.terminal_metadata.clear();
         self.terminal_metadata_open = false;
         self.forget_local_servers();
+        self.thread_search = Default::default();
         self.forget_thread_repositories();
         self.forget_git();
         self.server_browser.leave();

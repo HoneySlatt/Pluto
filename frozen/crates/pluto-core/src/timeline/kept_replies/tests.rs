@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::model::{Detail, RunAttempt, RunSummary, Thread, TurnItem, VisibleItem};
-use crate::timeline::{Expansion, Row, Showing, ToolCalls, fold_containing, rows_showing};
+use crate::timeline::{Expansion, Row, Showing, ToolCalls, rows_showing, unfold};
 
 const AT: &str = "2026-12-20T10:00:00.000Z";
 /// 200 characters of an answer, in one paragraph.
@@ -360,9 +360,15 @@ fn a_citation_opens_no_fold_for_a_reply_in_sight() {
         thinks("x"),
         says("last", "Done."),
     ]);
-    let hidden = |id: &str| fold_containing(&settled(), &detail, &Showing::default(), id);
-    assert_eq!(hidden("way").as_deref(), Some("r1"));
-    assert_eq!(hidden("answer"), None);
+    let opened = |id: &str| {
+        let mut open = Expansion::default();
+        let any = unfold(&settled(), &detail, &Showing::default(), id, &mut open);
+        assert_eq!(any, open != Expansion::default());
+        assert!(open.groups.is_empty());
+        open.turns.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(opened("way"), ["r1"]);
+    assert_eq!(opened("answer"), [""; 0]);
 }
 
 /// A turn whose first attempt did `did` until a steer replaced it.
@@ -428,9 +434,10 @@ fn a_call_that_is_hidden_folds_no_answer_that_a_steer_cut_off() {
             calls,
             revealed: None,
         };
-        let hidden = fold_containing(&settled(), &detail, &showing, "before");
+        let mut open = Expansion::default();
+        let hidden = unfold(&settled(), &detail, &showing, "before", &mut open);
         let rows = rows_showing(&settled(), &detail, &Expansion::default(), &showing);
-        (shown(rows), hidden.is_some())
+        (shown(rows), hidden)
     };
     let kept = ["prompt", "before", "steer", "last"].map(str::to_owned);
     for calls in [ToolCalls::HideSuccessful, ToolCalls::HideAll] {

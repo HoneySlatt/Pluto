@@ -281,7 +281,18 @@ mod tests {
         let app = client.harness.state_mut();
         app.branch_message("m", "Read the notes");
         client.harness.run_steps(2);
-        assert_eq!(client.turns(), ["orchestration.launchThread"]);
+        let sent = client.sent();
+        assert_eq!(Client::turns_of(&sent), ["orchestration.launchThread"]);
+        // The version opens once the server has it.
+        let launched = sent.into_iter().find_map(|action| match action {
+            Action::Request {
+                key,
+                method: "orchestration.launchThread",
+                ..
+            } => Some(key),
+            _ => None,
+        });
+        client.answer(&launched.expect("the new chat"), Ok(json!({})));
         assert_ne!(client.harness.state().selected.as_deref(), Some("t"));
     }
 

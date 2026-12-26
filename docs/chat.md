@@ -43,11 +43,8 @@ of 1.5. No real model was called: nothing here judges a model's answers.
 |---|---|
 | What the agent does is hidden: a memory saved, a source read, a calculation or a page that failed all show as "Worked for 418ms" | Seen |
 | A web answer lists no sources; a page read counts as a search | Seen; the server sends a search's pages, `timeline.rs` drops them |
-| Search misses the chats of projects, wants exact words, and opens a chat without going to the message | "Osaka" found nothing with that chat open |
-| Mathematics show as raw LaTeX: a setting, off, on the desktop; always on the phone | Seen; read in the phone's code |
-| The panel beside a chat offers a terminal, a diff, pull requests | Seen |
-| A project opens on a form of settings; its chats come last | Seen |
-| Only the last answer can be asked again; files that Python made are not shown | Seen, and read in the code |
+| Mathematics show as raw LaTeX on the phone | Read in its code |
+| Files that Python made are not shown | Seen, and read in the code |
 | The phone has no search in messages, and lists each version of a conversation as another chat | Read in its code |
 
 **The delay.** From the server taking a message to a scripted agent receiving it: about 190 ms for a
@@ -114,8 +111,8 @@ design session.
   message; mathematics drawn by default in chats; a project page that opens on its chats; any answer
   asked again, as a new version; a side panel without a terminal, a diff or pull requests.
 - **Touches.** `frozen/src/ui/{chat_mode,chat_projects,chat_versions,settings}.rs`, the right panel.
-- **Starts** at once: it needs nothing of the new server. The owner gets it at A3.
-- **Checked.** Each fault has a test that fails first, or is seen gone on the fixture.
+- **Done** on 2026-12-26, with the edit of any message as a new version, and the look of a chat kept
+  while the server reconnects.
 
 ### CH2 — A chat of its own (2 to 3 sessions, server)
 
@@ -177,7 +174,7 @@ design session.
 
 ## Order
 
-CH1 now; A1, A2 and A3 finished; CH2, CH3, CH4; DW3; CH5; DW4. Stage B ends when they are done too.
+CH1, done; A1, A2 and A3 finished; CH2, CH3, CH4; DW3; CH5; DW4. Stage B ends when they are done too.
 
 ## What waits
 
