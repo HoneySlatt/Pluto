@@ -43,6 +43,9 @@ cargo run --release --manifest-path frozen/Cargo.toml -- --server URL   # the de
 Both workspaces build into the one `target/` folder at the root. Builds of the frozen client are
 heavy: on a machine with little memory, give cargo `-j2`.
 
+A debug build keeps only the debug information that a backtrace needs. To read variables in a
+debugger, build with `cargo build --profile debugging`, into `target/debugging`.
+
 CI runs `scripts/check.sh` on every push and pull request; builds and tests on Windows and macOS
 the root workspace's crates that do not need Linux (the fake model, `pluto-base` and
 `pluto-platform`); and builds the

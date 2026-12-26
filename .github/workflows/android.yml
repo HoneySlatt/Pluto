@@ -67,7 +67,6 @@ jobs:
     # As in ci.yml: only what CI's own disk and time need, not what is checked.
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       PLUTO_TEST_BROWSER_NO_SANDBOX: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

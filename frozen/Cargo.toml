@@ -63,10 +63,16 @@ egui_kittest = { version = "0.36.2", features = ["wgpu", "eframe"] }
 pluto-core = { path = "crates/pluto-core", features = ["fuzzing"] }
 
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# For a debugger, `cargo build --profile debugging`: `dev` with all its debug information, in
+# `target/debugging`.
+[profile.debugging]
+inherits = "dev"
+debug = true
 
 [lints]
 workspace = true
