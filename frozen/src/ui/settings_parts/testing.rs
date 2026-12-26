@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
-use crate::app::App;
+use crate::app::{App, LOST_OFFERS_ANOTHER};
 use crate::protocol::{Action, Connection, Event, Route};
 
 /// What the client sent.
@@ -121,7 +121,18 @@ impl Client {
         self.receive(Event::Disconnected(
             "The server closed the connection".into(),
         ));
+        self.server_stays_lost();
+    }
+
+    /// The server is lost, with nothing more to happen to it. Its next tries, and the words on how
+    /// long it has been lost, are planned by the machine's clock, whatever time the test counts: a
+    /// slow machine had one fall due while a page was watched at rest.
+    pub fn server_stays_lost(&mut self) {
         assert!(!self.harness.state().connected());
+        let link = &mut self.app().link;
+        link.set_network(None);
+        link.lose_earlier(LOST_OFFERS_ANOTHER);
+        self.steps(1);
     }
 
     pub fn reconnect(&mut self) {

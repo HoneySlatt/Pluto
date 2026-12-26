@@ -33,6 +33,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType,
 };
 use pluto_core::forge::one_line;
+use pluto_core::scheduled_tasks::reported_run_status;
 #[cfg(test)]
 use serde_json::Value;
 use serde_json::json;
@@ -1031,7 +1032,9 @@ fn automation_row(
         16.0,
         muted,
     );
-    let dot = match task["lastRunStatus"].as_str() {
+    // `STATUS_DOT_CLASS`.
+    let dot = match reported_run_status(task) {
+        Some("queued") => Color32::from_rgb(245, 158, 11),
         Some("running") => Color32::from_rgb(14, 165, 233),
         Some("succeeded") => Color32::from_rgb(16, 185, 129),
         Some("failed") => Color32::from_rgb(251, 65, 74),

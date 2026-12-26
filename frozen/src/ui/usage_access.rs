@@ -5,6 +5,7 @@
 //! Providers changes later. A server that reads every agent without asking shows none of it.
 
 use eframe::egui::{Pos2, Rect, Ui, Vec2};
+use pluto_core::agent_names::driver_label;
 pub(crate) use pluto_core::usage_access::{Request, unanswered};
 use pluto_core::usage_access::{answered, reads};
 use serde_json::json;
@@ -219,7 +220,7 @@ impl App {
             .and_then(|p| p["displayName"].as_str())
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| crate::ui::usage::driver_label(&request.driver))
+            .unwrap_or_else(|| driver_label(&request.driver))
             .to_owned()
     }
 }

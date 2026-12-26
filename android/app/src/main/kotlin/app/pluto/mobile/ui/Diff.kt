@@ -106,12 +106,22 @@ fun DiffPage(thread: String, run: String?, focus: String?) {
         ) {
             DiscIcon("chevron-left", "Back") { nav.back() }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                T("${files.size} changed files", 16f, weight = FontWeight.SemiBold, lines = 1, line = 1.4f)
+                // Counted once the diff is here.
+                val counted = view.state as? DiffState.Files
+                T(
+                    counted?.let { changedFiles(it.count.toULong()) } ?: "Changed files",
+                    16f,
+                    weight = FontWeight.SemiBold,
+                    lines = 1,
+                    line = 1.4f,
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    T("+${view.additions}", 13f, P.add)
-                    T("−${view.deletions}", 13f, P.del)
+                    if (counted != null) {
+                        T("+${counted.additions}", 13f, P.add)
+                        T("−${counted.deletions}", 13f, P.del)
+                    }
                     view.branch?.let { branch ->
-                        T("·", 13f, P.muted.copy(alpha = .5f))
+                        if (counted != null) T("·", 13f, P.muted.copy(alpha = .5f))
                         Icon("git-branch", P.muted, size = 13.dp)
                         T(branch, 13f, P.muted, lines = 1)
                     }

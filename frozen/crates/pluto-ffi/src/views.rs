@@ -7,7 +7,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use pluto_core::model::{Detail, Run};
+use pluto_core::background_tasks;
+use pluto_core::forge::one_line;
+use pluto_core::model::{Detail, Run, needs_user_action};
+use pluto_core::notifications::{Status, is_unread, status};
 use pluto_core::requests::{self, DraftAnswer, PendingApproval, PendingUserInput, Question};
 use pluto_core::timeline::{self, Row, RunChanges, WorkEntry};
 use pluto_core::undrawn;
@@ -103,10 +106,10 @@ pub struct ThreadRow {
     pub title: String,
     pub project: Option<Badge>,
     pub branch: Option<String>,
-    /// `working`, `approval` or `input`.
+    /// `approval`, `input`, `working` or `waiting`: for work in the background, or another thread.
     pub status: Option<String>,
     pub when: String,
-    /// A run finished since the thread was last read (`.trow.unread`).
+    /// A run left something to read since the thread was last read (`.trow.unread`).
     pub unread: bool,
 }
 
@@ -158,7 +161,12 @@ pub struct FileStat {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Changes {
     pub run: String,
+    /// The files that the server listed, the first ones of a great many.
     pub files: Vec<FileStat>,
+    /// All the changed files, those it did not list included, as in the lines' counts.
+    pub count: u64,
+    /// How many it did not list.
+    pub unlisted: u64,
     pub additions: u64,
     pub deletions: u64,
 }
@@ -336,6 +344,8 @@ pub struct ThreadView {
     /// To link a machine, move the thread or send a report.
     pub requests: Vec<RequestCard>,
     pub subagent: Option<SubagentCard>,
+    /// What the agent waits for the user to do elsewhere, such as to open a sign-in link.
+    pub waits: Vec<String>,
     pub loaded: bool,
     /// Why it could not be followed.
     pub failure: Option<String>,
@@ -376,42 +386,26 @@ fn thread_row(
         project: session.state.project(&t.project_id).map(badge),
         branch: t.branch.clone(),
         // A subagent below waiting on the user shows on its parent.
-        status: if t.has_pending_approvals
-            || t.pending_subagent_request.as_deref() == Some("approval")
-        {
-            Some("approval".into())
-        } else if t.has_pending_user_input
-            || t.pending_subagent_request.as_deref() == Some("user_input")
-        {
-            Some("input".into())
-        } else if t.is_running() {
-            Some("working".into())
-        } else {
-            None
+        status: match status(t) {
+            Status::Approval => Some("approval".into()),
+            Status::Input => Some("input".into()),
+            Status::Working => Some("working".into()),
+            Status::Waiting => Some("waiting".into()),
+            Status::Failed | Status::Limited | Status::Ready => None,
         },
         when: if chat {
             chat_time(last_activity(t), now, &format, clock_24h)
         } else {
             relative_time(last_activity(t), now)
         },
-        unread: unread(t),
+        // The server keeps the time of the last visit.
+        unread: is_unread(t, t.last_visited_at.as_ref().and_then(Option::as_deref)),
     }
 }
 
-/// `hasUnseenCompletion` with the server's visit watermark: a run that
-/// finished after the last visit; never-visited threads count as read.
-fn unread(thread: &pluto_core::model::Thread) -> bool {
-    let completed = thread
-        .latest_run
-        .as_ref()
-        .and_then(|r| r.completed_at.as_deref())
-        .and_then(timeline::parse_time);
-    match (completed, &thread.last_visited_at) {
-        (Some(completed), Some(Some(visited))) => {
-            timeline::parse_time(visited).is_none_or(|visited| completed > visited)
-        }
-        _ => false,
-    }
+/// Whether `thread`, or a thread below it, waits on the user.
+pub(crate) fn asks_user(thread: &pluto_core::model::Thread) -> bool {
+    matches!(status(thread), Status::Approval | Status::Input)
 }
 
 /// `work_icon` (pluto-core), with catalog icons for the desktop's own
@@ -720,6 +714,15 @@ fn queued_messages(detail: &Detail) -> Vec<Row> {
         .collect()
 }
 
+/// What `thread` waits for the user to do, in the agent's words.
+fn waits(thread: &pluto_core::model::Thread) -> Vec<String> {
+    let tasks = thread.pending_background_tasks.iter();
+    tasks
+        .filter(|task| needs_user_action(task))
+        .map(|task| one_line(background_tasks::label(task)))
+        .collect()
+}
+
 /// The files a run changed in every folder, each under the name its turn's diff gives it: a tap
 /// finds it there. A run that lists no file has no card.
 fn changes(run: RunChanges) -> Option<Changes> {
@@ -736,13 +739,14 @@ fn changes(run: RunChanges) -> Option<Changes> {
             deletions: file.deletions,
         })
         .collect();
-    let total = |count: fn(&FileStat) -> u64| files.iter().map(count).fold(0, u64::saturating_add);
-    let (additions, deletions) = (total(|file| file.additions), total(|file| file.deletions));
-    (!files.is_empty()).then_some(Changes {
+    let totals = run.totals();
+    (!files.is_empty()).then(|| Changes {
+        count: totals.count,
+        unlisted: run.unlisted(),
+        additions: totals.additions,
+        deletions: totals.deletions,
         run: run.run_id,
         files,
-        additions,
-        deletions,
     })
 }
 
@@ -1292,14 +1296,9 @@ impl Core {
             let row = |t: &pluto_core::model::Thread| thread_row(s, t, chat, now, app.clock_24h);
             let settled =
                 |t: &pluto_core::model::Thread| t.settled_override.as_deref() == Some("settled");
-            let waits = |t: &pluto_core::model::Thread| {
-                t.has_pending_approvals
-                    || t.has_pending_user_input
-                    || t.pending_subagent_request.is_some()
-            };
             let mut active: Vec<_> = visible
                 .iter()
-                .filter(|t| !settled(t) && !waits(t))
+                .filter(|t| !settled(t) && !asks_user(t))
                 .collect();
             active.sort_by_key(|t| t.pinned_at.is_none());
             let mut days: Vec<DayGroup> = Vec::new();
@@ -1336,7 +1335,7 @@ impl Core {
                 selected: s.selected.clone(),
                 attention: visible
                     .iter()
-                    .filter(|t| !settled(t) && waits(t))
+                    .filter(|t| !settled(t) && asks_user(t))
                     .map(|t| row(t))
                     .collect(),
                 active: active.into_iter().map(|t| row(t)).collect(),
@@ -1414,13 +1413,11 @@ impl Core {
                     .as_ref()
                     .map_or_else(Vec::new, |detail| asks::request_cards(s, detail)),
                 subagent: s.pending_subagent(&id).map(|child| SubagentCard {
-                    question: child
-                        .pending_runtime_request
-                        .as_ref()
-                        .is_some_and(|r| r.kind == "user_input"),
+                    question: !child.has_pending_approvals,
                     id: child.id.clone(),
                     title: child.title.clone(),
                 }),
+                waits: thread.as_ref().map_or_else(Vec::new, |t| waits(t)),
                 loaded: detail.is_some(),
                 gone: s.listed && thread.is_none() && !launching && failure.is_none(),
                 failure,
@@ -2507,5 +2504,161 @@ mod tests {
         let server = online_with(&core, json!({"settings": {}}));
         assert!(asked_questions(&core).questions[0].options[1].checked);
         assert_eq!(submitted(&core, &server), Some(json!({"which": "B"})));
+    }
+
+    /// A phone whose server lists a thread at rest for each of `rows`, changed so.
+    fn listing(rows: &[(&str, serde_json::Value)]) -> Arc<Core> {
+        let threads: Vec<_> = rows
+            .iter()
+            .map(|(id, changes)| {
+                // T3 v0.1.17 says of every thread whether its last run was begun by such work.
+                let mut row = json!({"id": id, "projectId": "p", "title": id, "createdAt": AT,
+                    "updatedAt": AT, "status": "completed", "latestRunId": "r1",
+                    "latestRunCompletedAt": AT, "latestRunBackgroundWake": false,
+                    "lineage": {"rootThreadId": id}});
+                for (key, value) in changes.as_object().unwrap() {
+                    row[key] = value.clone();
+                }
+                row
+            })
+            .collect();
+        let core = Core::new(String::new(), true, Arc::new(Silent));
+        core.update(|app, _| {
+            let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+                "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+                "threads": threads}});
+            app.session.state.shell(&shell).unwrap();
+            app.session.chat = false;
+        });
+        core
+    }
+
+    fn below(parent: &str) -> serde_json::Value {
+        json!({"rootThreadId": parent, "parentThreadId": parent,
+            "relationshipToParent": "subagent"})
+    }
+
+    fn left_in_background(task: serde_json::Value) -> serde_json::Value {
+        json!({"pendingBackgroundTasks": [task]})
+    }
+
+    fn sign_in() -> serde_json::Value {
+        json!({"kind": "command", "taskId": "login", "awaited": true, "needsUserAction": true,
+            "needsUserActionAt": AT, "description": "Open the sign-in link"})
+    }
+
+    #[test]
+    fn a_row_says_what_its_thread_does_or_waits_for() {
+        let at_work = |waits: bool| {
+            json!({"status": "running", "activityRunStatus": "running",
+                "latestRunCompletedAt": null, "blockedOnThreadWait": waits})
+        };
+        let core = listing(&[
+            ("works", at_work(false)),
+            ("waits for another thread", at_work(true)),
+            (
+                "waits for a build",
+                left_in_background(json!({"kind": "command", "taskId": "b", "awaited": true})),
+            ),
+            (
+                "leaves a server running",
+                left_in_background(json!({"kind": "command", "taskId": "s"})),
+            ),
+            ("waits for the user", left_in_background(sign_in())),
+            ("is done", json!({})),
+        ]);
+        let view = core.drawer(String::new());
+        let of = |id: &str| {
+            let place = |rows: &[ThreadRow]| rows.iter().find(|row| row.id == id).cloned();
+            let asks = place(&view.attention);
+            (asks.is_some(), asks.or(place(&view.active)).unwrap().status)
+        };
+        for (id, asks, status) in [
+            ("works", false, Some("working")),
+            ("waits for another thread", false, Some("waiting")),
+            ("waits for a build", false, Some("waiting")),
+            ("leaves a server running", false, None),
+            ("waits for the user", true, Some("input")),
+            ("is done", false, None),
+        ] {
+            assert_eq!(of(id), (asks, status.map(str::to_owned)), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_thread_that_left_nothing_to_read_is_not_marked() {
+        let unread = |changes: serde_json::Value| {
+            let mut row = json!({"latestRunCompletedAt": "2026-01-01T00:05:00.000Z",
+                "lastVisitedAt": AT});
+            for (key, value) in changes.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            listing(&[("t", row)]).drawer(String::new()).active[0].unread
+        };
+        assert!(unread(json!({})), "a run that ended since");
+        assert!(unread(json!({"status": "failed"})), "one that failed");
+        for (nothing, why) in [
+            (json!({"status": "interrupted"}), "stopped"),
+            (json!({"status": "cancelled"}), "cancelled"),
+            (json!({"latestRunQuiet": true}), "a check that said nothing"),
+            (
+                json!({"lastVisitedAt": "2026-01-01T00:06:00.000Z"}),
+                "read since",
+            ),
+            (json!({"lastVisitedAt": null}), "never opened"),
+        ] {
+            assert!(!unread(nothing), "{why}");
+        }
+    }
+
+    /// It has no card, so the thread says what to do; so does each thread above a subagent's.
+    #[test]
+    fn a_wait_on_the_user_is_said_in_its_thread_and_above_it() {
+        let mut child = left_in_background(sign_in());
+        child["lineage"] = below("main");
+        let core = listing(&[("main", json!({})), ("child", child)]);
+        let above = core.thread("main".into());
+        let card = above.subagent.map(|card| (card.id, card.question));
+        assert_eq!(card, Some(("child".to_owned(), true)));
+        assert_eq!(above.waits, [""; 0], "it waits for nothing of its own");
+        assert_eq!(core.thread("child".into()).waits, ["Open the sign-in link"]);
+    }
+
+    /// Row 1.9: the server lists 200 files of a run at most, and counts the others.
+    #[test]
+    fn a_card_counts_the_files_the_server_did_not_list() {
+        let prompt = user_message("r1", 1, "turn_start");
+        let answer = json!({"id": "i-a", "threadId": "t", "runId": "r1", "ordinal": 2,
+            "status": "completed", "updatedAt": AT, "type": "assistant_message",
+            "messageId": "a", "text": "Done"});
+        let files: Vec<_> = (0..200)
+            .map(|n| json!({"path": format!("f{n}.rs"), "additions": 1, "deletions": 1}))
+            .collect();
+        let card = |total: Option<serde_json::Value>| {
+            let mut checkpoint = json!({"id": "c", "scopeId": "root", "runId": "r1",
+                "status": "ready", "ordinalWithinScope": 1, "appRunOrdinal": 1, "files": files});
+            if let Some(total) = total {
+                checkpoint["filesTotal"] = total;
+            }
+            let core = open_thread(json!({
+                "runs": [a_run("r1", 1, "completed")],
+                "messages": [{"id": "a", "threadId": "t", "runId": "r1", "role": "assistant",
+                    "text": "Done"}],
+                "turnItems": [prompt, answer],
+                "visibleTurnItems": [shown_row(&prompt), shown_row(&answer)],
+                "checkpointScopes": [{"id": "root", "cwd": "/task"}],
+                "checkpoints": [checkpoint]}));
+            let mut items = core.thread("t".into()).items.into_iter();
+            let card = items.find_map(|item| match item {
+                Item::Answer { changes, .. } => changes,
+                _ => None,
+            });
+            let card = card.expect("the answer has its card");
+            assert_eq!(card.files.len(), 200);
+            (card.count, card.unlisted, card.additions, card.deletions)
+        };
+        let cut = json!({"count": 900, "additions": 5000, "deletions": 40});
+        assert_eq!(card(Some(cut)), (900, 700, 5000, 40));
+        assert_eq!(card(None), (200, 0, 200, 200));
     }
 }

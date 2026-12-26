@@ -29,6 +29,8 @@ const LONGEST: usize = 2000;
 #[derive(Default)]
 pub(crate) struct Announcer {
     turns: turns::Turns,
+    /// What was told in this frame, and the ends of before whose toast is still to come.
+    told: Vec<Told>,
     said: Vec<Said>,
     count: u64,
 }
@@ -106,7 +108,12 @@ impl App {
         }
         let told = self.turns_to_say();
         let mut texts: Vec<_> = told.iter().map(Told::text).collect();
+        let before = &mut self.announcer.told;
+        before.retain(|before| before.shows_later(&self.state.threads));
+        before.retain(|before| told.iter().all(|now| now.thread.id != before.thread.id));
+        before.extend(told);
         if self.screen == Screen::Main {
+            let told = &self.announcer.told;
             let shown = |toast: &Toast| told.iter().any(|told| told.is_shown_by(toast));
             texts.extend(self.toasts.unheard(self.selected.as_deref(), shown));
         }
@@ -119,13 +126,9 @@ impl App {
             return Vec::new();
         }
         let mut open = Vec::new();
-        // A page over them hides the threads that are open.
-        if self.settings_page.is_none() && self.page.is_none() {
-            let shown = [self.current_thread(), self.thread_beside()];
-            for thread in shown.into_iter().flatten() {
-                let detail = self.open_detail(&thread.id);
-                open.push((thread, detail));
-            }
+        for thread in self.threads_in_sight().into_iter().flatten() {
+            let detail = self.open_detail(&thread.id);
+            open.push((thread, detail));
         }
         let mut texts = self.announcer.turns.of_open_threads(&open);
         if !self.announcer.turns.changed(self.state.threads.stamp()) {

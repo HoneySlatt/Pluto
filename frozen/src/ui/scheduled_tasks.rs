@@ -31,6 +31,7 @@ mod parts;
 mod webhook;
 
 use eframe::egui::{Rect, Ui};
+use pluto_core::scheduled_tasks::reported_run_status;
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -291,9 +292,8 @@ impl App {
                                 };
                                 let mut status =
                                     format!("{} · {when}", schedule_label(&task["schedule"]));
-                                if let Some(last) =
-                                    task["lastRunStatus"].as_str().filter(|s| *s != "never")
-                                {
+                                let last = reported_run_status(task);
+                                if let Some(last) = last.filter(|last| *last != "never") {
                                     status.push_str(&format!(" · {last}"));
                                 }
                                 if let Some(error) = task["lastRunError"].as_str() {

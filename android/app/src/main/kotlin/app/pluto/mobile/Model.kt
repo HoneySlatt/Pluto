@@ -47,13 +47,24 @@ class Model(context: Context) {
                         // notifications (empty in the foreground).
                         Notifications.post(app, core.takeNotices())
                         core.takeRetryWait()?.let { retry.plan(it.toLong()) }
+                        core.takeNoticeTimer()?.let { timer ->
+                            val delay = timer.delay
+                            if (delay == null) ends.cancel() else ends.plan(delay.toLong())
+                        }
                     }
                 }
             }
         },
     )
 
-    private val retry = RetryTimer(app) { core.tryAgain() }
+    private val retry = CoreTimer(app, "pluto-retry", wakes = false) { core.tryAgain() }
+
+    // A thread whose end waited a little to be told. It is posted here, not at
+    // the next change: the phone may sleep again as soon as its alarm is over.
+    private val ends = CoreTimer(app, "pluto-notice", wakes = true) {
+        core.tellEnds()
+        Notifications.post(app, core.takeNotices())
+    }
     val network = NetworkWatch(SystemNetwork(app)) { core.setNetwork(it) }
 
     val secret = Secret(context)

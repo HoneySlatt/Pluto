@@ -334,22 +334,16 @@ pub fn mark(driver: &str) -> Option<&'static str> {
     })
 }
 
-/// `driver_label` (usage.rs) for usage sources and drivers.
+/// The name of a driver, or of a usage source, which has some names of its own.
 pub fn driver_label(driver: &str) -> String {
-    match driver {
-        "claudeAgent" | "claude" => "Claude".into(),
-        "codex" => "Codex".into(),
-        "kimiCode" | "kimi" => "Kimi Code".into(),
-        "deepseekHarness" => "DeepSeek Harness".into(),
-        "mistralVibe" | "vibe" => "Mistral Vibe".into(),
-        "zcode" => "Z Code".into(),
-        "ollama" => "Ollama".into(),
-        "opencode" => "OpenCode".into(),
-        "cursor" => "Grok Build".into(),
-        "grok" => "Grok Build (legacy ACP)".into(),
-        "gemini" => "Gemini".into(),
-        other => other.to_owned(),
-    }
+    let driver = match driver {
+        "claude" => "claudeAgent",
+        "kimi" => "kimiCode",
+        "vibe" => "mistralVibe",
+        "gemini" => return "Gemini".into(),
+        driver => driver,
+    };
+    pluto_core::agent_names::driver_label(driver).to_owned()
 }
 
 #[cfg(test)]
@@ -397,6 +391,27 @@ mod tests {
         }
         assert_eq!(driver_label("cursor"), "Grok Build");
         assert_eq!(driver_label("grok"), "Grok Build (legacy ACP)");
+    }
+
+    #[test]
+    fn drivers_and_usage_sources_have_the_names_of_the_desktop() {
+        for (known, name) in [
+            ("claudeAgent", "Claude"),
+            ("antigravity", "Antigravity"),
+            ("kiro", "Kiro"),
+            ("muse", "Muse Code"),
+            ("pi", "Pi"),
+            ("acpRegistry", "ACP Registry"),
+            ("fx", "fx"),
+            // Usage sources, which are no drivers.
+            ("claude", "Claude"),
+            ("kimi", "Kimi Code"),
+            ("vibe", "Mistral Vibe"),
+            ("gemini", "Gemini"),
+            ("of a later server", "of a later server"),
+        ] {
+            assert_eq!(driver_label(known), name, "{known}");
+        }
     }
 
     #[test]

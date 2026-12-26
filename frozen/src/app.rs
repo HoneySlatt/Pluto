@@ -343,6 +343,7 @@ pub struct App {
     /// Toasts, newest last.
     pub(crate) toasts: crate::ui::toasts::Toasts,
     pub(crate) thread_notifications: crate::ui::thread_notifications::ThreadNotifications,
+    pub(crate) regenerated_titles: crate::ui::regenerated_titles::RegeneratedTitles,
     pub(crate) announcer: crate::ui::announcer::Announcer,
     /// The header's git actions: what runs, its menu and dialogs.
     pub(crate) git: crate::ui::git_actions::GitActions,
@@ -1018,6 +1019,7 @@ impl App {
             media_pending: None,
             toasts: Default::default(),
             thread_notifications: Default::default(),
+            regenerated_titles: Default::default(),
             announcer: Default::default(),
             git: Default::default(),
             plans: Default::default(),
@@ -1286,6 +1288,7 @@ impl App {
                         }
                         self.clean_after_the_gone();
                         self.forget_ended_secrets();
+                        self.tell_titles();
                     }
                     Route::Thread(id) => {
                         self.thread_retry.remove(&id);
@@ -1297,6 +1300,7 @@ impl App {
                     Route::Vcs(cwd) => self.vcs_event(cwd, &value),
                     Route::Lifecycle => self.lifecycle_event(&value),
                     Route::Command(id) => self.answer_for(&id, |app| {
+                        app.title_command_taken(&id, &value);
                         app.link_pull_request_settled(&id, None);
                         app.issue_link_settled(&id, None);
                         app.organize_settled(&id, None);
@@ -1396,6 +1400,7 @@ impl App {
             self.session_restarts_lost();
             self.deleted_threads.connection_lost();
             self.commands_lost();
+            self.titles_connection_lost();
             if self.screen == Screen::Main && !self.connect.busy {
                 // A session lost after it was established comes back by itself;
                 // the composer's notice says so meanwhile.
@@ -1420,6 +1425,7 @@ impl App {
         if self.link_pull_request_settled(id, Some(&message))
             || self.issue_link_settled(id, Some(&message))
             || self.organize_settled(id, Some(&message))
+            || self.title_command_refused(id, &message)
             || self.side_chat_settled(id, Some(&message))
             || self.command_settled(id, Some(&message))
         {
@@ -1771,13 +1777,19 @@ impl App {
         self.page = None;
     }
 
-    /// The threads on screen are read, the panel's like the main one
-    /// (`SideThreadPane.tsx` shows a whole `ChatView`).
+    /// The threads in sight are read, the panel's like the main one (`SideThreadPane.tsx` shows a
+    /// whole `ChatView`), as long as somebody looks at this window (`viewingAtom`).
     fn mark_threads_visited(&mut self) {
-        self.mark_open_thread_visited();
+        if !self.focused {
+            return;
+        }
+        let [main, beside] = self.threads_in_sight();
+        if let Some(thread) = main {
+            self.mark_open_thread_visited(&thread);
+        }
         // One that the list does not have is not marked (`threadVisits.ts`).
-        if self.thread_beside().is_some() {
-            self.in_panel_pane(Self::mark_open_thread_visited);
+        if let Some(thread) = beside {
+            self.in_panel_pane(|app| app.mark_open_thread_visited(&thread));
         }
     }
 
@@ -1785,10 +1797,7 @@ impl App {
     /// takes the thread's time as the watermark (`thread.visit`, once per
     /// time, not while a turn streams); otherwise the visit is stamped
     /// locally at the run's completion time (`ChatView.tsx`).
-    fn mark_open_thread_visited(&mut self) {
-        let Some(thread) = self.current_thread() else {
-            return;
-        };
+    fn mark_open_thread_visited(&mut self, thread: &crate::model::Thread) {
         if thread.last_visited_at.is_some() {
             let key = (thread.id.clone(), thread.updated_at.clone());
             if thread.is_running() || self.visited_turn.as_ref() == Some(&key) {
@@ -1934,20 +1943,8 @@ impl App {
         self.save_visits();
     }
 
-    /// `hasUnseenCompletion`: never-visited threads count as read.
     pub(crate) fn is_unread(&self, thread: &crate::model::Thread) -> bool {
-        let Some(completed) = thread
-            .latest_run
-            .as_ref()
-            .and_then(|r| r.completed_at.as_deref())
-            .and_then(crate::timeline::parse_time)
-        else {
-            return false;
-        };
-        match self.last_visited(thread) {
-            None => false,
-            Some(at) => crate::timeline::parse_time(&at).is_none_or(|visited| completed > visited),
-        }
+        pluto_core::notifications::is_unread(thread, self.last_visited(thread).as_deref())
     }
 
     pub(crate) fn start_draft(&mut self, project_id: Option<String>) {
@@ -2371,6 +2368,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.voice.stop();
         self.read_aloud.stop();
+        self.last_thread_notifications();
         self.rewinds_lost();
         self.save_drafts();
         if self.prs.unsaved() || self.issues.unsaved() {
@@ -2503,7 +2501,6 @@ impl eframe::App for App {
             }
             Screen::Main => {
                 self.sync_vcs_watch();
-                self.mark_threads_visited();
                 // The image preview takes its keys before the rest of the
                 // window; its layer stays on top.
                 self.lightbox_dialog(ui, rect);
@@ -2518,6 +2515,7 @@ impl eframe::App for App {
                 // A key may have opened another thread or its panel since: the ones pressed with it
                 // are for what is drawn now.
                 self.sync_panes(ui.ctx(), rect);
+                self.mark_threads_visited();
                 let Layout {
                     sidebar,
                     docked,

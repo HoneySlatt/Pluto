@@ -171,3 +171,16 @@ fn nothing_is_tried_again_without_the_connection() {
         assert_rests(&mut forge);
     }
 }
+
+/// The tries of a lost server, and the words on it, follow the machine's clock. A slow machine had
+/// one fall due while the tests above waited for the page to rest.
+#[test]
+fn no_try_of_a_lost_server_falls_due_while_a_page_is_watched() {
+    let mut forge = Forge::acting(Kind::GitHub, SIZE);
+    let _diffs = Diffs::say(&mut forge, |_| Some((200, small().to_string())));
+    forge.open_code();
+    forge.client.lose_connection();
+    assert_eq!(forge.client.app().link.next_try(), None);
+    let rest = forge.client.rest();
+    assert!(rest > Duration::from_secs(20), "it is drawn after {rest:?}");
+}

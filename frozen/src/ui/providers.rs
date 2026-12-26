@@ -28,6 +28,7 @@ use std::sync::Arc;
 use eframe::egui::{
     self, Color32, CornerRadius, Galley, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::agent_names::driver_label;
 use pluto_core::undrawn::named;
 use pluto_core::usage_access::{DEFAULT_DISABLED_DRIVERS, saved_instance};
 use serde_json::{Value, json};
@@ -339,7 +340,7 @@ impl InstanceRow {
             .map(named)
             .unwrap_or_else(|| {
                 driver_meta(&self.driver)
-                    .map_or_else(|| crate::ui::usage::driver_label(&self.driver), |d| d.1)
+                    .map_or_else(|| driver_label(&self.driver), |d| d.1)
                     .to_owned()
             })
     }

@@ -129,7 +129,7 @@ pub(crate) fn resolve_quick_action(
         );
     }
     if f.has_changes {
-        if !f.has_upstream && !has_remote {
+        if f.behind || (!f.has_upstream && !has_remote) {
             return run("Commit".into(), "commit");
         }
         if f.open_pr || is_default {
@@ -1961,6 +1961,27 @@ mod tests {
             resolve_quick_action(None, false, false, true).kind,
             QuickKind::ShowHint("Git status is unavailable.".into())
         );
+    }
+
+    /// The push would be refused, so the click only commits.
+    #[test]
+    fn a_branch_that_is_behind_is_only_committed() {
+        for (default, open_pr) in [(false, false), (true, false), (false, true)] {
+            for ahead in [0, 1] {
+                let mut fields = json!({"hasWorkingTreeChanges": true, "behindCount": 2,
+                    "aheadCount": ahead});
+                if open_pr {
+                    fields["pr"] = json!({"state": "open"});
+                }
+                let quick = resolve_quick_action(Some(&status(fields)), false, default, true);
+                assert_eq!(
+                    quick.kind,
+                    QuickKind::RunAction("commit"),
+                    "{default} {open_pr}"
+                );
+                assert_eq!((&*quick.label, quick.disabled), ("Commit", false));
+            }
+        }
     }
 
     #[test]

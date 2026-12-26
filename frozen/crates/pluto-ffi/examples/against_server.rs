@@ -92,7 +92,7 @@ fn until<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
     }
 }
 
-/// Android's part in reconnecting (`RetryTimer.kt`): it waits, the core does not.
+/// Android's part in reconnecting (`CoreTimer.kt`): it waits, the core does not.
 fn try_again_in_time(core: &Core) {
     if let Some(wait) = core.take_retry_wait() {
         std::thread::sleep(Duration::from_millis(wait));

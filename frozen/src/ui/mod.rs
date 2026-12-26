@@ -111,6 +111,7 @@ pub mod queue;
 pub mod quit_hold;
 pub(crate) mod read_aloud;
 pub mod recent_threads;
+pub mod regenerated_titles;
 pub mod request_card;
 #[cfg(test)]
 mod request_tests;

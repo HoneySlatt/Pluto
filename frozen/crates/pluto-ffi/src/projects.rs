@@ -3,10 +3,12 @@
 //! (`projectSettingsOverrides`) with their choice sheets, and its removal
 //! (`removeMembers`'s confirmation, `project.delete`).
 
+use pluto_core::notifications::{Status, status};
 use serde_json::{Value, json};
 
 use crate::badge::{Badge, badge};
 use crate::session::{Session, last_activity};
+use crate::views::asks_user;
 use crate::{App, Core, catalog};
 
 use crate::catalog::WORKSPACES;
@@ -16,7 +18,7 @@ pub struct ProjectRow {
     pub badge: Badge,
     pub root: String,
     pub threads: u32,
-    /// Threads waiting on an approval or an answer.
+    /// Threads that wait on the user: an approval, an answer, something to do.
     pub waiting: u32,
     pub working: u32,
 }
@@ -140,14 +142,14 @@ fn project_view(app: &App, id: &str) -> Option<ProjectView> {
         .into_iter()
         .filter(|t| t.project_id == id)
         .map(|t| {
-            let state = if t.has_pending_approvals {
-                "Approval".to_owned()
-            } else if t.has_pending_user_input {
-                "Input".to_owned()
-            } else if t.is_running() {
-                "Working".to_owned()
-            } else {
-                crate::times::relative_time(last_activity(&t), now)
+            let state = match status(&t) {
+                Status::Approval => "Approval".to_owned(),
+                Status::Input => "Input".to_owned(),
+                Status::Working => "Working".to_owned(),
+                Status::Waiting => "Waiting".to_owned(),
+                Status::Failed | Status::Limited | Status::Ready => {
+                    crate::times::relative_time(last_activity(&t), now)
+                }
             };
             let branch = t
                 .branch
@@ -237,11 +239,11 @@ impl Core {
                         badge: badge(p),
                         root: p.workspace_root.clone(),
                         threads: threads.len() as u32,
-                        waiting: threads
+                        waiting: threads.iter().filter(|t| asks_user(t)).count() as u32,
+                        working: threads
                             .iter()
-                            .filter(|t| t.has_pending_approvals || t.has_pending_user_input)
+                            .filter(|t| status(t) == Status::Working)
                             .count() as u32,
-                        working: threads.iter().filter(|t| t.is_running()).count() as u32,
                     }
                 })
                 .collect()
@@ -427,5 +429,53 @@ mod tests {
             view.lines[0],
             "Remove project \"Demo\" and delete its 3 threads?"
         );
+    }
+
+    /// What a project says of a thread is what the list of threads does.
+    #[test]
+    fn a_projects_thread_says_what_it_waits_for() {
+        struct Silent;
+        impl crate::Listener for Silent {
+            fn changed(&self) {}
+        }
+        let at = "2026-01-01T00:00:00.000Z";
+        let thread = |id: &str, more: Value| {
+            let mut row = json!({"id": id, "projectId": "p", "title": id, "createdAt": at,
+                "updatedAt": at, "status": "completed", "latestRunId": "r1", "branch": "main",
+                "latestRunCompletedAt": at, "latestRunBackgroundWake": false, "lineage": {}});
+            for (key, value) in more.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            row
+        };
+        let works = |more: Value| {
+            let mut row = json!({"status": "running", "activityRunStatus": "running",
+                "latestRunCompletedAt": null});
+            for (key, value) in more.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            row
+        };
+        let core = Core::new(String::new(), true, std::sync::Arc::new(Silent));
+        core.update(|app, _| {
+            let agent = json!({"parentThreadId": "above", "relationshipToParent": "subagent"});
+            let request = json!({"id": "q", "kind": "command", "createdAt": at});
+            let shell = json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 1,
+                "projects": [{"id": "p", "title": "Demo", "workspaceRoot": "/fixture/demo"}],
+                "threads": [
+                    thread("works", works(json!({}))),
+                    thread("waits", works(json!({"blockedOnThreadWait": true}))),
+                    thread("above", json!({})),
+                    thread("agent", works(json!({"lineage": agent,
+                        "pendingRuntimeRequest": request})))]}});
+            app.session.state.shell(&shell).unwrap();
+        });
+        let rows = core.project("p".into()).expect("its page").threads;
+        let line = |id: &str| rows.iter().find(|row| row.id == id).unwrap().line.as_str();
+        assert_eq!(line("works"), "main · Working");
+        assert_eq!(line("waits"), "main · Waiting");
+        assert_eq!(line("above"), "main · Approval");
+        let row = core.projects().remove(0);
+        assert_eq!((row.threads, row.waiting, row.working), (3, 1, 1));
     }
 }

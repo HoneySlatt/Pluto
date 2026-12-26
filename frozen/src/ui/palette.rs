@@ -5,6 +5,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use pluto_core::notifications::{Status, status};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::sync::mpsc::Receiver;
@@ -259,15 +260,14 @@ impl App {
         }
     }
 
+    /// `resolveThreadStatusPill`, for what goes on.
     fn status_badge(thread: &Thread) -> Option<(&'static str, Color32)> {
-        if thread.has_pending_approvals {
-            Some(("Pending Approval", theme::warning_foreground()))
-        } else if thread.has_pending_user_input {
-            Some(("Awaiting Input", theme::INDIGO_300))
-        } else if thread.is_running() {
-            Some(("Working", theme::SKY_400))
-        } else {
-            None
+        match status(thread) {
+            Status::Approval => Some(("Pending Approval", theme::warning_foreground())),
+            Status::Input => Some(("Awaiting Input", theme::INDIGO_300)),
+            Status::Working => Some(("Working", theme::SKY_400)),
+            Status::Waiting => Some(("Waiting", theme::muted_foreground())),
+            Status::Failed | Status::Limited | Status::Ready => None,
         }
     }
 

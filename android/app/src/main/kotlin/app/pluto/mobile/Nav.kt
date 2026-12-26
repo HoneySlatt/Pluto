@@ -69,6 +69,11 @@ private sealed interface Layer {
     data object Sheet : Layer
 }
 
+// Whether the conversation of the thread `id` is what the user sees: that of its own page (`page`),
+// or of the base view. A sheet leaves some of it in sight.
+fun inSight(id: String, page: Boolean, pages: List<Page>, drawer: Boolean): Boolean =
+    if (page) pages.lastOrNull() == Page.Thread(id) else pages.isEmpty() && !drawer
+
 // How long a closed page or sheet stays for its exit.
 const val EXIT_MS = 240L
 

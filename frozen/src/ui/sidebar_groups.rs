@@ -17,7 +17,7 @@ use crate::ui::context_menu::{self, Item};
 use crate::ui::park::Park;
 use crate::ui::settings_parts::show_focus;
 use crate::ui::shown_items::RowItems;
-use crate::ui::sidebar::{RowState, Status, status, status_look};
+use crate::ui::sidebar::{RowState, Status, status_look};
 use crate::ui::sidebar_drag::{Drag, Dragged};
 use crate::ui::sidebar_drop::{pin_at, top_keys};
 use crate::ui::sidebar_keys::{Kind, line_id};
@@ -74,7 +74,7 @@ impl App {
         members: &[Arc<Thread>],
     ) -> Option<(&'static str, &'static str, Color32)> {
         let ranked = members.iter().filter_map(|thread| {
-            let status = status(thread);
+            let status = self.row_status(thread);
             Some((urgency(status)?, status, thread))
         });
         if let Some((_, status, thread)) = ranked.min_by_key(|(rank, ..)| *rank) {

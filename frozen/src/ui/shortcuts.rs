@@ -757,16 +757,10 @@ impl App {
             return false;
         };
         let run = thread.latest_run.as_ref();
-        let Some(completed) = run
-            .filter(|run| !matches!(run.status.as_str(), "interrupted" | "cancelled"))
-            .and_then(|run| run.completed_at.clone())
-        else {
+        let ended = run.and_then(|run| run.completed_at.clone());
+        let Some(completed) = ended.filter(|_| self.can_mark_unread(&thread)) else {
             return false;
         };
-        let working = thread.runtime.as_ref().is_some_and(|r| !r.can_archive());
-        if working || thread.latest_run_quiet == Some(true) {
-            return false;
-        }
         if !self.is_unread(&thread) {
             self.mark_unread(&thread);
             return true;
@@ -790,9 +784,7 @@ impl App {
             return false;
         };
         if thread.title_regeneration.is_none() {
-            let mut command = crate::model::command("thread.metadata.update", &thread.id);
-            command["regenerateTitle"] = json!(true);
-            self.dispatch_titled(command, "Failed to regenerate thread title");
+            self.regenerate_titles(&[thread]);
         }
         true
     }

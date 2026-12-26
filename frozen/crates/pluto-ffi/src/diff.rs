@@ -75,8 +75,6 @@ pub struct DiffView {
     /// The request's key, once the thread's checkpoints tell the range.
     pub key: Option<String>,
     pub branch: Option<String>,
-    pub additions: u32,
-    pub deletions: u32,
     /// "Default diff file state" (Settings): files start collapsed.
     pub collapsed: bool,
     pub state: DiffState,
@@ -214,19 +212,9 @@ impl Core {
                     }
                 }
             };
-            let (additions, deletions) = match &state {
-                DiffState::Files {
-                    additions,
-                    deletions,
-                    ..
-                } => (*additions, *deletions),
-                _ => (0, 0),
-            };
             DiffView {
                 key,
                 branch: s.thread(&thread).and_then(|t| t.branch.clone()),
-                additions,
-                deletions,
                 collapsed: s.prefs.flag("diffFilesCollapsed"),
                 state,
             }

@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::agent_names::driver_label;
 use pluto_core::provider_setup::RegistryAgent;
 use serde_json::{Map, Value, json};
 
@@ -231,7 +232,7 @@ impl App {
             .clone()
             .unwrap_or_else(|| derive_id(dialog.driver, &dialog.label));
         let id_error = validate_id(&instance_id, &existing);
-        let driver_label = crate::ui::usage::driver_label(dialog.driver);
+        let driver_label = driver_label(dialog.driver);
         let fields = driver_fields(dialog.driver);
         let environment = self.environment_label();
 
@@ -613,7 +614,7 @@ fn driver_step(app: &App, ui: &mut Ui, dialog: &mut AddInstance, left: f32, righ
     let own = DRIVERS
         .iter()
         .map(|(driver, label, _, badge)| (*driver, *label, *badge));
-    let drivers = own.chain([(ACP, crate::ui::usage::driver_label(ACP), None)]);
+    let drivers = own.chain([(ACP, driver_label(ACP), None)]);
     for (index, (driver, label, badge)) in drivers.enumerate() {
         let rect = cell(index);
         let checked = dialog.driver == driver;

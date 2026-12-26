@@ -4,7 +4,7 @@
 //! Android tells: a network, the app that comes to the front, the end of a
 //! wait.
 //!
-//! The wait itself is the app's (`RetryTimer.kt`): Android's clocks know how
+//! The wait itself is the app's (`CoreTimer.kt`): Android's clocks know how
 //! long the phone slept, a thread's sleep does not.
 
 use std::sync::Arc;
@@ -469,6 +469,36 @@ mod tests {
         let server = online(&core);
         server.lists(&core, after);
         assert_eq!(titles(&core), [""; 0]);
+    }
+
+    /// The timer is the app's, as that of the tries.
+    #[test]
+    fn an_end_that_waits_gives_the_app_its_timer() {
+        let core = core();
+        core.set_network(WIFI);
+        core.set_notifications(true);
+        core.set_foreground(false);
+        let server = online(&core);
+        let woken = |ended: Option<&str>| {
+            let mut row = thread("a", "2026-01-01T00:00:00.000Z", ended);
+            row["latestRunBackgroundWake"] = json!(true);
+            json!([row])
+        };
+        server.lists(&core, woken(None));
+        assert_eq!(core.take_notice_timer(), None);
+        server.lists(&core, woken(Some("2026-01-01T01:00:00.000Z")));
+        assert_eq!(core.take_notices(), []);
+        let delay = core.take_notice_timer().expect("a timer").delay;
+        assert!(delay.is_some_and(|delay| (1..=5_000).contains(&delay)));
+        assert_eq!(core.take_notice_timer(), None, "told once");
+        // It rings too early: nothing is told, and it is set again.
+        core.tell_ends();
+        assert_eq!(core.take_notices(), []);
+        assert!(core.take_notice_timer().is_some());
+        // Another server's threads: nothing waits.
+        core.disconnect();
+        let stopped = core.take_notice_timer().expect("a change");
+        assert_eq!(stopped.delay, None);
     }
 
     #[test]

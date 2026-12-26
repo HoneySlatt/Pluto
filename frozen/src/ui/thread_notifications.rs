@@ -11,11 +11,16 @@
 //! that. So a sound always has a notification to carry it: a passing one where T3 only plays (a
 //! toast, "Sound only"), and none for the thread on screen.
 //!
+//! An end that waits a little before it is told (`Scanner::released`) asks for one frame, when its
+//! time is over. A connection lost meanwhile changes nothing to it, and Pluto that closes tells it.
+//!
 //! Not ported: the dock badge, and closing the notifications when the window gets focus.
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -86,17 +91,23 @@ impl Default for ThreadNotifications {
     }
 }
 
-/// What `notify-send` is started with for `event`.
-fn notification_arguments(event: &Event, alert: Alert, icon: Option<&Path>) -> Vec<String> {
-    let mut arguments = vec![
-        "--app-name=Pluto".to_owned(),
-        "--action=default=Open thread".to_owned(),
-        match alert.sound {
-            Some(sound) => format!("--hint=string:sound-name:{sound}"),
-            // Else the server may play its own for any notification.
-            None => "--hint=boolean:suppress-sound:true".to_owned(),
-        },
-    ];
+/// What `notify-send` is started with for `event`. It runs until a `clickable` notification is
+/// clicked or closed, and ends at once after another.
+fn notification_arguments(
+    event: &Event,
+    alert: Alert,
+    icon: Option<&Path>,
+    clickable: bool,
+) -> Vec<String> {
+    let mut arguments = vec!["--app-name=Pluto".to_owned()];
+    if clickable {
+        arguments.push("--action=default=Open thread".to_owned());
+    }
+    arguments.push(match alert.sound {
+        Some(sound) => format!("--hint=string:sound-name:{sound}"),
+        // Else the server may play its own for any notification.
+        None => "--hint=boolean:suppress-sound:true".to_owned(),
+    });
     if !alert.lasting {
         arguments.extend(["--transient".to_owned(), format!("--expire-time={PASSING}")]);
     }
@@ -111,20 +122,26 @@ fn notification_arguments(event: &Event, alert: Alert, icon: Option<&Path>) -> V
     arguments
 }
 
+fn notify_send(event: &Event, alert: Alert, clickable: bool) -> Command {
+    let icon = icon_path();
+    let mut command = Command::new("notify-send");
+    command
+        .args(notification_arguments(
+            event,
+            alert,
+            icon.as_deref(),
+            clickable,
+        ))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
 /// Tells `event` through a system notification; a click sends its thread to `opened`. The program
 /// waits for that click, on a thread of its own.
 fn notify_desktop(event: Event, alert: Alert, opened: mpsc::Sender<String>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let Ok(output) = std::process::Command::new("notify-send")
-            .args(notification_arguments(
-                &event,
-                alert,
-                icon_path().as_deref(),
-            ))
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-        else {
+        let Ok(output) = notify_send(&event, alert, true).output() else {
             return;
         };
         if String::from_utf8_lossy(&output.stdout).trim() == "default" {
@@ -176,18 +193,55 @@ impl App {
         }
     }
 
+    /// Pluto closes: what waits is told now, and nobody is left to open its thread.
+    pub(crate) fn last_thread_notifications(&mut self) {
+        for (event, alert) in self.last_thread_alerts() {
+            // Without the desktop's program, there is nowhere left to say it.
+            let _ = notify_send(&event, alert, false).spawn();
+        }
+    }
+
+    fn last_thread_alerts(&mut self) -> Vec<(Event, Alert)> {
+        let scanner = &mut self.thread_notifications.scanner;
+        let (events, _) = scanner.released(Duration::MAX);
+        let ctx = self.egui_ctx.as_ref();
+        let now = ctx.map_or(0.0, |ctx| ctx.input(|i| i.time));
+        // The window is gone: a toast would not be seen, nor is any thread in sight.
+        self.tell_events(events, false, now)
+    }
+
     /// Shows a toast for the events since the last call that Pluto tells itself, and gives those
     /// the desktop is to tell.
     fn thread_alerts(&mut self, ctx: &egui::Context) -> Vec<(Event, Alert)> {
-        let mut alerts = Vec::new();
+        let (focused, now) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.time));
         let list = self.state.threads.stamp();
-        if self.thread_notifications.scanned == Some(list) {
-            return alerts;
+        let seen = &mut self.thread_notifications;
+        let mut events = Vec::new();
+        if seen.scanned.replace(list) != Some(list) {
+            // The scan sees every thread: one whose tag is shown again tells what it does from then
+            // on, not what it did meanwhile.
+            events = seen.scanner.scan(&self.state.threads);
         }
-        self.thread_notifications.scanned = Some(list);
-        // The scan sees every thread: one whose tag is shown again tells what it does from then on,
-        // not what it did meanwhile.
-        let mut events = self.thread_notifications.scanner.scan(&self.state.threads);
+        let clock = Duration::try_from_secs_f64(now).unwrap_or_default();
+        let (ended, wait) = seen.scanner.released(clock);
+        events.extend(ended);
+        if let Some(wait) = wait {
+            // The frame that tells the next one, and not one before it: egui wakes one early.
+            let early = Duration::from_secs_f32(ctx.input(|i| i.predicted_dt));
+            ctx.request_repaint_after(wait + early);
+        }
+        self.tell_events(events, focused, now)
+    }
+
+    /// Shows a toast for those of `events` that Pluto tells itself, `focused` or not, at `now` on
+    /// egui's clock, and gives those the desktop is to tell.
+    fn tell_events(
+        &mut self,
+        mut events: Vec<Event>,
+        focused: bool,
+        now: f64,
+    ) -> Vec<(Event, Alert)> {
+        let mut alerts = Vec::new();
         if events.is_empty() {
             return alerts;
         }
@@ -206,10 +260,10 @@ impl App {
         });
         let mode = self.client_setting("notificationMode");
         let in_app = self.client_setting("inAppNotificationsEnabled") == true;
-        let (focused, now) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.time));
+        // Only the main view's: one beside it still says that it ended, as in T3.
+        let [in_sight, _] = self.threads_in_sight();
         for event in events {
-            let viewing =
-                self.settings_page.is_none() && self.selected.as_deref() == Some(&event.thread_id);
+            let viewing = in_sight.as_ref().is_some_and(|t| t.id == event.thread_id);
             if focused && viewing {
                 continue;
             }
@@ -249,6 +303,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use eframe::egui::{RawInput, ViewportId};
     use serde_json::{Value, json};
 
@@ -258,21 +314,31 @@ mod tests {
     /// never drawn, which would start `notify-send`: [`Client::told`] only asks what it would be.
     struct Client {
         harness: egui_kittest::Harness<'static, App>,
+        /// The window that asks: `harness` draws none.
+        ctx: egui::Context,
         rows: Vec<Value>,
         sequence: u32,
+        /// How long after the last frame the next one is due, if it is.
+        next_frame: Option<Duration>,
     }
 
     impl Client {
         fn new(mode: Value, in_app: bool, threads: &[&str]) -> Self {
             let mut client = Self {
                 harness: crate::app::offline_harness(),
+                ctx: egui::Context::default(),
                 rows: threads.iter().map(|id| thread(id)).collect(),
                 sequence: 0,
+                next_frame: None,
             };
             let app = client.harness.state_mut();
             app.client_settings["notificationMode"] = mode;
             app.client_settings["inAppNotificationsEnabled"] = json!(in_app);
             assert_eq!(client.told(true, 0.0), [], "a first look tells nothing");
+            // A new window draws a few frames by itself.
+            for _ in 0..3 {
+                client.frame(true, 0.0);
+            }
             client
         }
 
@@ -303,15 +369,24 @@ mod tests {
                 "scratchWorkspaceRoot": "/x/scratch"}});
             let app = self.harness.state_mut();
             app.load_offline(&config, &shell).expect("the shell loads");
-            let ctx = egui::Context::default();
+            self.frame(focused, time)
+        }
+
+        /// The same of a frame that comes with nothing new from the server.
+        fn frame(&mut self, focused: bool, time: f64) -> Vec<(String, Alert)> {
+            let app = self.harness.state_mut();
             let mut input = RawInput {
                 time: Some(time),
                 ..RawInput::default()
             };
             input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(focused);
             let mut told = Vec::new();
-            let mut frame = ctx.run_ui(input, |ui| told.extend(app.thread_alerts(ui.ctx())));
+            let mut frame = self
+                .ctx
+                .run_ui(input, |ui| told.extend(app.thread_alerts(ui.ctx())));
             frame.textures_delta.clear();
+            let delay = frame.viewport_output[&ViewportId::ROOT].repaint_delay;
+            self.next_frame = (delay < Duration::MAX).then_some(delay);
             let told = told
                 .into_iter()
                 .map(|(event, alert)| (event.thread_id, alert));
@@ -423,6 +498,89 @@ mod tests {
         client.finishes("b", 5);
         let passing = heard(false, "complete");
         assert_eq!(client.told(false, 10.0), [("a".to_owned(), passing)]);
+    }
+
+    /// A client whose thread "a" works for a monitor's line, then ends at 10 s.
+    fn woken(in_app: bool) -> Client {
+        let mut client = Client::new(json!("notifications"), in_app, &["a", "b"]);
+        client.becomes("a", &json!({"latestRunBackgroundWake": true}));
+        assert_eq!(client.told(false, 5.0), []);
+        assert_eq!(client.next_frame, None, "nothing waits");
+        client.finishes("a", 5);
+        assert_eq!(client.told(false, 10.0), []);
+        client
+    }
+
+    /// The monitor's last line may begin one more run: the end waits for that, and the window for
+    /// nothing else.
+    #[test]
+    fn the_end_that_a_monitor_began_is_told_a_little_later() {
+        let told = [("a".to_owned(), READ)];
+        let mut client = woken(false);
+        let left = client.next_frame.expect("a frame to tell it");
+        assert!(left <= Duration::from_secs(5) && left > Duration::from_secs_f64(4.9));
+        // A frame that comes for something else, as when the pointer moves.
+        assert_eq!(client.frame(false, 13.0), []);
+        let left = client.next_frame.expect("a frame to tell it");
+        assert!(left <= Duration::from_secs(2) && left > Duration::from_secs_f64(1.9));
+        assert_eq!(client.frame(false, 15.0), told);
+        assert_eq!(client.next_frame, None, "nothing waits any more");
+        assert_eq!(client.told(false, 30.0), []);
+
+        // It goes on: its next end is told, once.
+        let mut client = woken(false);
+        let works = json!({"status": "running", "latestRunId": "r2", "latestRunCompletedAt": null});
+        client.becomes("a", &works);
+        assert_eq!(client.told(false, 12.0), []);
+        assert_eq!(client.next_frame, None);
+        assert_eq!(client.frame(false, 15.0), []);
+        client.finishes("a", 6);
+        assert_eq!(client.told(false, 20.0), []);
+        assert_eq!(client.frame(false, 25.0), told);
+
+        // It is on screen by then, or asleep.
+        let mut client = woken(true);
+        client.harness.state_mut().selected = Some("a".into());
+        assert_eq!(client.frame(true, 15.0), []);
+        assert_eq!(client.harness.state().toasts.titles(), [""; 0]);
+        let mut client = woken(false);
+        client.harness.state_mut().now = "2026-12-01T10:07:00Z".parse().expect("a time");
+        let snoozed = json!({"snoozedAt": "2026-12-01T10:06:00Z",
+            "snoozedUntil": "2026-12-01T11:00:00Z"});
+        client.becomes("a", &snoozed);
+        assert_eq!(client.told(false, 12.0), []);
+        assert_eq!(client.frame(false, 15.0), []);
+    }
+
+    /// Pluto closes while an end waits: the desktop tells it, for want of a window.
+    #[test]
+    fn an_end_that_waits_is_told_as_pluto_closes() {
+        for in_app in [false, true] {
+            let mut client = woken(in_app);
+            client.finishes("b", 6);
+            assert_eq!(client.told(false, 11.0), [("b".to_owned(), READ)]);
+            let app = client.harness.state_mut();
+            let told: Vec<_> = app.last_thread_alerts().into_iter().collect();
+            let told = told
+                .iter()
+                .map(|(event, alert)| (&*event.thread_id, *alert));
+            assert_eq!(told.collect::<Vec<_>>(), [("a", READ)]);
+            assert_eq!(app.last_thread_alerts(), []);
+        }
+        // Nobody is there to click on it.
+        let event = Event {
+            thread_id: "a".into(),
+            completion: true,
+            title: "Thread completed",
+            body: "A".into(),
+        };
+        let arguments = notification_arguments(&event, READ, None, false);
+        assert!(!arguments.iter().any(|argument| argument.contains("action")));
+        let mut client = Client::new(json!("off"), true, &["a"]);
+        client.becomes("a", &json!({"latestRunBackgroundWake": true}));
+        client.finishes("a", 5);
+        client.told(false, 10.0);
+        assert_eq!(client.harness.state_mut().last_thread_alerts(), []);
     }
 
     #[test]
@@ -542,7 +700,7 @@ mod tests {
         };
         let icon = Path::new("/cache/icon.png");
         assert_eq!(
-            notification_arguments(&event("Fix <b>"), heard(true, "complete"), Some(icon)),
+            notification_arguments(&event("Fix <b>"), heard(true, "complete"), Some(icon), true),
             [
                 "--app-name=Pluto",
                 "--action=default=Open thread",
@@ -554,7 +712,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            notification_arguments(&event("--hint"), heard(false, "complete"), None),
+            notification_arguments(&event("--hint"), heard(false, "complete"), None, true),
             [
                 "--app-name=Pluto",
                 "--action=default=Open thread",
@@ -566,7 +724,7 @@ mod tests {
                 "--hint",
             ]
         );
-        let silent = notification_arguments(&event("Fix"), READ, None);
+        let silent = notification_arguments(&event("Fix"), READ, None, true);
         assert_eq!(silent[2], "--hint=boolean:suppress-sound:true");
         assert!(
             !silent

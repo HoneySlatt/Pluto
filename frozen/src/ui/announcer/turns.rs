@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::model::{Detail, Thread, run_status_is_active};
+use crate::model::{Detail, Thread, Threads, run_status_is_active};
 use crate::ui::queue::latest_executed_run;
 use crate::ui::toasts::{Action, Toast};
 
@@ -53,6 +53,16 @@ impl Told {
             matches!(&toast.action, Some((_, Action::OpenThread(id))) if *id == self.thread.id);
         opens && words == self.words
     }
+
+    /// Whether its toast may still come: the end of a run that background work began waits a little
+    /// before it shows (`Scanner::released`), as long as no other run follows in `threads`.
+    pub fn shows_later(&self, threads: &Threads) -> bool {
+        let run = |thread: &Thread| Some(thread.latest_run.as_ref()?.run_id.clone());
+        let now = threads.get(&self.thread.id);
+        self.words == "Done"
+            && self.thread.latest_run_background_wake == Some(true)
+            && now.is_some_and(|now| run(now) == run(&self.thread))
+    }
 }
 
 /// What a thread waits on the user for.
@@ -72,19 +82,20 @@ impl Request {
 }
 
 /// `resolveBackgroundThreadRequest`: what `thread` asks, and the request's id. That of a subagent
-/// has none: the thread above it only knows what kind it is.
+/// has one too, which upstream does not carry up: one that takes another's place is said.
 fn request(thread: &Thread) -> Option<(Request, Option<&str>)> {
     let own = thread.pending_runtime_request.as_ref();
     let own = own.map(|request| request.id.as_str());
     let subagent = thread.pending_subagent_request.as_deref();
+    let below = thread.pending_subagent_request_id.as_deref();
     if thread.has_pending_approvals {
         Some((Request::Approval, own))
     } else if subagent == Some("approval") {
-        Some((Request::Approval, None))
+        Some((Request::Approval, below))
     } else if thread.has_pending_user_input {
         Some((Request::Input, own))
     } else if subagent == Some("user_input") {
-        Some((Request::Input, None))
+        Some((Request::Input, below))
     } else {
         None
     }
@@ -270,22 +281,9 @@ struct Seen {
 /// run, one that was asked to stop), or that work left behind it holds back, is none.
 fn run_status(thread: &Thread) -> Option<&str> {
     let status = thread.latest_run.as_ref()?.status.as_str();
-    let tasks = &thread.pending_background_tasks;
-    // `backgroundWorkHoldsCompletion`: a command or a monitor may be there to stay.
-    let works = tasks.iter().any(|task| {
-        task["awaited"] == true || task["kind"] == "subagent" || task["kind"] == "background_task"
-    });
-    // `monitorHoldsWakeCompletion`: a monitor wakes the agent at each line, a pull request's watch
-    // only with news.
-    let watched = thread.latest_run_background_wake == Some(true)
-        && tasks.iter().any(|task| {
-            let id = task["taskId"].as_str().unwrap_or_default();
-            task["kind"] == "monitor" && !id.starts_with("pull-request-watch:")
-        });
     let quiet = thread.latest_run_stop_requested == Some(true)
         || thread.latest_run_quiet == Some(true)
-        || works
-        || watched;
+        || thread.background_holds_end();
     (status != "completed" || !quiet).then_some(status)
 }
 
@@ -722,18 +720,25 @@ mod tests {
 
     #[test]
     fn a_subagents_request_is_told_by_the_thread_above_it() {
-        let asks = |kind: &str| {
+        let asks = |id: &str, kind: &str| {
             let mut thread = (*login(run("r1", "running"))).clone();
             thread.pending_subagent_request = Some(kind.into());
+            thread.pending_subagent_request_id = Some(id.into());
             vec![Arc::new(thread)]
         };
         let steps = [
             vec![login(run("r1", "running"))],
-            asks("approval"),
-            asks("approval"),
-            asks("user_input"),
+            asks("q1", "approval"),
+            asks("q1", "approval"),
+            // Another one takes its place at once.
+            asks("q2", "approval"),
+            asks("q3", "user_input"),
         ];
-        let said = ["Needs approval: Fix login", "Needs your input: Fix login"];
+        let said = [
+            "Needs approval: Fix login",
+            "Needs approval: Fix login",
+            "Needs your input: Fix login",
+        ];
         assert_eq!(told(&steps), said);
     }
 
@@ -768,6 +773,8 @@ mod tests {
             json!({"latestRunBackgroundWake": true,
                 "pendingBackgroundTasks": [{"kind": "monitor", "taskId": id}]})
         };
+        // T3 v0.1.17 says so of each thread, and marks what the agent awaits.
+        let marks = |fields: Value| with(fields, json!({"latestRunBackgroundWake": false}));
         for (fields, told) in [
             (json!({"latestRunQuiet": true}), 0),
             (json!({"latestRunStopRequested": true}), 0),
@@ -779,10 +786,13 @@ mod tests {
             (task("subagent"), 0),
             (task("background_task"), 0),
             (awaited, 0),
-            // A command or a monitor may be there to stay.
+            // A command or a monitor may be there to stay. The older server cannot say it of a
+            // monitor.
             (task("command"), 1),
-            (task("monitor"), 1),
-            (task("something new"), 1),
+            (task("monitor"), 0),
+            (marks(task("monitor")), 1),
+            // A later server's: some work that this version cannot name.
+            (task("something new"), 0),
             (wake("m"), 0),
             (wake("pull-request-watch:7"), 1),
         ] {

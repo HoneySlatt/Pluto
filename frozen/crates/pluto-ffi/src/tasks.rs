@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use pluto_core::model::{ModelSelection, Project};
+use pluto_core::scheduled_tasks::reported_run_status;
 use serde_json::{Value, json};
 
 use crate::badge::{Badge, badge};
@@ -352,7 +353,7 @@ pub struct TaskCard {
     pub enabled: bool,
     /// The schedule and its state: "Weekdays at 09:00 · Next run in 5m".
     pub when: String,
-    /// The last run's status (`succeeded`, `failed`, …).
+    /// How the last run stands (`queued`, `running`, `succeeded`, `failed`, …).
     pub last: Option<String>,
     /// The last run's error, while the task is enabled.
     pub error: Option<String>,
@@ -421,8 +422,7 @@ fn card(app: &App, task: &Value, now: chrono::DateTime<chrono::Utc>) -> TaskCard
         prompt: text("prompt"),
         enabled,
         when: format!("{} · {when}", schedule_label(&task["schedule"])),
-        last: task["lastRunStatus"]
-            .as_str()
+        last: reported_run_status(task)
             .filter(|s| *s != "never")
             .map(str::to_owned),
         error: task["lastRunError"]
@@ -832,5 +832,29 @@ mod tests {
             (TaskMode::Interval, "2")
         );
         assert_eq!(edited.input(true).unwrap()["requireExisting"], true);
+    }
+
+    #[test]
+    fn a_run_that_goes_on_is_not_said_to_have_succeeded() {
+        struct Silent;
+        impl crate::Listener for Silent {
+            fn changed(&self) {}
+        }
+        let core = Core::new(String::new(), true, std::sync::Arc::new(Silent));
+        for (more, said) in [
+            (json!({}), Some("succeeded")),
+            (json!({"lastRunQueued": true}), Some("queued")),
+            (json!({"lastRunInProgress": true}), Some("running")),
+            (json!({"lastRunStatus": "failed"}), Some("failed")),
+            (json!({"lastRunStatus": "never"}), None),
+        ] {
+            let mut task = json!({"id": "t", "title": "T", "enabled": true, "projectId": "q",
+                "lastRunStatus": "succeeded", "schedule": {"type": "interval", "everyMs": 900_000}});
+            for (key, value) in more.as_object().unwrap() {
+                task[key] = value.clone();
+            }
+            let card = core.read(|app| card(app, &task, chrono::Utc::now()));
+            assert_eq!(card.last.as_deref(), said, "{more}");
+        }
     }
 }

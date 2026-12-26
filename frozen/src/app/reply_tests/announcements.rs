@@ -131,6 +131,18 @@ fn a_thread_that_a_page_covers_is_heard_by_its_title() {
     assert_eq!(spoken(&desk), [""; 0]);
 }
 
+/// So does the panel once it takes the whole view.
+#[test]
+fn a_thread_that_the_panel_covers_is_heard_by_its_title() {
+    let mut desk = Desk::new();
+    let panel = desk.app().panels.entry("a".into()).or_default();
+    (panel.open, panel.maximized) = (true, true);
+    desk.steps(3);
+    list(&mut desk, at("a", "r1", "running", json!({})));
+    list(&mut desk, at("a", "r1", "completed", json!({})));
+    assert_eq!(spoken(&desk), ["Done: Thread a"]);
+}
+
 /// What a subagent asks is told by the thread above it, once for both.
 #[test]
 fn a_subagent_beside_its_thread_is_heard_there() {
@@ -306,6 +318,41 @@ fn an_event_shown_in_a_toast_is_heard_once() {
     );
     assert!(desk.shows("Thread completed"));
     assert_eq!(spoken(&desk), ["Done: Thread b"]);
+}
+
+/// The toast of an end that waits comes seconds after its announcement (`Scanner::released`).
+#[test]
+fn a_toast_that_comes_later_is_heard_once_too() {
+    let woken = |run: &str, status: &str, more: Value| {
+        let mut row = at("b", run, status, more);
+        row["latestRunBackgroundWake"] = json!(true);
+        row
+    };
+    let ends = |run: &str, at: &str| woken(run, "completed", json!({"latestRunCompletedAt": at}));
+    let mut desk = Desk::new();
+    desk.app().client_settings["inAppNotificationsEnabled"] = json!(true);
+    list(&mut desk, woken("r1", "running", json!({})));
+    list(&mut desk, ends("r1", AT));
+    assert_eq!(spoken(&desk), ["Done: Thread b"]);
+    assert!(!desk.shows("Thread completed"));
+    let mut said = spoken(&desk);
+    for _ in 0..60 {
+        desk.steps(1);
+        for text in spoken(&desk) {
+            if !said.contains(&text) {
+                said.push(text);
+            }
+        }
+        if desk.shows("Thread completed") {
+            break;
+        }
+    }
+    desk.steps(2);
+    assert!(desk.shows("Thread completed"));
+    said.extend(spoken(&desk));
+    said.sort();
+    said.dedup();
+    assert_eq!(said, ["Done: Thread b"]);
 }
 
 /// The toast of an event that was not announced is read, as any other.

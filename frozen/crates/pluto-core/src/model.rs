@@ -17,10 +17,12 @@ use serde_json::{Map, Value, json};
 
 mod open_thread;
 pub mod threads;
+mod waits;
 use crate::thread_groups::ThreadGroup;
 pub use open_thread::OpenThread;
 use open_thread::Selected;
 pub use threads::Threads;
+pub use waits::needs_user_action;
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -83,6 +85,16 @@ pub struct PendingRequestSummary {
     pub id: String,
     pub kind: String,
     pub created_at: String,
+    /// Only the user can answer it, such as a machine to link; `None` when the server predates it.
+    #[serde(deserialize_with = "readable")]
+    pub user_only: Option<bool>,
+}
+
+impl PendingRequestSummary {
+    /// Whether the user answers it on a card: a sign-in to refresh has none.
+    pub fn is_card(&self) -> bool {
+        self.kind != "auth_refresh"
+    }
 }
 
 /// `OrchestrationV2LatestVisibleMessageSummary`.
@@ -245,6 +257,10 @@ pub struct Thread {
     #[serde(deserialize_with = "present")]
     pub last_visited_at: Option<Option<String>>,
     pub title_regeneration: Option<Value>,
+    /// How the last regeneration of the title ended (`OrchestrationV2LastTitleRegeneration`), as
+    /// sent; `None` when the server predates it.
+    #[serde(deserialize_with = "readable")]
+    pub last_title_regeneration: Option<Value>,
     /// The latest run has nothing to tell the user; `None` when the server predates it.
     #[serde(deserialize_with = "readable")]
     pub latest_run_quiet: Option<bool>,
@@ -256,6 +272,9 @@ pub struct Thread {
     /// when the server predates it.
     #[serde(deserialize_with = "readable")]
     pub latest_run_background_wake: Option<bool>,
+    /// The agent waits for another thread; `None` when the server predates it.
+    #[serde(deserialize_with = "readable")]
+    pub blocked_on_thread_wait: Option<bool>,
     /// The thread's move to another machine, kept as sent (`thread_handoff`).
     pub handoff: Option<Value>,
     /// The linked machine whose agent started this thread, or that it was moved from.
@@ -272,11 +291,13 @@ pub struct Thread {
     pub has_pending_approvals: bool,
     #[serde(skip)]
     pub has_pending_user_input: bool,
-    /// What a live subagent below this thread waits on the user for
-    /// (`approval` or `user_input`): subagent rows are hidden, so the threads
-    /// above them carry it.
+    /// What a subagent or a side chat below this thread waits on the user for (`approval` or
+    /// `user_input`): their rows are hidden, so the threads above them carry it.
     #[serde(skip)]
     pub pending_subagent_request: Option<String>,
+    /// Which one that is: the request's id, or that of the thread that waits without a card.
+    #[serde(skip)]
+    pub pending_subagent_request_id: Option<String>,
 }
 
 impl Thread {
@@ -317,20 +338,16 @@ impl Thread {
             .map(|r| r.kind.as_str());
         thread.has_pending_approvals =
             kind.is_some_and(|k| k != "user_input" && k != "auth_refresh");
-        thread.has_pending_user_input = kind == Some("user_input");
+        thread.has_pending_user_input = kind == Some("user_input") || thread.waits_on_user_action();
         Ok(thread)
     }
 
-    /// `shellRuntime`: a post-settlement background roster that wakes the
-    /// agent parks the runtime at idle, unless the latest run failed.
+    /// `shellRuntime`: the work that the agent awaits, once its run has ended, parks the runtime at
+    /// idle, unless that run failed. A thread that never ran has one only while something works.
     fn shell_runtime(&self, raw: &Value) -> Option<RuntimeSummary> {
-        let park_at_idle = self
-            .pending_background_tasks
-            .iter()
-            .any(|task| task["kind"] != "command")
-            && self.status != "failed";
-        if self.latest_run_id.is_none() && self.active_provider_thread_id.is_none() && !park_at_idle
-        {
+        let park_at_idle = self.awaits_background_work() && self.status != "failed";
+        let at_work = matches!(self.activity_run_status, Some(Some(_)));
+        if self.latest_run_id.is_none() && !park_at_idle && !at_work {
             return None;
         }
         let status = if park_at_idle {
@@ -403,35 +420,17 @@ impl Thread {
         waits && step && !self.is_subagent() && !self.is_side_chat()
     }
 
-    /// Of a thread that waits on the user, whether it is for words of theirs rather than for an
-    /// approval: its own question, or a subagent's.
+    /// Of a thread that waits on the user, whether it is for words of theirs, or something to do,
+    /// rather than for an approval: its own, or a subagent's.
     pub fn waits_for_input(&self) -> bool {
-        self.has_pending_user_input
-            || self.pending_subagent_request.as_deref() == Some("user_input")
+        let below = self.pending_subagent_request.as_deref();
+        let approval = self.has_pending_approvals || below == Some("approval");
+        !approval && (self.has_pending_user_input || below == Some("user_input"))
     }
 
     /// `isProviderNativeSubagentThread`: the provider owns its conversation.
     pub fn is_provider_native_subagent(&self) -> bool {
         self.is_subagent() && self.creation_source == "provider"
-    }
-
-    /// `isChildRunLive` in `threadShell.ts`.
-    pub fn child_run_live(&self) -> bool {
-        match &self.activity_run_status {
-            Some(status) => status.is_some(),
-            None => matches!(
-                self.status.as_str(),
-                "preparing" | "starting" | "running" | "waiting"
-            ),
-        }
-    }
-
-    /// `asksParent`: whether the thread above also shows what this one waits
-    /// on. A subagent asks while its run is live, unless its provider asks on
-    /// the parent already; a side chat asks at any time.
-    pub fn asks_parent(&self) -> bool {
-        self.is_side_chat()
-            || (self.is_subagent() && !self.is_provider_native_subagent() && self.child_run_live())
     }
 
     /// `resolveThreadWorkingStartedAt`: shell and detail timers count from
@@ -523,7 +522,6 @@ pub struct Run {
     pub checkpoint_id: Option<String>,
     pub work_started_at: Option<String>,
     pub source_plan_ref: Option<Value>,
-    pub restart_cancelled_background_work: Option<Value>,
     /// `OrchestrationV2RunWorkspacePreparation`, kept as sent.
     pub workspace_preparation: Option<Value>,
     /// `OrchestrationV2RunOutput`: what the run returned as data, kept as
@@ -1018,12 +1016,6 @@ impl Detail {
             "run.output-submitted" => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == payload["runId"]) {
                     run.output = Some(payload["output"].clone()).filter(|o| !o.is_null());
-                }
-            }
-            "run.background-work-cancelled" => {
-                if let Some(run) = self.runs.iter_mut().find(|r| r.id == payload["runId"]) {
-                    run.restart_cancelled_background_work =
-                        Some(payload["restartCancelledBackgroundWork"].clone());
                 }
             }
             "run-attempt.created" | "run-attempt.updated" => {
@@ -1538,48 +1530,29 @@ impl State {
         Ok(())
     }
 
-    /// `pendingSubagentRequestsByThread`: every thread above a subagent that
-    /// waits on the user carries what it waits on, and so does the thread a
-    /// side chat belongs to; an approval outranks a question.
+    /// Tells each thread what those below it ask.
     fn refresh_subagent_requests(&mut self) {
-        let mut requests: std::collections::HashMap<String, &'static str> = Default::default();
-        for child in &self.threads {
-            let kind = child
-                .pending_runtime_request
-                .as_ref()
-                .map(|r| r.kind.as_str());
-            let request = match kind {
-                None | Some("auth_refresh") => continue,
-                Some("user_input") => "user_input",
-                Some(_) => "approval",
-            };
-            if !child.asks_parent() {
-                continue;
-            }
-            let mut seen = vec![child.id.clone()];
-            let mut current = Some(child.clone());
-            while let Some(thread) = current.filter(|t| t.is_subagent() || t.is_side_chat()) {
-                let Some(parent) = thread.lineage.parent_thread_id.clone() else {
-                    break;
-                };
-                if seen.contains(&parent) {
-                    break;
-                }
-                seen.push(parent.clone());
-                if requests.get(&parent) != Some(&"approval") {
-                    requests.insert(parent.clone(), request);
-                }
-                // A side chat's own request stops at the thread it belongs to.
-                if child.is_side_chat() {
-                    break;
-                }
-                current = self.threads.get(&parent).cloned();
-            }
+        let requests = waits::asked_below(&self.threads);
+        let shown = |thread: &Thread| {
+            let below = requests.get(&thread.id);
+            below
+                .map(|below| (below.asked.name(), below.id.as_str()))
+                .unzip()
+        };
+        let is_told = |thread: &Thread| {
+            let kind = thread.pending_subagent_request.as_deref();
+            (kind, thread.pending_subagent_request_id.as_deref()) == shown(thread)
+        };
+        // The list counts as changed as soon as it is borrowed for a change.
+        if self.threads.iter().all(|thread| is_told(thread)) {
+            return;
         }
         for thread in &mut self.threads {
-            let request = requests.get(&thread.id).copied();
-            if thread.pending_subagent_request.as_deref() != request {
-                Arc::make_mut(thread).pending_subagent_request = request.map(str::to_owned);
+            if !is_told(thread) {
+                let (kind, id) = shown(thread);
+                let thread = Arc::make_mut(thread);
+                thread.pending_subagent_request = kind.map(str::to_owned);
+                thread.pending_subagent_request_id = id.map(str::to_owned);
             }
         }
     }
@@ -2353,6 +2326,8 @@ mod tests {
     #[test]
     fn subagent_requests_reach_their_ancestors() {
         let mut state = State::default();
+        // Its agent was woken for the question, and left it to the user.
+        let asked = shell_thread("p1", json!({"latestRunId":"r","latestRunRequestedAt":AT}));
         let child = shell_thread(
             "c",
             json!({"status":"running","creationSource":"mcp",
@@ -2360,7 +2335,7 @@ mod tests {
                 "pendingRuntimeRequest":{"id":"q","kind":"user_input","createdAt":AT}}),
         );
         let shell = json!({"kind":"snapshot","snapshot":{"snapshotSequence":1,"projects":[],
-            "threads":[shell_thread("p1", json!({})), child],"archivedThreads":[]}});
+            "threads":[asked, child],"archivedThreads":[]}});
         state.shell(&shell).unwrap();
         assert_eq!(
             state.threads[0].pending_subagent_request.as_deref(),

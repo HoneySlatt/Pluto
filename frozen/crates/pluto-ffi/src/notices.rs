@@ -3,13 +3,17 @@
 //! and the setting is on, a thread that finishes, fails, or needs input or
 //! approval waits here until the app's service posts it. In the foreground
 //! the screens show it already.
+//!
+//! An end that waits a little before it is told (`Scanner::released`) waits by a timer of the
+//! app's, as a lost server does (`session/retries.rs`), and wakes the phone: nothing runs
+//! meanwhile. The file holds it too.
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use pluto_core::model::Thread;
-use pluto_core::notifications::{Heard, Scanner, Status, status};
+use pluto_core::notifications::{Event, Heard, Scanner, Status, status};
 use serde_json::{Value, json};
 
 use crate::Core;
@@ -29,6 +33,13 @@ pub struct ThreadNotice {
     pub body: String,
     /// The thread waits on the user (input, approval), rather than done.
     pub attention: bool,
+}
+
+/// What the app's timer for the notices becomes (`CoreTimer.kt`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct NoticeTimer {
+    /// The milliseconds to wait before `tell_ends`; none when nothing waits any more.
+    pub delay: Option<u64>,
 }
 
 /// How long a request must have been on screen, in its open thread, for its owner to have seen it.
@@ -81,6 +92,17 @@ pub struct Notices {
     /// What the file holds.
     saved: Option<Told>,
     asked: Vec<Asked>,
+    /// When the app's timer rings, on [`clock`]; none when it is not set.
+    due: Option<Duration>,
+    /// What that timer becomes, until the app takes it.
+    timer: Option<NoticeTimer>,
+}
+
+/// The time that `Scanner::released` reads: that of the wall, which goes on while the phone sleeps.
+fn clock() -> Duration {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 impl Notices {
@@ -96,6 +118,8 @@ impl Notices {
             store,
             saved,
             asked: Vec::new(),
+            due: None,
+            timer: None,
         }
     }
 
@@ -107,13 +131,27 @@ impl Notices {
     /// changes made; their events wait for the service when the setting is
     /// `on` and the app is away.
     pub fn scan(&mut self, threads: &[Arc<Thread>], server: Option<&str>, on: bool, whole: bool) {
+        self.follow(threads, server, on, whole, clock());
+    }
+
+    /// As [`Self::scan`], at `now` ([`clock`]).
+    fn follow(
+        &mut self,
+        threads: &[Arc<Thread>],
+        server: Option<&str>,
+        on: bool,
+        whole: bool,
+        now: Duration,
+    ) {
         let since = if whole { self.since.take() } else { None };
-        let events = match since {
+        let mut events = match since {
             Some(told) if told.server.as_deref() == server => {
                 self.scanner.scan_since(threads, &told.heard)
             }
             _ => self.scanner.scan(threads),
         };
+        // Turned off, nothing waits: turned on later, it would tell what came before.
+        events.extend(self.released(if on { now } else { Duration::MAX }));
         if !on {
             return;
         }
@@ -124,6 +162,39 @@ impl Notices {
                 .iter()
                 .any(|t| asked.notice.thread_id.as_ref() == Some(&t.id) && waits(t))
         });
+        self.tell(events);
+    }
+
+    /// The ends that waited long enough at `now`; the timer goes with the next one.
+    fn released(&mut self, now: Duration) -> Vec<Event> {
+        let (events, left) = self.scanner.released(now);
+        let due = left.map(|left| now + left);
+        if due != self.due {
+            self.due = due;
+            self.timer = Some(NoticeTimer {
+                // Rounded up: rung too early, it would have to ring again.
+                delay: left.map(|left| left.as_nanos().div_ceil(1_000_000) as u64),
+            });
+        }
+        events
+    }
+
+    /// The timer rang, at `now`.
+    fn tell_ends(&mut self, now: Duration) {
+        // None is set any more.
+        self.due = None;
+        let events = self.released(now);
+        if events.is_empty() {
+            return;
+        }
+        // On screen too, so that they are not told again after the app stopped.
+        let server = self.saved.as_ref().and_then(|told| told.server.clone());
+        self.keep(server.as_deref());
+        self.tell(events);
+    }
+
+    /// Keeps `events` for the service, or, on screen, the requests alone.
+    fn tell(&mut self, events: Vec<Event>) {
         for event in events {
             let notice = ThreadNotice {
                 attention: !event.completion && event.title != "Thread failed",
@@ -161,6 +232,7 @@ impl Notices {
         self.since = None;
         self.waiting.clear();
         self.asked.clear();
+        self.released(Duration::MAX);
         if self.saved.take().is_some() {
             self.store.write(String::new());
         }
@@ -223,6 +295,16 @@ impl Core {
     /// The notifications waiting to be posted, once.
     pub fn take_notices(&self) -> Vec<ThreadNotice> {
         std::mem::take(&mut self.hub.lock().session.notices.waiting)
+    }
+
+    /// The timer to set, or to stop, told once.
+    pub fn take_notice_timer(&self) -> Option<NoticeTimer> {
+        self.hub.lock().session.notices.timer.take()
+    }
+
+    /// The timer rang. One that something overtook finds nothing to tell.
+    pub fn tell_ends(&self) {
+        self.update(|app, _| app.session.notices.tell_ends(clock()));
     }
 
     /// The app went to the background or came back.
@@ -395,6 +477,170 @@ mod tests {
             assert!(notices.waiting.is_empty(), "{broken:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a version before this one wrote, whose requests had no name of their own.
+    #[test]
+    fn a_request_told_before_the_app_was_updated_is_not_told_again() {
+        let dir = std::env::temp_dir().join(format!("pluto-notices-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let former = r#"{"version":1,"server":"here","heard":{"completion":null,
+            "attention":{"a":"r1:approval"}}}"#;
+        std::fs::write(dir.join(FILE), former).expect("the file");
+        let asks = |id: &str| {
+            let raw = json!({"id": "a", "title": "Fix the build", "status": "waiting",
+                "latestRunId": "r1", "pendingRuntimeRequest": {"id": id, "kind": "command",
+                    "createdAt": "2026-12-26T10:00:00.000Z"}});
+            Arc::new(Thread::from_shell(&raw).expect("a shell thread"))
+        };
+        let mut notices = Notices::load(Some(&dir));
+        notices.store = Store::new(None, FILE, "");
+        notices.scan(&[asks("q1")], HERE, true, true);
+        assert_eq!(titles(&notices), [""; 0]);
+        notices.scan(&[asks("q2")], HERE, true, false);
+        assert_eq!(titles(&notices), ["Approval needed"]);
+        std::fs::remove_dir_all(&dir).expect("the folder goes");
+    }
+
+    /// "a" while the run that a monitor's line began goes, and once it ended.
+    fn woken(status: &str) -> [Arc<Thread>; 1] {
+        let raw = json!({"id": "a", "title": "Fix the build", "status": status,
+            "latestRunId": "r1", "latestRunBackgroundWake": true,
+            "latestRunCompletedAt": "2026-12-26T10:00:00.000Z"});
+        [Arc::new(Thread::from_shell(&raw).expect("a shell thread"))]
+    }
+
+    const fn second(second: u64) -> Duration {
+        Duration::from_secs(1_800_000_000 + second)
+    }
+
+    fn timer(delay: Option<u64>) -> Option<NoticeTimer> {
+        Some(NoticeTimer { delay })
+    }
+
+    /// Notices away from the screen, told at 0 s of an end that is to wait.
+    fn waiting(mut notices: Notices) -> Notices {
+        notices.follow(&woken("running"), HERE, true, true, second(0));
+        assert_eq!(notices.timer.take(), None, "nothing waits");
+        notices.follow(&woken("completed"), HERE, true, false, second(0));
+        assert_eq!(titles(&notices), [""; 0]);
+        assert_eq!(notices.timer.take(), timer(Some(5_000)));
+        notices
+    }
+
+    const DONE: [&str; 1] = ["Thread completed"];
+
+    #[test]
+    fn an_end_that_waits_sets_one_timer_and_is_told_by_it() {
+        let mut notices = waiting(Notices::load(None));
+        // What else the server says sets no other.
+        notices.follow(&woken("completed"), HERE, true, false, second(2));
+        assert_eq!(notices.timer.take(), None);
+        // One that rings early is set again.
+        notices.tell_ends(second(4));
+        assert_eq!(titles(&notices), [""; 0]);
+        assert_eq!(notices.timer.take(), timer(Some(1_000)));
+        notices.tell_ends(second(5));
+        assert_eq!(titles(&notices), DONE);
+        assert!(!notices.waiting[0].attention);
+        assert_eq!(notices.timer.take(), None, "it rang, and no other is set");
+        notices.tell_ends(second(60));
+        notices.follow(&woken("completed"), HERE, true, true, second(61));
+        assert_eq!(titles(&notices), DONE, "once");
+        assert_eq!(notices.timer.take(), None);
+
+        // Another run begins: the timer stops.
+        let mut notices = waiting(Notices::load(None));
+        notices.follow(&woken("running"), HERE, true, false, second(1));
+        assert_eq!(notices.timer.take(), timer(None));
+        notices.tell_ends(second(5));
+        assert_eq!(titles(&notices), [""; 0]);
+
+        // The phone slept, and what the server says wakes it before the timer does.
+        let mut notices = waiting(Notices::load(None));
+        notices.follow(&woken("completed"), HERE, true, false, second(900));
+        assert_eq!(titles(&notices), DONE);
+        assert_eq!(notices.timer.take(), timer(None));
+    }
+
+    #[test]
+    fn an_end_that_waits_is_told_when_the_app_left_or_the_connection_dropped() {
+        let on_screen = || {
+            let mut notices = Notices::load(None);
+            notices.show(true, Instant::now());
+            waiting(notices)
+        };
+        let mut notices = on_screen();
+        notices.show(false, Instant::now());
+        notices.tell_ends(second(5));
+        assert_eq!(titles(&notices), DONE);
+        // Still on screen, it shows there; nor is it told once the app leaves.
+        let mut notices = on_screen();
+        notices.tell_ends(second(5));
+        notices.show(false, Instant::now());
+        notices.follow(&woken("completed"), HERE, true, true, second(60));
+        assert_eq!(titles(&notices), [""; 0]);
+
+        for back in [3, 60] {
+            let mut notices = waiting(Notices::load(None));
+            notices.lost();
+            if back > 5 {
+                notices.tell_ends(second(5));
+                assert_eq!(titles(&notices), DONE);
+            }
+            notices.follow(&woken("completed"), HERE, true, true, second(back));
+            notices.tell_ends(second(back + 5));
+            assert_eq!(titles(&notices), DONE, "back at {back}");
+        }
+    }
+
+    #[test]
+    fn an_end_that_waits_is_told_once_after_the_app_was_stopped() {
+        // The file is `told`'s, written beside in the app.
+        let again = |before: &Notices| {
+            let told = Told::read(&before.saved.as_ref().expect("a file").text());
+            let mut notices = Notices::load(None);
+            notices.since = told.clone();
+            notices.saved = told;
+            notices
+        };
+        let before = waiting(Notices::load(None));
+        let mut notices = again(&before);
+        notices.follow(&woken("completed"), HERE, true, true, second(600));
+        assert_eq!(notices.timer.take(), timer(Some(5_000)));
+        notices.tell_ends(second(605));
+        assert_eq!(titles(&notices), DONE);
+        let mut third = again(&notices);
+        third.follow(&woken("completed"), HERE, true, true, second(700));
+        third.tell_ends(second(800));
+        assert_eq!(titles(&third), [""; 0]);
+        assert_eq!(third.timer.take(), None);
+        // Told in time, the file says so without another word of the server.
+        let mut notices = waiting(Notices::load(None));
+        notices.tell_ends(second(5));
+        let mut notices = again(&notices);
+        notices.follow(&woken("completed"), HERE, true, true, second(600));
+        assert_eq!(notices.timer.take(), None);
+    }
+
+    /// Turned off, nothing waits, nor does turning it on tell what came before.
+    #[test]
+    fn nothing_waits_while_the_setting_is_off() {
+        let mut notices = Notices::load(None);
+        notices.follow(&woken("running"), HERE, false, true, second(0));
+        notices.follow(&woken("completed"), HERE, false, false, second(0));
+        assert_eq!(notices.timer.take(), None);
+        notices.keep(HERE);
+        notices.follow(&woken("completed"), HERE, true, false, second(60));
+        notices.tell_ends(second(120));
+        assert_eq!(titles(&notices), [""; 0]);
+        assert_eq!(notices.timer.take(), None);
+
+        let mut notices = waiting(Notices::load(None));
+        notices.forget();
+        assert_eq!(notices.timer.take(), timer(None));
+        notices.tell_ends(second(5));
+        assert_eq!(titles(&notices), [""; 0]);
     }
 
     /// A request that came on screen is told when the app leaves, unless its thread was open long

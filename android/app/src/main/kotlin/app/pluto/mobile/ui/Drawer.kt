@@ -358,6 +358,8 @@ private fun Pill(status: String) {
     val (icon, color, label) = when (status) {
         "working" -> Triple("loader-circle", P.accent, "Working")
         "approval" -> Triple("shield", P.warning, "Approval")
+        // For work in the background, or another thread: not for the user.
+        "waiting" -> Triple("circle-dot-dashed", P.muted, "Waiting")
         else -> Triple("message-circle-question-mark", P.info, "Input")
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -381,7 +383,7 @@ private fun TRow(row: ThreadRow, view: DrawerView) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            // `.trow.unread`: a run finished since it was last read.
+            // `.trow.unread`: a run left something to read since it was last read.
             T(row.title, 17f, weight = if (row.unread) FontWeight.SemiBold else FontWeight.Normal, line = 1.35f, lines = 2)
             Row(
                 Modifier.padding(top = 4.dp),
@@ -459,7 +461,7 @@ private fun AttentionRow(row: ThreadRow) {
                 T(if (approval) "Approval" else "Input", 13f, tone, FontWeight.Medium, lines = 1)
             }
             T(
-                if (approval) "Waiting for your approval" else "Waiting for your answer",
+                if (approval) "Waiting for your approval" else "Waiting for your input",
                 15f,
                 P.muted2,
                 lines = 1,

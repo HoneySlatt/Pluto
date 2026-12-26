@@ -234,7 +234,8 @@ pub(crate) fn sort_settled(threads: &mut [&Thread]) {
     });
 }
 
-pub(crate) use pluto_core::notifications::{Status, status};
+pub(crate) use pluto_core::notifications::Status;
+use pluto_core::notifications::{left_something_to_read, row_status};
 
 /// `App::open_menu` while a row's snooze menu is open, before its thread's id.
 const CARD_SNOOZE: &str = "card-snooze:";
@@ -1116,6 +1117,17 @@ impl App {
         self.pressed(ui, &response)
     }
 
+    /// Where `thread` stands, for a list that also tells which threads are read.
+    pub(crate) fn row_status(&self, thread: &Thread) -> Status {
+        row_status(thread, self.last_visited(thread).as_deref())
+    }
+
+    /// Whether `thread` can be marked unread: at rest, with something to read.
+    pub(crate) fn can_mark_unread(&self, thread: &Thread) -> bool {
+        let works = thread.runtime.as_ref().is_some_and(|r| !r.can_archive());
+        !works && left_something_to_read(thread)
+    }
+
     /// What a row shows of `thread`, by the row's `response`.
     pub(crate) fn row_state(
         &mut self,
@@ -1131,7 +1143,7 @@ impl App {
         let hovered = response.contains_pointer() && self.sidebar_sweep.is_none();
         let row = RowState {
             active,
-            status: status(thread),
+            status: self.row_status(thread),
             recede: self.recedes(thread, active),
             unread: self.is_unread(thread),
             woke: self.woke_at(thread),
@@ -1704,7 +1716,7 @@ impl App {
         if active {
             return false;
         }
-        match status(thread) {
+        match self.row_status(thread) {
             Status::Working | Status::Waiting => true,
             Status::Ready | Status::Approval => {
                 !self.is_unread(thread) && self.woke_at(thread).is_none()
@@ -1791,7 +1803,8 @@ impl App {
         };
         // Settled rows dim everything at rest; snoozed rows keep the wake,
         // input and unread emphasis.
-        let emphasized = snoozed && !recede && (woke.is_some() || status(thread) == Status::Input);
+        let emphasized =
+            snoozed && !recede && (woke.is_some() || self.row_status(thread) == Status::Input);
         let title_color = if acting || active || emphasized {
             theme::foreground()
         } else if snoozed && !recede && self.is_unread(thread) {
@@ -2103,7 +2116,13 @@ impl App {
                 )
             });
         }
-        items.push(Item::new("mark-unread", format!("Mark unread ({count})")));
+        let readable = threads.iter().filter(|t| self.can_mark_unread(t)).count();
+        if readable > 0 {
+            items.push(Item::new(
+                "mark-unread",
+                format!("Mark unread ({readable})"),
+            ));
+        }
         items.push(Item {
             destructive: true,
             ..Item::new("delete", format!("Delete ({count})"))
@@ -2138,16 +2157,16 @@ impl App {
                 }
             }
             "regenerate" => {
-                for thread in threads.iter().filter(|t| t.title_regeneration.is_none()) {
-                    let mut command = crate::model::command("thread.metadata.update", &thread.id);
-                    command["regenerateTitle"] = serde_json::json!(true);
-                    self.dispatch_titled(command, "Failed to regenerate thread titles");
-                }
+                let mut threads = threads;
+                threads.retain(|thread| thread.title_regeneration.is_none());
+                self.regenerate_titles(&threads);
                 self.clear_selection();
             }
             "mark-unread" => {
                 for thread in &threads {
-                    self.mark_unread(thread);
+                    if self.can_mark_unread(thread) {
+                        self.mark_unread(thread);
+                    }
                 }
                 self.clear_selection();
             }

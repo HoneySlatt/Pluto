@@ -11,20 +11,22 @@
 //! (Open approval or Open question), a usage limit with its reset time
 //! (Resume at reset, Snooze until reset, Resume with the fallback model), a
 //! draft that starts on that model (`fallback_model`), a provider goal (Resume, Clear),
-//! background work left running (Stop), and a local checkout whose branch
-//! changed since the thread ran there (Restore branch, once the composer
-//! holds a draft), a project being cloned (Cancel; failed or cancelled,
-//! Remove project and Retry), the thread's move to another machine
-//! (`thread_handoff`), and the fresh session that the next message starts
-//! (`composer/fresh_session.rs`). Not ported yet: the feedback notices.
+//! background work left running (Stop), what of it waits on the user, and a
+//! local checkout whose branch changed since the thread ran there (Restore
+//! branch, once the composer holds a draft), a project being cloned (Cancel;
+//! failed or cancelled, Remove project and Retry), the thread's move to
+//! another machine (`thread_handoff`), and the fresh session that the next
+//! message starts (`composer/fresh_session.rs`). Not ported yet: the feedback
+//! notices.
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::background_tasks::{self, KINDS};
 use pluto_core::version::server_behind;
 use serde_json::json;
 use std::mem::{Discriminant, discriminant};
 
 use crate::app::{App, LOST_OFFERS_ANOTHER, LOST_SHOWS, server_host};
-use crate::model::{ModelSelection, Thread};
+use crate::model::{ModelSelection, PendingRequestSummary, Thread, needs_user_action};
 use crate::theme::{self, Weight, font};
 use crate::ui::composer::fresh_session;
 use crate::ui::settings_parts::show_focus;
@@ -288,56 +290,33 @@ pub(crate) fn goal_title(goal: &serde_json::Value, working: bool) -> String {
     }
 }
 
-/// The kinds of work that a run leaves going, and their nouns.
-const KINDS: [(&str, &str); 4] = [
-    ("subagent", "subagent"),
-    ("command", "command"),
-    ("monitor", "monitor"),
-    ("background_task", "background task"),
-];
-
-/// What a task in the background is called: a kind this version does not know is a task.
-fn noun(task: &serde_json::Value) -> &'static str {
-    let known = KINDS.iter().find(|(kind, _)| task["kind"] == *kind);
-    known.unwrap_or(&KINDS[3]).1
-}
-
-fn description(task: &serde_json::Value) -> Option<&str> {
-    let said = task["description"].as_str().map(str::trim);
-    said.filter(|said| !said.is_empty())
-}
-
-/// What a task in the background does, else what it is.
-pub(super) fn task_label(task: &serde_json::Value) -> String {
-    description(task).unwrap_or(noun(task)).to_owned()
-}
-
-/// `presentPendingBackgroundWork`: the title, the description and whether
-/// it waits on something (not only commands).
+/// `presentPendingBackgroundWork`: of `tasks` that `thread` left in the background, the title, the
+/// description and whether its agent waits for them.
 pub(crate) fn background_work(
-    tasks: &[serde_json::Value],
+    thread: &Thread,
+    mut tasks: Vec<&serde_json::Value>,
 ) -> Option<(String, Option<String>, bool)> {
-    let mut tasks: Vec<&serde_json::Value> = tasks.iter().collect();
     if tasks.is_empty() {
         return None;
     }
-    let rank = |t: &serde_json::Value| KINDS.iter().position(|(k, _)| t["kind"] == *k).unwrap_or(3);
-    tasks.sort_by_key(|t| rank(t));
-    let waiting = tasks.iter().any(|t| t["kind"] != "command");
+    // A kind this version does not know is a background task.
+    let is = |t: &serde_json::Value, noun: &str| background_tasks::noun(t) == noun;
+    tasks.sort_by_key(|t| KINDS.iter().position(|(_, noun)| is(t, noun)));
+    let waiting = tasks.iter().any(|task| thread.awaits(task));
     let verb = if waiting { "Waiting on" } else { "Running" };
     let title = if let [task] = tasks.as_slice() {
-        match (description(task).map(str::to_owned), waiting) {
-            (Some(label), true) if task["kind"] == "monitor" => label,
-            (Some(label), true) => format!("Waiting on {} {label}", noun(task)),
-            (None, true) => format!("Waiting on a {}", noun(task)),
+        match (background_tasks::description(task), waiting) {
+            (Some(label), true) if task["kind"] == "monitor" => label.to_owned(),
+            (Some(label), true) => format!("Waiting on {} {label}", background_tasks::noun(task)),
+            (None, true) => format!("Waiting on a {}", background_tasks::noun(task)),
             (Some(label), false) => format!("Running: {label}"),
-            (None, false) => format!("Running a {}", noun(task)),
+            (None, false) => format!("Running a {}", background_tasks::noun(task)),
         }
     } else {
         let counts: Vec<String> = KINDS
             .iter()
-            .filter_map(|(kind, noun)| {
-                let n = tasks.iter().filter(|t| t["kind"] == *kind).count();
+            .filter_map(|(_, noun)| {
+                let n = tasks.iter().filter(|t| is(t, noun)).count();
                 (n > 0).then(|| format!("{n} {noun}{}", if n == 1 { "" } else { "s" }))
             })
             .collect();
@@ -351,7 +330,7 @@ pub(crate) fn background_work(
     let description = (!single_plain).then(|| {
         tasks
             .iter()
-            .map(|task| task_label(task))
+            .map(|task| background_tasks::label(task))
             .collect::<Vec<_>>()
             .join(", ")
     });
@@ -372,8 +351,10 @@ fn colors(variant: Variant) -> (Color32, Color32) {
 struct ChildInput {
     id: String,
     title: String,
-    /// It asks for an approval, else for an answer.
+    /// It asks for an approval, else for an answer or for something to do.
     approval: bool,
+    /// A card to answer, rather than something to do elsewhere.
+    card: bool,
     side_chat: bool,
 }
 
@@ -396,7 +377,47 @@ fn child_inputs_title(children: &[ChildInput]) -> String {
     }
 }
 
+/// `childInputNowItem`.
+fn child_inputs_notice(children: &[ChildInput]) -> Option<Notice> {
+    let first = children.first()?;
+    let mut notice = Notice::new(
+        format!("child-input:{}", first.id),
+        Variant::Info,
+        Priority::Activity,
+        if first.approval {
+            "shield-question"
+        } else {
+            "message-circle"
+        },
+        child_inputs_title(children),
+    );
+    let titles: Vec<_> = children.iter().map(|child| child.title.as_str()).collect();
+    notice.description = Some(titles.join(", "));
+    let open = match first {
+        ChildInput { card: false, .. } => "Open thread",
+        ChildInput { approval: true, .. } => "Open approval",
+        _ => "Open question",
+    };
+    notice
+        .actions
+        .push((open.into(), NoticeAction::OpenThread(first.id.clone())));
+    Some(notice)
+}
+
+/// The notice on the work that `thread` left in the background; its Stop is on its way while this
+/// is among `App::notice_busy`.
+fn background_id(thread: &Thread) -> String {
+    format!("background-work:{}", thread.id)
+}
+
 impl App {
+    /// The button that stops all that `thread` left in the background.
+    fn stop_background(&self, thread: &Thread) -> (String, NoticeAction) {
+        let stopping = self.notice_busy.contains(&background_id(thread));
+        let label = if stopping { "Stopping..." } else { "Stop" };
+        (label.into(), NoticeAction::StopBackground)
+    }
+
     /// The threads below the open one waiting on the user
     /// (`childThreadInputsAtom`).
     fn child_inputs(&self, parent: &str) -> Vec<ChildInput> {
@@ -404,19 +425,17 @@ impl App {
         threads
             .asking_parent()
             .filter_map(|t| {
-                let kind = t.pending_runtime_request.as_ref()?.kind.as_str();
-                if kind == "auth_refresh" {
-                    return None;
-                }
                 // Up the lineage to the open thread.
                 let mut current = t.lineage.parent_thread_id.as_deref();
                 let mut steps = 0;
                 while let Some(id) = current {
                     if id == parent {
+                        let request = t.pending_runtime_request.as_ref();
                         return Some(ChildInput {
                             id: t.id.clone(),
                             title: t.title.clone(),
-                            approval: kind != "user_input",
+                            approval: t.has_pending_approvals,
+                            card: request.is_some_and(PendingRequestSummary::is_card),
                             side_chat: t.is_side_chat(),
                         });
                     }
@@ -610,40 +629,43 @@ impl App {
             notices.extend(self.move_notice(thread));
             // Before the other activities, which would hide it.
             notices.extend(self.stopping_notice(thread));
-            let children = self.child_inputs(&thread.id);
-            let parent_waits = thread.has_pending_approvals || thread.has_pending_user_input;
-            if let Some(first) = children.first()
-                && !parent_waits
-            {
+            // Work a run left going, what only the user can end apart: it comes first, and one Stop
+            // stops both.
+            let (asks, left): (Vec<_>, Vec<_>) = if working {
+                Default::default()
+            } else {
+                let tasks = thread.pending_background_tasks.iter();
+                tasks.partition(|task| needs_user_action(task))
+            };
+            let waits = (!asks.is_empty()).then(|| {
                 let mut notice = Notice::new(
-                    format!("child-input:{}", first.id),
+                    format!("user-action:{}", thread.id),
                     Variant::Info,
                     Priority::Activity,
-                    if first.approval {
-                        "shield-question"
-                    } else {
-                        "message-circle"
-                    },
-                    child_inputs_title(&children),
+                    "message-circle-question-mark",
+                    "Waiting on you".into(),
                 );
-                notice.description = Some(
-                    children
-                        .iter()
-                        .map(|c| c.title.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                );
-                notice.actions.push((
-                    if first.approval {
-                        "Open approval"
-                    } else {
-                        "Open question"
-                    }
-                    .into(),
-                    NoticeAction::OpenThread(first.id.clone()),
-                ));
-                notices.push(notice);
-            }
+                let labels: Vec<&str> = asks.into_iter().map(background_tasks::label).collect();
+                notice.description = Some(labels.join(", "));
+                notice
+                    .actions
+                    .extend(left.is_empty().then(|| self.stop_background(thread)));
+                notice
+            });
+            // A card of the thread's own hides what is asked below. What it waits for without one
+            // does not: an approval below comes before it, as in the thread's row.
+            let children = self.child_inputs(&thread.id);
+            let approval = children.iter().any(|child| child.approval);
+            let card = thread.pending_runtime_request.as_ref();
+            let card = card.is_some_and(PendingRequestSummary::is_card);
+            let below = child_inputs_notice(&children).filter(|_| !card);
+            let (first, second) = if approval {
+                (below, waits)
+            } else {
+                (waits, below)
+            };
+            notices.extend(first);
+            notices.extend(second);
             // A provider goal: where it stands, and resuming or clearing it.
             if let Some(goal) = &thread.goal {
                 let mut notice = Notice::new(
@@ -667,25 +689,16 @@ impl App {
                 }
                 notices.push(notice);
             }
-            // Work a run left going: what it waits on, and Stop.
-            if !working
-                && let Some((title, description, waiting)) =
-                    background_work(&thread.pending_background_tasks)
-            {
-                let id = format!("background-work:{}", thread.id);
-                let stopping = self.notice_busy.contains(&id);
+            if let Some((title, description, waiting)) = background_work(thread, left) {
                 let mut notice = Notice::new(
-                    id,
+                    background_id(thread),
                     Variant::Default,
                     Priority::Activity,
                     if waiting { "__dot-pulse" } else { "__dot" },
                     title,
                 );
                 notice.description = description;
-                notice.actions.push((
-                    if stopping { "Stopping..." } else { "Stop" }.into(),
-                    NoticeAction::StopBackground,
-                ));
+                notice.actions.push(self.stop_background(thread));
                 notices.push(notice);
             }
         }
@@ -1104,7 +1117,8 @@ impl App {
                 self.ask_force_stop();
             }
             NoticeAction::StopBackground => {
-                if self.notice_busy.contains(&notice.id) {
+                let busy = background_id(&thread);
+                if self.notice_busy.contains(&busy) {
                     return;
                 }
                 let run = thread
@@ -1116,7 +1130,7 @@ impl App {
                     let mut command = crate::model::command("run.interrupt", &thread.id);
                     command["runId"] = json!(run);
                     command["holdQueue"] = json!(true);
-                    self.dispatch_busy(command, &notice.id, "Failed to stop background work.");
+                    self.dispatch_busy(command, &busy, "Failed to stop background work.");
                 }
                 // Pull request watches stop with it.
                 for link in &thread.pull_requests {
@@ -1539,23 +1553,25 @@ mod presenter_tests {
             "Pursuing goal"
         );
 
+        // On the server before T3 v0.1.17, whose monitors are all awaited.
+        let thread = Thread::default();
         let command = json!({"taskId": "a", "kind": "command", "description": "npm run dev"});
         assert_eq!(
-            background_work(std::slice::from_ref(&command)),
+            background_work(&thread, vec![&command]),
             Some(("Running: npm run dev".into(), None, false))
         );
         let monitor =
             json!({"taskId": "b", "kind": "monitor", "description": "Watching pull request #4"});
         let agent = json!({"taskId": "c", "kind": "subagent", "childThreadId": "t2"});
         assert_eq!(
-            background_work(&[command, monitor, agent]),
+            background_work(&thread, vec![&command, &monitor, &agent]),
             Some((
                 "Waiting on 1 subagent, 1 command and 1 monitor".into(),
                 Some("subagent, npm run dev, Watching pull request #4".into()),
                 true
             ))
         );
-        assert!(background_work(&[]).is_none());
+        assert!(background_work(&thread, Vec::new()).is_none());
     }
 
     /// Before the frame that tries again, too.

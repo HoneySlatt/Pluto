@@ -112,7 +112,14 @@ private fun TaskCardView(task: TaskCard) {
                     append(task.`when`)
                     task.last?.let { last ->
                         append(" · ")
-                        withStyle(SpanStyle(color = if (last == "failed") P.error else P.success)) { append(last) }
+                        val color = when (last) {
+                            "succeeded" -> P.success
+                            "failed" -> P.error
+                            "queued" -> P.warning
+                            "running" -> P.accent
+                            else -> P.muted
+                        }
+                        withStyle(SpanStyle(color = color)) { append(last) }
                     }
                 }
                 androidx.compose.foundation.text.BasicText(

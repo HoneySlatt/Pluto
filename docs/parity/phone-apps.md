@@ -23,7 +23,7 @@ Read from the sources on 2026-12-24: Pluto's `android/` and `frozen/crates/pluto
 | Offline | Nothing kept | Threads kept, messages queued |
 | Tablet, themes, languages | None, two, English | Its own layout, many, 11 |
 | Chat space and its memory | Yes, but the space cannot be created there | None |
-| Kimi, Vibe, Z Code, DeepSeek | Their names and marks | Unknown to the store's app |
+| Every agent T3 or Pluto drives | Its name; a mark for most | Unknown to the store's app |
 | Notifications | Direct, from a service on the phone | T3 Connect and Google's services only |
 
 ## What the switch waited for

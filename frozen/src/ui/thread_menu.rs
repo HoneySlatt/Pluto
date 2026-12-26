@@ -265,7 +265,9 @@ impl App {
                 .icon("refresh-cw")
             });
         }
-        items.push(Item::new("mark-unread", "Mark unread").icon("mail-open"));
+        if self.can_mark_unread(thread) {
+            items.push(Item::new("mark-unread", "Mark unread").icon("mail-open"));
+        }
         // Pluto: a chat can be saved as Markdown (`chat_export`).
         if self.is_chat_thread(thread) {
             items.push(Item::new("export-markdown", "Export as Markdown").icon("download"));
@@ -424,11 +426,7 @@ impl App {
                 self.dispatch(cmd);
             }
             "rename" => self.start_rename(&thread),
-            "regenerate-title" => {
-                let mut cmd = command("thread.metadata.update", id);
-                cmd["regenerateTitle"] = json!(true);
-                self.dispatch(cmd);
-            }
+            "regenerate-title" => self.regenerate_titles(std::slice::from_ref(&thread)),
             "mark-unread" => self.mark_unread(&thread),
             "continue-elsewhere" => self.open_move(id, None, None),
             "move-workspace" => self.ask_to_move(id, false),

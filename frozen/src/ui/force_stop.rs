@@ -11,12 +11,13 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use eframe::egui::{Response, WidgetInfo, WidgetType};
+use pluto_core::background_tasks;
 use pluto_core::forge::one_line;
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::model::{Detail, Run, Thread};
-use crate::ui::composer_notices::{Notice, NoticeAction, Priority, Variant, task_label};
+use crate::ui::composer_notices::{Notice, NoticeAction, Priority, Variant};
 use crate::ui::thread_menu::Confirm;
 use crate::ui::toasts::{Kind, Toast};
 
@@ -100,7 +101,7 @@ fn task_ids(thread: &Thread) -> Vec<&Value> {
 /// agent chose the names. All of it, as nothing brings it back.
 fn named(tasks: &[Value]) -> String {
     let name = |task: &Value| {
-        let label = one_line(&task_label(task));
+        let label = one_line(background_tasks::label(task));
         match label.char_indices().nth(NAME) {
             Some((end, _)) => format!("\n\u{2022} {}\u{2026}", label[..end].trim_end()),
             None => format!("\n\u{2022} {label}"),

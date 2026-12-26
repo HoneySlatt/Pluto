@@ -43,6 +43,7 @@ mod subagents_page;
 mod terminal_keys;
 mod tool_calls;
 mod typeset_answers;
+mod visits;
 mod window_parts;
 mod work_locally;
 mod work_locally_files;

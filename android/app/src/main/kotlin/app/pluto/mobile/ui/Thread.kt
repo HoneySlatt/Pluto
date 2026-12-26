@@ -81,6 +81,7 @@ import app.pluto.core.elapsed
 import app.pluto.mobile.LocalModel
 import app.pluto.mobile.Page
 import app.pluto.mobile.Sheet
+import app.pluto.mobile.inSight
 import app.pluto.mobile.safeBars
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,8 +103,11 @@ fun ThreadView(id: String, page: Boolean) {
             core.watchGenerated(id)
         }
     }
-    // Reading the thread clears its unread state (once per change).
-    LaunchedEffect(model.revision, id) {
+    // Reading the thread clears its unread state (once per change). It stays composed under a page
+    // or the drawer, where nobody reads it.
+    val seen = inSight(id, page, nav.pages, nav.drawer)
+    LaunchedEffect(model.revision, id, seen) {
+        if (!seen) return@LaunchedEffect
         core.visit(id)
         core.threadShown(id)
     }
@@ -193,6 +197,9 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
         ) {
             view.subagent?.let { child ->
                 item(key = "subagent") { SubagentCard(child) }
+            }
+            if (view.waits.isNotEmpty()) {
+                item(key = "waits") { WaitCard(view.waits) }
             }
             for (request in view.requests.reversed()) {
                 item(key = "r:${request.id}") {
@@ -287,6 +294,7 @@ private fun Timeline(id: String, view: ThreadView, modifier: Modifier) {
 // The key of the timeline's last row, the first of its reversed list.
 private fun newestKey(view: ThreadView): String? =
     view.subagent?.let { "subagent" }
+        ?: view.waits.firstOrNull()?.let { "waits" }
         ?: view.requests.lastOrNull()?.let { "r:${it.id}" }
         ?: view.secrets.lastOrNull()?.let { "s:${it.id}" }
         ?: view.questions.lastOrNull()?.let { "q:${it.requestId}" }
@@ -618,7 +626,7 @@ private fun ChangesCard(thread: String, changes: Changes) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            T("${changes.files.size} changed files", 15f, weight = FontWeight.Medium, lines = 1)
+            T(changedFiles(changes.count), 15f, weight = FontWeight.Medium, lines = 1)
             T("+${changes.additions}", 13f, P.add, mono = true)
             T("−${changes.deletions}", 13f, P.del, mono = true)
             Grow()
@@ -641,8 +649,27 @@ private fun ChangesCard(thread: String, changes: Changes) {
                 T("−${file.deletions}", 13f, P.del, mono = true)
             }
         }
+        unlistedFiles(changes.unlisted)?.let { more ->
+            Box(Modifier.fillMaxWidth().height(1.dp).background(P.border))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .tap { nav.openPage(Page.Diff(thread, changes.run, null)) }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) { T(more, 13f, P.muted, lines = 1) }
+        }
     }
 }
+
+private fun files(count: ULong) = if (count == 1uL) "file" else "files"
+
+// What the card and the diff's screen say of the files a run changed, in the desktop's words.
+fun changedFiles(count: ULong): String = "$count changed ${files(count)}"
+
+// The server lists the first files only of a great many: the diff has them all.
+fun unlistedFiles(count: ULong): String? = if (count > 0uL) "$count more ${files(count)} in the full diff" else null
 
 // The end of a path that does not fit: Compose ellipsizes at the end, so
 // a long path is cut from its start here.
@@ -856,13 +883,22 @@ private fun QuestionCardView(thread: String, input: QuestionCard, online: Boolea
     }
 }
 
+// What the agent left in the background and only the user can end, such as a sign-in link to open. It
+// takes no answer: the agent goes on once it is done.
+@Composable
+private fun WaitCard(waits: List<String>) {
+    AskCard(P.info, "message-circle-question-mark", "Waiting on you") {
+        for (wait in waits) CardNote(wait)
+    }
+}
+
 @Composable
 private fun SubagentCard(child: app.pluto.core.SubagentCard) {
     val nav = LocalModel.current.nav
     AskCard(
         P.info,
         if (child.question) "message-circle-question-mark" else "shield",
-        if (child.question) "A subagent needs your answer" else "A subagent needs your approval",
+        if (child.question) "A subagent needs your input" else "A subagent needs your approval",
     ) {
         T(child.title, 15f, P.muted2, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
         Btn(

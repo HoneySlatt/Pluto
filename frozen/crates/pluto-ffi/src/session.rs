@@ -305,18 +305,13 @@ impl Session {
         self.pending.contains(key)
     }
 
-    /// The live subagent or the side chat below `parent` that waits on the
-    /// user (`refresh_subagent_requests`'s walk, from the child up).
+    /// The subagent or the side chat below `parent` that waits on the user
+    /// (`refresh_subagent_requests`'s walk, from the child up).
     pub fn pending_subagent(&self, parent: &str) -> Option<Arc<Thread>> {
         self.state
             .threads
             .iter()
             .filter(|t| t.asks_parent())
-            .filter(|t| {
-                t.pending_runtime_request
-                    .as_ref()
-                    .is_some_and(|r| r.kind != "auth_refresh")
-            })
             .find(|child| self.is_below(&child.id, parent))
             .cloned()
     }

@@ -10,6 +10,7 @@
 //! limit sources (hubs) and keyboard shortcuts. Like upstream,
 //! the limits clock only advances on refresh.
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pluto_core::agent_names::driver_label;
 use serde_json::Value;
 
 use crate::app::{App, Page};
@@ -360,31 +361,6 @@ fn paint_limit_notices(ui: &Ui, min: Pos2, notices: &[String]) -> f32 {
         );
     }
     height
-}
-
-/// `PROVIDER_DISPLAY_NAMES`, and the drivers T3 names in their own packages. A driver of a later
-/// server keeps the name it was sent under.
-pub(crate) fn driver_label(driver: &str) -> &str {
-    match driver {
-        "codex" => "Codex",
-        "claudeAgent" => "Claude",
-        "cursor" => "Grok Build",
-        "grok" => "Grok Build (legacy ACP)",
-        "opencode" => "OpenCode",
-        "antigravity" => "Antigravity",
-        "kiro" => "Kiro",
-        "muse" => "Muse Code",
-        "pi" => "Pi",
-        "acpRegistry" => "ACP Registry",
-        // Pluto's own drivers.
-        "kimiCode" => "Kimi Code",
-        "deepseekHarness" => "DeepSeek Harness",
-        "mistralVibe" => "Mistral Vibe",
-        "zcode" => "Z Code",
-        "ollama" => "Ollama",
-        // `fx` is one of these: T3's label for it is its name.
-        other => other,
-    }
 }
 
 /// `barColor`: Claude's orange, otherwise the foreground.
@@ -1157,33 +1133,6 @@ mod tests {
                 "Z Code: Could not read limits."
             ]
         );
-    }
-
-    #[test]
-    fn every_driver_of_the_server_has_its_label() {
-        for (driver, label) in [
-            ("codex", "Codex"),
-            ("claudeAgent", "Claude"),
-            ("cursor", "Grok Build"),
-            ("grok", "Grok Build (legacy ACP)"),
-            ("opencode", "OpenCode"),
-            ("antigravity", "Antigravity"),
-            ("fx", "fx"),
-            ("kiro", "Kiro"),
-            ("muse", "Muse Code"),
-            ("pi", "Pi"),
-            ("acpRegistry", "ACP Registry"),
-            ("kimiCode", "Kimi Code"),
-            ("deepseekHarness", "DeepSeek Harness"),
-            ("mistralVibe", "Mistral Vibe"),
-            ("zcode", "Z Code"),
-            ("ollama", "Ollama"),
-        ] {
-            assert_eq!(driver_label(driver), label, "{driver}");
-        }
-        // A driver of a later server keeps the name it was sent under.
-        assert_eq!(driver_label("someNewAgent"), "someNewAgent");
-        assert_eq!(driver_label(""), "");
     }
 
     #[test]

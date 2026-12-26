@@ -242,12 +242,11 @@ fn failed_at(thread: &Thread) -> Option<Option<&str>> {
     })
 }
 
-/// When the question that waits was asked; empty when the server does not say.
+/// When the user was last asked for words, or for something to do; empty when the server does not
+/// say.
 fn asked_at(thread: &Thread) -> Option<&str> {
-    thread.has_pending_user_input.then(|| {
-        let request = thread.pending_runtime_request.as_ref();
-        request.map_or("", |request| &request.created_at)
-    })
+    let asked = thread.has_pending_user_input;
+    asked.then(|| thread.input_asked_at().unwrap_or_default())
 }
 
 /// `threadRaisedHandWhileSnoozed`: only a request for the user or a fresh failure ends a snooze
@@ -739,6 +738,7 @@ mod tests {
             id: "request".into(),
             kind: kind.into(),
             created_at: created_at.into(),
+            ..Default::default()
         });
     }
 
@@ -792,6 +792,26 @@ mod tests {
         assert!(asked("command_approval", EIGHT).is_some());
         assert!(asked("auth_refresh", EIGHT).is_some());
         assert!(wakes(|t| t.pending_subagent_request = Some("request".into())).is_some());
+    }
+
+    /// Such as a sign-in link to open: no request tells when it was asked, its own time does.
+    #[test]
+    fn work_that_waits_for_the_user_ends_a_snooze_as_a_question_does() {
+        let waits = |at: &'static str| {
+            move |thread: &mut Thread| {
+                thread.has_pending_user_input = true;
+                thread.pending_background_tasks = vec![serde_json::json!({"kind": "command",
+                    "awaited": true, "needsUserAction": true, "needsUserActionAt": at})];
+            }
+        };
+        assert_eq!(wakes(waits(EIGHT)), None, "it waited already");
+        assert_eq!(wakes(waits(TEN)).as_deref(), Some(TEN));
+        // The last of the two asks.
+        let woke = wakes(|thread| {
+            asks(thread, "user_input", EIGHT);
+            waits(TEN)(thread);
+        });
+        assert_eq!(woke.as_deref(), Some(TEN));
     }
 
     #[test]

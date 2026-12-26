@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub mod access;
+pub mod agent_names;
 pub mod agent_requests;
+pub mod background_tasks;
 pub mod change_request;
 pub mod chat_requests;
 pub mod clone_address;
@@ -41,6 +43,7 @@ pub mod pull_requests;
 pub mod read_aloud;
 pub mod repositories;
 pub mod requests;
+pub mod scheduled_tasks;
 pub mod secret_requests;
 pub mod server_link;
 pub mod server_settings;

@@ -295,7 +295,7 @@ impl Desk {
 
     pub fn lose_connection(&mut self) {
         self.receive(Event::Disconnected("The server went away".into()));
-        assert!(!self.client.harness.state().connected());
+        self.client.server_stays_lost();
         self.waiting.clear();
     }
 

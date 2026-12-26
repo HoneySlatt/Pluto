@@ -267,6 +267,10 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
   `pw-play`. What an output may hold and not have played yet (0.15 s for `pw-play`, 0.6 s for
   PulseAudio, `read_aloud/player.rs`) is reasoned, not measured: were it wrong, the marked word
   would run ahead of the voice or trail it. To do: a listen by the owner, then a measure of both.
+- A turn's diff over 10 MB comes cut from the server, and neither app says so; T3's web app does.
+- The phone's lists do not show a failed thread or a usage limit, and it cannot ask for a new title.
+- The alarm that wakes the phone for a finished thread has never run on a phone. After a restart the
+  phone remembers only the last request told per thread: an earlier one that comes back is told again.
 
 ## The server
 

@@ -1223,6 +1223,46 @@ fn a_run_that_failed_is_said_on_the_request_that_started_it() {
     assert!(!client.shows(said));
 }
 
+/// The server says that a run succeeded as soon as its message left: the agent may be yet to read
+/// it, or at work.
+#[test]
+fn a_run_succeeded_only_once_its_agent_is_done() {
+    for (fields, said) in [
+        (json!({"lastRunStatus": "succeeded"}), "succeeded"),
+        (
+            json!({"lastRunStatus": "succeeded", "lastRunQueued": true}),
+            "queued",
+        ),
+        (
+            json!({"lastRunStatus": "succeeded", "lastRunInProgress": true}),
+            "running",
+        ),
+        // Its message still waits: it is not the run that goes.
+        (
+            json!({"lastRunStatus": "succeeded", "lastRunQueued": true, "lastRunInProgress": true}),
+            "queued",
+        ),
+        (json!({"lastRunStatus": "running"}), "running"),
+        (
+            json!({"lastRunStatus": "failed", "lastRunInProgress": true}),
+            "failed",
+        ),
+        (
+            json!({"lastRunStatus": "succeeded", "lastRunQueued": false, "lastRunInProgress": null}),
+            "succeeded",
+        ),
+    ] {
+        let mut ran = daily();
+        for (key, value) in fields.as_object().expect("fields") {
+            ran[key] = value.clone();
+        }
+        let client = page_of(TALL, None, &[ran]);
+        let texts = client.texts();
+        let ends = |(text, _): &(String, Rect)| text.ends_with(&format!(" \u{b7} {said}"));
+        assert!(texts.iter().any(ends), "{fields}: {texts:?}");
+    }
+}
+
 #[test]
 fn a_late_delivery_does_not_replace_the_one_opened_since() {
     let mut client = page();

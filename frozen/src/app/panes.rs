@@ -241,6 +241,17 @@ impl App {
         self.panes.listed.clone()
     }
 
+    /// The threads whose conversation is in sight: the main one, unless a page, the settings or the
+    /// panel hides it, then the one of the panel's tab.
+    pub(crate) fn threads_in_sight(&self) -> [Option<Arc<Thread>>; 2] {
+        if self.screen != Screen::Main || self.settings_page.is_some() || self.page.is_some() {
+            return [None, None];
+        }
+        let main = self.current_thread();
+        let main = main.filter(|_| self.panes.place() != Place::Alone);
+        [main, self.thread_beside()]
+    }
+
     /// Whether the thread being drawn is the active one, whose keys these are.
     pub(crate) fn pane_has_keys(&self) -> bool {
         self.panes.drawing == self.panel_thread_active()
@@ -879,6 +890,7 @@ impl App {
             hero_project_menu: _,
             toasts: _,
             thread_notifications: _,
+            regenerated_titles: _,
             announcer: _,
             git: _,
             plans,

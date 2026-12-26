@@ -99,7 +99,7 @@ protocol, not yet Pluto's own ([ADR-0067](adr/0067-plutos-protocol.md)).
   Coming back to the front, the network's return and the owner each try at once. A key refused
   (HTTP 401) is tried only on those three, never on a timer, and the desktop's notice says so ahead
   of the thread's activity. The link says when; the client waits: a frame on the desktop,
-  `RetryTimer.kt` on Android. The desktop finds that the machine slept by the wall clock, and
+  `CoreTimer.kt` on Android. The desktop finds that the machine slept by the wall clock, and
   tries again at its next frame. It does not watch the network.
 - **Several servers.** `frozen/crates/pluto-core/src/merged_threads.rs` merges their lists of
   threads and names those that do not answer. No client uses it before uwui
@@ -327,7 +327,7 @@ The screens of `frozen/src/ui/`, by group:
 | `wake.rs` | How a thread that sleeps on a socket is woken by another |
 | `http.rs` | A small blocking HTTP/1.1 client over rustls, for the calls outside the socket; `http/stream.rs` takes a body as it is made |
 | `read_aloud.rs` | What is said of an answer, the services and their requests, and which word is heard at which second |
-| `model.rs` | `State`: the shell (projects, threads) and the open thread's detail, updated by events |
+| `model.rs` (and `model/`) | `State`: the shell (projects, threads) and the open thread's detail, updated by events; `waits.rs`: what a thread waits for, the user, an agent below it or work in the background |
 | `timeline.rs` (and `timeline/visibility.rs`) | The rows of a conversation, built from its turns: folds, tool groups, the tool calls that a setting hides |
 | `command_output.rs`, `terminal_output.rs` | A running command's output as it comes, bounded, and its terminal's colours and line edits as text |
 | `tool_presentation.rs` | How a tool call is named and classed |
@@ -343,7 +343,8 @@ The screens of `frozen/src/ui/`, by group:
 | `issues.rs` (and `issues/`) | The issues of the projects' trackers through the server: the list and its filters, what is kept of each, what is written to them and what the account may write, the links between issues and threads |
 | `peer_links.rs`, `thread_handoff.rs` | The machines linked to the server, what agents here may do there, and the states of a thread that goes to one of them |
 | `thread_groups.rs`, `order_keys.rs`, `thread_tags.rs`, `snooze_presets.rs` | Groups of threads and their order in the list, the threads a tag hides, the user's snooze times |
-| `notifications.rs` | Which events of a thread deserve a notification |
+| `notifications.rs` | A thread's status, whether it is unread, which of its events deserve a notification, and when |
+| `background_tasks.rs`, `scheduled_tasks.rs`, `agent_names.rs` | The work an agent left running, what a scheduled task's last run is at, and the name of each agent |
 | `change_request.rs`, `worktree_setup.rs`, `html_render.rs`, `mcp_app.rs`, `generated_images.rs`, `media.rs` | Smaller pieces each one screen needs: pull request links, worktree setup, published pages, MCP apps, Codex's generated images, image sources |
 
 The desktop client re-exports most of these modules under its own name (`frozen/src/lib.rs`).

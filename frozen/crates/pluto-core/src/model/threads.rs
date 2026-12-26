@@ -54,7 +54,7 @@ impl Index {
                     *newest = place;
                 }
             }
-            if thread.pending_runtime_request.is_some() && thread.asks_parent() {
+            if thread.asks_parent() {
                 index.asking.push(place);
             }
         }

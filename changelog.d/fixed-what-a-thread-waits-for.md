@@ -1,0 +1,6 @@
+- A thread that needs you to act, such as opening a sign-in link, says "Input", notifies you and ends its snooze. A subagent's question shows once the agent above has left it to you, and its approval even while its thread waits on you.
+- Each question and approval is notified once. "Thread completed" waits for the work the agent awaits, not for a server left running, and comes once after a monitor.
+- A thread is marked read only while you can see it. A stopped run or a check with no news is not "Done", and a failure you opened is no longer "Failed".
+- An agent that waits for another thread says "Waiting", and a scheduled task says "queued" or "running" until its agent is done.
+- When a branch is behind, Git's button only commits. Pluto says when a new title failed or was kept.
+- Android counts all the files of a large change, and names every agent.
