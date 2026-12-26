@@ -1107,6 +1107,7 @@ impl Core {
             app.session.disconnect();
             app.drafts = Default::default();
             app.answers.clear();
+            app.texts.keep(Default::default());
             crate::usage::reset();
             crate::memory::reset();
             crate::tasks::reset();

@@ -23,6 +23,7 @@ mod markdown;
 mod prefs;
 mod session;
 mod store;
+mod texts;
 mod times;
 mod views;
 // The pages and sheets, each with its own `impl Core` block.
@@ -53,6 +54,8 @@ pub trait Listener: Send + Sync {
 pub struct App {
     pub session: session::Session,
     pub drafts: compose::Drafts,
+    /// The composers' texts on the phone's disk.
+    texts: texts::Texts,
     /// The phone shows a 24-hour clock.
     pub clock_24h: bool,
     /// Answers typed into question cards, by request then question.
@@ -125,6 +128,7 @@ impl Core {
         session.notices = notices::Notices::load(dir);
         let app = App {
             session,
+            texts: texts::Texts::load(dir),
             drafts: compose::Drafts::default(),
             clock_24h,
             answers: Default::default(),
@@ -137,6 +141,7 @@ impl Core {
             let mut app = hub.lock();
             app.session.prefs.report_to(&hub);
             app.session.notices.report_to(&hub);
+            app.texts.report_to(&hub);
         }
         Arc::new(Self { hub })
     }

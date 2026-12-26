@@ -353,7 +353,8 @@ The desktop client re-exports most of these modules under its own name (`frozen/
   `android/app/src/main/kotlin/app/pluto/mobile/ui/`.
 - **In the background.** `ConnectionService` is a foreground service that keeps the connection, and
   so notifications, alive when the setting asks it (`Notifications.kt`). Android may stop the app:
-  what was notified is in the app's private files (`notices.json`), and the service starts again by itself, with the phone too (`StartReceiver`).
+  what was notified (`notices.json`) and the composers' texts (`drafts.json`) are in the app's
+  private files, and the service starts again by itself, with the phone too (`StartReceiver`).
 - **Pairing by a QR code**
   ([ADR-0105](adr/0105-the-phone-scans-the-pairing-code-itself.md)). The desktop client draws a
   pairing link as a code (`ui/qr_code.rs`, from Settings → Connections). The app scans it with a

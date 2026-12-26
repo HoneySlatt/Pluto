@@ -1,0 +1,1 @@
+- On Android, what you were typing is still there when Pluto was closed.

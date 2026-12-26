@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        model.keepTexts()
         model.core.setForeground(false)
         model.network.need(Need.Screen, false)
     }

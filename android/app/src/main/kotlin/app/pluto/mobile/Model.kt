@@ -59,9 +59,27 @@ class Model(context: Context) {
     val secret = Secret(context)
     val nav = Nav(this)
 
-    // The composers' texts by key (`chat`, `code` or a thread id), kept
-    // while the app runs.
-    val texts = mutableStateMapOf<String, String>()
+    // The composers' texts by key (`chat`, `code` or a thread id). The core
+    // keeps them on the disk: a second after the last key, when a message
+    // leaves, and when the app does, for Android may stop it from then on.
+    val texts = mutableStateMapOf<String, String>().apply { putAll(core.keptTexts()) }
+    private val keep = Runnable { core.keepTexts(texts.toMap()) }
+
+    fun type(key: String, text: String) {
+        texts[key] = text
+        main.removeCallbacks(keep)
+        main.postDelayed(keep, 1_000)
+    }
+
+    fun sent(key: String) {
+        texts.remove(key)
+        keepTexts()
+    }
+
+    fun keepTexts() {
+        main.removeCallbacks(keep)
+        keep.run()
+    }
 
     // The image shown full screen, over everything.
     var viewer by mutableStateOf<Viewed?>(null)

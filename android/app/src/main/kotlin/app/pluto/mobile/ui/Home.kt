@@ -231,7 +231,7 @@ fun Composer(target: Target, placeholder: String) {
     LaunchedEffect(model.revision, key) {
         core.takeUnsent(key)?.let { back ->
             val typed = model.texts[key].orEmpty()
-            model.texts[key] = if (typed.isBlank()) back else "$typed\n\n$back"
+            model.type(key, if (typed.isBlank()) back else "$typed\n\n$back")
         }
     }
     var focused by remember { mutableStateOf(false) }
@@ -254,7 +254,7 @@ fun Composer(target: Target, placeholder: String) {
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 180.dp).padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp)) {
             BasicTextField(
                 text,
-                { model.texts[key] = it },
+                { model.type(key, it) },
                 Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                 textStyle = style(17f, line = 1.45f),
                 cursorBrush = SolidColor(P.accent),
@@ -307,7 +307,7 @@ fun Composer(target: Target, placeholder: String) {
                     val outcome = core.send(target, current)
                     val error = outcome.error
                     if (error == null) {
-                        model.texts.remove(key)
+                        model.sent(key)
                         outcome.created?.let { nav.openThread(it) }
                     } else if (error.isNotEmpty()) {
                         core.toast(error)

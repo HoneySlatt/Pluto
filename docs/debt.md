@@ -70,6 +70,11 @@ only by a replay through the server, on that machine (`scripts/check.sh --fork`)
 
 ## The egui client and the Android app
 
+- The Android app keeps on the phone what is typed in a composer (`pluto-ffi`'s `texts.rs`), but not
+  its attachments, nor an answer typed to an agent's question: both go when Android stops the app.
+  The texts are plain in the app's private files; they are to be encrypted with the offline copy
+  ([ADR-0018](adr/0018-the-markets-features-and-the-triage.md)). A message on its way when Android
+  stops the app is lost too: an outbox would keep it.
 - A run that ended, but whose background work went on, is not notified on Android when the app was
   stopped meanwhile and another run ended after it (`pluto_core::notifications::Heard`).
 - Pairing a phone by a QR code has never run on a phone: the camera, its permission, a real

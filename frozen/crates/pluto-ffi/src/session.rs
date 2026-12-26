@@ -355,7 +355,7 @@ impl Session {
 
     /// Whether the thread is a temporary chat to delete once left. Its
     /// subagents and side chats are not: the server deletes them with it.
-    fn is_temporary(&self, id: &str) -> bool {
+    pub fn is_temporary(&self, id: &str) -> bool {
         self.thread(id).is_some_and(|t| {
             self.space(&t) == Space::Temporary && !t.is_subagent() && !t.is_side_chat()
         })
